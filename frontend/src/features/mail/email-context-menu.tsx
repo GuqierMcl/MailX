@@ -7,6 +7,7 @@ import {
   Calendar03Icon,
   Cancel01Icon,
   Clock01Icon,
+  FilterHorizontalIcon,
   Folder01Icon,
   InboxIcon,
   MailOpen01Icon,
@@ -100,12 +101,18 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
     return (
       <ContextMenuContent data-email-context-menu="" aria-label={t('mail:messageMenu')} finalFocus={finalFocus} className="min-w-44">
         {callbacks.onOpenCategory && (
-          <ContextMenuItem onClick={() => callbacks.onOpenCategory?.(category)}>
+          <ContextMenuItem onClick={() => callbacks.onOpenCategory?.(category, email)}>
             <HugeiconsIcon icon={catIcon} style={def ? { color: def.color } : undefined} />
             {openLabel}
           </ContextMenuItem>
         )}
-        {(callbacks.onMarkCategoryRead || callbacks.onArchiveCategory) && callbacks.onOpenCategory && (
+        {callbacks.onSwitchCategoryToSplit && (
+          <ContextMenuItem onClick={() => callbacks.onSwitchCategoryToSplit?.(category)}>
+            <HugeiconsIcon icon={FilterHorizontalIcon} />
+            {t('mail:switchToSplitInbox')}
+          </ContextMenuItem>
+        )}
+        {(callbacks.onMarkCategoryRead || callbacks.onArchiveCategory) && (callbacks.onOpenCategory || callbacks.onSwitchCategoryToSplit) && (
           <ContextMenuSeparator />
         )}
         {callbacks.onMarkCategoryRead && (

@@ -41,7 +41,7 @@ describe('Workbench Profiles', () => {
     render(withTitleBar(<Workbench client={client} />))
     // Active profile appears as the scope subtitle under the view heading.
     const inboxHeading = await screen.findByRole('heading', { name: '收件箱' })
-    expect(within(inboxHeading.parentElement!).getByText('Work')).toBeInTheDocument()
+    expect(within(inboxHeading.parentElement!.parentElement!).getByText('Work')).toBeInTheDocument()
 
     await userEvent.click(await screen.findByRole('button', { name: '更多' }))
     await userEvent.click(screen.getByRole('button', { name: '归档' }))
@@ -51,7 +51,8 @@ describe('Workbench Profiles', () => {
     await userEvent.click(screen.getByRole('tab', { name: '服务器' }))
     expect(screen.getByRole('heading', { name: '已归档' })).toBeInTheDocument()
     expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ accountIds: ['work'], folderRole: 'archive', archive: null }))
-    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await userEvent.click(screen.getByRole('button', { name: '筛选邮件' }))
+    await userEvent.click(await screen.findByRole('menuitemcheckbox', { name: '仅看未读' }))
     await searchFor('receipt')
     await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ accountIds: ['work'], folderRole: 'archive', unread: true, text: 'receipt', archive: 'include' })))
     await userEvent.click(screen.getByRole('tab', { name: '本机' }))

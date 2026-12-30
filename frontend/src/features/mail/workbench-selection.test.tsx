@@ -50,9 +50,9 @@ const toolbar = () => within(screen.getByRole('toolbar', { name: '所选邮件�
 describe('selecting messages in the list', () => {
   it('turns the header into the selection bar and back, with actions disabled until something is picked', async () => {
     const { user } = await setup([email('a'), email('b')])
-    expect(screen.getByRole('tab', { name: '全部' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '筛选邮件' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '选择' }))
-    expect(screen.queryByRole('tab', { name: '全部' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '筛选邮件' })).not.toBeInTheDocument()
     expect(toolbar().getByText('点选邮件')).toBeInTheDocument()
     for (const name of ['标为已读', '加星标', '归档', '删除']) {
       expect(toolbar().getByRole('button', { name })).toBeDisabled()
@@ -65,7 +65,7 @@ describe('selecting messages in the list', () => {
     expect(toolbar().getByRole('button', { name: '删除' })).toBeEnabled()
     expect(screen.getByText('已选择 1 封邮件')).toBeInTheDocument()
     await user.click(toolbar().getByRole('button', { name: '完成' }))
-    expect(screen.getByRole('tab', { name: '全部' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '筛选邮件' })).toBeInTheDocument()
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
   })
 
@@ -151,7 +151,9 @@ describe('selecting messages in the list', () => {
     client.selectEmails.mockResolvedValue({ items, truncated: true })
     client.setFlags.mockRejectedValueOnce(new Error('offline'))
     await user.click(screen.getByRole('button', { name: '未读' }))
-    expect(screen.queryByRole('tab', { name: '未读' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '筛选邮件' }))
+    expect(screen.queryByRole('menuitemcheckbox', { name: '仅看未读' })).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
     await user.click(screen.getByRole('button', { name: '搜索邮件' }))
     const input = await screen.findByRole('combobox')
     await user.type(input, 'report')
@@ -377,8 +379,9 @@ describe('selecting messages in the list', () => {
 
   it('hides Select unread when the view already filters to unread messages', async () => {
     const { user } = await setup([email('u1', { isRead: false })])
-    // Unread filter tab
-    await user.click(screen.getByRole('tab', { name: '未读' }))
+    // Unread filter
+    await user.click(screen.getByRole('button', { name: '筛选邮件' }))
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: '仅看未读' }))
     await user.click(screen.getByRole('button', { name: '选择' }))
     expect(toolbar().queryByRole('button', { name: '选未读' })).not.toBeInTheDocument()
     await user.click(toolbar().getByRole('button', { name: '完成' }))

@@ -274,7 +274,7 @@ function useRefetchErrorNotice(
 const CONTACT_EXCLUDED_ROLES: FolderRole[] = ['junk', 'trash']
 
 /** What was opened, and which server of its account it came from at that moment. */
-type OpenedState = OpenedEmail & { source: string | null; swipeAction?: SwipeReaderAction }
+type OpenedState = OpenedEmail & { source: string | null; swipeAction?: SwipeReaderAction; previewOnly?: boolean }
 
 /**
  * One sender's mail, drilled into from a list. It sits on top of the mailbox
@@ -346,6 +346,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const [filter, setFilter] = useState<ListFilter>('all')
   // Messages opened in one Unread view; see `keptIds` below.
   const [kept, setKept] = useState<{ view: string; ids: string[] }>({ view: '', ids: NO_IDS })
+  const pendingKeptIdRef = useRef<string | null>(null)
   const [search, setSearch] = useState(EMPTY_SEARCH)
   const [preferredSearchScope, setPreferredSearchScope] = useState<SearchScopeMode>(() => readSavedSearchScope())
   const changePreferredSearchScope = useCallback((mode: SearchScopeMode) => {
@@ -1296,6 +1297,16 @@ export function Workbench({ client }: { client: MailxClient }) {
   const viewKey = hashKey(listKey)
   // Coming back to the same view later starts with nothing kept.
   if (kept.ids.length > 0 && kept.view !== viewKey) setKept({ view: '', ids: NO_IDS })
+  useLayoutEffect(() => {
+    const pendingId = pendingKeptIdRef.current
+    if (!pendingId) return
+    pendingKeptIdRef.current = null
+    if (!listQuery.unread) return
+    setKept((current) => {
+      const ids = current.view === viewKey ? current.ids : NO_IDS
+      return ids.includes(pendingId) ? current : { view: viewKey, ids: [...ids, pendingId].slice(-MAX_KEPT) }
+    })
+  }, [listQuery.unread, viewKey])
   const keptIds = kept.view === viewKey ? kept.ids : NO_IDS
   const keptRef = useRef(kept)
   useLayoutEffect(() => { keptRef.current = kept }, [kept])
@@ -1547,7 +1558,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     opened ? body.email?.summary : null,
     // The reader shows the selection summary instead while picking messages,
     // and stays hidden when collapsed or outside mail views in split mode.
-    Boolean(mailView && !readerHidden && opened && body.email && !body.detail.isPending && !selecting && !inlineShown),
+    Boolean(mailView && !readerHidden && !opened?.previewOnly && opened && body.email && !body.detail.isPending && !selecting && !inlineShown),
     (email, flag, wanted) => void setFlag(email, flag, wanted),
     autoMarkAsReadDelayMs,
     autoMarkAsRead,
@@ -1592,7 +1603,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     threadStateRef.current = { threadPage: rawThreadPage, threadSession, threaded, threadMode, threadOrder, accounts }
     threadAnchorRef.current = threadSession?.anchorId ?? null
   }, [rawThreadPage, threadSession, threaded, threadMode, threadOrder, accounts])
-  const openRef = useRef<(email: EmailSummary) => void>(() => undefined)
+  const openRef = useRef<(
+    email: OpenedEmail,
+    swipeAction?: SwipeReaderAction,
+    options?: { preferEntry?: boolean; keepContextAnchor?: boolean; previewOnly?: boolean; skipKeepListed?: boolean },
+  ) => void>(() => undefined)
   const [reveal, setReveal] = useState<RevealRequest | null>(null)
   const letGo = useCallback((email: { id: string }) => {
     navigationHistory.pruneEmail(email.id)
@@ -1650,7 +1665,12 @@ export function Workbench({ client }: { client: MailxClient }) {
         }
         if (isOpened) {
           const nextSource = currentAccounts.find((account) => account.id === neighbor.accountId)?.mailboxSourceId ?? null
-          const nextOpened = { id: neighbor.id, accountId: neighbor.accountId, source: nextSource }
+          const nextOpened: OpenedState = {
+            id: neighbor.id,
+            accountId: neighbor.accountId,
+            source: nextSource,
+            ...(openedRef.current?.previewOnly ? { previewOnly: true } : {}),
+          }
           openedRef.current = nextOpened
           setContextAnchorStack([])
           setOpened(nextOpened)
@@ -2724,7 +2744,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }
   const baseTitle = mailboxTitle(activeMailbox, mailTags.tags)
   const categoryLabel = mailCategories.categoryLabel
-  const openCategoryView = useCallback((category: MailCategory) => {
+  const openCategoryView = useCallback((category: MailCategory, previewEmail?: EmailSummary) => {
     if (splitInboxSetting) {
       setCategoryView(null)
       setSplitCategoryTab(category)
@@ -2736,7 +2756,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     setFilter((current) => current === 'priority' ? 'all' : current)
     setCategoryView(category)
     setSlide('forward')
-  }, [splitInboxSetting])
+    if (previewEmail && !singlePane && !readerCollapsed && !inlineShown) {
+      openRef.current(previewEmail, undefined, { previewOnly: true })
+    }
+  }, [inlineShown, readerCollapsed, singlePane, splitInboxSetting])
   const leaveCategoryView = useCallback(() => {
     setRestoreScroll(savedInboxScroll.current)
     setCategoryView(null)
@@ -2813,7 +2836,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [client, contactRules, contactsQuery.data, openScopedContactView])
   const openSenderGroup = useCallback((email: EmailSummary) => {
     const group = email.senderGroup
-    if (!group) return
+    if (!group || !group.address.trim()) return
     setContactReturnTarget(null)
     openScopedContactView({
       address: group.address,
@@ -2822,7 +2845,11 @@ export function Workbench({ client }: { client: MailxClient }) {
       senderName: group.senderName ?? null,
       name: group.customName?.trim() || group.displayName?.trim() || email.from.name?.trim() || null,
     })
-  }, [customFolder, openScopedContactView])
+    if (!singlePane && !readerCollapsed && !inlineShown) {
+      pendingKeptIdRef.current = email.id
+      openRef.current(email, undefined, { skipKeepListed: true })
+    }
+  }, [customFolder, inlineShown, openScopedContactView, readerCollapsed, singlePane])
   const viewContact = useCallback((email: EmailSummary) => {
     setContactReturnTarget(null)
     if (email.senderGroup) {
@@ -2956,7 +2983,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     setOpened({ id: email.id, accountId: email.accountId, source: nextSource })
   }, [keepListed])
   const markReadInThread = useCallback((email: EmailSummary) => {
-    if (autoMarkAsRead !== true) return
+    if (autoMarkAsRead !== true || openedRef.current?.previewOnly) return
     keepListed(email.id)
     void setFlag(email, 'read', true)
   }, [autoMarkAsRead, keepListed, setFlag])
@@ -3094,11 +3121,21 @@ export function Workbench({ client }: { client: MailxClient }) {
     unblockSender,
   ])
   // Every way of opening a message (list click, search result, notification) shows the reader.
-  const openEmail = (email: OpenedEmail, swipeAction?: SwipeReaderAction, options?: { preferEntry?: boolean; keepContextAnchor?: boolean }) => {
+  const openEmail = (
+    email: OpenedEmail,
+    swipeAction?: SwipeReaderAction,
+    options?: { preferEntry?: boolean; keepContextAnchor?: boolean; previewOnly?: boolean; skipKeepListed?: boolean },
+  ) => {
     leaveInlineFor()
     if (!options?.keepContextAnchor) setContextAnchorStack([])
-    keepListed(email.id)
-    setOpened({ id: email.id, accountId: email.accountId, source: source(email.accountId), swipeAction })
+    if (!options?.previewOnly && !options?.skipKeepListed) keepListed(email.id)
+    setOpened({
+      id: email.id,
+      accountId: email.accountId,
+      source: source(email.accountId),
+      swipeAction,
+      previewOnly: options?.previewOnly,
+    })
     const nextSession = ++threadSessionSeq.current
     savedThreadStates.current.clear()
     lostInSession.current.clear()
@@ -3685,8 +3722,13 @@ export function Workbench({ client }: { client: MailxClient }) {
       } else {
         const account = latestTree.current.accounts.find((item) => item.id === target.opened!.accountId)
         if (account) {
-          keepListed(target.opened.id)
-          setOpened({ id: target.opened.id, accountId: target.opened.accountId, source: account.mailboxSourceId })
+          if (!target.opened.previewOnly) keepListed(target.opened.id)
+          setOpened({
+            id: target.opened.id,
+            accountId: target.opened.accountId,
+            source: account.mailboxSourceId,
+            ...(target.opened.previewOnly ? { previewOnly: true } : {}),
+          })
           if ((from.opened?.id ?? null) !== target.opened.id || !threadStateRef.current.threadSession) {
             const nextSession = ++threadSessionSeq.current
             savedThreadStates.current.clear()
@@ -3714,7 +3756,9 @@ export function Workbench({ client }: { client: MailxClient }) {
       mailbox: activeMailbox,
       categoryView: activeCategoryView,
       contact: contactView,
-      opened: mailView && opened ? { id: opened.id, accountId: opened.accountId, source: opened.source } : null,
+      opened: mailView && opened
+        ? { id: opened.id, accountId: opened.accountId, source: opened.source, ...(opened.previewOnly ? { previewOnly: true } : {}) }
+        : null,
       thread: mailView && threadSession ? { sessionId: threadSession.sessionId, anchorId: threadSession.anchorId, entryId: threadSession.entryId } : null,
       draftChoice: activeMailbox.kind === 'drafts' ? draftChoice : null,
       outboxChoice: activeMailbox.kind === 'outbox' ? outboxChoice : null,
@@ -5027,10 +5071,21 @@ export function Workbench({ client }: { client: MailxClient }) {
                   })
                 },
               } : undefined}
-              inboxViewControl={inboxView && !showingCategoryList && !globalSearchActive ? {
+              inboxViewControl={inboxView && !globalSearchActive ? {
                 value: inboxViewSetting,
-                onChange: (inboxView) => {
-                  updateMailSettings.mutate({ inboxView }, {
+                onChange: (nextInboxView) => {
+                  const targetCategory = showingCategoryList
+                  updateMailSettings.mutate({ inboxView: nextInboxView }, {
+                    onSuccess: () => {
+                      if (targetCategory) {
+                        if (nextInboxView === 'split') {
+                          setCategoryView(null)
+                          setSplitCategoryTab(targetCategory)
+                        } else if (nextInboxView === 'simple') {
+                          setCategoryView(null)
+                        }
+                      }
+                    },
                     onError: (error) => {
                       toast.error(t('settings:saveFailed'), { description: errorText(error) })
                     },
@@ -5110,6 +5165,17 @@ export function Workbench({ client }: { client: MailxClient }) {
               onCreateCategory={() => setCategoryDialog({ mode: 'create' })}
               onEditCategory={(cat) => setCategoryDialog({ mode: 'edit', category: cat })}
               onOpenCategory={openCategoryView}
+              onSwitchCategoryToSplit={focusedInboxSetting ? (category) => {
+                updateMailSettings.mutate({ inboxView: 'split' }, {
+                  onSuccess: () => {
+                    setCategoryView(null)
+                    setSplitCategoryTab(category)
+                  },
+                  onError: (error) => {
+                    toast.error(t('settings:saveFailed'), { description: errorText(error) })
+                  },
+                })
+              } : undefined}
               onMarkCategoryRead={(category, unreadCount) => requestScopedMarkRead({
                 scope: { kind: 'inboxCategory', category, accountId: selectedAccountId, focusedOnly: true },
                 label: categoryLabel(category),
@@ -5507,7 +5573,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onSaveThreadState={saveThreadUiState}
               onActivateInThread={activateInThread}
               onMarkReadInThread={markReadInThread}
-              autoMarkAsRead={autoMarkAsRead}
+              autoMarkAsRead={opened?.previewOnly ? null : autoMarkAsRead}
               autoMarkAsReadDelayMs={autoMarkAsReadDelayMs}
               hidden={readerHidden}
               backButton={singlePane ? backButton : undefined}

@@ -58,12 +58,13 @@ describe('date search in the mail workbench', () => {
 
   it('preserves unread and keywords when clicking a date heading and disables it while selecting', async () => {
     const client = setup()
-    await userEvent.click(await screen.findByRole('tab', { name: '未读' }))
+    await userEvent.click(await screen.findByRole('button', { name: '筛选邮件' }))
+    await userEvent.click(await screen.findByRole('menuitemcheckbox', { name: '仅看未读' }))
     await searchFor('发票')
     const heading = await dateButton('今天')
     expect(heading.parentElement).toHaveRole('presentation')
     expect(heading).toHaveAttribute('tabindex', '-1')
-    const unread = screen.getByRole('tab', { name: '未读' })
+    const unread = screen.getByRole('button', { name: '筛选：仅看未读' })
     act(() => unread.focus())
     // jsdom places the resize handle at (0, 0). Click inside the list, away from its drag target.
     await userEvent.pointer({ target: heading, keys: '[MouseLeft]', coords: { x: 100, y: 100 } })

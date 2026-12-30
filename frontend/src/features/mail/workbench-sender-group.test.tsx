@@ -94,21 +94,23 @@ describe('grouped sender rows', () => {
     await waitFor(() => expect(lastQuery(client)).toMatchObject({ starred: true, groupSenders: false }))
   })
 
-  it('opens the contact view on click and Enter, never the reader', async () => {
+  it('opens the contact view and newest message in the split reader on click and Enter', async () => {
     const { client } = await setup()
     await userEvent.click(groupRow())
     await screen.findByRole('button', { name: '返回收件箱' })
     await waitFor(() => expect(rows()).toHaveLength(3))
     expect(lastQuery(client)).toMatchObject({ correspondentAddresses: ['alice@example.com'], groupSenders: false })
     expect(screen.getByRole('heading', { level: 1, name: 'Alice' })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { level: 2, name: '主题 a3' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 2, name: '主题 a3' })).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole('button', { name: '返回收件箱' }))
     await waitFor(() => expect(rows()).toHaveLength(2))
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('heading', { level: 2, name: '主题 a3' })).not.toBeInTheDocument())
     within(groupRow()).getByRole('button').focus()
     await userEvent.keyboard('{Enter}')
     await screen.findByRole('button', { name: '返回收件箱' })
-    expect(screen.queryByRole('heading', { level: 2, name: '主题 a3' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 2, name: '主题 a3' })).toBeInTheDocument()
   })
 
   it('is never shown as the opened message and has no quick actions', async () => {
@@ -261,6 +263,8 @@ describe('subject rows in a sender rule', () => {
     expect(lastQuery(client)).toMatchObject({
       correspondentAddresses: [alice.address], folderId: null, groupSenders: false,
     })
+    // First Escape closes the auto-opened reader; second Escape returns from contact view to the subfolder.
+    await userEvent.keyboard('{Escape}')
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(groupRow()).toBeDefined())
 
@@ -292,6 +296,8 @@ describe('subject rows in a sender rule', () => {
     await screen.findByText('Cross-folder mail')
     await waitFor(() => expect(rows()).toHaveLength(4))
 
+    // First Escape closes the auto-opened reader; second Escape returns from contact view to the subfolder.
+    await userEvent.keyboard('{Escape}')
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(groupRow()).toBeDefined())
     expect(groupRow().querySelector('[data-slot="bundle-count-pill"]')).toHaveTextContent('2 未读 / 3')
@@ -406,6 +412,8 @@ describe('subject rows in a sender rule', () => {
     await waitFor(() =>
       expect(client.setContactAggregation).toHaveBeenCalledWith(alice.address, true, { groupBySubject: true }),
     )
+    // First Escape closes the auto-opened reader; second Escape returns from contact view.
+    await userEvent.keyboard('{Escape}')
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(groupRow()).toBeInTheDocument())
 

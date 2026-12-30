@@ -111,7 +111,7 @@ describe('mail sidebar', () => {
 
     await userEvent.click(within(inbox).getByRole('button', { name: '收件箱' }))
     expect(screen.getByRole('heading', { name: '收件箱' })).toBeInTheDocument()
-    expect(within(screen.getByRole('heading', { name: '收件箱' }).parentElement!).getByText('全部账号')).toBeInTheDocument()
+    expect(within(screen.getByRole('heading', { name: '收件箱' }).parentElement!.parentElement!).getByText('全部账号')).toBeInTheDocument()
   })
 
   it('shows starred mail across accounts, archived mail included and junk or trash left out', async () => {
@@ -484,7 +484,7 @@ describe('expandable top-level views and scope subtitles', () => {
     }])
     render(withTitleBar(<Workbench client={client} />))
     const heading = await screen.findByRole('heading', { name: '收件箱' })
-    expect(within(heading.parentElement!).getByText('全部账号')).toBeInTheDocument()
+    expect(within(heading.parentElement!.parentElement!).getByText('全部账号')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '草稿' }))
     const draftHeading = await screen.findByRole('heading', { name: '草稿' })
     expect(within(draftHeading.parentElement!).getByText('全部账号')).toBeInTheDocument()

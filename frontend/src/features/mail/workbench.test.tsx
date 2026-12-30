@@ -95,7 +95,7 @@ describe('workbench', () => {
   it('opens on the unified inbox across accounts and shows the selected message', async () => {
     const { list } = await renderWorkbench()
     expect(screen.getByRole('heading', { name: '收件箱' })).toBeInTheDocument()
-    const header = screen.getByRole('heading', { name: '收件箱' }).parentElement!
+    const header = screen.getByRole('heading', { name: '收件箱' }).parentElement!.parentElement!
     expect(within(header).getByText('全部账号')).toBeInTheDocument()
     const rows = within(list).getAllByRole('listitem')
     // A view that spans accounts names each message's mailbox, after the sender.
@@ -174,7 +174,8 @@ describe('workbench', () => {
     await waitFor(() => expect(rows()).toHaveLength(8)) // three server copies (two replies in the mock thread), four older replies for the Now page chart, plus the mock's local-only copy
 
     await userEvent.click(screen.getByRole('button', { name: '收件箱' }))
-    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await userEvent.click(screen.getByRole('button', { name: '筛选邮件' }))
+    await userEvent.click(await screen.findByRole('menuitemcheckbox', { name: '仅看未读' }))
     await waitFor(() => {
       for (const row of rows()) expect(within(row).getByLabelText('未读')).toBeInTheDocument()
     })
@@ -204,10 +205,17 @@ describe('workbench', () => {
   })
 
   it.each([
-    ['inbox unread tab', 'tab'],
-    ['sidebar unread view', 'button'],
-  ] as const)('keeps mail opened from %s listed once read, until the view changes', async (_label, role) => {
-    const enter = () => userEvent.click(screen.getByRole(role, { name: '未读' }))
+    ['inbox unread filter', 'filter'],
+    ['sidebar unread view', 'sidebar'],
+  ] as const)('keeps mail opened from %s listed once read, until the view changes', async (_label, mode) => {
+    const enter = async () => {
+      if (mode === 'filter') {
+        await userEvent.click(screen.getByRole('button', { name: '筛选邮件' }))
+        await userEvent.click(await screen.findByRole('menuitemcheckbox', { name: '仅看未读' }))
+      } else {
+        await userEvent.click(screen.getByRole('button', { name: '未读' }))
+      }
+    }
     const client = createMockClient()
     let writtenBack: Parameters<typeof client.onFlagWriteBack>[0] | undefined
     client.onFlagWriteBack = (listener) => { writtenBack = listener; return () => undefined }
@@ -234,7 +242,7 @@ describe('workbench', () => {
     expect(rows()[0]).toHaveAttribute('aria-current', 'true')
 
     // Leaving the view lets it go.
-    await userEvent.click(role === 'tab' ? screen.getByRole('tab', { name: '全部' }) : within(screen.getByRole('navigation', { name: '邮箱导航' })).getAllByRole('button', { name: '收件箱' })[0])
+    await userEvent.click(mode === 'filter' ? screen.getByRole('button', { name: '清除筛选' }) : within(screen.getByRole('navigation', { name: '邮箱导航' })).getAllByRole('button', { name: '收件箱' })[0])
     await enter()
     await waitFor(() => expect(rows()).toHaveLength(unreadCount - 1))
   })

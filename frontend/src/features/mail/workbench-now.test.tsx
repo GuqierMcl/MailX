@@ -95,7 +95,7 @@ describe('Now page in the workbench', () => {
     await userEvent.click(within(section).getByRole('button', { name: /^未读 \d+$/ }))
     expect(await screen.findByRole('list', { name: '邮件列表' })).toBeInTheDocument()
     expect(nav().getAllByRole('button', { name: /^收件箱/ })[0]).toHaveAttribute('data-active')
-    expect(screen.getByRole('tab', { name: '未读' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('button', { name: '筛选：仅看未读' })).toBeInTheDocument()
   })
 
   it('shows a fresh search on Now and clears the previous query when opening new mail', async () => {
@@ -128,7 +128,8 @@ describe('Now page in the workbench', () => {
     await userEvent.click(person)
     expect(await screen.findByRole('heading', { level: 1, name })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '返回收件箱' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: '全部' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('button', { name: '筛选邮件' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '清除筛选' })).not.toBeInTheDocument()
   })
 
   it('copies a code through the shared verification-code flow, as the list does', async () => {
