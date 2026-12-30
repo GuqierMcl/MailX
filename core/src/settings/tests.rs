@@ -5068,6 +5068,20 @@ fn window_translucency_defaults_on_and_persists_when_disabled() {
         .unwrap();
     let reopened = SettingsStore::open(directory.path()).unwrap();
     assert_eq!(reopened.get().unwrap().settings.appearance, appearance);
+
+    // Hand-edited invalid windowTranslucency falls back to true without discarding sibling fields.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark","windowTranslucency":"off"}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!sanitized.recovered);
+    assert_eq!(sanitized.settings.appearance.theme, ThemeMode::Dark);
+    assert!(sanitized.settings.appearance.window_translucency);
 }
 
 #[test]

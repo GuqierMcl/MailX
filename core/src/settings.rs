@@ -3426,17 +3426,15 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
             {
                 appearance.remove("listDensity");
             }
-            if appearance
-                .get("listDividers")
-                .is_some_and(|value| !value.is_boolean())
-            {
-                appearance.remove("listDividers");
-            }
-            if appearance
-                .get("collapseLongThreads")
-                .is_some_and(|value| !value.is_boolean())
-            {
-                appearance.remove("collapseLongThreads");
+            for key in [
+                "windowTranslucency",
+                "listDividers",
+                "showOfflineMarker",
+                "collapseLongThreads",
+            ] {
+                if appearance.get(key).is_some_and(|value| !value.is_boolean()) {
+                    appearance.remove(key);
+                }
             }
             if appearance
                 .get("foldQuotedReplies")

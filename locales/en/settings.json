@@ -173,7 +173,7 @@
   "color": "Colors",
   "colorMode": "Color mode",
   "windowTranslucency": "Window translucency",
-  "windowTranslucencyHint": "Let the background show through the sidebar and title bar. Turn off for a solid color.",
+  "windowTranslucencyHint": "Let the background show through the sidebar and title bar in windowed mode. Full screen and turning this off use a solid color.",
   "appIcon": "App icon",
   "appIconDark": "Black",
   "appIconLight": "White",

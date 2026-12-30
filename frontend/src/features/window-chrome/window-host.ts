@@ -43,7 +43,7 @@ export function syncWindowTheme(theme: 'system' | 'light' | 'dark', translucent:
     if (changeMaterial && lastTranslucency === translucent) lastTranslucency = undefined
   }
   invoke<ApiResult<null>>('window_set_theme', args).then((result) => {
-    if (!result.ok) retryMaterial()
+    if (!result?.ok) retryMaterial()
   }).catch(retryMaterial)
 }
 
