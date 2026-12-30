@@ -53,6 +53,9 @@ export default mergeConfig(viteConfig, defineConfig({
           name: 'isolated',
           isolate: true,
           include: isolatedTests,
+          benchmark: {
+            include: [],
+          },
         },
       },
       {
@@ -62,6 +65,9 @@ export default mergeConfig(viteConfig, defineConfig({
           isolate: false,
           include: ['src/**/*.test.{ts,tsx}'],
           exclude: [...configDefaults.exclude, ...isolatedTests],
+          benchmark: {
+            include: ['src/**/*.bench.{ts,tsx}'],
+          },
         },
       },
     ],

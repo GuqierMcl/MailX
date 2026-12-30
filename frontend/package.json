@@ -13,7 +13,9 @@
     "typecheck": "tsc -b --pretty false",
     "tauri": "tauri",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "bench": "vitest bench --run",
+    "bench:scroll": "bun ./scripts/bench-list-scroll.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
