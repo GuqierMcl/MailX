@@ -1782,7 +1782,11 @@ collapseHeader?: boolean,
  * Automatically insert a short light-blue horizontal divider above visual
  * signatures when creating or switching a draft's signature. On by default.
  */
-signatureDivider?: boolean, };
+signatureDivider?: boolean,
+/**
+ * Show the Cc row even when the draft has no Cc recipients.
+ */
+showCcByDefault?: boolean, };
 
 export type McpSettings = {
 /**
@@ -1982,7 +1986,11 @@ resurfaceOverdueWatchInInbox?: boolean,
  * Automatically collapse messages from any non-exempt sender with two or
  * more matching messages into one row in Inbox and custom folders.
  */
-autoGroupSenders?: boolean, };
+autoGroupSenders?: boolean,
+/**
+ * Notify the user when a star is saved only on this device.
+ */
+showLocalStarNotice?: boolean, };
 
 export type MailProfile = { id: string, name: string, color: string, accountIds: string[], defaultSenderAccountId: string | null, };
 

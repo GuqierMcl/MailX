@@ -5,6 +5,16 @@ import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { ComposePane } from './compose-pane'
 
 describe('compose account choices', () => {
+  it('saves the default visibility of Cc', async () => {
+    const client = testClient([exampleAccount()])
+    render(<ComposePane client={client} />)
+    const toggle = await screen.findByRole('switch', { name: '默认显示抄送栏' })
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith({ compose: expect.objectContaining({ showCcByDefault: true }) }))
+    expect(toggle).toBeChecked()
+  })
+
   it('uses display order for choices while retaining the saved default sender', async () => {
     const first = exampleAccount()
     const second = exampleAccount({ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', displayName: '个人', emailAddress: 'home@example.com' })

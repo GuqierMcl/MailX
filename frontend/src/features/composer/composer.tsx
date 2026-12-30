@@ -188,6 +188,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   })
   const [watchReplyAt, setWatchReplyAt] = useState<Date | null>(null)
   const settingsQuery = useSettings(client)
+  const composePrefs = settingsQuery.data?.settings.compose
   const weekStartsOn = settingsQuery.data?.settings.appearance.weekStartsOn ?? 'monday'
   const contactDirectory = useContactDirectory()
   const updateContactAutoSave = useUpdateContactAutoSave(client)
@@ -211,7 +212,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
 
   // A saved draft with Cc or Bcc recipients opens with those rows visible.
   // While the contacts sidebar targets Cc or Bcc, keep that row steadily visible.
-  const ccVisible = showCc || (fields?.cc.length ?? 0) > 0 || (contactsOpen && targetRow === 'cc')
+  const ccVisible = composePrefs?.showCcByDefault || showCc || (fields?.cc.length ?? 0) > 0 || (contactsOpen && targetRow === 'cc')
   const bccVisible = showBcc || (fields?.bcc.length ?? 0) > 0 || (contactsOpen && targetRow === 'bcc')
   const toRef = useRef<RecipientFieldHandle>(null)
   const ccRef = useRef<RecipientFieldHandle>(null)
@@ -807,7 +808,6 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   }
   const problemText = error ? ('key' in error ? t(error.key) : errorText(error.cause)) : null
   const recipients = [...fields.to, ...fields.cc, ...fields.bcc]
-  const composePrefs = settingsQuery.data?.settings.compose
   const hasNewRecipient = recipients.some((recipient) => {
     const address = recipient.address.trim().toLowerCase()
     return recipient.valid && address !== '' && !ownAddresses.has(address) && !isNoReplyAddress(address) && !contactDirectory.nameFor(address)

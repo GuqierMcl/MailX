@@ -37,9 +37,9 @@ function page(rows: EmailSummary[]): EmailPage {
 }
 
 /** What the host does for `groupSenders`: Alice's mail collapses into her newest message. */
-function listRows(query: { groupSenders: boolean; fromAddress: string | null; correspondentAddresses?: string[] | null }) {
+function listRows(query: { groupSenders: boolean; fromAddress: string | null; correspondentAddresses?: string[] | null }, source = items) {
   const wanted = query.fromAddress ? [query.fromAddress] : (query.correspondentAddresses ?? [])
-  const rows = items.filter((row) => wanted.length === 0 || wanted.some((address) => row.from.address === address))
+  const rows = source.filter((row) => wanted.length === 0 || wanted.some((address) => row.from.address === address))
   if (!query.groupSenders) return rows
   const mine = rows.filter((row) => row.from.address === alice.address)
   return rows.filter((row) => row.from.address !== alice.address || row.id === mine[0].id).map((row) =>
@@ -48,17 +48,17 @@ function listRows(query: { groupSenders: boolean; fromAddress: string | null; co
       : row)
 }
 
-async function setup() {
+async function setup(source = items) {
   const client = testClient([account])
   client.listFolders.mockResolvedValue([inbox, sent])
   client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState(inbox.id), exampleFolderSyncState(sent.id)] })])
-  client.listEmails.mockImplementation(async (query) => page(listRows(query)))
+  client.listEmails.mockImplementation(async (query) => page(listRows(query, source)))
   client.selectEmails.mockResolvedValue({
     items: [items[1]].map((row) => ({ id: row.id, accountId: account.id, folderId: inbox.id, isRead: true, isStarred: false, archived: false, localOnly: false })),
     truncated: false,
   })
   client.getEmail.mockImplementation(async (id): Promise<EmailDetail> =>
-    ({ summary: items.find((row) => row.id === id)!, to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] }))
+    ({ summary: source.find((row) => row.id === id)!, to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] }))
   render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
   await screen.findByRole('list', { name: '邮件列表' })
   await waitFor(() => expect(rows()).toHaveLength(2))
@@ -73,6 +73,28 @@ const lastQuery = (client: Awaited<ReturnType<typeof setup>>['client']) => clien
 afterEach(() => vi.restoreAllMocks())
 
 describe('grouped sender rows', () => {
+  it.each([1, 2])('refreshes the group before server write-back (messages read: %i)', async (count) => {
+    const source = items.map((row) => row.from === bob ? { ...row, isRead: false } : row)
+    const { client } = await setup(source)
+    client.setFlag.mockImplementation(async (id, flag, wanted) => {
+      const index = source.findIndex((row) => row.id === id)
+      if (flag === 'read') source[index] = { ...source[index], isRead: wanted }
+      return 'queued'
+    })
+    await userEvent.click(groupRow())
+    await waitFor(() => expect(client.setFlag).toHaveBeenCalledWith('a3', 'read', true))
+    if (count === 2) {
+      await userEvent.click(screen.getByText('主题 a2'))
+      await waitFor(() => expect(client.setFlag).toHaveBeenCalledWith('a2', 'read', true))
+    }
+    await userEvent.click(screen.getByRole('button', { name: '返回收件箱' }))
+    await waitFor(() => expect(groupRow()?.querySelector('[data-slot="bundle-count-pill"]'))
+      .toHaveTextContent(count === 1 ? '1 未读 / 3' : /^3 封$/))
+    const unreadDot = (row: HTMLElement) => within(row).queryByRole('img', { name: '未读' })
+    expect(Boolean(unreadDot(groupRow()))).toBe(count === 1)
+    expect(unreadDot(bobRow())).toBeInTheDocument()
+  })
+
   it('collapses a grouped sender into one row with counts in Inbox but not Sent or Starred', async () => {
     const { client } = await setup()
     expect(lastQuery(client)).toMatchObject({ folderRole: 'inbox', groupSenders: true })

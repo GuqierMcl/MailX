@@ -1790,6 +1790,9 @@ pub struct ComposeSettings {
     /// signatures when creating or switching a draft's signature. On by default.
     #[ts(as = "Option<bool>", optional)]
     pub signature_divider: bool,
+    /// Show the Cc row even when the draft has no Cc recipients.
+    #[ts(as = "Option<bool>", optional)]
+    pub show_cc_by_default: bool,
 }
 
 impl Default for ComposeSettings {
@@ -1802,6 +1805,7 @@ impl Default for ComposeSettings {
             auto_save_contacts_prompt_dismissed: false,
             collapse_header: true,
             signature_divider: true,
+            show_cc_by_default: false,
         }
     }
 }
@@ -2250,6 +2254,9 @@ pub struct MailSettings {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub auto_group_senders: bool,
+    /// Notify the user when a star is saved only on this device.
+    #[ts(as = "Option<bool>", optional)]
+    pub show_local_star_notice: bool,
 }
 
 impl Default for MailSettings {
@@ -2274,6 +2281,7 @@ impl Default for MailSettings {
             unread_counts_main_list_only: false,
             resurface_overdue_watch_in_inbox: true,
             auto_group_senders: false,
+            show_local_star_notice: true,
         }
     }
 }
@@ -2589,6 +2597,7 @@ impl AppSettings {
             auto_save_contacts_prompt_dismissed: self.compose.auto_save_contacts_prompt_dismissed,
             collapse_header: self.compose.collapse_header,
             signature_divider: self.compose.signature_divider,
+            show_cc_by_default: self.compose.show_cc_by_default,
         };
         Self {
             network: self.network.sanitized(),
@@ -3474,6 +3483,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     "unreadCountsMainListOnly",
                     "resurfaceOverdueWatchInInbox",
                     "autoGroupSenders",
+                    "showLocalStarNotice",
                 ] {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
                         mail.remove(key);
@@ -3566,6 +3576,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     "autoSaveContactsPromptDismissed",
                     "collapseHeader",
                     "signatureDivider",
+                    "showCcByDefault",
                 ] {
                     if compose.get(key).is_some_and(|value| !value.is_boolean()) {
                         compose.remove(key);
