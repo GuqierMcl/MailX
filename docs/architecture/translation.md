@@ -38,7 +38,7 @@
 翻译作用于缓存的、已经净化的正文 HTML，与引用折叠处于同一位置：
 
 ```text
-缓存的净化 HTML → 折叠引用（关闭 `appearance.foldQuotedReplies` 时经 `fold_quotes_for_unwrap` 临时对齐）→ 应用翻译 → L1 动作标注 →（关闭折叠时 `unwrap_folded_quotes`）→ 绑定图片与链接 → 隔离 iframe
+缓存的净化 HTML → 折叠引用（当前视图按 `appearance.foldQuotedReplies` 不折叠时经 `fold_quotes_for_unwrap` 临时对齐）→ 应用翻译 → L1 动作标注 →（不折叠时 `unwrap_folded_quotes`）→ 绑定图片与链接 → 隔离 iframe
 ```
 
 - 翻译的输入是 `sanitized_html`，`bodies` 缓存中的原始 MIME 与净化版本不被改写。
@@ -54,7 +54,7 @@
 
 - 块级文字块成为一个“段”。段内的行内元素（链接、粗体、强调、`span` 等）、换行和图片成为编号占位符，按段内文档顺序从 1 起计数；属性、URL 和图片本身不发送。
 - 不翻译：`code`、`kbd`、`samp`；整段只是一个网址或邮箱地址；不含任何字母的文字；`style`、`script`、`title`、`head`、`svg`、`math`、`select`、`textarea`、`template` 内的内容。
-- 回复末尾已折叠的引用历史（`details.mailx-quote`）默认跳过，设置“翻译引用内容”开启后才翻译。即使关闭“折叠回复中引用的原文”（`appearance.foldQuotedReplies = false`），渲染阶段仍会用 `fold_quotes_for_unwrap` 临时包裹引用区以保持分段计数与缓存一致，应用翻译与 L1 标注后再由 `unwrap_folded_quotes` 拆除宿主包裹。
+- 回复末尾已折叠的引用历史（`details.mailx-quote`）默认跳过，设置“翻译引用内容”开启后才翻译。即使当前视图按“折叠回复中引用的原文”（`appearance.foldQuotedReplies` 为 `never`，或单封视图下的 `conversationOnly`）不折叠引用，渲染阶段仍会用 `fold_quotes_for_unwrap` 临时包裹引用区以保持分段计数与缓存一致，应用翻译与 L1 标注后再由 `unwrap_folded_quotes` 拆除宿主包裹。
 - 一个段最多 64 个占位符，超过的块不作为一段发送。预排版文字保留换行；发件方在约 60 个字符处硬折行的文本按折行规则处理。
 - 单封邮件净化 HTML 超过 2 MiB 不翻译；分段数量上限 5000，超出的内容不再切段、保持原文；core 用 `extract_checked` 判断是否在上限处被截断（`truncated`），截断的邮件同样记为部分翻译（`partial`）。
 - 遍历为迭代式，恶意的深层嵌套不会耗尽栈。
@@ -76,7 +76,7 @@ Microsoft 免设置通道不接受这种形式（见 6.1），因此 `wire.rs` �
 - 答案条数与请求不一致、单条长度超过源文长度的 10 倍加 1000 字节，视为无效响应（`translationInvalidResponse`）。
 - 缓存的段数与当前 HTML 重新切段的结果不一致（过期缓存）时，`apply` 返回 `None`，协议对该译文文档返回 404，不会拼出一份不对应的译文。
 
-分段规则的任何改动，只要可能使同一 HTML 产生不同的段，都必须提升 `SEGMENTER_VERSION`（当前为 1），让旧缓存失效。
+分段规则（含影响分段边界的显示时引用折叠识别规则）的任何改动，只要可能使同一 HTML 产生不同的段，都必须提升 `SEGMENTER_VERSION`（当前为 2），让旧缓存失效。
 
 ## 5. 语言检测
 

@@ -214,6 +214,7 @@ fn main() {
         MailTheme,
         WeekStartsOn,
         ConversationMode,
+        QuoteFoldMode,
         ThreadOrder,
         ThreadExpand,
         SidebarMotion,

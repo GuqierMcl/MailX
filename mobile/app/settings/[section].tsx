@@ -34,6 +34,7 @@ import type {
   OfflineWindow,
   PreviewLines,
   ProxyKind,
+  QuoteFoldMode,
   RemoteImagePolicy,
   Signature,
   SignatureEditorMode,
@@ -1739,6 +1740,41 @@ export default function SettingsSectionScreen() {
                   />
                 </View>
               </AnimatedCollapsible>
+
+              <SettingsSegmentedRow<QuoteFoldMode>
+                label={t("settings:mobile.foldQuotedRepliesLabel", {
+                  defaultValue: "Fold quoted text",
+                })}
+                value={current.appearance.foldQuotedReplies ?? "always"}
+                options={[
+                  {
+                    value: "always",
+                    label: t("settings:mobile.foldQuotedRepliesAlways", {
+                      defaultValue: "Always",
+                    }),
+                  },
+                  {
+                    value: "conversationOnly",
+                    label: t(
+                      "settings:mobile.foldQuotedRepliesConversationOnly",
+                      {
+                        defaultValue: "Threads",
+                      },
+                    ),
+                  },
+                  {
+                    value: "never",
+                    label: t("settings:mobile.foldQuotedRepliesNever", {
+                      defaultValue: "Off",
+                    }),
+                  },
+                ]}
+                onChange={(foldQuotedReplies) =>
+                  void update({
+                    appearance: { ...current.appearance, foldQuotedReplies },
+                  })
+                }
+              />
             </SettingsGroup>
           </>
         ) : null}

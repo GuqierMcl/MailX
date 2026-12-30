@@ -86,7 +86,7 @@ export type BodyTranslation = {
   onFailed: (failure: unknown) => void
 }
 
-export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteImages = false, sparseText = false, reloadVersion = 0, forceBlockRemoteImages = false, forceLight = false, autoHeight = false, immediateSkeleton = false, banner, translated = null, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto }: {
+export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteImages = false, sparseText = false, reloadVersion = 0, forceBlockRemoteImages = false, forceLight = false, autoHeight = false, inConversation = false, immediateSkeleton = false, banner, translated = null, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto }: {
   client: MailxClient; emailId: string; senderAddress?: string | null; hasRemoteImages?: boolean
   /** True when the message body has no readable plain text (e.g. image-only posters). */
   sparseText?: boolean
@@ -98,6 +98,8 @@ export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteI
   forceLight?: boolean
   /** Auto-size the iframe to its rendered content height (used in unified message card stream). */
   autoHeight?: boolean
+  /** True when this document is rendered inside Conversation view (drives `conversationOnly` quote folding). */
+  inConversation?: boolean
   /** Keep the loading skeleton visible immediately (no fresh delay) when handing off from a body download skeleton. */
   immediateSkeleton?: boolean
   /** A notice shown above the body's own notices, inside the same column. */
@@ -126,15 +128,17 @@ export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteI
   // (such as `foldQuotedReplies` or mail typography) waits for persistence before re-fetching.
   const authoritative = committedSettings(queryClient) ?? settings.data?.settings
   const detect = authoritative?.mail.detectActionItems ?? true
-  const foldQuotedReplies = authoritative?.appearance.foldQuotedReplies ?? true
+  const foldMode = authoritative?.appearance.foldQuotedReplies ?? 'always'
+  const foldQuotedReplies = foldMode === 'always' || (foldMode === 'conversationOnly' && inConversation)
   const mailTypography = `${authoritative?.appearance.mailFont ?? ''}:${authoritative?.appearance.mailFontSize ?? MAIL_FONT_SIZE_DEFAULT}`
   // Keep `Reader` mounted across `policy`, `dark`, `forceLight`, `reloadVersion`,
-  // `detect`, `foldQuotedReplies`, and `mailTypography` updates so in-place
+  // `detect`, `foldQuotedReplies`, `inConversation`, and `mailTypography` updates so in-place
   // transitions double-buffer instead of tearing down active iframes or
   // resetting translation state.
   return <Reader key={`${emailId}:${version}`} client={client} emailId={emailId}
-    generation={`${version}:${reloadVersion}:${detect}:${foldQuotedReplies}:${mailTypography}`}
+    generation={`${version}:${reloadVersion}:${detect}:${foldQuotedReplies}:${inConversation ? 1 : 0}:${mailTypography}`}
     foldQuotedReplies={foldQuotedReplies}
+    inConversation={inConversation}
     senderAddress={senderAddress} senderTrusted={senderTrusted} securitySettings={securitySettings}
     policy={policy} dark={dark} forceLight={forceLight}
     hasRemoteImages={hasRemoteImages} sparseText={sparseText} autoHeight={autoHeight} immediateSkeleton={immediateSkeleton} banner={banner} translated={translated}
@@ -142,12 +146,14 @@ export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteI
     onReload={() => setVersion((value) => value + 1)} />
 }
 
-function Reader({ client, emailId, generation, foldQuotedReplies, senderAddress, senderTrusted, securitySettings, policy, dark, forceLight, hasRemoteImages, sparseText, autoHeight, immediateSkeleton, banner, translated, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
+function Reader({ client, emailId, generation, foldQuotedReplies, inConversation, senderAddress, senderTrusted, securitySettings, policy, dark, forceLight, hasRemoteImages, sparseText, autoHeight, immediateSkeleton, banner, translated, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
   client: MailxClient; emailId: string; senderAddress: string | null; senderTrusted: boolean; securitySettings?: SecuritySettings; policy: RemoteImagePolicy; dark: boolean; forceLight: boolean; hasRemoteImages: boolean; sparseText: boolean; autoHeight: boolean; immediateSkeleton: boolean; banner: ReactNode
   /** Changes on an explicit reload or a body downloaded again; documents of an older generation are never reused. */
   generation: string
   /** Whether trailing quoted replies are folded in the rendered document. */
   foldQuotedReplies: boolean
+  /** Whether this reader is rendering inside Conversation view. */
+  inConversation: boolean
   translated: BodyTranslation | null
   onDocumentActions?: (items: DetectedActionItem[]) => void
   onActionItemClick?: (item: DetectedActionItem) => void
@@ -404,7 +410,7 @@ function Reader({ client, emailId, generation, foldQuotedReplies, senderAddress,
           />
         )}
         {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody translated bilingualStyle={inlineBilingualStyle} autoHeight={autoHeight} onHeightChange={showTranslated && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
-          <BodySession client={client} emailId={emailId} generation={`${generation}:tr:${translated.version}`} foldQuotedReplies={foldQuotedReplies} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
+          <BodySession client={client} emailId={emailId} generation={`${generation}:tr:${translated.version}`} foldQuotedReplies={foldQuotedReplies} inConversation={inConversation} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
             canGrantRemoteImages={policy === 'ask' && !senderTrusted && hasRemoteImages && !granted}
             onGrantRemoteImages={grantImages}
             onLegacyRuntimeDetected={handleLegacyRuntimeDetected}
@@ -416,7 +422,7 @@ function Reader({ client, emailId, generation, foldQuotedReplies, senderAddress,
       <div className={originalClass} inert={!showOriginal}>
         <ImageDetailsSlot.Provider value={stackCompare ? null : headerSlot}>
           {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody autoHeight={autoHeight} onHeightChange={showOriginal && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
-            <BodySession client={client} emailId={emailId} generation={generation} foldQuotedReplies={foldQuotedReplies} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
+            <BodySession client={client} emailId={emailId} generation={generation} foldQuotedReplies={foldQuotedReplies} inConversation={inConversation} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
               canGrantRemoteImages={policy === 'ask' && !senderTrusted && hasRemoteImages && !granted}
               onGrantRemoteImages={grantImages}
               onLegacyRuntimeDetected={handleLegacyRuntimeDetected}
@@ -443,6 +449,8 @@ type BodySessionProps = {
   generation?: string
   /** Whether trailing quoted replies are folded in the rendered document (separates auto-height cache entries). */
   foldQuotedReplies?: boolean
+  /** Whether this session is rendered inside Conversation view (passed as a document presentation hint). */
+  inConversation?: boolean
   /** Inline bilingual comparison style; only present when comparing in inline mode. */
   bilingualStyle?: TranslationComparisonStyle
   showing?: boolean
@@ -480,7 +488,7 @@ export function BodySession(props: BodySessionProps) {
 }
 
 function BodyFrame({
-  client, emailId, csrfToken, generation = '', foldQuotedReplies = true, allowImages = false, hasRemoteImages = false, sparseText = false,
+  client, emailId, csrfToken, generation = '', foldQuotedReplies = true, inConversation = false, allowImages = false, hasRemoteImages = false, sparseText = false,
   canGrantRemoteImages = false, onGrantRemoteImages, onLegacyRuntimeDetected, showing = true, dark,
   autoHeight = false, immediateSkeleton = false, draftRevision, openpgp = false, translation, bilingualStyle, title,
   onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReadyChange, onThemePainted, onReload,
@@ -564,7 +572,7 @@ function BodyFrame({
     setHeightTimedOut(false)
   }
   const activeSrc = documentToken
-    ? bodyDocumentUrl(emailId, documentToken, { dark, autoSize: effectiveAutoHeight, bilingualStyle })
+    ? bodyDocumentUrl(emailId, documentToken, { dark, autoSize: effectiveAutoHeight, bilingualStyle, inConversation })
     : ''
   const autoHeightPx = measuredHeight ?? (heightTimedOut ? FALLBACK_AUTO_HEIGHT : 140)
   const outgoingFrameRef = useRef<OutgoingFrame | null>(null)

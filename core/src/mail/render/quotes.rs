@@ -127,7 +127,39 @@ struct Region {
     first: NodeId,
     split: usize,
     last: NodeId,
+    /// True when the candidate came from an explicit quote container, separator,
+    /// header block, or attributed quote rather than a bare `<blockquote>`.
+    explicit: bool,
 }
+
+const KNOWN_QUOTE_CLASSES: [&str; 14] = [
+    "gmail_quote",
+    "gmail_extra",
+    "yahoo_quoted",
+    // Unverified against real messages: documented by the vendors' markup.
+    "protonmail_quote",
+    "tutanota_quote",
+    "zmail_extra",
+    "foxmail_quote",
+    "alimail_quote",
+    "alimail-quote",
+    "lark-mail-quote",
+    "feishu-quote",
+    "ntes-mailmaster-quote",
+    "zoho_quote",
+    "zm_quote",
+];
+
+const KNOWN_QUOTE_IDS: [&str; 8] = [
+    "divRplyFwdMsg",
+    "oriMsgHtmlSeperator",
+    "ms-outlook-mobile-body-separator-line",
+    "isReplyContent",
+    "reply139content",
+    "origbody",
+    "alimail_quote",
+    "mailmaster-quote",
+];
 
 fn find(document: &Html) -> Option<Region> {
     let mut budget = MAX_TRIES;
@@ -153,14 +185,16 @@ fn to_end(node: Ref) -> Option<Region> {
         first: node.id(),
         split: 0,
         last: node.parent()?.last_child()?.id(),
+        explicit: true,
     })
 }
 
-fn single(node: Ref) -> Region {
+fn single(node: Ref, explicit: bool) -> Region {
     Region {
         first: node.id(),
         split: 0,
         last: node.id(),
+        explicit,
     }
 }
 
@@ -168,21 +202,12 @@ fn single(node: Ref) -> Region {
 /// puts the outermost first, so nested duplicates (`blockquote.gmail_quote`
 /// inside `div.gmail_quote`) are only tried if the outer one is rejected.
 fn known_containers(document: &Html) -> Vec<Region> {
-    const CLASSES: [&str; 6] = [
-        "gmail_quote",
-        "gmail_extra",
-        "yahoo_quoted",
-        // Unverified against real messages: documented by the vendors' markup.
-        "protonmail_quote",
-        "tutanota_quote",
-        "zmail_extra",
-    ];
     let mut out = Vec::new();
     for node in document.root_element().descendants() {
         let Some(element) = node.value().as_element() else {
             continue;
         };
-        let by_class = CLASSES
+        let by_class = KNOWN_QUOTE_CLASSES
             .iter()
             .any(|class| element.classes().any(|have| have == *class));
         if element.name() == "blockquote"
@@ -191,17 +216,29 @@ fn known_containers(document: &Html) -> Vec<Region> {
                 .is_some_and(|kind| kind.eq_ignore_ascii_case("cite"))
         {
             // Apple Mail and Thunderbird, with an optional `moz-cite-prefix`.
-            out.push(with_attribution(node));
+            out.push(extend_back_over_rules(
+                document,
+                with_attribution(node, true),
+            ));
         } else if by_class {
-            out.push(single(node));
+            out.push(extend_back_over_rules(
+                document,
+                with_attribution(node, true),
+            ));
         } else {
             match element.id().unwrap_or_default() {
-                // Outlook on the web: separator and every following sibling.
-                "divRplyFwdMsg" | "oriMsgHtmlSeperator" => {
+                // Outlook on the web / mobile: separator and every following sibling.
+                "divRplyFwdMsg"
+                | "oriMsgHtmlSeperator"
+                | "ms-outlook-mobile-body-separator-line" => {
                     out.extend(to_end(node).map(|region| extend_back_over_rules(document, region)))
                 }
-                // Unverified (NetEase / 139 / generic): element is the quote.
-                "isReplyContent" | "reply139content" | "origbody" => out.push(single(node)),
+                // NetEase / 139 / Alimail / generic: element is the quote, possibly preceded by an attribution line.
+                "isReplyContent" | "reply139content" | "origbody" | "alimail_quote"
+                | "mailmaster-quote" => out.push(extend_back_over_rules(
+                    document,
+                    with_attribution(node, true),
+                )),
                 // `#mailcontent` is deliberately not recognized: without
                 // context it is too generic to treat as a quote.
                 _ => {}
@@ -211,24 +248,112 @@ fn known_containers(document: &Html) -> Vec<Region> {
     out
 }
 
-/// Layers 2 and 4: any blockquote, with its attribution line when there is
-/// one directly before it. Document order tries the outermost blockquote first.
+/// Layers 2 and 4: any blockquote (with optional attribution) or left-bordered
+/// quote `<div>` that carries an explicit attribution line. Document order
+/// tries the outermost candidate first.
 fn quote_blocks(document: &Html) -> Vec<Region> {
-    document
-        .root_element()
-        .descendants()
-        .filter(|node| matches!(node.value().as_element(), Some(e) if e.name() == "blockquote"))
-        .map(with_attribution)
-        .collect()
+    let mut out = Vec::new();
+    for node in document.root_element().descendants() {
+        let Some(element) = node.value().as_element() else {
+            continue;
+        };
+        if element.name() == "blockquote" {
+            let (region, has_attr) = with_attribution_flag(node);
+            let region = Region {
+                explicit: has_attr,
+                ..region
+            };
+            out.push(extend_back_over_rules(document, region));
+        } else if element.name() == "div" && has_visible_border_left(element) {
+            let (region, has_attr) = with_attribution_flag(node);
+            if has_attr {
+                out.push(extend_back_over_rules(
+                    document,
+                    Region {
+                        explicit: true,
+                        ..region
+                    },
+                ));
+            } else if first_line_is_attribution(node) {
+                out.push(extend_back_over_rules(document, single(node, true)));
+            }
+        }
+    }
+    out
 }
 
-fn with_attribution(blockquote: Ref) -> Region {
-    let mut region = single(blockquote);
-    if let Some((first, split)) = attribution_before(blockquote) {
+fn with_attribution(node: Ref, explicit: bool) -> Region {
+    let (mut region, has_attr) = with_attribution_flag(node);
+    region.explicit = explicit || has_attr;
+    region
+}
+
+fn with_attribution_flag(node: Ref) -> (Region, bool) {
+    let mut region = single(node, false);
+    if let Some((first, split)) = attribution_before(node) {
         region.first = first;
         region.split = split;
+        (region, true)
+    } else {
+        (region, false)
     }
-    region
+}
+
+fn has_visible_border_left(element: &Element) -> bool {
+    let Some(style) = element.attr("style") else {
+        return false;
+    };
+    let mut shorthand_visible: Option<bool> = None;
+    let mut width_nonzero: Option<bool> = None;
+    let mut style_visible: Option<bool> = None;
+    for decl in style.split(';') {
+        let Some((prop, raw_val)) = decl.split_once(':') else {
+            continue;
+        };
+        let prop = prop.trim().to_ascii_lowercase();
+        let val = raw_val
+            .split('!')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if val.is_empty() {
+            continue;
+        }
+        match prop.as_str() {
+            "border-left" => {
+                let hidden = val.split_ascii_whitespace().any(|tok| {
+                    matches!(
+                        tok,
+                        "none" | "hidden" | "0" | "0px" | "0pt" | "0em" | "0rem"
+                    )
+                });
+                shorthand_visible = Some(!hidden);
+            }
+            "border-left-width" => {
+                width_nonzero = Some(!matches!(
+                    val.as_str(),
+                    "0" | "0px" | "0pt" | "0em" | "0rem" | "none"
+                ));
+            }
+            "border-left-style" => {
+                style_visible = Some(!matches!(val.as_str(), "none" | "hidden"));
+            }
+            _ => {}
+        }
+    }
+    if style_visible == Some(false) || width_nonzero == Some(false) {
+        return false;
+    }
+    shorthand_visible == Some(true)
+        || (style_visible == Some(true) && width_nonzero != Some(false))
+        || (width_nonzero == Some(true) && style_visible != Some(false))
+}
+
+fn first_line_is_attribution(node: Ref) -> bool {
+    lines_of(node, is_pre(node))
+        .first()
+        .is_some_and(|line| is_attribution(&line.text))
 }
 
 /// The attribution directly before `node`, ignoring blank nodes and `<br>`.
@@ -276,7 +401,9 @@ fn separators(document: &Html) -> Vec<Region> {
         for (index, line) in lines.iter().enumerate() {
             let hit = if is_separator(&line.text) {
                 true
-            } else if labels[index].is_some() && (index == 0 || labels[index - 1].is_none()) {
+            } else if is_core_label(labels[index])
+                && (index == 0 || !is_core_label(labels[index - 1]))
+            {
                 header_run(&labels[index..])
             } else {
                 false
@@ -291,6 +418,7 @@ fn separators(document: &Html) -> Vec<Region> {
                 first: line.first,
                 split: line.offset,
                 last: last.id(),
+                explicit: true,
             };
             push_with_wrappers(document, region, &mut out);
         }
@@ -344,7 +472,8 @@ fn is_text_prefix_blank(node: Ref, split: usize) -> bool {
     })
 }
 
-/// Include a directly preceding `<hr>` or Outlook's `#appendonsend` marker.
+/// Include a directly preceding `<hr>`, Outlook's `#appendonsend` marker, or a
+/// pure horizontal-rule text divider (such as Alimail's `--------` line).
 fn extend_back_over_rules(document: &Html, mut region: Region) -> Region {
     if region.split != 0 {
         return region;
@@ -353,10 +482,11 @@ fn extend_back_over_rules(document: &Html, mut region: Region) -> Region {
         return region;
     };
     while let Some(previous) = node.prev_sibling() {
-        let marker = previous
-            .value()
-            .as_element()
-            .is_some_and(|element| element.name() == "hr" || element.id() == Some("appendonsend"));
+        let marker = previous.value().as_element().is_some_and(|element| {
+            element.name() == "hr"
+                || element.id() == Some("appendonsend")
+                || is_pure_rule_node(previous)
+        });
         if marker {
             region.first = previous.id();
             node = previous;
@@ -370,6 +500,66 @@ fn extend_back_over_rules(document: &Html, mut region: Region) -> Region {
     region
 }
 
+fn is_pure_rule_node(node: Ref) -> bool {
+    if node.value().as_element().is_none() {
+        return false;
+    }
+    let mut count = 0usize;
+    for descendant in node.descendants() {
+        match descendant.value() {
+            Node::Text(text) => {
+                if descendant.parent().is_some_and(|p| is_named(p, "style")) {
+                    continue;
+                }
+                for ch in text.text.chars() {
+                    if is_space(ch) {
+                        continue;
+                    }
+                    if !matches!(ch, '-' | '—' | '–' | '_' | '=') {
+                        return false;
+                    }
+                    count += 1;
+                    if count > 2048 {
+                        return false;
+                    }
+                }
+            }
+            Node::Element(element) => {
+                if matches!(
+                    element.name(),
+                    "img"
+                        | "video"
+                        | "audio"
+                        | "canvas"
+                        | "svg"
+                        | "object"
+                        | "embed"
+                        | "iframe"
+                        | "input"
+                ) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    count >= 8
+}
+
+fn is_core_label(label: Option<Label>) -> bool {
+    matches!(
+        label,
+        Some(
+            Label::From
+                | Label::Date
+                | Label::To
+                | Label::Cc
+                | Label::Subject
+                | Label::SubjectForward
+        )
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Label {
     From,
@@ -378,27 +568,40 @@ enum Label {
     Cc,
     Subject,
     SubjectForward,
+    Meta,
 }
 
 fn label(line: &str) -> Option<Label> {
     let line = line.trim_start();
     let end = line.find([':', '：'])?;
-    if end > 40 {
+    if end > 48 {
         return None;
     }
-    let name = line[..end].trim().to_lowercase();
+    let raw_name = line[..end]
+        .trim()
+        .trim_start_matches(['*', '>', '|'])
+        .trim()
+        .to_lowercase();
+    let name: String = if !raw_name.is_ascii() {
+        raw_name.chars().filter(|c| !is_space(*c)).collect()
+    } else {
+        raw_name
+    };
     let value = line[end..]
         .trim_start_matches([':', '：'])
         .trim_start()
         .to_lowercase();
     Some(match name.as_str() {
-        "from" | "发件人" | "寄件者" | "寄件人" => Label::From,
-        "sent" | "date" | "发送时间" | "发送日期" | "时间" | "日期" | "寄件日期" => {
+        "from" | "发件人" | "發件人" | "寄件者" | "寄件人" => Label::From,
+        "sent" | "date" | "time" | "发送时间" | "發送時間" | "发送日期" | "發送日期"
+        | "发件时间" | "發件時間" | "时间" | "時間" | "日期" | "寄件日期" | "寄件時間" => {
             Label::Date
         }
         "to" | "收件人" | "收件者" => Label::To,
-        "cc" | "抄送" | "抄送人" | "副本" => Label::Cc,
-        "subject" | "主题" | "主旨" => {
+        "cc" | "bcc" | "抄送" | "抄送人" | "副本" | "密送" => Label::Cc,
+        "reply-to" | "回复" | "回覆" | "importance" | "重要性" | "priority" | "优先级"
+        | "優先級" => Label::Meta,
+        "subject" | "主题" | "主題" | "主旨" => {
             if [
                 "fw:",
                 "fwd:",
@@ -408,6 +611,10 @@ fn label(line: &str) -> Option<Label> {
                 "转发：",
                 "转:",
                 "转：",
+                "轉發:",
+                "轉發：",
+                "轉寄:",
+                "轉寄：",
             ]
             .iter()
             .any(|prefix| value.starts_with(prefix))
@@ -421,14 +628,23 @@ fn label(line: &str) -> Option<Label> {
     })
 }
 
-/// At least two distinct labels, including a sender or a subject, and not the
-/// header of a forwarded message.
+/// At least two distinct core labels, including a sender or a subject, starting
+/// on a core label (never on `Label::Meta`), and not the header of a forwarded
+/// message.
 fn header_run(labels: &[Option<Label>]) -> bool {
+    if !is_core_label(labels.first().copied().flatten()) {
+        return false;
+    }
     let run: Vec<Label> = labels.iter().map_while(|label| *label).collect();
-    let distinct: HashSet<Label> = run.iter().copied().collect();
-    distinct.len() >= 2
-        && !distinct.contains(&Label::SubjectForward)
-        && (distinct.contains(&Label::From) || distinct.contains(&Label::Subject))
+    if run.contains(&Label::SubjectForward) {
+        return false;
+    }
+    let distinct: HashSet<Label> = run
+        .iter()
+        .copied()
+        .filter(|label| *label != Label::Meta)
+        .collect();
+    distinct.len() >= 2 && (distinct.contains(&Label::From) || distinct.contains(&Label::Subject))
 }
 
 struct Line {
@@ -599,10 +815,16 @@ fn is_separator(line: &str) -> bool {
                 | "original mail"
                 | "original email"
                 | "original e-mail"
+                | "reply message"
                 | "原始邮件"
+                | "原始郵件"
                 | "原邮件"
+                | "原郵件"
                 | "原始信息"
                 | "原始消息"
+                | "原始訊息"
+                | "回复邮件"
+                | "回覆郵件"
                 | "ursprüngliche nachricht"
                 | "message d'origine"
                 | "mensaje original"
@@ -628,7 +850,11 @@ fn is_attribution(text: &str) -> bool {
     if core.ends_with("wrote") {
         return starts("on ") || (contact && core.chars().count() <= 160 && !core.contains(". "));
     }
-    if core.ends_with("写道") || core.ends_with("写到") {
+    if core.ends_with("写道")
+        || core.ends_with("写到")
+        || core.ends_with("寫道")
+        || core.ends_with("寫到")
+    {
         return starts("在")
             || starts("on ")
             || core.chars().next().is_some_and(|c| c.is_ascii_digit())
@@ -694,6 +920,7 @@ fn valid(document: &Html, region: Region) -> bool {
         .iter()
         .flat_map(|top| top.descendants().map(|n| n.id()))
         .collect();
+    let ancestors: HashSet<NodeId> = first.ancestors().map(|n| n.id()).collect();
     // Never fold a forwarded message, nor an empty region.
     if inside.iter().any(|id| {
         tree.get(*id)
@@ -706,10 +933,11 @@ fn valid(document: &Html, region: Region) -> bool {
     if head.trim().is_empty() && !tops.iter().any(|top| has_image(*top)) {
         return false;
     }
-    // Trailing only: everything after the region, up to the root, is blank.
+    // Trailing only: everything after the region, up to the root, is blank
+    // (ignoring invisible / 1x1 tracking pixels appended at the end of `<body>`).
     let mut node = tree.get(region.last).unwrap();
     loop {
-        if !node.next_siblings().all(is_blank) {
+        if !node.next_siblings().all(is_trailing_blank) {
             return false;
         }
         match node.parent() {
@@ -744,9 +972,18 @@ fn valid(document: &Html, region: Region) -> bool {
                 if inside.contains(&id) {
                     continue;
                 }
-                if element.name() == "img" {
+                if element.name() == "img" && !is_tracking_pixel_img(element) {
                     has_content = true;
-                } else if element.name() == "blockquote" && !is_blank(node) {
+                } else if (element.name() == "blockquote"
+                    && !is_blank(node)
+                    && (!region.explicit
+                        || ancestors.contains(&id)
+                        || is_citation_blockquote(node, element, has_content)))
+                    || (element.name() == "div"
+                        && !is_blank(node)
+                        && has_visible_border_left(element)
+                        && (attribution_before(node).is_some() || first_line_is_attribution(node)))
+                {
                     return false;
                 }
             }
@@ -757,6 +994,28 @@ fn valid(document: &Html, region: Region) -> bool {
         return false;
     }
     !is_forward(&before, &head)
+}
+
+fn is_citation_blockquote(node: Ref, element: &Element, has_visible_content_before: bool) -> bool {
+    if !has_visible_content_before {
+        return true;
+    }
+    if element
+        .attr("type")
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("cite"))
+    {
+        return true;
+    }
+    if KNOWN_QUOTE_CLASSES
+        .iter()
+        .any(|class| element.classes().any(|have| have == *class))
+    {
+        return true;
+    }
+    if element.id().is_some_and(|id| KNOWN_QUOTE_IDS.contains(&id)) {
+        return true;
+    }
+    attribution_before(node).is_some()
 }
 
 fn is_named(node: Ref, name: &str) -> bool {
@@ -788,13 +1047,15 @@ fn region_head(tops: &[Ref], split: usize) -> String {
 }
 
 fn is_forward(before: &str, head: &str) -> bool {
-    const MARKERS: [&str; 6] = [
+    const MARKERS: [&str; 8] = [
         "forwarded message",
         "begin forwarded",
         "转发邮件信息",
+        "轉發郵件信息",
         "转发的邮件",
-        "转发邮件",
-        "已转发",
+        "已转发的邮件",
+        "轉寄的郵件",
+        "開始轉寄",
     ];
     let before = normalize(before).to_lowercase();
     let tail: String = {
@@ -806,6 +1067,33 @@ fn is_forward(before: &str, head: &str) -> bool {
     MARKERS
         .iter()
         .any(|marker| tail.contains(marker) || head.contains(marker))
+        || has_decorated_forward_banner(&tail)
+        || has_decorated_forward_banner(&head)
+}
+
+fn has_decorated_forward_banner(text: &str) -> bool {
+    const KEYWORDS: [&str; 6] = ["forwarded", "转发邮件", "已转发", "转发", "轉發", "轉寄"];
+    let is_deco = |c: char| matches!(c, '-' | '—' | '–' | '_' | '=' | '*' | '~');
+    for keyword in KEYWORDS {
+        let mut search_from = 0;
+        while let Some(rel) = text.get(search_from..).and_then(|s| s.find(keyword)) {
+            let start = search_from + rel;
+            let end = start + keyword.len();
+            search_from = end;
+            let left_trimmed = text[..start].trim_end_matches(is_space);
+            let right_trimmed = text[end..].trim_start_matches(is_space);
+            let left_decos = left_trimmed
+                .chars()
+                .rev()
+                .take_while(|c| is_deco(*c))
+                .count();
+            let right_decos = right_trimmed.chars().take_while(|c| is_deco(*c)).count();
+            if left_decos >= 3 || right_decos >= 3 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 // ----------------------------------------------------------------- mutation
@@ -939,6 +1227,113 @@ fn is_blank(node: Ref) -> bool {
             ),
             _ => true,
         })
+}
+
+/// Like [`is_blank`], but also treats invisible or `<= 2px` tracking-pixel
+/// `<img>` elements (such as open-tracking pixels appended after the quote at
+/// the end of `<body>`) as trailing-blank.
+fn is_trailing_blank(node: Ref) -> bool {
+    node.descendants()
+        .all(|descendant| match descendant.value() {
+            Node::Text(text) => {
+                descendant.parent().is_some_and(|p| is_named(p, "style"))
+                    || text.text.chars().all(is_space)
+            }
+            Node::Element(element) => match element.name() {
+                "img" => is_tracking_pixel_img(element),
+                "video" | "audio" | "canvas" | "svg" | "object" | "embed" | "iframe" | "input" => {
+                    false
+                }
+                _ => true,
+            },
+            _ => true,
+        })
+}
+
+fn is_tracking_pixel_img(element: &Element) -> bool {
+    if element.name() != "img" {
+        return false;
+    }
+    if element.attr("hidden").is_some() {
+        return true;
+    }
+    let mut hidden = false;
+    let mut style_width_raw: Option<String> = None;
+    let mut style_height_raw: Option<String> = None;
+    if let Some(style) = element.attr("style") {
+        for decl in style.split(';') {
+            let Some((prop, raw_val)) = decl.split_once(':') else {
+                continue;
+            };
+            let prop = prop.trim().to_ascii_lowercase();
+            let val = raw_val
+                .split('!')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            match prop.as_str() {
+                "display" if val == "none" => hidden = true,
+                "visibility" if val == "hidden" || val == "collapse" => hidden = true,
+                "opacity" if val.parse::<f32>().ok().is_some_and(|v| v <= 0.0) => hidden = true,
+                "width" => style_width_raw = Some(val),
+                "height" => style_height_raw = Some(val),
+                _ => {}
+            }
+        }
+    }
+    if hidden {
+        return true;
+    }
+    let parse_px = |raw: &str| -> Option<f32> {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        let num = trimmed.strip_suffix("px").unwrap_or(&trimmed).trim();
+        let value = num.parse::<f32>().ok()?;
+        (value.is_finite() && value >= 0.0).then_some(value)
+    };
+    let is_positive_non_px = |raw: &str| -> bool {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        let digits: String = trimmed
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        let unit = trimmed[digits.len()..].trim();
+        !unit.is_empty() && unit != "px" && digits.parse::<f32>().ok().is_some_and(|v| v > 0.0)
+    };
+    let attr_w_raw = element.attr("width").map(str::trim);
+    let attr_h_raw = element.attr("height").map(str::trim);
+    let style_w_auto = style_width_raw
+        .as_deref()
+        .is_none_or(|v| v.eq_ignore_ascii_case("auto"));
+    let style_h_auto = style_height_raw
+        .as_deref()
+        .is_none_or(|v| v.eq_ignore_ascii_case("auto"));
+    let eff_w = if !style_w_auto {
+        style_width_raw.as_deref().and_then(parse_px)
+    } else {
+        attr_w_raw.and_then(parse_px)
+    };
+    let eff_h = if !style_h_auto {
+        style_height_raw.as_deref().and_then(parse_px)
+    } else {
+        attr_h_raw.and_then(parse_px)
+    };
+    let has_nonzero_w = eff_w.is_some_and(|w| w > 2.0)
+        || if !style_w_auto {
+            style_width_raw.as_deref().is_some_and(is_positive_non_px)
+        } else {
+            attr_w_raw.is_some_and(is_positive_non_px)
+        };
+    let has_nonzero_h = eff_h.is_some_and(|h| h > 2.0)
+        || if !style_h_auto {
+            style_height_raw.as_deref().is_some_and(is_positive_non_px)
+        } else {
+            attr_h_raw.is_some_and(is_positive_non_px)
+        };
+    eff_w == Some(0.0)
+        || eff_h == Some(0.0)
+        || (eff_w.is_some_and(|w| w <= 2.0) && !has_nonzero_h)
+        || (eff_h.is_some_and(|h| h <= 2.0) && !has_nonzero_w)
 }
 
 #[cfg(test)]

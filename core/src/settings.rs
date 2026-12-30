@@ -310,6 +310,50 @@ impl<'de> Deserialize<'de> for ConversationMode {
     }
 }
 
+/// Where trailing quoted replies are folded behind a host toggle in received mail.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum QuoteFoldMode {
+    /// Fold trailing quoted replies in both single-message and conversation views.
+    #[default]
+    Always,
+    /// Fold trailing quoted replies only in conversation view; keep single-message view expanded.
+    ConversationOnly,
+    /// Always display quoted replies expanded by default.
+    Never,
+    /// Retained until field validation or recovery runs.
+    #[doc(hidden)]
+    #[ts(skip)]
+    #[serde(skip_serializing)]
+    Invalid,
+}
+
+impl QuoteFoldMode {
+    /// Whether trailing quoted replies should be folded in the current reader view.
+    pub const fn should_fold(self, in_conversation: bool) -> bool {
+        match self {
+            Self::Always | Self::Invalid => true,
+            Self::ConversationOnly => in_conversation,
+            Self::Never => false,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for QuoteFoldMode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::Bool(true) => Self::Always,
+            serde_json::Value::Bool(false) => Self::Never,
+            serde_json::Value::String(value) if value == "always" => Self::Always,
+            serde_json::Value::String(value) if value == "conversationOnly" => {
+                Self::ConversationOnly
+            }
+            serde_json::Value::String(value) if value == "never" => Self::Never,
+            _ => Self::Invalid,
+        })
+    }
+}
+
 /// How conversation threading treats a reply whose normalized base subject changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -473,8 +517,9 @@ pub struct AppearanceSettings {
     pub thread_expand: ThreadExpand,
     /// Collapse long runs of middle collapsed messages in long conversations.
     pub collapse_long_threads: bool,
-    /// Fold trailing quoted messages in received replies behind a toggle.
-    pub fold_quoted_replies: bool,
+    /// Where trailing quoted messages in received replies are folded behind a toggle.
+    #[serde(default)]
+    pub fold_quoted_replies: QuoteFoldMode,
     pub group_by_date: bool,
     pub week_starts_on: WeekStartsOn,
     /// Interactive motion level for the sidebar and folded icon rail.
@@ -506,7 +551,7 @@ impl Default for AppearanceSettings {
             thread_order: ThreadOrder::default(),
             thread_expand: ThreadExpand::default(),
             collapse_long_threads: true,
-            fold_quoted_replies: true,
+            fold_quoted_replies: QuoteFoldMode::default(),
             group_by_date: true,
             week_starts_on: WeekStartsOn::default(),
             sidebar_motion: SidebarMotion::default(),
@@ -2461,6 +2506,9 @@ impl AppSettings {
         if appearance.thread_expand == ThreadExpand::Invalid {
             return Err(AppError::validation("appearance.threadExpand"));
         }
+        if appearance.fold_quoted_replies == QuoteFoldMode::Invalid {
+            return Err(AppError::validation("appearance.foldQuotedReplies"));
+        }
         if appearance.sidebar_motion == SidebarMotion::Invalid {
             return Err(AppError::validation("appearance.sidebarMotion"));
         }
@@ -2703,6 +2751,10 @@ impl AppSettings {
                 thread_expand: match appearance.thread_expand {
                     ThreadExpand::Invalid => ThreadExpand::default(),
                     expand => expand,
+                },
+                fold_quoted_replies: match appearance.fold_quoted_replies {
+                    QuoteFoldMode::Invalid => QuoteFoldMode::default(),
+                    mode => mode,
                 },
                 sidebar_motion: match appearance.sidebar_motion {
                     SidebarMotion::Invalid => SidebarMotion::default(),
@@ -3436,10 +3488,12 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
             {
                 appearance.remove("collapseLongThreads");
             }
-            if appearance
-                .get("foldQuotedReplies")
-                .is_some_and(|value| !value.is_boolean())
-            {
+            if appearance.get("foldQuotedReplies").is_some_and(|value| {
+                matches!(
+                    serde_json::from_value::<QuoteFoldMode>(value.clone()),
+                    Ok(QuoteFoldMode::Invalid) | Err(_)
+                )
+            }) {
                 appearance.remove("foldQuotedReplies");
             }
             if appearance

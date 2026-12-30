@@ -245,6 +245,7 @@ struct MobileBodyDocument {
     origin_mode: OriginMode,
     load_remote_images: bool,
     dark_mode: bool,
+    in_conversation: bool,
     expires_at: Instant,
 }
 
@@ -401,22 +402,27 @@ fn effective_remote_images(policy: RemoteImagePolicy, requested: bool) -> bool {
     }
 }
 
+pub(crate) struct PrepareMobileBodyOptions<'a> {
+    pub(crate) load_remote_images: bool,
+    pub(crate) origin_prefix: Option<&'a str>,
+    pub(crate) dark_mode: bool,
+    pub(crate) in_conversation: bool,
+}
+
 impl MobileBodyProtocol {
     pub(crate) async fn prepare(
         &self,
         core: &MailxCore,
         settings: &SettingsStore,
         email_id: String,
-        load_remote_images: bool,
-        origin_prefix: Option<&str>,
-        dark_mode: bool,
+        options: PrepareMobileBodyOptions<'_>,
     ) -> Result<PreparedMobileBody, AppError> {
-        let origin_mode = OriginMode::parse(origin_prefix)?;
+        let origin_mode = OriginMode::parse(options.origin_prefix)?;
         let policy = settings
             .get()
             .map(|snap| snap.settings.security.remote_images)
             .unwrap_or_default();
-        let allow_remote = effective_remote_images(policy, load_remote_images);
+        let allow_remote = effective_remote_images(policy, options.load_remote_images);
 
         let body_links = core.body_links(email_id.clone(), None).await?;
         let token = Uuid::new_v4().to_string();
@@ -441,7 +447,8 @@ impl MobileBodyProtocol {
                 binding: BodySource::from(body_links.binding),
                 origin_mode,
                 load_remote_images: allow_remote,
-                dark_mode,
+                dark_mode: options.dark_mode,
+                in_conversation: options.in_conversation,
                 expires_at: now + BODY_TOKEN_LIFETIME,
             },
         );
@@ -594,7 +601,12 @@ impl MobileBodyProtocol {
                     .unwrap_or_default();
                 let fold_quoted_replies = snapshot
                     .as_ref()
-                    .map(|snap| snap.settings.appearance.fold_quoted_replies)
+                    .map(|snap| {
+                        snap.settings
+                            .appearance
+                            .fold_quoted_replies
+                            .should_fold(doc.in_conversation)
+                    })
                     .unwrap_or(true);
                 let body_html =
                     if fold_quoted_replies && matches!(doc.binding, BodySource::Email(_)) {

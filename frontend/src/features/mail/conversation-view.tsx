@@ -284,7 +284,8 @@ export function ConversationView({
   const settings = useSettings(client)
   const authoritativeSettings = committedSettings(queryClient) ?? settings.data?.settings
   const showQuickReplyBar = settings.data?.settings.mail.quickReplyBar ?? true
-  const foldQuotedReplies = authoritativeSettings?.appearance.foldQuotedReplies ?? true
+  const foldMode = authoritativeSettings?.appearance.foldQuotedReplies ?? 'always'
+  const foldQuotedReplies = foldMode !== 'never'
   const { dark: bodyDark } = useBodyEnvironment(client)
   const { messages } = page
   const displayed = useMemo(() => displayOrder(messages, threadOrder), [messages, threadOrder])
@@ -1717,6 +1718,7 @@ function CardBodyContent({
           forceBlockRemoteImages={forceBlockRemoteImages}
           forceLight={forceLight}
           autoHeight
+          inConversation
           immediateSkeleton={skeletonHandoffId === summary.id}
           onHeightChange={onHeightChange}
           onFocus={onFocus}

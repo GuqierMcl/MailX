@@ -16,8 +16,9 @@ pub mod wire;
 
 pub use detect::{Detection, detect_language};
 
-/// Bump whenever the walk could yield different segments for the same HTML.
-pub const SEGMENTER_VERSION: u32 = 1;
+/// Bump whenever the walk (or display-time quote folding feeding it) could yield
+/// different segments for the same sanitized HTML.
+pub const SEGMENTER_VERSION: u32 = 2;
 pub const MAX_HTML_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_SEGMENTS: usize = 5000;
 

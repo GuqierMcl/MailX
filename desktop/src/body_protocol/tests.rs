@@ -137,6 +137,7 @@ fn both_platform_forms_round_trip_encoded_cids_and_canonical_links() {
                     dark: false,
                     autosize: false,
                     bilingual: None,
+                    conversation: false,
                 },
                 BODY_ORIGIN.into()
             ))
@@ -195,6 +196,7 @@ fn only_documents_accept_the_dark_scheme_and_autosize_hints() {
                 dark: true,
                 autosize: false,
                 bilingual: None,
+                conversation: false,
             },
             BODY_ORIGIN.into()
         ))
@@ -210,6 +212,7 @@ fn only_documents_accept_the_dark_scheme_and_autosize_hints() {
                 dark: false,
                 autosize: true,
                 bilingual: None,
+                conversation: false,
             },
             BODY_ORIGIN.into()
         ))
@@ -225,6 +228,7 @@ fn only_documents_accept_the_dark_scheme_and_autosize_hints() {
                 dark: true,
                 autosize: true,
                 bilingual: None,
+                conversation: false,
             },
             BODY_ORIGIN.into()
         ))
@@ -240,6 +244,7 @@ fn only_documents_accept_the_dark_scheme_and_autosize_hints() {
                 dark: false,
                 autosize: false,
                 bilingual: Some(TranslationComparisonStyle::Quote),
+                conversation: false,
             },
             BODY_ORIGIN.into()
         ))
@@ -250,11 +255,28 @@ fn only_documents_accept_the_dark_scheme_and_autosize_hints() {
         )),
         Some((
             Route::Document {
+                id: id.clone(),
+                token: token.clone(),
+                dark: true,
+                autosize: true,
+                bilingual: Some(TranslationComparisonStyle::Dashed),
+                conversation: false,
+            },
+            BODY_ORIGIN.into()
+        ))
+    );
+    assert_eq!(
+        parse_route(&format!(
+            "mailx-body://localhost/document/{id}?token={token}&scheme=dark&autosize=1&bilingual=dashed&conversation=1"
+        )),
+        Some((
+            Route::Document {
                 id,
                 token,
                 dark: true,
                 autosize: true,
                 bilingual: Some(TranslationComparisonStyle::Dashed),
+                conversation: true,
             },
             BODY_ORIGIN.into()
         ))
@@ -277,6 +299,7 @@ fn local_sent_copy_ids_are_routable_but_only_in_exact_form() {
                 dark: false,
                 autosize: false,
                 bilingual: None,
+                conversation: false,
             },
             BODY_ORIGIN.into()
         ))
@@ -1371,7 +1394,7 @@ async fn disabling_fold_quoted_replies_serves_expanded_quote_for_original_and_tr
     let protocol = BodyProtocol::default();
     protocol.set_locale(mailx_core::SupportedLocale::En);
     protocol.set_appearance(mailx_core::AppearanceSettings {
-        fold_quoted_replies: false,
+        fold_quoted_replies: mailx_core::QuoteFoldMode::Never,
         ..mailx_core::AppearanceSettings::default()
     });
     let id = &ids[0];
@@ -1521,6 +1544,64 @@ async fn disabling_fold_quoted_replies_serves_expanded_quote_for_original_and_tr
             .items
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn conversation_only_quote_folding_folds_only_when_conversation_hint_is_set() {
+    let directory = TempDir::new().unwrap();
+    let raw = quoted_mime();
+    let (core, ids) =
+        MailxCore::body_test_fixture(directory.path(), tokio::runtime::Handle::current(), &[&raw])
+            .unwrap();
+    let protocol = BodyProtocol::default();
+    protocol.set_locale(mailx_core::SupportedLocale::En);
+    protocol.set_appearance(mailx_core::AppearanceSettings {
+        fold_quoted_replies: mailx_core::QuoteFoldMode::ConversationOnly,
+        ..mailx_core::AppearanceSettings::default()
+    });
+    let id = &ids[0];
+    let prepared = protocol.prepare(&core, id.clone()).await.unwrap();
+
+    // Without `&conversation=1` (single-message view): quotes stay expanded.
+    let single_url = format!(
+        "{BODY_ORIGIN}/document/{id}?token={}",
+        prepared.document_token
+    );
+    let (single_resp, _) = protocol
+        .serve(&core, request(Method::GET, &single_url), APP_ORIGIN)
+        .await;
+    assert_eq!(single_resp.status(), StatusCode::OK);
+    let single_html = String::from_utf8(single_resp.into_body()).unwrap();
+    assert!(
+        !single_html.contains("<details class=\"mailx-quote\""),
+        "{single_html}"
+    );
+    assert!(single_html.contains("Quoted line"), "{single_html}");
+
+    // With `&conversation=1` (conversation view): trailing quotes fold.
+    let conv_url = format!(
+        "{BODY_ORIGIN}/document/{id}?token={}&conversation=1",
+        prepared.document_token
+    );
+    let (conv_resp, _) = protocol
+        .serve(&core, request(Method::GET, &conv_url), APP_ORIGIN)
+        .await;
+    assert_eq!(conv_resp.status(), StatusCode::OK);
+    let conv_html = String::from_utf8(conv_resp.into_body()).unwrap();
+    assert!(
+        conv_html.contains("<details class=\"mailx-quote\">"),
+        "{conv_html}"
+    );
+
+    // Invalid conversation query value is rejected as 404.
+    let bogus_url = format!(
+        "{BODY_ORIGIN}/document/{id}?token={}&conversation=yes",
+        prepared.document_token
+    );
+    let (bogus_resp, _) = protocol
+        .serve(&core, request(Method::GET, &bogus_url), APP_ORIGIN)
+        .await;
+    assert_eq!(bogus_resp.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -2500,6 +2581,7 @@ async fn print_window_route_authorization_and_token_pools_are_strictly_isolated(
         dark: false,
         autosize: false,
         bilingual: None,
+        conversation: false,
     };
 
     assert!(protocol.authorize_window_route(&label_a, &print_a_route));

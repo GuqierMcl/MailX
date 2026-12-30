@@ -67,12 +67,12 @@ describe('host body decisions', () => {
     expect(plain.searchParams.has('autosize')).toBe(false)
     expect(plain.searchParams.has('bilingual')).toBe(false)
 
-    const bilingualBrowser = new URL(browser.bodyDocumentUrl('mail-1', 'tok-1', { dark: true, autoSize: true, bilingualStyle: 'dashed' }))
-    expect(bilingualBrowser.search).toBe('?scheme=dark&autosize=1&bilingual=dashed')
+    const bilingualBrowser = new URL(browser.bodyDocumentUrl('mail-1', 'tok-1', { dark: true, autoSize: true, bilingualStyle: 'dashed', inConversation: true }))
+    expect(bilingualBrowser.search).toBe('?scheme=dark&autosize=1&bilingual=dashed&conversation=1')
 
     const desktop = await loadBody({ host: 'desktop', webTransport: false })
-    const bilingualDesktop = new URL(desktop.bodyDocumentUrl('mail-1', 'tok-1', { dark: true, autoSize: true, bilingualStyle: 'quote' }))
-    expect(bilingualDesktop.search).toBe('?token=tok-1&scheme=dark&autosize=1&bilingual=quote')
+    const bilingualDesktop = new URL(desktop.bodyDocumentUrl('mail-1', 'tok-1', { dark: true, autoSize: true, bilingualStyle: 'quote', inConversation: true }))
+    expect(bilingualDesktop.search).toBe('?token=tok-1&scheme=dark&autosize=1&bilingual=quote&conversation=1')
     const plainDesktop = new URL(desktop.bodyDocumentUrl('mail-1', 'tok-1', { dark: false, autoSize: true }))
     expect(plainDesktop.search).toBe('?token=tok-1&autosize=1')
   })

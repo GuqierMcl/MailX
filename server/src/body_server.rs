@@ -1305,6 +1305,8 @@ pub struct BodyDocumentQuery {
     pub scheme: Option<String>,
     #[serde(default)]
     pub bilingual: Option<String>,
+    #[serde(default)]
+    pub conversation: Option<String>,
 }
 
 /// Mountable `/body/*` routes shared between the standalone body listener (dual-origin mode)
@@ -1501,13 +1503,21 @@ async fn handle_document(
     let Some(runtime) = authorized_runtime(&state, &email_id, &token).await else {
         return body_not_found(&csp);
     };
+    let in_conversation = match query.conversation.as_deref() {
+        None => false,
+        Some("1") => true,
+        Some(_) => return body_not_found(&csp),
+    };
     let (base_css, locale, fold_quoted_replies, detect_actions) = runtime
         .settings_snapshot()
         .map(|snap| {
             (
                 mailx_core::mail_body_css(&snap.settings.appearance),
                 snap.effective_locale,
-                snap.settings.appearance.fold_quoted_replies,
+                snap.settings
+                    .appearance
+                    .fold_quoted_replies
+                    .should_fold(in_conversation),
                 snap.settings.mail.detect_action_items,
             )
         })
@@ -2150,6 +2160,94 @@ mod tests {
             expanded_html.contains("Quoted body next Friday at 15:00."),
             "{expanded_html}"
         );
+        // ConversationOnly resolves via should_fold(in_conversation) and handle_document honors `?conversation=1`.
+        assert!(!mailx_core::QuoteFoldMode::ConversationOnly.should_fold(false));
+        assert!(mailx_core::QuoteFoldMode::ConversationOnly.should_fold(true));
+        let runtime = state.ready_runtime().unwrap();
+        let eml_path = dir.path().join("conv-only.eml");
+        std::fs::write(&eml_path, raw).unwrap();
+        let local_folder = runtime.core.create_local_folder("Quotes", None).unwrap();
+        runtime
+            .core
+            .import_local_messages(&local_folder.id, &[eml_path])
+            .unwrap();
+        let imported_page = runtime
+            .core
+            .list_emails(&mailx_core::EmailListQuery {
+                folder_id: Some(local_folder.id),
+                ..Default::default()
+            })
+            .unwrap();
+        let runtime_email_id = &imported_page.items[0].id;
+        let runtime_prepared = store
+            .prepare_email(
+                session,
+                &runtime.core,
+                runtime_email_id.clone(),
+                false,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        runtime
+            .run_settings(|s| {
+                s.patch(mailx_core::SettingsPatch {
+                    appearance: Some(mailx_core::AppearanceSettings {
+                        fold_quoted_replies: mailx_core::QuoteFoldMode::ConversationOnly,
+                        ..mailx_core::AppearanceSettings::default()
+                    }),
+                    ..mailx_core::SettingsPatch::default()
+                })
+            })
+            .await
+            .unwrap();
+        let app = body_routes().with_state(Arc::clone(&state));
+        let single_req = axum::http::Request::builder()
+            .uri(format!(
+                "/body/{runtime_email_id}/{}/document",
+                runtime_prepared.document_token
+            ))
+            .body(Body::empty())
+            .unwrap();
+        let single_resp = tower::ServiceExt::oneshot(app.clone(), single_req)
+            .await
+            .unwrap();
+        assert_eq!(single_resp.status(), StatusCode::OK);
+        let single_bytes = single_resp.into_body().collect().await.unwrap().to_bytes();
+        let single_html = std::str::from_utf8(&single_bytes).unwrap();
+        assert!(
+            !single_html.contains("<details class=\"mailx-quote\""),
+            "{single_html}"
+        );
+
+        let conv_req = axum::http::Request::builder()
+            .uri(format!(
+                "/body/{runtime_email_id}/{}/document?conversation=1",
+                runtime_prepared.document_token
+            ))
+            .body(Body::empty())
+            .unwrap();
+        let conv_resp = tower::ServiceExt::oneshot(app.clone(), conv_req)
+            .await
+            .unwrap();
+        assert_eq!(conv_resp.status(), StatusCode::OK);
+        let conv_bytes = conv_resp.into_body().collect().await.unwrap().to_bytes();
+        let conv_html = std::str::from_utf8(&conv_bytes).unwrap();
+        assert!(
+            conv_html.contains("<details class=\"mailx-quote\">"),
+            "{conv_html}"
+        );
+
+        let bad_req = axum::http::Request::builder()
+            .uri(format!(
+                "/body/{runtime_email_id}/{}/document?conversation=bogus",
+                runtime_prepared.document_token
+            ))
+            .body(Body::empty())
+            .unwrap();
+        let bad_resp = tower::ServiceExt::oneshot(app, bad_req).await.unwrap();
+        assert_eq!(bad_resp.status(), StatusCode::NOT_FOUND);
         // L1 action detection still annotates the reply while skipping the expanded quoted history.
         let actions = store
             .list_document_actions(email_id, &prepared.document_token)
