@@ -11,6 +11,8 @@ import { TitleBarSlotsProvider } from '@/features/window-chrome/title-bar'
 import { Files } from './files'
 import { Removal } from './removal'
 import { ExportHost } from './actions'
+import * as folders from './folders'
+import { filters } from './history'
 
 function fileReply(page: { accounts: unknown[]; items: { id: number }[] }, url: RequestInfo | URL, init?: RequestInit) {
   if (String(url).endsWith('/files/verify')) {
@@ -61,6 +63,25 @@ function reader(mode: 'enabled' | 'offline' | 'malformed' | 'error' | 'decrypted
 afterEach(() => { setActiveCsrfToken(null); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('server attachment exports', () => {
+  it('keeps the reader and export events working if the destination dialog fails', async () => {
+    const unsubscribe = vi.fn()
+    const events = vi.spyOn(http, 'subscribeWebExports').mockReturnValue(unsubscribe)
+    vi.spyOn(folders, 'FolderPicker').mockImplementation(() => { throw new Error('picker failed') })
+    const { client, settings } = reader('enabled')
+    await userEvent.click(await screen.findByText('转存到…'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(unsubscribe).not.toHaveBeenCalled()
+    settings.enabled = false
+    act(() => events.mock.calls.at(-1)![1]({ settings: true }))
+    await waitFor(() => expect(screen.queryByText('全部转存到服务器')).toBeNull())
+    await userEvent.click(screen.getByRole('button', { name: '保存附件 one.txt' }))
+    expect(client.saveAttachment).toHaveBeenCalledWith('mail', 'mail:0')
+  })
+  it('omits blank filters and trims search terms', () => {
+    const form = document.createElement('form')
+    form.innerHTML = '<input name="folder" value="   "><input name="name" value="  file  ">'
+    expect(filters(form)).toBe('name=file')
+  })
   it('blocks whitespace-only proof before submission and trims both fields', async () => {
     setActiveCsrfToken('token')
     const send = vi.fn<typeof window.fetch>(async () => Response.json({ ok: true, data: [{ id: 1, error: null }] }))

@@ -27,9 +27,13 @@ export function ExportHost({ client, children }: { client: MailxClient; children
   const { selection, choose } = submission
   return <Submission.Provider value={submission}><Choose.Provider value={choose}>
     {children}
-    <FailureBoundary area="readingPane" onFailure={reportFailureTo(client)} resetKey={selection}>
+    <FailureBoundary area="readingPane" onFailure={reportFailureTo(client)}>
       <ExportTasks client={client} />
+    </FailureBoundary>
+    <FailureBoundary area="readingPane" onFailure={reportFailureTo(client)} resetKey={submission.review}>
       <UnconfirmedSubmission state={submission} />
+    </FailureBoundary>
+    <FailureBoundary area="readingPane" onFailure={reportFailureTo(client)} resetKey={selection}>
       {selection && <Destination selection={selection} close={() => submission.close(selection)} />}
     </FailureBoundary>
   </Choose.Provider></Submission.Provider>

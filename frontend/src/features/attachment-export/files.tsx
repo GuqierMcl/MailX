@@ -1,3 +1,4 @@
+import { Delayed } from '@/components/ui/delayed'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
@@ -70,7 +71,7 @@ export function Files({ active = true, folder, location, clear, back }: Props) {
         <Button type="submit" variant="outline" size="sm">{t('exports.search')}</Button>
       </form>}
       {files.isError && <ExportError error={files.error} />}
-      {files.isLoading && <p role="status">{t('exports.loading')}</p>}
+      {files.isLoading && <Delayed><p role="status">{t('exports.loading')}</p></Delayed>}
       {rows.length > 0 && !files.isError && <div className="flex items-center gap-3 text-xs text-muted-foreground">
         <progress className="h-1.5 min-w-0 flex-1 accent-primary" aria-label={t('exports.fileProgress')} value={completed} max={rows.length} />
         <span role="status">{t('exports.checkedFiles', { total: rows.length, completed })}</span>
@@ -82,7 +83,7 @@ export function Files({ active = true, folder, location, clear, back }: Props) {
             <input className="mt-1 size-4 shrink-0 accent-primary" type="checkbox" disabled={!selectable(item)} checked={targets.includes(item)}
               onChange={event => setSelected(event.target.checked ? [...selected, item] : selected.filter(v => v.id !== item.id))} />
             <span className="flex min-w-0 flex-1 flex-col gap-1 wrap-anywhere">
-              <bdi className="font-medium">{item.path}/{item.name}</bdi>
+              <bdi className="select-text font-medium">{item.path}/{item.name}</bdi>
               <span className="text-muted-foreground">{accounts.get(item.account) ?? item.account} · {formatSize(item.size)} · {new Date(item.created * 1000).toLocaleString()}</span>
               {item.recovery && <span className="font-medium text-destructive">{t(recoveryLabels[item.recovery])}</span>}
               {(!item.checked || reading?.has(item.id)) && <span className="text-muted-foreground">{t(pending.includes(item.id) ? 'exports.ongoing' : reading?.has(item.id) ? 'exports.readingFile' : 'exports.waitingForCheck')}</span>}

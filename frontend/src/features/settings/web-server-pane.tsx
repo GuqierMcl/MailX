@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ComponentProps, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { FailureBoundary } from '@/components/failure-boundary'
@@ -10,7 +10,7 @@ import { useExportControls } from '@/features/attachment-export/save-settings'
 import { webTransport } from '@/lib/host/env'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
-import { Delayed } from '@/components/ui/delayed'
+import { ExportSettingsPage } from '@/features/attachment-export/export-settings'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { leaveAccessConfirmation, parseAccessOrigin } from '@/features/web-auth/access-confirmation'
@@ -44,7 +44,7 @@ function ServerWithExports({ navigation, client, ...props }: ServerProps & { nav
     </div>
     <FailureBoundary key={navigation.session} area="app" onFailure={reportFailureTo(client)} resetKey={detail} fallback={retry => {
       const notice = <ErrorNotice layout={detail ? 'centered' : 'inline'} message={t('exports.viewFailed')}
-        detail={detail && t('exports.refreshHint')} actionLabel={t('retry')} onAction={retry} />
+        actionLabel={t('retry')} onAction={retry} />
       return detail ? <div className="flex h-full min-h-0 flex-col p-6">{notice}</div> : slot && createPortal(notice, slot)
     }}>
       <ExportViews slot={slot} navigation={navigation} />
@@ -56,28 +56,8 @@ function ExportViews({ slot, navigation }: { slot: HTMLDivElement | null; naviga
   const controls = useExportControls()
   return <>
     {slot && createPortal(<ExportSettingsSummary controls={controls} open={navigation.open} />, slot)}
-    {navigation.page && <ExportDetail controls={controls} page={navigation.page} navigate={navigation.setPage} contentRef={navigation.contentRef} />}
+    {navigation.page && <ExportSettingsPage controls={controls} page={navigation.page} navigate={navigation.setPage} contentRef={navigation.contentRef} />}
   </>
-}
-
-type ExportPageComponent = typeof import('@/features/attachment-export/export-settings')['ExportSettingsPage']
-
-// Import only on entry. The browser reuses a successful module and the existing
-// failure boundary can retry a failed download without discarding the server form.
-function ExportDetail(props: ComponentProps<ExportPageComponent>) {
-  const { t } = useTranslation('settings')
-  const [view, setView] = useState<{ Page: ExportPageComponent } | { error: unknown }>()
-  useEffect(() => {
-    let active = true
-    void import('@/features/attachment-export/export-settings').then(
-      module => { if (active) setView({ Page: module.ExportSettingsPage }) },
-      error => { if (active) setView({ error }) },
-    )
-    return () => { active = false }
-  }, [])
-  if (!view) return <Delayed><p role="status" className="p-6 text-sm text-muted-foreground">{t('exports.loading')}</p></Delayed>
-  if ('error' in view) throw view.error
-  return <view.Page {...props} />
 }
 
 function ServerDetails({ settings }: { settings: InstanceSettings }) {

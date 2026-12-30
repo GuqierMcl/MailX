@@ -1,3 +1,4 @@
+import { Delayed } from '@/components/ui/delayed'
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -72,7 +73,7 @@ export function BrowserList({ view, render, created, compact = false }: {
     {create.isError && <ExportError error={create.error} />}
     {create.isSuccess && <p role="status" className="text-xs text-muted-foreground">{t('exports.createdFolder')}</p>}
     {dirs.isError && <ExportError error={dirs.error} />}
-    {dirs.isPending && <p role="status">{t('exports.loadingFolder')}</p>}
+    {dirs.isPending && <Delayed><p role="status">{t('exports.loadingFolder')}</p></Delayed>}
     {ready && dirs.data && <div className={'divide-y rounded-xl border bg-background ' + (compact ? 'max-h-44 overflow-auto' : '')}>
       {!dirs.data.items.length && <p className="p-3 text-xs text-muted-foreground">{t(view.name || offset ? 'exports.noFolders' : 'exports.empty')}</p>}
       {dirs.data.items.map(render)}

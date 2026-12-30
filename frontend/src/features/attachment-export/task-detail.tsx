@@ -1,3 +1,4 @@
+import { Delayed } from '@/components/ui/delayed'
 import { useState } from 'react'
 import { useInfiniteQuery, useMutation } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -95,7 +96,7 @@ export function TaskDetail({ id, visible, canRetry, back, locate }: Props) {
       <Button size="sm" variant="ghost" disabled={query.isFetching} onClick={() => void query.refetch()}>{t('exports.refresh')}</Button>
     </div>
     {query.isError && <ExportError error={query.error} />}
-    {query.isPending && <p role="status">{t('exports.loading')}</p>}
+    {query.isPending && <Delayed><p role="status">{t('exports.loading')}</p></Delayed>}
     {job && <>
       <div className="space-y-3 rounded-xl border bg-background p-3">
         <JobSummary job={job} />
@@ -126,7 +127,7 @@ export function TaskDetail({ id, visible, canRetry, back, locate }: Props) {
           <DialogTitle>{t(review.action === 'shelve' ? 'exports.shelveSelected' : 'exports.unshelveSelected', { total: review.rows.length })}</DialogTitle>
           <DialogDescription>{t(review.action === 'shelve' ? 'exports.shelveHint' : 'exports.unshelveHint')}</DialogDescription>
           <ul className="max-h-48 overflow-y-auto wrap-anywhere">
-            {review.rows.map(item => <li key={item.id}><bdi>{item.path}/{item.name}</bdi></li>)}
+            {review.rows.map(item => <li key={item.id}><bdi className="select-text">{item.path}/{item.name}</bdi></li>)}
           </ul>
           {change.isError && <ExportError error={change.error} />}
           <DialogFooter>
@@ -145,8 +146,8 @@ export function TaskDetail({ id, visible, canRetry, back, locate }: Props) {
             {!job.hidden && actionable(item) && <input type="checkbox" disabled={change.isPending} className="mt-0.5 size-4 shrink-0 accent-primary" checked={selection.includes(item.id)}
               onChange={e => select(e.target.checked ? [...selection, item.id] : selection.filter(v => v !== item.id))} />}
             <span className="flex min-w-0 flex-col gap-1 wrap-anywhere">
-              <bdi>{item.path}/{item.name}</bdi>
-              {item.oldPath && <span>{t('exports.oldLocation')} · <bdi>{item.oldPath}/{item.oldName}</bdi></span>}
+              <bdi className="select-text">{item.path}/{item.name}</bdi>
+              {item.oldPath && <span>{t('exports.oldLocation')} · <bdi className="select-text">{item.oldPath}/{item.oldName}</bdi></span>}
               <span className={item.error ? 'text-destructive' : 'text-muted-foreground'}>
                 {item.status === 'cancelling' && item.error && t('exports.cancelling') + ' · '}
                 {t('exports.' + (item.error || item.kind || item.status), { defaultValue: t('exports.storage') })}

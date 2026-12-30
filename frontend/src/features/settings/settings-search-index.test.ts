@@ -1,3 +1,4 @@
+import exportSettingsSource from '../attachment-export/export-settings.tsx?raw'
 import { describe, expect, it } from 'vitest'
 import enSettings from '../../../../locales/en/settings.json'
 import enUpdater from '../../../../locales/en/updater.json'
@@ -39,11 +40,12 @@ function resolve(language: 'en' | 'zh-CN', key: string): string | undefined {
  * `anchor` prop to a row). Vite inlines the text, so the test needs no Node APIs.
  */
 const anchorSources = Object.entries(import.meta.glob(
-  ['./*.tsx', '!./*.test.tsx', '../attachment-export/export-settings.tsx', '../updater/about-updates.tsx', '../web-auth/web-account-security.tsx', '../web-auth/local-account-security.tsx'],
+  ['./*.tsx', '!./*.test.tsx', '../updater/about-updates.tsx', '../web-auth/web-account-security.tsx', '../web-auth/local-account-security.tsx'],
   { query: '?raw', import: 'default', eager: true },
 ) as Record<string, string>)
   .filter(([file]) => !file.includes('.test.'))
   .map(([, source]) => source)
+  .concat(exportSettingsSource)
   .join('\n')
 
 describe('settings search index', () => {

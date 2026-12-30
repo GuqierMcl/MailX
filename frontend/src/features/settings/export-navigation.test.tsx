@@ -104,7 +104,7 @@ describe('server attachment export navigation', () => {
     fireEvent.change(field, { target: { value: 'https://draft.example.test' } })
     await userEvent.click(configure)
     expect(await screen.findByText('无法显示附件转存设置。')).toBeVisible()
-    expect(screen.getByText('如果重试后仍无法打开，请先保存其他更改，再刷新页面。')).toBeVisible()
+    expect(screen.queryByText(/再刷新页面/)).toBeNull()
     expect(client.reportUiFailure).toHaveBeenCalledExactlyOnceWith('app')
     failure.mockRestore()
     await userEvent.click(button('重试'))

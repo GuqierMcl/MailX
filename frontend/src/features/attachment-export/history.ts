@@ -74,13 +74,14 @@ export function useChange(clear: () => void) {
 }
 export function filters(form: HTMLFormElement) {
   const query = new URLSearchParams()
-  for (const [name, value] of new FormData(form)) {
+  for (const [name, field] of new FormData(form)) {
+    const value = String(field).trim()
     if (!value) continue
     if (name === 'since' || name === 'until') {
-      const date = new Date(String(value) + 'T00:00:00')
+      const date = new Date(value + 'T00:00:00')
       if (name === 'until') date.setDate(date.getDate() + 1)
       query.set(name, String(date.getTime() / 1000))
-    } else query.set(name, String(value).trim())
+    } else query.set(name, value)
   }
   return query.toString()
 }

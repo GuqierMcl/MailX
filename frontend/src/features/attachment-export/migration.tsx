@@ -1,3 +1,4 @@
+import { Delayed } from '@/components/ui/delayed'
 import { useOperation } from './use-operations'
 import { refreshExports } from './export-sync'
 import { useState, type ReactNode } from 'react'
@@ -46,7 +47,7 @@ export function Migration({ initial, folder, disabled, onSuccess, children }: {
   const blocked = disabled || apply.isPending || preview.isFetching
   return <div className="flex min-w-0 flex-col gap-2">
     <p className="text-muted-foreground">{t('exports.migrateHint')}</p>
-    {preview.isFetching && <p role="status">{t('exports.checking')}</p>}
+    {preview.isFetching && <Delayed><p role="status">{t('exports.checking')}</p></Delayed>}
     {preview.isError && <ExportError error={preview.error} />}
     {plan && !preview.isFetching && !preview.isError && <>
       <p role="status" className="font-medium">{t('exports.previewResult', { total: plan.count, size: formatSize(plan.bytes), skipped: plan.skipped.length })}</p>

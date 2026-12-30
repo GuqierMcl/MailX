@@ -1,3 +1,4 @@
+import { Delayed } from '@/components/ui/delayed'
 import { useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -144,7 +145,7 @@ function History({ visible, folder, canRetry, clear, back, open }: Omit<Props, '
     {(search || folder || group) && <Button variant="outline" size="xs" onClick={reset}>{t('exports.clearFilters')} ×</Button>}
     {!!stack.length && latest && summary.data?.latest !== latest && <Button variant="outline" size="xs" onClick={() => page([])}>{t('exports.newTasks')}</Button>}
     {jobs.isError && <ExportError error={jobs.error} />}
-    {jobs.isPending && <p role="status">{t('exports.loading')}</p>}
+    {jobs.isPending && <Delayed><p role="status">{t('exports.loading')}</p></Delayed>}
     {jobs.isSuccess && !rows.length && <p className="rounded-xl border px-3 py-8 text-center text-sm text-muted-foreground">
       {t(search || group || folder || stack.length ? 'exports.noResults' : 'exports.noJobs')}</p>}
     {!!rows.length && <PageSelection page={stack.length + 1} total={rows.length} selected={ids.length} disabled={change.isPending}

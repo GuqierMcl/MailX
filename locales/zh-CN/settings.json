@@ -1,7 +1,6 @@
 {
   "exports": {
     "viewFailed": "无法显示附件转存设置。",
-    "refreshHint": "如果重试后仍无法打开，请先保存其他更改，再刷新页面。",
     "selectedFiles": "转存所选（{{total}}）",
     "unknownOutcome": "操作结果尚未确认",
     "leavePending": "返回，继续处理",

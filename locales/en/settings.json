@@ -1,7 +1,6 @@
 {
   "exports": {
     "viewFailed": "Could not display attachment export settings.",
-    "refreshHint": "If retrying doesn’t help, save your other changes and refresh the page.",
     "selectedFiles": "Export selected ({{total}})",
     "unknownOutcome": "Outcome not confirmed",
     "leavePending": "Leave and continue in background",
