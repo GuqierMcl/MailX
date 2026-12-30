@@ -254,7 +254,7 @@ jobs:
   build-ios:
     name: Build iOS (App Store / TestFlight)
     needs: verify
-    runs-on: macos-26
+    runs-on: xcode-27
     environment: mobile-release
     timeout-minutes: 90
     steps:
@@ -262,7 +262,7 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
-          key: mobile-ios-macos-26-${{ hashFiles('.cargo/config.toml') }}
+          key: mobile-ios-xcode-27-${{ hashFiles('.cargo/config.toml') }}
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -490,6 +490,7 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
       VERSION: ${{ needs.verify.outputs.version }}
     steps:
@@ -511,14 +512,15 @@ jobs:
           # Always create mobile releases with `--prerelease` so publishing
           # never moves GitHub's `releases/latest` pointer used by the Desktop
           # Tauri in-app updater.
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "true" ]; then
+          if gh release view "$TAG" --repo "$GH_REPO" > /dev/null 2>&1; then
+            if [ "$(gh release view "$TAG" --repo "$GH_REPO" --json isDraft --jq .isDraft)" != "true" ]; then
               echo "::error::Release $TAG is already published; refusing to overwrite it."
               exit 1
             fi
-            gh release delete "$TAG" --yes
+            gh release delete "$TAG" --repo "$GH_REPO" --yes
           fi
           gh release create "$TAG" dist/* \
+            --repo "$GH_REPO" \
             --draft --prerelease --verify-tag \
             --title "MailX Mobile $VERSION" \
             --notes-file mobile-release-notes.md
