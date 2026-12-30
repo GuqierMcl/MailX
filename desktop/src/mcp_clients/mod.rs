@@ -29,9 +29,10 @@ pub(crate) enum McpAgentId {
     Trae,
     KimiCode,
     Zcode,
+    Antigravity,
     DeepseekHarness,
 }
-const AGENTS: [McpAgentId; 9] = [
+const AGENTS: [McpAgentId; 10] = [
     McpAgentId::ClaudeCode,
     McpAgentId::Codex,
     McpAgentId::Cursor,
@@ -40,6 +41,7 @@ const AGENTS: [McpAgentId; 9] = [
     McpAgentId::Trae,
     McpAgentId::KimiCode,
     McpAgentId::Zcode,
+    McpAgentId::Antigravity,
     McpAgentId::DeepseekHarness,
 ];
 
@@ -216,6 +218,12 @@ impl Locations {
             McpAgentId::Hermes => Some(self.hermes.clone()?),
             McpAgentId::KimiCode => Some(self.kimi_code.clone()?),
             McpAgentId::Zcode => Some(self.zcode.clone()?),
+            McpAgentId::Antigravity => Some(
+                self.home
+                    .join(".gemini")
+                    .join("config")
+                    .join("mcp_config.json"),
+            ),
             _ => None,
         })
     }
@@ -370,6 +378,11 @@ fn describe(id: McpAgentId, config: &McpClientConfig, locations: Option<&Locatio
             "https://www.kimi.com/code/docs/en/kimi-code-cli/customization/mcp.html",
         ),
         McpAgentId::Zcode => ("ZCode", "config", "https://zcode.z.ai/docs/mcp-services"),
+        McpAgentId::Antigravity => (
+            "Antigravity",
+            "config",
+            "https://antigravity.google/docs/mcp",
+        ),
         McpAgentId::DeepseekHarness => (
             "DeepSeek Harness",
             "manual",
@@ -1243,6 +1256,107 @@ mod tests {
         assert_eq!(
             describe(McpAgentId::Codex, &config(), Some(&locations)).configuration,
             "missing"
+        );
+    }
+    #[test]
+    fn antigravity_writes_global_mcp_config_and_removes_only_mailx() {
+        let dir = tempfile::tempdir().unwrap();
+        let locations = locations(dir.path());
+        let path = locations.path(McpAgentId::Antigravity).unwrap().unwrap();
+        assert_eq!(
+            path,
+            dir.path()
+                .join(".gemini")
+                .join("config")
+                .join("mcp_config.json")
+        );
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "{\n  \"mcpServers\": {\"other\": {\"command\": \"other\"}}\n}\n",
+        )
+        .unwrap();
+        let agent = describe(McpAgentId::Antigravity, &config(), Some(&locations));
+        assert_eq!(agent.configuration, "missing");
+        assert!(
+            agent
+                .config_path
+                .as_deref()
+                .is_some_and(|p| p.starts_with('~') && p.ends_with("mcp_config.json"))
+        );
+        assert_eq!(
+            agent.snippet,
+            serde_json::to_string_pretty(
+                &json!({"mcpServers":{"mailx":entry(&config(), McpAgentId::Antigravity)}})
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            modify(McpAgentId::Antigravity, &config(), &locations, false, false),
+            Ok("configured")
+        );
+        let added = std::fs::read_to_string(&path).unwrap();
+        assert!(added.contains("\"other\""));
+        assert_eq!(
+            current_entry(McpAgentId::Antigravity, &added).unwrap(),
+            Some(entry(&config(), McpAgentId::Antigravity))
+        );
+        assert_eq!(
+            describe(McpAgentId::Antigravity, &config(), Some(&locations)).configuration,
+            "configured"
+        );
+        assert_eq!(
+            modify(McpAgentId::Antigravity, &config(), &locations, false, false),
+            Ok("unchanged")
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), added);
+        assert_eq!(
+            modify(McpAgentId::Antigravity, &config(), &locations, false, true),
+            Ok("removed")
+        );
+        let removed = std::fs::read_to_string(&path).unwrap();
+        assert!(removed.contains("\"other\""));
+        assert_eq!(current_entry(McpAgentId::Antigravity, &removed), Ok(None));
+    }
+    #[test]
+    fn antigravity_repairs_remote_and_disabled_entries_without_losing_policies() {
+        let dir = tempfile::tempdir().unwrap();
+        let locations = locations(dir.path());
+        let path = locations.path(McpAgentId::Antigravity).unwrap().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "{\"mcpServers\":{\"mailx\":{\"serverUrl\":\"https://old.example/mcp\",\"sseUrl\":\"https://old.example/sse\",\"authProviderType\":\"google_credentials\",\"headers\":{\"Authorization\":\"Bearer old\"},\"disabled\":true,\"timeoutSeconds\":600,\"enabledTools\":[\"mailx_mail_search\"]}}}",
+        )
+        .unwrap();
+        assert_eq!(
+            describe(McpAgentId::Antigravity, &config(), Some(&locations)).configuration,
+            "conflict"
+        );
+        assert_eq!(
+            modify(McpAgentId::Antigravity, &config(), &locations, false, false),
+            Ok("conflict")
+        );
+        assert_eq!(
+            modify(McpAgentId::Antigravity, &config(), &locations, true, false),
+            Ok("configured")
+        );
+        let out = std::fs::read_to_string(&path).unwrap();
+        let saved = current_entry(McpAgentId::Antigravity, &out)
+            .unwrap()
+            .unwrap();
+        assert!(saved.get("serverUrl").is_none());
+        assert!(saved.get("sseUrl").is_none());
+        assert!(saved.get("authProviderType").is_none());
+        assert!(saved.get("headers").is_none());
+        assert_eq!(saved["disabled"], Value::Bool(false));
+        assert_eq!(saved["timeoutSeconds"], 600);
+        assert_eq!(saved["enabledTools"], json!(["mailx_mail_search"]));
+        assert_eq!(saved["command"], config().command);
+        assert_eq!(saved["args"], json!(config().args));
+        assert_eq!(
+            describe(McpAgentId::Antigravity, &config(), Some(&locations)).configuration,
+            "configured"
         );
     }
 }
