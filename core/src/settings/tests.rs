@@ -870,7 +870,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "remindersTrayFlash": true
                 },
                 "badge": { "enabled": true, "excludedAccounts": [], "includeReminders": true },
-                "now": { "arrangement": "auto", "order": [], "hidden": [] },
+                "now": { "arrangement": "auto", "order": [], "hidden": [], "ambientMode": "full" },
                 "profiles": { "profiles": [], "activeProfileId": null, "shortcutSlots": [] },
                 "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "autoSaveContacts": false, "autoSaveContactsPromptDismissed": false, "collapseHeader": true, "signatureDivider": true },
                 "mcp": { "enabled": false, "allowTrash": false },
@@ -4412,6 +4412,7 @@ fn now_settings_default_for_old_files_patch_normalized_and_repair_per_field() {
                 arrangement: NowArrangement::Fixed,
                 order: vec!["inbox".into(), "Bad".into(), "later".into(), "inbox".into()],
                 hidden: vec!["codes".into(), "x-y".into()],
+                ..NowSettings::default()
             }),
             ..SettingsPatch::default()
         })

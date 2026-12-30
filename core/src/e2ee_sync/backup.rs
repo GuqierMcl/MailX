@@ -89,10 +89,12 @@ fn export_backup_bytes_with_vault(
 ) -> Result<Vec<u8>, AppError> {
     let categories = E2eeSyncCategories {
         accounts: true,
+        contacts: true,
         secrets: include_secrets,
         compose_assets: true,
         organize: true,
         preferences: true,
+        openpgp: true,
         network_routes: false,
         offline_cache: true,
     };
@@ -314,10 +316,12 @@ pub fn import_backup_bytes(
 
     let categories = E2eeSyncCategories {
         accounts: true,
+        contacts: true,
         secrets: true,
         compose_assets: true,
         organize: true,
         preferences: true,
+        openpgp: true,
         network_routes: false,
         offline_cache: true,
     };

@@ -667,6 +667,21 @@ impl MailxCore {
         let updated = self
             .accounts()?
             .set_folder_role_override(account_id, role, folder_id)?;
+        let role_str = match role {
+            FolderRole::Sent => Some("sent"),
+            FolderRole::Drafts => Some("drafts"),
+            FolderRole::Archive => Some("archive"),
+            FolderRole::Junk => Some("junk"),
+            FolderRole::Trash => Some("trash"),
+            _ => None,
+        };
+        if let Some(role_str) = role_str {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::FOLDER_ROLE_OVERRIDE,
+                &format!("{account_id}:{role_str}"),
+                folder_id.is_none(),
+            );
+        }
         self.sync.notify_folders_changed(account_id, false);
         self.emit_folder_mail_state(account_id);
         Ok(updated)
@@ -680,8 +695,65 @@ impl MailxCore {
         &self,
         patch: &FolderPreferencePatch,
     ) -> Result<Folder, AppError> {
-        let (folder, resumed_sync, compacted_accounts) =
-            self.accounts()?.set_folder_preferences(patch)?;
+        let synced_field_touched = patch.pinned.is_some()
+            || patch.pinned_alias.is_some()
+            || patch.hidden.is_some()
+            || patch.sync_paused.is_some();
+        let (folder, resumed_sync, compacted_accounts, dirty_remote_folders) = {
+            let mut accounts = self.accounts()?;
+            let before_prefs: std::collections::HashSet<(String, String)> = if synced_field_touched
+            {
+                accounts
+                    .storage()
+                    .export_synced_folder_prefs()?
+                    .into_iter()
+                    .map(|p| (p.account_id, p.remote_name))
+                    .collect()
+            } else {
+                std::collections::HashSet::new()
+            };
+            let (folder, resumed_sync, compacted_accounts) =
+                accounts.set_folder_preferences(patch)?;
+            let mut dirty = Vec::new();
+            if synced_field_touched {
+                let after_prefs: std::collections::HashSet<(String, String)> = accounts
+                    .storage()
+                    .export_synced_folder_prefs()?
+                    .into_iter()
+                    .map(|p| (p.account_id, p.remote_name))
+                    .collect();
+                for (acct, remote) in before_prefs.difference(&after_prefs) {
+                    dirty.push((acct.clone(), remote.clone(), true));
+                }
+                if let Some((acct, remote)) = accounts.storage().remote_folder_by_id(&folder.id)? {
+                    let still_present = after_prefs.contains(&(acct.clone(), remote.clone()));
+                    if still_present {
+                        dirty.push((acct, remote, false));
+                    }
+                }
+                for (acct, remote) in after_prefs.difference(&before_prefs) {
+                    if !dirty.iter().any(|(a, r, d)| a == acct && r == remote && !d) {
+                        dirty.push((acct.clone(), remote.clone(), false));
+                    }
+                }
+                if patch.pinned == Some(false) {
+                    // Unpinning compacts pinned_position on remaining pinned folders.
+                    for (acct, remote) in &after_prefs {
+                        if !dirty.iter().any(|(a, r, _)| a == acct && r == remote) {
+                            dirty.push((acct.clone(), remote.clone(), false));
+                        }
+                    }
+                }
+            }
+            (folder, resumed_sync, compacted_accounts, dirty)
+        };
+        for (acct, remote, deleted) in dirty_remote_folders {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::FOLDER_PREF,
+                &format!("{acct}\n{remote}"),
+                deleted,
+            );
+        }
         self.sync.notify_folders_changed(&folder.account_id, false);
         for account_id in compacted_accounts {
             if account_id != folder.account_id {
@@ -775,7 +847,24 @@ impl MailxCore {
     /// Reorders pinned folders while preserving positions of any pinned folders
     /// outside the caller's visible scope (such as another profile).
     pub fn reorder_pinned_folders(&self, folder_ids: &[String]) -> Result<(), AppError> {
-        let affected = self.accounts()?.reorder_pinned_folders(folder_ids)?;
+        let (affected, dirty_folders) = {
+            let mut accounts = self.accounts()?;
+            let affected = accounts.reorder_pinned_folders(folder_ids)?;
+            let mut dirty = Vec::new();
+            for fid in folder_ids {
+                if let Some((acct, remote)) = accounts.storage().remote_folder_by_id(fid)? {
+                    dirty.push((acct, remote));
+                }
+            }
+            (affected, dirty)
+        };
+        for (acct, remote) in dirty_folders {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::FOLDER_PREF,
+                &format!("{acct}\n{remote}"),
+                false,
+            );
+        }
         for account_id in affected {
             self.sync.notify_folders_changed(&account_id, false);
         }
@@ -790,8 +879,24 @@ impl MailxCore {
         parent_id: Option<&str>,
         folder_ids: &[String],
     ) -> Result<(), AppError> {
-        self.accounts()?
-            .reorder_folders(account_id, parent_id, folder_ids)?;
+        let dirty_folders = {
+            let mut accounts = self.accounts()?;
+            accounts.reorder_folders(account_id, parent_id, folder_ids)?;
+            let mut dirty = Vec::new();
+            for fid in folder_ids {
+                if let Some((acct, remote)) = accounts.storage().remote_folder_by_id(fid)? {
+                    dirty.push((acct, remote));
+                }
+            }
+            dirty
+        };
+        for (acct, remote) in dirty_folders {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::FOLDER_PREF,
+                &format!("{acct}\n{remote}"),
+                false,
+            );
+        }
         self.sync.notify_folders_changed(account_id, false);
         Ok(())
     }
@@ -802,7 +907,39 @@ impl MailxCore {
         account_id: &str,
         parent_id: Option<&str>,
     ) -> Result<(), AppError> {
-        self.accounts()?.reset_folder_order(account_id, parent_id)?;
+        let dirty_folders = {
+            let mut accounts = self.accounts()?;
+            let before: std::collections::HashSet<(String, String)> = accounts
+                .storage()
+                .export_synced_folder_prefs()?
+                .into_iter()
+                .filter(|p| p.account_id == account_id)
+                .map(|p| (p.account_id, p.remote_name))
+                .collect();
+            accounts.reset_folder_order(account_id, parent_id)?;
+            let after: std::collections::HashSet<(String, String)> = accounts
+                .storage()
+                .export_synced_folder_prefs()?
+                .into_iter()
+                .filter(|p| p.account_id == account_id)
+                .map(|p| (p.account_id, p.remote_name))
+                .collect();
+            let mut dirty = Vec::new();
+            for (acct, remote) in before.difference(&after) {
+                dirty.push((acct.clone(), remote.clone(), true));
+            }
+            for (acct, remote) in &after {
+                dirty.push((acct.clone(), remote.clone(), false));
+            }
+            dirty
+        };
+        for (acct, remote, deleted) in dirty_folders {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::FOLDER_PREF,
+                &format!("{acct}\n{remote}"),
+                deleted,
+            );
+        }
         self.sync.notify_folders_changed(account_id, false);
         Ok(())
     }

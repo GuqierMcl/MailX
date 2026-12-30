@@ -477,6 +477,44 @@ pub(crate) fn reprotect(
     Ok(key)
 }
 
+/// Unlocks a locally stored OpenPGP secret key into a deterministic, zeroized
+/// binary packet sequence for immediate AEAD encryption into an E2EE sync
+/// `secret_openpgp` record (never persisted to disk unencrypted).
+pub(crate) fn unlock_secret_bytes(
+    bytes: &[u8],
+    protection: &SecretValue,
+) -> Result<Zeroizing<Vec<u8>>, AppError> {
+    let mut key = secret_from_bytes(bytes)?;
+    let current = Password::from(protection.expose_secret());
+    let wrong = |_| AppError::new(ErrorCode::OpenPgpWrongPassphrase);
+    key.primary_key.remove_password(&current).map_err(wrong)?;
+    for subkey in &mut key.secret_subkeys {
+        subkey.key.remove_password(&current).map_err(wrong)?;
+    }
+    Ok(Zeroizing::new(secret_to_bytes(&key)?))
+}
+
+/// Parses an unlocked OpenPGP secret key from an E2EE sync `secret_openpgp`
+/// record, verifies its fingerprint matches `expected_fingerprint`, cleans its
+/// public component, and re-locks the secret key under a fresh device-local
+/// `protection` passphrase.
+pub(crate) fn reprotect_synced_secret(
+    unlocked_bytes: &[u8],
+    expected_fingerprint: &str,
+    protection: &SecretValue,
+) -> Result<(SignedPublicKey, Vec<u8>), AppError> {
+    let key =
+        secret_from_bytes(unlocked_bytes).map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+    let public =
+        clean(key.to_public_key()).ok_or_else(|| AppError::new(ErrorCode::SyncCorruptData))?;
+    if fingerprint_hex(&public) != expected_fingerprint {
+        return Err(AppError::new(ErrorCode::SyncCorruptData));
+    }
+    let locked = reprotect(key, None, protection)?;
+    let locked_bytes = secret_to_bytes(&locked)?;
+    Ok((public, locked_bytes))
+}
+
 /// Display facts for a cleaned key at time `now` (Unix seconds).
 pub(crate) fn summarize(
     key: &SignedPublicKey,

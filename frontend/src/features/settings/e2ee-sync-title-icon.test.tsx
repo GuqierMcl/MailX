@@ -15,7 +15,7 @@ function makeStatus(
   return {
     phase,
     autoSync: true,
-    categories: { accounts: true, secrets: false, composeAssets: true, organize: true, preferences: true, networkRoutes: false, offlineCache: false },
+    categories: { accounts: true, contacts: true, secrets: false, composeAssets: true, organize: true, preferences: true, openpgp: true, networkRoutes: false, offlineCache: false },
     backend: phase === 'unconfigured' ? null : {
       kind: 'webdav',
       url: 'https://dav.example.com',

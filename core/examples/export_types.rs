@@ -241,6 +241,7 @@ fn main() {
         NotificationSound,
         NotificationSettings,
         BadgeSettings,
+        NowAmbientMode,
         NowArrangement,
         NowSettings,
         ComposeOpenMode,

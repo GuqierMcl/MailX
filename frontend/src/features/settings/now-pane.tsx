@@ -44,16 +44,17 @@ export function NowPane({ client }: { client: MailxClient }) {
   if (settings.isError) return <SettingsLoadError error={settings.error} onRetry={() => void settings.refetch()} disabled={settings.isFetching} />
   return (
     <SettingsPage>
-      <AmbientGroup />
+      <AmbientGroup client={client} />
       <NowGroup client={client} now={settings.data.settings.now} />
     </SettingsPage>
   )
 }
 
-function AmbientGroup() {
+function AmbientGroup({ client }: { client: MailxClient }) {
   const context = useAmbientContext()
   const [mode, setMode] = useNowAmbientMode()
   const [scene, setScene] = useNowAmbientScene()
+  const updateNow = useUpdateNow(client)
   const sceneLabelId = useId()
   const options: { value: AmbientMode; label: string }[] = [
     { value: 'full', label: t('settings:nowAmbientFull') },
@@ -63,8 +64,16 @@ function AmbientGroup() {
   return (
     <SettingsGroup title={t('settings:nowAmbientGroup')}>
       <SettingsRow label={t('settings:nowAmbient')} description={t('settings:nowAmbientDescription')} anchor="now.ambient">
-        <RadioGroup aria-label={t('settings:nowAmbient')} value={mode} onValueChange={(next) => setMode(next as AmbientMode)}
-          className="inline-flex rounded-lg bg-muted p-0.5">
+        <RadioGroup
+          aria-label={t('settings:nowAmbient')}
+          value={mode}
+          onValueChange={(next) => {
+            const nextMode = next as AmbientMode
+            setMode(nextMode)
+            updateNow.mutate({ ambientMode: nextMode })
+          }}
+          className="inline-flex rounded-lg bg-muted p-0.5"
+        >
           {options.map((option) => (
             <Radio.Root key={option.value} value={option.value}
               className="inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-background data-checked:text-foreground data-checked:shadow-sm">
@@ -82,7 +91,11 @@ function AmbientGroup() {
           <RadioGroup
             aria-label={t('settings:nowAmbientScene')}
             value={scene}
-            onValueChange={(next) => setScene(String(next))}
+            onValueChange={(next) => {
+              const nextScene = String(next)
+              setScene(nextScene)
+              updateNow.mutate({ ambientScene: nextScene })
+            }}
             className="flex flex-col gap-3"
           >
             {AMBIENT_GROUPS.map((group) => (

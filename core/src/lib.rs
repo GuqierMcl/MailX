@@ -192,13 +192,14 @@ pub use settings::{
     LayoutSettingsPatch, ListDensity, MAIL_FONT_SIZE_DEFAULT, MAIL_FONT_SIZE_MAX,
     MAIL_FONT_SIZE_MIN, MAX_MUTED_SENDERS, MailProfile, MailSettings, MailTheme, MailboxLabel,
     McpSettings, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings, NotificationAction,
-    NotificationScope, NotificationSettings, NotificationSound, NowArrangement, NowSettings,
-    OfflineWindow, PreviewLines, ProfilesSettings, ProfilesSettingsPatch, QuoteFoldMode,
-    ReadingMode, RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch,
-    SettingsSnapshot, SettingsStore, SidebarFolderStyle, SidebarMotion, SidebarSettings,
-    StartupView, SubjectChangeThreading, SwipeAction, SyncInterval, SyncWindow, TagIndicatorStyle,
-    ThemeMode, ThreadExpand, ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle,
-    TranslationProviderId, TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
+    NotificationScope, NotificationSettings, NotificationSound, NowAmbientMode, NowArrangement,
+    NowSettings, OfflineWindow, PreviewLines, ProfilesSettings, ProfilesSettingsPatch,
+    QuoteFoldMode, ReadingMode, RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged,
+    SettingsPatch, SettingsSnapshot, SettingsStore, SidebarFolderStyle, SidebarMotion,
+    SidebarSettings, StartupView, SubjectChangeThreading, SwipeAction, SyncInterval, SyncWindow,
+    TagIndicatorStyle, ThemeMode, ThreadExpand, ThreadOrder, TranslationComparisonLayout,
+    TranslationComparisonStyle, TranslationProviderId, TranslationSettings, UpdateSource,
+    WeekStartsOn, mail_body_css,
 };
 pub use startup::{StartupMigrationStatus, StartupStatus};
 pub use storage::verify_existing_schema;

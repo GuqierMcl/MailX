@@ -55,6 +55,8 @@ describe('onboarding storage scoping and .mailxbak restore dialog', () => {
       remoteTemplateCount: 3,
       remoteTagCount: 4,
       remoteRuleCount: 2,
+      remoteContactCount: 0,
+      remoteOpenpgpKeyCount: 0,
       hasRemotePreferences: true,
       hasRemoteSecrets: true,
       sourceKind: 'manualBackup',

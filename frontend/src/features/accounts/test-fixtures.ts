@@ -906,7 +906,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     e2eeSyncStatus: vi.fn<MailxClient['e2eeSyncStatus']>().mockResolvedValue({
       phase: 'unconfigured',
       autoSync: true,
-      categories: { accounts: true, secrets: false, composeAssets: true, organize: true, preferences: true, networkRoutes: false, offlineCache: false },
+      categories: { accounts: true, contacts: true, secrets: false, composeAssets: true, organize: true, preferences: true, openpgp: true, networkRoutes: false, offlineCache: false },
       backend: null,
       route: { kind: 'inherit' },
       routePasswordConfigured: false,

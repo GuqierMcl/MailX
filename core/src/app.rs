@@ -982,27 +982,64 @@ impl MailxCore {
 
     /// Marks the preference groups touched by a `SettingsPatch` dirty.
     pub fn notify_settings_patch_dirty(&self, patch: &crate::SettingsPatch) {
-        self.notify_settings_patch_dirty_with_previous_mail(patch, None);
+        self.notify_settings_patch_dirty_with_previous(patch, None);
     }
 
     /// Marks the preference groups touched by a `SettingsPatch` dirty, using
     /// `previous_mail` when available to separate `PREF_OFFLINE` (`offline_window`)
-    /// from general `PREF_MAIL` edits so unrelated mail preference changes do not
-    /// bump `PREF_OFFLINE`'s HLC (and vice versa).
+    /// from general `PREF_MAIL` edits.
     pub fn notify_settings_patch_dirty_with_previous_mail(
         &self,
         patch: &crate::SettingsPatch,
         previous_mail: Option<&crate::settings::MailSettings>,
     ) {
+        let prev_app = previous_mail.map(|mail| crate::AppSettings {
+            mail: mail.clone(),
+            ..crate::AppSettings::default()
+        });
+        if prev_app.is_some()
+            && patch.general.is_none()
+            && patch.layout.is_none()
+            && patch.notifications.is_none()
+            && patch.badge.is_none()
+        {
+            self.notify_settings_patch_dirty_with_previous(patch, prev_app.as_ref());
+        } else {
+            self.notify_settings_patch_dirty_with_previous(patch, None);
+        }
+    }
+
+    /// Marks only the synced preference groups whose cross-device portable
+    /// projection actually changed relative to `previous`, so device-local
+    /// edits (sidebar section collapse, OS notification toggles, `badge.enabled`,
+    /// `general.auto_update` / `update_source` / `close_behavior`, or
+    /// `mail.offline_window`) do not advance unrelated singleton HLCs or wake
+    /// auto-sync unnecessarily.
+    pub fn notify_settings_patch_dirty_with_previous(
+        &self,
+        patch: &crate::SettingsPatch,
+        previous: Option<&crate::AppSettings>,
+    ) {
         use crate::e2ee_sync::model::record_kinds;
-        if patch.general.is_some() {
-            self.notify_e2ee_dirty(record_kinds::PREF_GENERAL, "singleton", false);
+        if let Some(next_general) = patch.general.as_ref() {
+            let synced_general_changed = match previous {
+                Some(prev) => {
+                    prev.general.language != next_general.language
+                        || prev.general.startup_view != next_general.startup_view
+                        || prev.general.single_key_shortcuts != next_general.single_key_shortcuts
+                        || prev.general.ask_download_location != next_general.ask_download_location
+                }
+                None => true,
+            };
+            if synced_general_changed {
+                self.notify_e2ee_dirty(record_kinds::PREF_GENERAL, "singleton", false);
+            }
         }
         if patch.appearance.is_some() {
             self.notify_e2ee_dirty(record_kinds::PREF_APPEARANCE, "singleton", false);
         }
         if let Some(next_mail) = patch.mail.as_ref() {
-            match previous_mail {
+            match previous.map(|p| &p.mail) {
                 Some(prev) => {
                     let offline_changed = prev.offline_window != next_mail.offline_window;
                     let mut prev_without_offline = prev.clone();
@@ -1046,6 +1083,50 @@ impl MailxCore {
         }
         if patch.network.is_some() {
             self.notify_e2ee_dirty(record_kinds::PREF_NETWORK, "singleton", false);
+        }
+        if let Some(layout) = patch.layout.as_ref() {
+            if let Some(next_order) = layout.account_order.as_ref() {
+                let order_changed =
+                    previous.is_none_or(|prev| &prev.layout.account_order != next_order);
+                if order_changed {
+                    self.notify_e2ee_dirty(record_kinds::ACCOUNT_ORDER, "singleton", false);
+                }
+            }
+            if let Some(next_sidebar) = layout.sidebar.as_ref() {
+                let sidebar_changed = match previous {
+                    Some(prev) => {
+                        let mut prev_portable = prev.layout.sidebar.clone();
+                        prev_portable.collapsed_sections.clear();
+                        let mut next_portable = next_sidebar.clone();
+                        next_portable.collapsed_sections.clear();
+                        prev_portable != next_portable
+                    }
+                    None => true,
+                };
+                if sidebar_changed {
+                    self.notify_e2ee_dirty(record_kinds::PREF_SIDEBAR, "singleton", false);
+                }
+            }
+        }
+        if patch.notifications.is_some() || patch.badge.is_some() {
+            let alert_rules_changed = match previous {
+                Some(prev) => {
+                    let notif_changed = patch.notifications.as_ref().is_some_and(|next| {
+                        prev.notifications.muted_accounts != next.muted_accounts
+                            || prev.notifications.muted_senders != next.muted_senders
+                            || prev.notifications.effective_scope() != next.effective_scope()
+                    });
+                    let badge_changed = patch.badge.as_ref().is_some_and(|next| {
+                        prev.badge.excluded_accounts != next.excluded_accounts
+                            || prev.badge.include_reminders != next.include_reminders
+                    });
+                    notif_changed || badge_changed
+                }
+                None => true,
+            };
+            if alert_rules_changed {
+                self.notify_e2ee_dirty(record_kinds::PREF_ALERT_RULES, "singleton", false);
+            }
         }
     }
 
@@ -1183,6 +1264,7 @@ impl MailxCore {
             Some(crate::identities::IdentityReplySignature::Auto)
         );
         let tmpl_touched = request.template.is_some();
+        let sent_folder_touched = request.sent_folder.is_some();
         let identities = self.accounts()?.identity_save(request)?;
         self.outbox.wake(&account_id);
         let saved = identities.iter().find(|ident| {
@@ -1214,6 +1296,13 @@ impl MailxCore {
                     crate::e2ee_sync::model::record_kinds::SIGNATURE_REPLY_BINDING,
                     &format!("identity:{real_id}"),
                     reply_sig_is_auto,
+                );
+            }
+            if sent_folder_touched {
+                self.notify_e2ee_dirty(
+                    crate::e2ee_sync::model::record_kinds::SENT_FOLDER_TARGET,
+                    &format!("identity:{real_id}"),
+                    ident.sent_folder.is_none(),
                 );
             }
             if tmpl_touched {
@@ -1249,12 +1338,21 @@ impl MailxCore {
         request: crate::SavePrimaryIdentityRequest,
     ) -> Result<Vec<crate::SenderIdentity>, AppError> {
         let account_id = request.account_id.clone();
+        let sent_folder_touched = request.sent_folder.is_some();
+        let sent_folder_cleared = request.sent_folder.as_ref().is_some_and(Option::is_none);
         let identities = self.accounts()?.identity_save_primary(request)?;
         self.notify_e2ee_dirty(
             crate::e2ee_sync::model::record_kinds::ACCOUNT,
             &account_id,
             false,
         );
+        if sent_folder_touched {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SENT_FOLDER_TARGET,
+                &format!("account:{account_id}"),
+                sent_folder_cleared,
+            );
+        }
         Ok(identities)
     }
 
@@ -1281,6 +1379,11 @@ impl MailxCore {
         self.notify_e2ee_dirty(
             crate::e2ee_sync::model::record_kinds::SECRET_IDENTITY_SMTP,
             id,
+            true,
+        );
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SENT_FOLDER_TARGET,
+            &format!("identity:{id}"),
             true,
         );
         Ok(identities)
@@ -1758,12 +1861,35 @@ impl MailxCore {
         &self,
         input: crate::UpsertContactInput,
     ) -> Result<crate::Contact, AppError> {
-        let contact = self.accounts()?.upsert_contact(input)?;
+        let (contact, unsuppressed) = {
+            let mut accounts = self.accounts()?;
+            let suppressed_before: std::collections::HashSet<String> = accounts
+                .storage()
+                .export_synced_contact_suppressions()?
+                .into_iter()
+                .map(|addr| addr.to_ascii_lowercase())
+                .collect();
+            let contact = accounts.upsert_contact(input)?;
+            let unsuppressed: Vec<String> = contact
+                .emails
+                .iter()
+                .filter(|email| suppressed_before.contains(&email.address.to_ascii_lowercase()))
+                .map(|email| email.address.clone())
+                .collect();
+            (contact, unsuppressed)
+        };
         self.notify_e2ee_dirty(
             crate::e2ee_sync::model::record_kinds::CONTACT,
             &contact.id,
             false,
         );
+        for addr in unsuppressed {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::CONTACT_SUPPRESSION,
+                &addr,
+                true,
+            );
+        }
         Ok(contact)
     }
 
@@ -1845,7 +1971,13 @@ impl MailxCore {
         suppressed: bool,
     ) -> Result<(), AppError> {
         self.accounts()?
-            .set_suggestion_suppression(address, suppressed)
+            .set_suggestion_suppression(address, suppressed)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::CONTACT_SUPPRESSION,
+            address.trim(),
+            !suppressed,
+        );
+        Ok(())
     }
 
     pub fn import_contacts_vcard(
@@ -2013,15 +2145,48 @@ impl MailxCore {
         group_by_subject: Option<bool>,
         exempt: bool,
     ) -> Result<Vec<SavedContactAggregation>, AppError> {
-        self.accounts()?
-            .set_contact_aggregation_scoped_with_options(
+        let normalized_addr = address.trim().to_ascii_lowercase();
+        let (previous, before_keys, after_keys) = {
+            let mut accounts = self.accounts()?;
+            let before_keys: std::collections::HashSet<String> = accounts
+                .storage()
+                .export_synced_contact_aggregations()?
+                .into_iter()
+                .filter(|r| r.address == normalized_addr)
+                .map(|r| r.sender_name_key)
+                .collect();
+            let previous = accounts.set_contact_aggregation_scoped_with_options(
                 address,
                 sender_name,
                 aggregated,
                 custom_name,
                 group_by_subject,
                 exempt,
-            )
+            )?;
+            let after_keys: std::collections::HashSet<String> = accounts
+                .storage()
+                .export_synced_contact_aggregations()?
+                .into_iter()
+                .filter(|r| r.address == normalized_addr)
+                .map(|r| r.sender_name_key)
+                .collect();
+            (previous, before_keys, after_keys)
+        };
+        for key in before_keys.difference(&after_keys) {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::CONTACT_AGGREGATION,
+                &format!("{normalized_addr}\n{key}"),
+                true,
+            );
+        }
+        for key in &after_keys {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::CONTACT_AGGREGATION,
+                &format!("{normalized_addr}\n{key}"),
+                false,
+            );
+        }
+        Ok(previous)
     }
 
     /// Updates or clears the local custom display name on an existing aggregation rule.
@@ -2031,8 +2196,24 @@ impl MailxCore {
         sender_name: Option<&str>,
         custom_name: Option<&str>,
     ) -> Result<ContactAggregation, AppError> {
-        self.accounts()?
-            .rename_contact_aggregation(address, sender_name, custom_name)
+        let updated =
+            self.accounts()?
+                .rename_contact_aggregation(address, sender_name, custom_name)?;
+        let normalized_addr = updated.address.trim().to_ascii_lowercase();
+        let sn_key = updated
+            .sender_name
+            .as_deref()
+            .map(|name| {
+                name.trim_matches([' ', '\t', '\n', '\r'])
+                    .to_ascii_lowercase()
+            })
+            .unwrap_or_default();
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::CONTACT_AGGREGATION,
+            &format!("{normalized_addr}\n{sn_key}"),
+            false,
+        );
+        Ok(updated)
     }
 
     /// Inspects distinct sender names and existing aggregation rules on `address`.
