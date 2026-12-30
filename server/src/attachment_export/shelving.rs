@@ -1,4 +1,4 @@
-//! Explicit acknowledgement for individual unverifiable publications.
+//! Explicit acknowledgement for individual unverifiable writes and publications.
 //! Never modify files, discard journals or schedule work here.
 use super::*;
 use axum::extract::Path;
@@ -6,8 +6,9 @@ use jobs::Selection;
 use rusqlite::params;
 
 pub(super) const ELIGIBLE: &str = "status IN ('failed','waiting')
-    AND json_type(pending,'$.temp') IS 'text' AND json_type(pending,'$.name') IS 'text'
-    AND json_type(pending,'$.stamp') IS 'object'";
+    AND ((json_type(pending,'$.writing') IS 'text' AND status='failed')
+    OR (json_type(pending,'$.temp') IS 'text' AND json_type(pending,'$.name') IS 'text'
+    AND json_type(pending,'$.stamp') IS 'object'))";
 
 pub(super) async fn shelve(
     Extension(access): Extension<Access>,

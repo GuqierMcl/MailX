@@ -326,6 +326,71 @@ async fn verified_numbered_rename_retires_only_its_previous_owner() -> Result<()
 }
 
 #[tokio::test]
+async fn replaced_directory_can_be_shelved_and_cancel_retry_only_cleans_up() -> Result<()> {
+    let data = instance_dir();
+    let root = instance_dir();
+    let config = ServerConfig::from_lookup(|key| match key {
+        "MAILX_DATA_DIR" => Some(data.path().to_string_lossy().into_owned()),
+        "MAILX_EXPORT_DIR" => Some(root.path().to_string_lossy().into_owned()),
+        _ => None,
+    })
+    .unwrap();
+    let state = AppState::new(config).unwrap();
+    let session = state.test_owner().await;
+    let runtime = state.ready_runtime().unwrap();
+    let service = &state.exports;
+    let guard = service.worker.exclusive.lock().await;
+    enqueue_targets(service, &["work", "cancel"], true)?;
+    service.db(|db| {
+        db.execute("UPDATE attachment_export_settings SET enabled=1",[])?;
+        db.execute("UPDATE attachment_export_items SET pending=?1,status=CASE WHEN id=1 THEN 'running' ELSE 'cancelling' END",
+            [json!({"writing":storage::random(),"identity":"test"}).to_string()])?;
+        Ok(())
+    })?;
+    for folder in ["work", "cancel"] {
+        std::fs::rename(
+            root.path().join(folder),
+            root.path().join(format!("old-{folder}")),
+        )?;
+        std::fs::create_dir(root.path().join(folder))?;
+    }
+    assert!(service.process(&runtime)?);
+    assert!(service.process(&runtime)?);
+    assert!(!service.process(&runtime)?);
+    let count = |status: &str| {
+        service.db(|db| Ok(db.query_row("SELECT count(*) FROM attachment_export_items WHERE status=? AND pending IS NOT NULL",[status], |r|r.get::<_,u32>(0))?))
+    };
+    assert_eq!(count("failed")?, 2);
+    let access = || {
+        Extension(Access {
+            state: state.clone(),
+            session: session.validated(),
+            client_ip: "test".into(),
+        })
+    };
+    let path = || axum::extract::Path("job".to_string());
+    let selection = |ids: Vec<i64>| Json(serde_json::from_value(json!({"itemIds":ids})).unwrap());
+    let _ = shelving::shelve(access(), path(), selection(vec![1, 2])).await?;
+    assert_eq!(count("shelved")?, 2);
+    std::fs::rename(root.path().join("cancel"), root.path().join("new-cancel"))?;
+    std::fs::rename(root.path().join("old-cancel"), root.path().join("cancel"))?;
+    let _ = shelving::unshelve(access(), path(), selection(vec![2])).await?;
+    let _ = jobs::retry(access(), path(), selection(vec![2])).await?;
+    assert_eq!(count("cancelling")?, 1);
+    assert!(service.process(&runtime)?);
+    assert!(service.db(|db| Ok(db.query_row(
+        "SELECT status='cancelled' AND pending IS NULL FROM attachment_export_items WHERE id=2",
+        [],
+        |r| r.get::<_, bool>(0)
+    )?))?);
+    state.begin_shutdown();
+    drop(guard);
+    drop(runtime);
+    assert!(state.shutdown().await);
+    Ok(())
+}
+
+#[tokio::test]
 async fn slow_export_drain_does_not_delay_mailbox_shutdown() -> Result<()> {
     let data = instance_dir();
     let root = instance_dir();

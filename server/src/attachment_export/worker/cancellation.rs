@@ -51,10 +51,20 @@ impl Item {
         let Some(Journal::Writing(writing)) = &self.pending else {
             return Err(Failure::Storage);
         };
+        let replaced = matches!(target, Err(Failure::Changed));
         let result = target.and_then(|dir| dir.discard_partial(writing));
         service.db(|db| {
             let tx = immediate(db)?;
-            if let Err(error) = result {
+            if replaced {
+                // Never retry a cancelled export as a new write. Retain the
+                // original directory binding for explicit cleanup after recovery.
+                tx.execute(
+                    "UPDATE attachment_export_items SET status='failed',error='changed',
+                    pending=json_set(pending,'$.cancel',1) WHERE id=? AND status='cancelling'",
+                    [self.id],
+                )?;
+                jobs::finish(&tx, &self.job)?;
+            } else if let Err(error) = result {
                 let code = serde_json::to_value(error).map_err(|_| Failure::Storage)?;
                 tx.execute(
                     "UPDATE attachment_export_items SET error=?,wake=unixepoch()+15

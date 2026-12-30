@@ -291,7 +291,8 @@ fn apply(db: &Connection, id: &str, op: Operation, selection: &Selection) -> Res
         _ if hidden => 0,
         Operation::Retry | Operation::Cancel => {
             let change = if op == Operation::Retry {
-                "SET status='queued',error=NULL,wake=0 WHERE status='failed'".to_owned()
+                "SET status=CASE WHEN json_extract(pending,'$.cancel')=1 THEN 'cancelling' ELSE 'queued' END,
+                    error=NULL,wake=0 WHERE status='failed'".to_owned()
             } else {
                 format!("SET status=CASE WHEN pending IS NULL THEN 'cancelled' ELSE 'cancelling' END,
                     wake=0, error=NULL WHERE {}", history::CANCEL)
