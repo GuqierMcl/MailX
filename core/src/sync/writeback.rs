@@ -18,9 +18,9 @@ use crate::{
     accounts::{AccountService, sync_plan::PlanError},
     diagnostics::{
         DiagnosticBackend, DiagnosticContext, DiagnosticEvent, DiagnosticSink, ImapDeletionCommand,
-        ImapDeletionGiveBack,
+        ImapDeletionGiveBack, ImapLoginChannel,
     },
-    imap::{self, ImapError, Session},
+    imap::{ImapError, Session},
     storage::{
         Flag, PendingChange,
         deletions::{PendingDeletion, TrashCopy},
@@ -881,15 +881,17 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
         WritePlan::Imap(plan) => plan,
     };
     let queued = changes.len() + deletions.len() + moves.len();
+    let sink = crate::accounts::lock_service(service.as_ref())
+        .diagnostics
+        .get();
     let diagnostics = if deletions.is_empty() {
         None
     } else {
-        crate::accounts::lock_service(service.as_ref())
-            .diagnostics
-            .get()
+        sink.clone()
             .map(|sink| DeletionDiagnostics::new(sink, account_id))
     };
-    let mut session = match imap::open_session(&plan.route, &plan.login).await {
+    let opened = super::diagnostics::open_session(&plan, ImapLoginChannel::WriteBack, sink).await;
+    let mut session = match opened {
         Ok(session) => session,
         Err(error) => return failed_round(error, queued),
     };

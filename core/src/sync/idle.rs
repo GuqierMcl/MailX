@@ -14,9 +14,11 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
+use super::diagnostics::PushDiagnostics;
 use super::manager::{Shared, SyncError, SyncWake, WorkerToken, with_store};
 use super::writeback::retry_delay;
 use crate::accounts::sync_plan::PlanError;
+use crate::diagnostics::ImapLoginChannel;
 use crate::error::ErrorCode;
 use crate::imap::{self, IdleWake, ImapError, Session};
 
@@ -92,6 +94,7 @@ pub(super) struct WatchContext {
     pub sync_wake: Arc<SyncWake>,
     pub control: Arc<IdleControl>,
     pub timing: Timing,
+    pub diagnostics: Option<PushDiagnostics>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -116,11 +119,14 @@ impl Default for Timing {
 impl WatchContext {
     pub(super) fn set_health(&self, health: IdleHealth) {
         // `send_if_modified` so the sync worker is only woken by real changes.
-        self.health.send_if_modified(|current| {
+        let changed = self.health.send_if_modified(|current| {
             let changed = *current != health;
             *current = health;
             changed
         });
+        if changed && let Some(log) = &self.diagnostics {
+            log.state(health);
+        }
     }
 }
 
@@ -149,7 +155,7 @@ async fn connect(shared: Arc<Shared>, token: WorkerToken) -> Result<Session, Con
     if plan.mailbox_source_id != token.source {
         return Err(ConnectFailure::Stop);
     }
-    imap::open_session(&plan.route, &plan.login)
+    super::diagnostics::open_session(&plan, ImapLoginChannel::Push, shared.events.diagnostics())
         .await
         .map_err(ConnectFailure::Imap)
 }

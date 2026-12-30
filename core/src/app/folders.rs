@@ -1103,6 +1103,7 @@ fn map_imap_error(error: ImapError) -> AppError {
         ImapError::SignInRequired | ImapError::OAuthRejected => {
             AppError::new(ErrorCode::SignInRequired)
         }
+        ImapError::ServerBusy => AppError::new(ErrorCode::ServerBusy),
         ImapError::ProviderPolicy => AppError::new(ErrorCode::ProviderPolicy),
         ImapError::AlreadyExists => AppError::new(ErrorCode::FolderAlreadyExists),
         ImapError::Rejected => AppError::new(ErrorCode::FolderRejected),

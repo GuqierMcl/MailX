@@ -94,6 +94,7 @@ describe("mobile sync-status quiet window", () => {
       "timeout",
       "tls",
       "proxy",
+      "serverBusy",
       "authentication",
       "storage",
     ];

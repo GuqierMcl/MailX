@@ -57,7 +57,7 @@ impl From<ImapError> for Failure {
             ImapError::Authentication(_) | ImapError::SignInRequired => {
                 Self::Permanent("authentication")
             }
-            ImapError::OAuthRejected => Self::Transient("protocol"),
+            ImapError::OAuthRejected | ImapError::ServerBusy => Self::Transient("protocol"),
             ImapError::Rejected | ImapError::AlreadyExists | ImapError::ProviderPolicy => {
                 Self::Permanent("serverRejected")
             }
@@ -86,7 +86,13 @@ async fn write(
     .await?
     .map_err(Failure::Permanent)?;
     let plan = plan?;
-    let mut session = imap::open_body_session(&plan.route, &plan.login).await?;
+    let sink = crate::accounts::lock_service(service).diagnostics.get();
+    let mut session = crate::sync::diagnostics::open_body_session(
+        &plan,
+        crate::diagnostics::ImapLoginChannel::SentCopy,
+        sink,
+    )
+    .await?;
     if job.search_first {
         let info =
             check_target(&mut session, service, &job.id, &folder, &account, revision).await?;

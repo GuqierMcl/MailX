@@ -5,7 +5,7 @@ use std::fmt;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll, ready};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -20,6 +20,9 @@ const MODE_PASSTHROUGH: u8 = 2;
 #[derive(Clone, Debug)]
 pub(in crate::imap) struct ReceiveGuard {
     state: Arc<AtomicU8>,
+    /// The connection itself ended while gated, as opposed to the server
+    /// sending something unusable. Parsers report both the same way.
+    ended: Arc<AtomicBool>,
     budget_epoch: Arc<AtomicU64>,
     payload_limit: Arc<AtomicUsize>,
 }
@@ -28,6 +31,7 @@ impl Default for ReceiveGuard {
     fn default() -> Self {
         Self {
             state: Arc::new(AtomicU8::new(0)),
+            ended: Arc::new(AtomicBool::new(false)),
             budget_epoch: Arc::new(AtomicU64::new(0)),
             payload_limit: Arc::new(AtomicUsize::new(Limits::default().payload)),
         }
@@ -64,6 +68,24 @@ impl ReceiveGuard {
             3 => Err(ImapError::ProviderPolicy),
             _ => result,
         }
+    }
+
+    /// [`check`](Self::check) for the end of a sign-in, where losing the
+    /// connection is a network failure and not an answer from the server.
+    pub(in crate::imap) fn check_login<T>(
+        &self,
+        result: Result<T, ImapError>,
+    ) -> Result<T, ImapError> {
+        match self.check(result) {
+            Err(ImapError::Protocol(_)) if self.is_clean() && self.ended() => {
+                Err(crate::imap::login_disconnected())
+            }
+            other => other,
+        }
+    }
+
+    pub(in crate::imap) fn ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
     }
 
     pub(in crate::imap) fn is_clean(&self) -> bool {
@@ -122,6 +144,26 @@ fn is_negative_expunge_line(line: &[u8]) -> bool {
     rest.len() >= 7
         && rest[..7].eq_ignore_ascii_case(b"EXPUNGE")
         && rest[7..].iter().all(|byte| *byte == b' ')
+}
+
+/// Reads from the connection and notes when it is over. Corrupt TLS records
+/// arrive as `InvalidData`; they are the peer's doing, not a lost connection.
+fn poll_connection(
+    stream: &mut BoxedStream,
+    ended: &AtomicBool,
+    context: &mut Context<'_>,
+    buffer: &mut ReadBuf<'_>,
+) -> Poll<io::Result<()>> {
+    let before = buffer.filled().len();
+    let result = ready!(Pin::new(stream).poll_read(context, buffer));
+    let over = match &result {
+        Ok(()) => buffer.filled().len() == before,
+        Err(error) => error.kind() != io::ErrorKind::InvalidData,
+    };
+    if over {
+        ended.store(true, Ordering::Release);
+    }
+    Poll::Ready(result)
 }
 
 enum Stage {
@@ -350,7 +392,12 @@ impl AsyncRead for ReceiveStream {
                     // the TLS handshake after the STARTTLS completion line.
                     let mut byte = [0];
                     let mut received = ReadBuf::new(&mut byte);
-                    ready!(Pin::new(&mut this.stream).poll_read(context, &mut received))?;
+                    ready!(poll_connection(
+                        &mut this.stream,
+                        &this.guard.ended,
+                        context,
+                        &mut received
+                    ))?;
                     if received.filled().is_empty() {
                         return Poll::Ready(Ok(()));
                     }
@@ -414,7 +461,12 @@ impl AsyncRead for ReceiveStream {
                     let mut chunk = [0; READ_CHUNK];
                     let requested = (*remaining).min(output.remaining()).min(chunk.len());
                     let mut received = ReadBuf::new(&mut chunk[..requested]);
-                    ready!(Pin::new(&mut this.stream).poll_read(context, &mut received))?;
+                    ready!(poll_connection(
+                        &mut this.stream,
+                        &this.guard.ended,
+                        context,
+                        &mut received
+                    ))?;
                     let received = received.filled();
                     this.budget.received = match this
                         .budget
@@ -443,11 +495,21 @@ impl AsyncWrite for ReceiveStream {
         context: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().stream).poll_write(context, bytes)
+        let this = self.get_mut();
+        let result = ready!(Pin::new(&mut this.stream).poll_write(context, bytes));
+        if result.is_err() {
+            this.guard.ended.store(true, Ordering::Release);
+        }
+        Poll::Ready(result)
     }
 
     fn poll_flush(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().stream).poll_flush(context)
+        let this = self.get_mut();
+        let result = ready!(Pin::new(&mut this.stream).poll_flush(context));
+        if result.is_err() {
+            this.guard.ended.store(true, Ordering::Release);
+        }
+        Poll::Ready(result)
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {

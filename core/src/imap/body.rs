@@ -12,7 +12,7 @@ use async_imap::imap_proto::{AttributeValue, MessageSection, Response, SectionPa
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::time::timeout;
 
-use super::{COMMAND_TIMEOUT, ImapError, ImapLogin, Session};
+use super::{COMMAND_TIMEOUT, ImapError, ImapLogin, LoginTrace, Session};
 #[cfg(test)]
 use crate::accounts::types::TlsMode;
 use crate::mail::render::MAX_MESSAGE_BYTES;
@@ -35,22 +35,32 @@ pub(crate) async fn open_body_session(
     route: &NetRoute,
     login: &ImapLogin,
 ) -> Result<Session, ImapError> {
+    open_body_session_traced(route, login, &LoginTrace::default()).await
+}
+
+/// [`open_body_session`], recording in `trace` how far the sign-in got.
+pub(crate) async fn open_body_session_traced(
+    route: &NetRoute,
+    login: &ImapLogin,
+    trace: &LoginTrace,
+) -> Result<Session, ImapError> {
     Box::pin(super::with_resolved_login(
         route,
         login,
+        trace,
         |login| async move {
             let guard = ReceiveGuard::default();
             let result = async {
                 // Unlike header sync, the body connection keeps its receive gate for
                 // EXAMINE and MIME transfer as well as authentication.
                 let (client, _gate) =
-                    Box::pin(super::connect_client(route, &login, &guard)).await?;
-                let mut session = Box::pin(super::authenticate(client, &login)).await?;
+                    Box::pin(super::connect_client(route, &login, &guard, trace)).await?;
+                let mut session = Box::pin(super::authenticate(client, &login, trace)).await?;
                 session.body_guard = Some(guard.clone());
                 Ok(session)
             }
             .await;
-            guard.check(result)
+            guard.check_login(result)
         },
     ))
     .await

@@ -22,7 +22,7 @@ use crate::{
     accounts::{AccountService, backend::MailBackend, sync_plan::PlanError},
     diagnostics::{
         BodyFetchMode, BodyFetchOutcome, BodyFetchStage, DiagnosticBackend, DiagnosticEvent,
-        DiagnosticSink,
+        DiagnosticSink, ImapLoginChannel,
     },
     events::{BodyDownloadProgress, CoreEvent, Events},
     imap::{self, ImapError},
@@ -3320,7 +3320,10 @@ async fn fetch_ews(
 
 fn retryable(error: &ImapError) -> bool {
     match error {
-        ImapError::Timeout | ImapError::OAuthRejected | ImapError::Protocol(_) => true,
+        ImapError::Timeout
+        | ImapError::OAuthRejected
+        | ImapError::ServerBusy
+        | ImapError::Protocol(_) => true,
         ImapError::Net(error) => {
             !matches!(error, crate::net::NetError::Certificate(_)) && !error.is_tls_incompatible()
         }
@@ -3355,8 +3358,8 @@ async fn connect(
                 .map_err(|_| ImapError::Protocol("test connector stopped".into()))?;
         }
     }
-    let _ = shared;
-    imap::open_body_session(&plan.route, &plan.login).await
+    super::diagnostics::open_body_session(plan, ImapLoginChannel::Body, shared.diagnostics.clone())
+        .await
 }
 
 fn complete(shared: &Shared, token: &Token, result: FlightOutcome) {

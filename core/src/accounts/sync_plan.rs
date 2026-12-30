@@ -27,6 +27,7 @@ use crate::sync::headers::MessageRecord;
 
 #[derive(Debug)]
 pub(crate) struct SyncPlan {
+    pub account_id: String,
     pub mailbox_source_id: String,
     pub login: ImapLogin,
     pub route: NetRoute,
@@ -293,6 +294,7 @@ impl AccountService {
         route.image_proxy_dns = false;
 
         Ok(SyncPlan {
+            account_id: account.id.clone(),
             mailbox_source_id: account.mailbox_source_id.clone(),
             login: ImapLogin {
                 host: imap.host.clone(),

@@ -90,6 +90,8 @@ pub enum ConnectionVerificationCode {
     Certificate,
     Timeout,
     Authentication,
+    /// The server is limiting sign-ins for now; the credentials are not in question.
+    ServerBusy,
     ProviderPolicy,
     AuthUnavailable,
     Protocol,
@@ -823,6 +825,7 @@ fn imap_failure(error: ImapError) -> ProtocolVerification {
         ImapError::Authentication(_) | ImapError::SignInRequired | ImapError::OAuthRejected => {
             (S::Authentication, C::Authentication)
         }
+        ImapError::ServerBusy => (S::Authentication, C::ServerBusy),
         ImapError::ProviderPolicy => (S::Authentication, C::ProviderPolicy),
         ImapError::Unsupported(_) => (S::Connection, C::Unsupported),
         _ => (S::Mailbox, C::Protocol),

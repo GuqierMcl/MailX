@@ -76,6 +76,52 @@ fn retry_storms_keep_the_first_event_and_count_subsequent_rounds() {
 }
 
 #[test]
+fn repeated_sign_in_failures_are_counted_until_the_reason_changes() {
+    use mailx_core::diagnostics::{ImapLoginChannel, ImapLoginReason, ImapLoginStage};
+
+    let profile = tempfile::tempdir().unwrap();
+    let mut writer = Writer::new(profile.path());
+    let now = Instant::now();
+    let failure = |channel, reason| DiagnosticEvent::ImapLoginFailure {
+        account: 1,
+        channel,
+        stage: ImapLoginStage::Login,
+        reason,
+    };
+    for _ in 0..3 {
+        writer.record(failure(ImapLoginChannel::Body, ImapLoginReason::Limit), now);
+    }
+    writer.record(failure(ImapLoginChannel::Push, ImapLoginReason::Limit), now);
+    writer.record(
+        failure(ImapLoginChannel::Body, ImapLoginReason::Disconnected),
+        now,
+    );
+    writer.flush_repeats(now + REPEAT_INTERVAL, false);
+    let records = read_records(&profile.path().join("logs/diagnostics.jsonl"));
+    let seen: Vec<_> = records
+        .iter()
+        .map(|record| {
+            assert_eq!(record["event"], "imap_login_failure");
+            assert_eq!(record["stage"], "login");
+            (
+                record["channel"].as_str().unwrap(),
+                record["reason"].as_str().unwrap(),
+                record.get("repeats").and_then(|count| count.as_u64()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("body", "limit", None),
+            ("push", "limit", None),
+            ("body", "disconnected", None),
+            ("body", "limit", Some(2)),
+        ]
+    );
+}
+
+#[test]
 fn recovery_ends_a_retry_episode() {
     let profile = tempfile::tempdir().unwrap();
     let mut writer = Writer::new(profile.path());

@@ -9,6 +9,7 @@ use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, Utc};
 use tokio::time::Instant;
 
 use super::{
+    diagnostics::StoredMail,
     folders::FolderRecord,
     headers::MessageRecord,
     manager::{self, Outcome, Reconcile, Shared, SyncError, WorkerToken, with_store},
@@ -205,6 +206,8 @@ async fn round(
         shared
             .announce(
                 token,
+                &folder_id,
+                round.stored,
                 round.arrivals,
                 round.rule_effects.suppress_notification_ids,
             )
@@ -537,6 +540,7 @@ async fn sync_folder(
     .await?;
     round.changed = stored.changed;
     round.arrivals = stored.arrivals;
+    round.stored = stored.stored;
     round.rule_effects = stored.rule_effects;
     if !waiting_unread
         && let (Some((server_unread, server_total)), Some((effective_unseen, _))) =
@@ -820,21 +824,26 @@ fn store_delta(
         &target.folder_id,
     )?)? > 0;
 
-    if !cursor.created && cursor.backfill_done {
-        // Only hot-window delta additions can trigger incoming rules and new-mail
-        // notifications; out-of-window historical unread/flagged supplements must not.
+    let comparable = !cursor.created && cursor.backfill_done;
+    // Only hot-window delta additions can trigger incoming rules and new-mail
+    // notifications; out-of-window historical unread/flagged supplements must not.
+    let is_newer =
+        |item: &MessageRecord| item.uid > previous_highest && hot_assigned_uids.contains(&item.uid);
+    let arrival_since = (now - Duration::hours(24)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    round.stored = StoredMail::count(
+        &new_records,
+        comparable.then_some(&is_newer),
+        &arrival_since,
+    );
+    if comparable {
         let arrived: Vec<_> = new_records
             .iter()
-            .filter(|item| item.uid > previous_highest && hot_assigned_uids.contains(&item.uid))
+            .filter(|item| is_newer(item))
             .map(|item| item.uid)
             .collect();
         if !arrived.is_empty() {
             let rule_effects = service.apply_incoming_rules_to_uids(target, &arrived, now);
-            let arrivals = service.new_arrivals(
-                target,
-                &arrived,
-                &(now - Duration::hours(24)).to_rfc3339_opts(SecondsFormat::Millis, true),
-            )?;
+            let arrivals = service.new_arrivals(target, &arrived, &arrival_since)?;
             round.changed |= rule_effects.affected.changed_count > 0;
             round.rule_effects = rule_effects;
             round.arrivals = arrivals;

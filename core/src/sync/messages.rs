@@ -12,7 +12,8 @@ use crate::events::NewMailMessage;
 use crate::imap::{ExaminedMailbox, FolderStatus, ImapError, Session};
 use crate::mail::FolderRole;
 
-use super::headers::parse_header;
+use super::diagnostics::StoredMail;
+use super::headers::{MessageRecord, parse_header};
 use super::manager::{Shared, SyncError, SyncFailure, WorkerToken, with_store};
 
 const WINDOW_DAYS: i64 = 30;
@@ -408,6 +409,8 @@ pub(super) struct FolderRound {
     pub changed: bool,
     /// New unread inbox mail stored in this round.
     pub arrivals: Vec<NewMailMessage>,
+    /// Everything stored in this round, counted for the diagnostic log.
+    pub stored: StoredMail,
     /// Cached mails whose flags the server would not confirm; they keep their
     /// last known state. Reported as a retryable warning, not a failure.
     pub unresolved_flags: usize,
@@ -705,6 +708,11 @@ pub(super) async fn sync_folder(
                     .collect()
             })
             .unwrap_or_default();
+        let batch_stored = StoredMail::count(
+            &records,
+            arrived_after.map(|after| move |record: &MessageRecord| record.uid > after),
+            &arrival_since,
+        );
         let safe_highest = watermark.record_stored(records.iter().map(|record| record.uid));
         let guard = target.clone();
         let since = arrival_since.clone();
@@ -723,6 +731,7 @@ pub(super) async fn sync_folder(
             })
             .await?;
         written(stored_rows, changed)?;
+        round.stored.add(batch_stored);
         stored_new_count = stored_new_count.saturating_add(batch_record_count);
         if !batch_rule_effects.suppress_notification_ids.is_empty() {
             round

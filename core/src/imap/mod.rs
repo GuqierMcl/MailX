@@ -8,15 +8,17 @@ pub(crate) use body::{
     BodyProgress, BodyProgressSink, ContentFetchError, FetchedBody, SectionStreamError,
 };
 mod idle;
+mod login;
 #[cfg(test)]
 mod peer;
 mod policy;
 mod preview;
 pub(crate) mod utf7;
-pub(crate) use body::open_body_session;
 #[cfg(test)]
 pub(crate) use body::test_body_session;
+pub(crate) use body::{open_body_session, open_body_session_traced};
 pub(crate) use idle::{IdleSession, IdleWake};
+pub(crate) use login::LoginTrace;
 #[cfg(test)]
 pub(crate) use peer::{TestPeer, scripted_session};
 #[cfg(test)]
@@ -43,7 +45,7 @@ use tokio::time::timeout;
 use crate::accounts::types::TlsMode;
 use crate::diagnostics::{
     DiagnosticContext, DiagnosticEvent, DiagnosticSink, ImapDiagnosticOutcome, ImapFlagsPhase,
-    ImapSearchKind,
+    ImapLoginReason, ImapLoginStage, ImapSearchKind,
 };
 use crate::mail::compatibility::ProviderCompatibility;
 use crate::net::{self, BoxedStream, NetError, NetRoute};
@@ -104,6 +106,10 @@ pub(crate) enum ImapError {
     /// itself has not reported reauthorization required (can happen transiently
     /// on backend routing glitches).
     OAuthRejected,
+    /// The server turned the login away for now: it throttles sign-ins, has too
+    /// many connections open or is briefly unavailable. The credentials are not
+    /// in question and a later attempt can succeed. Never contains server text.
+    ServerBusy,
     /// A recognized provider security policy rejected access. Never contains server text.
     ProviderPolicy,
     /// The server does not support a required step, such as STARTTLS.
@@ -129,6 +135,7 @@ impl fmt::Display for ImapError {
             Self::Authentication(reason) => write!(formatter, "login rejected: {reason}"),
             Self::SignInRequired => formatter.write_str("mailbox sign-in needs to be renewed"),
             Self::OAuthRejected => formatter.write_str("mailbox server rejected OAuth login"),
+            Self::ServerBusy => formatter.write_str("mail server is limiting sign-ins for now"),
             Self::ProviderPolicy => formatter.write_str("provider security policy rejected access"),
             Self::Unsupported(reason) => write!(formatter, "unsupported by server: {reason}"),
             Self::Protocol(reason) => write!(formatter, "protocol error: {reason}"),
@@ -159,7 +166,9 @@ impl ImapError {
             Self::ProviderPolicy => ImapDiagnosticOutcome::Policy,
             Self::Unsupported(_) => ImapDiagnosticOutcome::Unsupported,
             Self::Protocol(_) => ImapDiagnosticOutcome::Protocol,
-            Self::Rejected | Self::AlreadyExists => ImapDiagnosticOutcome::Rejected,
+            Self::Rejected | Self::AlreadyExists | Self::ServerBusy => {
+                ImapDiagnosticOutcome::Rejected
+            }
             Self::Mailbox(_) => ImapDiagnosticOutcome::Mailbox,
             Self::TooLarge => ImapDiagnosticOutcome::TooLarge,
         }
@@ -181,6 +190,14 @@ impl From<ImapProtocolError> for ImapError {
         // header or credential data. Never forward their Display/Debug output.
         Self::Protocol("IMAP command failed".into())
     }
+}
+
+/// The reason of a connection that ended before the sign-in finished. The
+/// server was reached, so it differs from one that could not be opened.
+const LOGIN_DISCONNECTED: &str = "connection closed before sign-in finished";
+
+fn login_disconnected() -> ImapError {
+    ImapError::Net(NetError::Connect(LOGIN_DISCONNECTED.into()))
 }
 
 /// Names the failing command and a coarse cause without forwarding any
@@ -394,11 +411,20 @@ pub(crate) async fn open_session(
     route: &NetRoute,
     login: &ImapLogin,
 ) -> Result<Session, ImapError> {
-    with_resolved_login(route, login, |login| async move {
+    open_session_traced(route, login, &LoginTrace::default()).await
+}
+
+/// [`open_session`], recording in `trace` how far the sign-in got.
+pub(crate) async fn open_session_traced(
+    route: &NetRoute,
+    login: &ImapLogin,
+    trace: &LoginTrace,
+) -> Result<Session, ImapError> {
+    with_resolved_login(route, login, trace, |login| async move {
         let guard = body::ReceiveGuard::default();
         let result = async {
-            let (client, gate) = connect_client(route, &login, &guard).await?;
-            let result = authenticate(client, &login).await;
+            let (client, gate) = connect_client(route, &login, &guard, trace).await?;
+            let result = authenticate(client, &login, trace).await;
             // Header synchronization has its own command collectors; keep the
             // stream in chunked, literal-aware normalize-only mode for the rest
             // of the session so `* -<n> EXPUNGE` is normalized continuously
@@ -407,7 +433,7 @@ pub(crate) async fn open_session(
             result
         }
         .await;
-        guard.check(result)
+        guard.check_login(result)
     })
     .await
 }
@@ -418,23 +444,29 @@ pub(crate) async fn open_session(
 pub(super) async fn with_resolved_login<T, F, Fut>(
     route: &NetRoute,
     login: &ImapLogin,
+    trace: &LoginTrace,
     attempt: F,
 ) -> Result<T, ImapError>
 where
     F: Fn(ImapLogin) -> Fut,
     Fut: std::future::Future<Output = Result<T, ImapError>>,
 {
-    let resolved = resolve_login(route, login).await?;
+    let resolved = resolve_login(route, login, trace).await?;
     let credential = resolved.credential.clone();
     match attempt(resolved).await {
         Err(ImapError::OAuthRejected) if credential.reject() => {
-            attempt(resolve_login(route, login).await?).await
+            attempt(resolve_login(route, login, trace).await?).await
         }
         other => other,
     }
 }
 
-async fn resolve_login(route: &NetRoute, login: &ImapLogin) -> Result<ImapLogin, ImapError> {
+async fn resolve_login(
+    route: &NetRoute,
+    login: &ImapLogin,
+    trace: &LoginTrace,
+) -> Result<ImapLogin, ImapError> {
+    trace.enter(ImapLoginStage::Credential);
     let mut resolved = login.clone();
     resolved.credential = login
         .credential
@@ -455,7 +487,16 @@ async fn resolve_login(route: &NetRoute, login: &ImapLogin) -> Result<ImapLogin,
             crate::auth::OAuthError::Network => ImapError::Net(NetError::Connect(
                 "could not reach the email provider's sign-in service".into(),
             )),
-            _ => ImapError::Protocol("OAuth credential preparation failed".into()),
+            // The sign-in service answered but cannot issue a token right now.
+            error @ (crate::auth::OAuthError::RateLimited
+            | crate::auth::OAuthError::ServerUnavailable) => {
+                trace.note(login::token_reason(error));
+                ImapError::ServerBusy
+            }
+            error => {
+                trace.note(login::token_reason(error));
+                ImapError::Protocol("OAuth credential preparation failed".into())
+            }
         })?;
     Ok(resolved)
 }
@@ -488,9 +529,14 @@ pub(crate) async fn prove_mailbox_access(
 /// Exchange Online occasionally rejects or drops the very first XOAUTH2 proof
 /// on a fresh token or cold backend route (`NO [UNAVAILABLE]`, greeting reset,
 /// or `BAD User is authenticated but not connected`). Retry once after a short
-/// pause; transport, proxy, TLS, timeout and policy failures fail immediately.
+/// pause; a server that could not be reached, proxy, TLS, timeout and policy
+/// failures fail immediately.
 fn should_retry_mailbox_proof(error: &ImapError) -> bool {
-    matches!(error, ImapError::Protocol(_) | ImapError::OAuthRejected)
+    match error {
+        ImapError::Protocol(_) | ImapError::OAuthRejected | ImapError::ServerBusy => true,
+        ImapError::Net(NetError::Connect(reason)) => reason == LOGIN_DISCONNECTED,
+        _ => false,
+    }
 }
 
 async fn run_mailbox_proof<T, F, Fut>(mut attempt: F) -> Result<T, crate::auth::OAuthError>
@@ -567,8 +613,9 @@ async fn connect_client(
     route: &NetRoute,
     login: &ImapLogin,
     guard: &body::ReceiveGuard,
+    trace: &LoginTrace,
 ) -> Result<(Client<BoxedStream>, body::PlaintextGate), ImapError> {
-    connect_client_with_tls(route, login, guard, &ImapTlsSource::Platform).await
+    connect_client_with_tls(route, login, guard, &ImapTlsSource::Platform, trace).await
 }
 
 async fn connect_client_with_tls(
@@ -576,11 +623,12 @@ async fn connect_client_with_tls(
     login: &ImapLogin,
     guard: &body::ReceiveGuard,
     tls: &ImapTlsSource,
+    trace: &LoginTrace,
 ) -> Result<(Client<BoxedStream>, body::PlaintextGate), ImapError> {
     net::with_tls_fallback(
         &login.host,
         login.port,
-        |stack| connect_client_on(route, login, guard, tls, stack),
+        |stack| connect_client_on(route, login, guard, tls, stack, trace),
         |error| match error {
             ImapError::Net(error) => error.tls_fallback_step(),
             _ => None,
@@ -595,21 +643,26 @@ async fn connect_client_on(
     guard: &body::ReceiveGuard,
     tls: &ImapTlsSource,
     stack: net::TlsStack,
+    trace: &LoginTrace,
 ) -> Result<(Client<BoxedStream>, body::PlaintextGate), ImapError> {
+    trace.enter(ImapLoginStage::Connect);
     let stream = net::connect(route, &login.host, login.port).await?;
     match login.tls {
         TlsMode::Implicit => {
             let stream = tls.upgrade(stream, login, stack).await?;
             let (stream, gate) = guard.wrap(stream);
-            Ok((greet(stream).await?, gate))
+            Ok((greet(stream, trace).await?, gate))
         }
         TlsMode::StartTls => {
             let (stream, plaintext) = guard.wrap(stream);
-            let mut client = greet(stream).await?;
+            let mut client = greet(stream, trace).await?;
+            trace.enter(ImapLoginStage::Connect);
             step(client.run_command_and_check_ok("STARTTLS", None))
                 .await
                 .map_err(|error| match error {
                     ImapError::Timeout | ImapError::ProviderPolicy => error,
+                    // Losing the connection says nothing about STARTTLS support.
+                    _ if guard.ended() => login_disconnected(),
                     _ => ImapError::Unsupported("STARTTLS".into()),
                 })?;
             plaintext.disable();
@@ -621,7 +674,7 @@ async fn connect_client_on(
         // The user explicitly chose no encryption for this server.
         TlsMode::Plaintext => {
             let (stream, gate) = guard.wrap(stream);
-            Ok((greet(stream).await?, gate))
+            Ok((greet(stream, trace).await?, gate))
         }
     }
 }
@@ -632,7 +685,7 @@ pub(crate) async fn test_network_session(
     login: &ImapLogin,
     tls: std::sync::Arc<rustls::ClientConfig>,
 ) -> Result<Session, ImapError> {
-    with_resolved_login(route, login, |login| {
+    with_resolved_login(route, login, &LoginTrace::default(), |login| {
         let tls = tls.clone();
         async move {
             let stream = net::connect(route, &login.host, login.port).await?;
@@ -650,11 +703,20 @@ pub(crate) async fn test_session(
     stream: BoxedStream,
     login: &ImapLogin,
 ) -> Result<Session, ImapError> {
+    test_session_traced(stream, login, &LoginTrace::default()).await
+}
+
+#[cfg(test)]
+pub(crate) async fn test_session_traced(
+    stream: BoxedStream,
+    login: &ImapLogin,
+    trace: &LoginTrace,
+) -> Result<Session, ImapError> {
     let guard = body::ReceiveGuard::default();
     let (stream, gate) = guard.wrap(stream);
-    let result = async { authenticate(greet(stream).await?, login).await }.await;
+    let result = async { authenticate(greet(stream, trace).await?, login, trace).await }.await;
     gate.normalize_only();
-    guard.check(result)
+    guard.check_login(result)
 }
 
 /// A session over an in-memory peer that may SELECT and STORE, for the write-back
@@ -690,8 +752,11 @@ pub(crate) async fn fetch_folders(
     folders
 }
 
-/// Reads the server greeting that opens every IMAP connection.
-async fn greet(stream: BoxedStream) -> Result<Client<BoxedStream>, ImapError> {
+/// Reads the server greeting that opens every IMAP connection. A `BYE` in its
+/// place turns the client away before it signs in (RFC 3501 section 7.1.5),
+/// which servers do when they have too many connections.
+async fn greet(stream: BoxedStream, trace: &LoginTrace) -> Result<Client<BoxedStream>, ImapError> {
+    trace.enter(ImapLoginStage::Greeting);
     let mut client = Client::new(stream);
     let greeting = step(async {
         client
@@ -702,7 +767,25 @@ async fn greet(stream: BoxedStream) -> Result<Client<BoxedStream>, ImapError> {
     .await?;
     match greeting {
         Some(response) if policy::response(response.parsed()) => Err(ImapError::ProviderPolicy),
-        Some(_) => Ok(client),
+        Some(response) => match response.parsed() {
+            Response::Data {
+                status: Status::Bye,
+                outcome,
+            } => {
+                let text = format!(
+                    "code: {:?}, info: {:?}",
+                    outcome.code,
+                    outcome.information.as_deref()
+                );
+                trace.note(login::refusal_reason(
+                    &text,
+                    response_code(&text).as_deref(),
+                    ImapLoginReason::Goodbye,
+                ));
+                Err(ImapError::ServerBusy)
+            }
+            _ => Ok(client),
+        },
         None => Err(ImapError::Protocol(
             "connection closed before the greeting".into(),
         )),
@@ -770,6 +853,7 @@ fn is_transient_login_info(text: &str) -> bool {
         b"maximum number of connections",
         b"connection limit",
         b"rate limit",
+        b"throttled",
         b"server unavailable",
         b"service unavailable",
         b"server busy",
@@ -788,10 +872,18 @@ fn is_transient_login_info(text: &str) -> bool {
     NEEDLES.iter().any(|needle| contains(needle))
 }
 
+/// Whether the server refused a login only for the moment. An explicit
+/// permanent code wins over any wording around it.
+fn is_temporary_refusal(code: Option<&str>, text: &str) -> bool {
+    is_transient_auth_code(code) || (!is_permanent_auth_code(code) && is_transient_login_info(text))
+}
+
 async fn authenticate(
     client: Client<BoxedStream>,
     login: &ImapLogin,
+    trace: &LoginTrace,
 ) -> Result<Session, ImapError> {
+    trace.enter(ImapLoginStage::Login);
     let secret = login
         .credential
         .secret()
@@ -849,6 +941,15 @@ async fn authenticate(
             return match error {
                 ImapProtocolError::No(ref text) | ImapProtocolError::Bad(ref text) => {
                     let code = response_code(text);
+                    trace.note(login::refusal_reason(
+                        text,
+                        code.as_deref(),
+                        if matches!(error, ImapProtocolError::Bad(_)) {
+                            ImapLoginReason::BadCommand
+                        } else {
+                            ImapLoginReason::NoCode
+                        },
+                    ));
                     if login
                         .credential
                         .classify_rejection(&crate::auth::MailRejection {
@@ -860,11 +961,8 @@ async fn authenticate(
                         == Some(crate::auth::RejectionKind::ProtocolDisabledByAdministrator)
                     {
                         ImapError::ProviderPolicy
-                    } else if is_transient_auth_code(code.as_deref())
-                        || (!is_permanent_auth_code(code.as_deref())
-                            && is_transient_login_info(text))
-                    {
-                        ImapError::Protocol("OAuth authentication temporarily unavailable".into())
+                    } else if is_temporary_refusal(code.as_deref(), text) {
+                        ImapError::ServerBusy
                     } else {
                         ImapError::OAuthRejected
                     }
@@ -876,16 +974,29 @@ async fn authenticate(
             error if policy::library_rejection(&error) => ImapError::ProviderPolicy,
             ImapProtocolError::No(ref text) => {
                 let code = response_code(text);
-                if is_transient_auth_code(code.as_deref())
-                    || (!is_permanent_auth_code(code.as_deref()) && is_transient_login_info(text))
-                {
-                    ImapError::Protocol("IMAP login temporarily unavailable".into())
+                trace.note(login::refusal_reason(
+                    text,
+                    code.as_deref(),
+                    ImapLoginReason::NoCode,
+                ));
+                if is_temporary_refusal(code.as_deref(), text) {
+                    ImapError::ServerBusy
                 } else {
                     ImapError::Authentication("credentials were rejected".into())
                 }
             }
-            ImapProtocolError::Bad(_) => {
-                ImapError::Protocol("IMAP server rejected LOGIN command".into())
+            ImapProtocolError::Bad(ref text) => {
+                let code = response_code(text);
+                trace.note(login::refusal_reason(
+                    text,
+                    code.as_deref(),
+                    ImapLoginReason::BadCommand,
+                ));
+                if is_temporary_refusal(code.as_deref(), text) {
+                    ImapError::ServerBusy
+                } else {
+                    ImapError::Protocol("IMAP server rejected LOGIN command".into())
+                }
             }
             other => ImapError::from(other),
         }
@@ -908,6 +1019,7 @@ async fn authenticate(
         last_rejected_command: None,
         last_failed_command: None,
     };
+    trace.enter(ImapLoginStage::Capabilities);
     // The library collector drops tagged NO/BAD. Use the same checked
     // completion boundary as mailbox commands so policy refusals cannot vanish.
     let capabilities = session
@@ -2787,6 +2899,8 @@ mod tests {
                 ImapError::Net(NetError::Connect("x".into())),
                 OAuthError::Network,
             ),
+            (login_disconnected(), OAuthError::Network),
+            (ImapError::ServerBusy, OAuthError::ServerUnavailable),
             (
                 ImapError::Protocol("x".into()),
                 OAuthError::ServerUnavailable,
@@ -2797,12 +2911,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mailbox_proof_retries_once_on_transient_protocol_or_oauth_refusal() {
+    async fn mailbox_proof_retries_once_when_the_server_wavers() {
         use crate::auth::OAuthError;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         for first in [
-            ImapError::Protocol("OAuth authentication temporarily unavailable".into()),
+            ImapError::Protocol("OAuth authentication exchange failed".into()),
+            ImapError::ServerBusy,
+            login_disconnected(),
             ImapError::OAuthRejected,
         ] {
             let attempts = AtomicUsize::new(0);
@@ -2829,6 +2945,10 @@ mod tests {
             (
                 ImapError::Net(NetError::Proxy("proxy refused".into())),
                 OAuthError::Proxy,
+            ),
+            (
+                ImapError::Net(NetError::Connect("connection refused".into())),
+                OAuthError::Network,
             ),
             (ImapError::Timeout, OAuthError::Timeout),
             (ImapError::ProviderPolicy, OAuthError::MailboxRefused),
@@ -2913,7 +3033,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn xoauth2_malformed_challenges_and_disconnects_remain_retryable() {
+    async fn xoauth2_tells_malformed_challenges_from_disconnects() {
         for reply in [Some("+ oauth-test-token-invalid-base64!\r\n"), None] {
             let (client, server) = tokio::io::duplex(4096);
             let mut login = login();
@@ -2933,15 +3053,19 @@ mod tests {
                 Ok(_) => panic!("unexpected authentication success"),
                 Err(error) => error,
             };
-            assert!(matches!(error, ImapError::Protocol(_)), "{error:?}");
+            if reply.is_some() {
+                assert!(matches!(error, ImapError::Protocol(_)), "{error:?}");
+            } else {
+                assert_eq!(error, login_disconnected());
+            }
             assert!(!format!("{error:?}").contains("oauth-test-token"));
             peer.await.unwrap();
         }
     }
 
     #[tokio::test]
-    async fn xoauth2_transient_codes_stay_protocol_and_generic_refusals_become_oauth_rejected() {
-        for (reply, expected_protocol) in [
+    async fn xoauth2_transient_codes_are_busy_and_generic_refusals_become_oauth_rejected() {
+        for (reply, busy) in [
             ("{tag} NO [UNAVAILABLE] secret-marker try again\r\n", true),
             ("{tag} NO [SERVERBUG] secret-marker bug\r\n", true),
             ("{tag} NO [INUSE] secret-marker busy\r\n", true),
@@ -2974,8 +3098,8 @@ mod tests {
                 Ok(_) => panic!("unexpected authentication success"),
                 Err(error) => error,
             };
-            if expected_protocol {
-                assert!(matches!(error, ImapError::Protocol(_)), "{error:?}");
+            if busy {
+                assert_eq!(error, ImapError::ServerBusy);
             } else {
                 assert_eq!(error, ImapError::OAuthRejected);
             }
@@ -3212,7 +3336,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn transient_password_login_refusals_and_bad_stay_retryable_protocol_errors() {
+    async fn transient_password_login_refusals_are_busy_and_a_plain_bad_is_a_protocol_error() {
         for reply in [
             "{tag} NO [UNAVAILABLE] LOGIN (#MBR1212) Temporary error secret-marker\r\n",
             "{tag} NO [LIMIT] Maximum number of connections secret-marker\r\n",
@@ -3222,15 +3346,17 @@ mod tests {
             "{tag} NO (#MBR1212) Please try again later secret-marker\r\n",
             "{tag} NO Temporary authentication failure secret-marker\r\n",
             "{tag} NO Too many simultaneous connections secret-marker\r\n",
-            "{tag} BAD Server error secret-marker\r\n",
+            "{tag} NO [ALERT] Too many simultaneous connections. (Failure) secret-marker\r\n",
+            "{tag} BAD Request is throttled. Suggested Backoff Time: 1000 milliseconds\r\n",
         ] {
             let error = run(vec![("LOGIN", reply)]).await.unwrap_err();
-            assert!(
-                matches!(error, ImapError::Protocol(_)),
-                "expected retryable Protocol error for {reply:?}, got {error:?}"
-            );
-            assert!(!format!("{error:?} {error}").contains("secret-marker"));
+            assert_eq!(error, ImapError::ServerBusy, "{reply:?}");
         }
+        let error = run(vec![("LOGIN", "{tag} BAD Server error secret-marker\r\n")])
+            .await
+            .unwrap_err();
+        assert!(matches!(error, ImapError::Protocol(_)), "{error:?}");
+        assert!(!format!("{error:?} {error}").contains("secret-marker"));
     }
 
     #[tokio::test]
@@ -4467,9 +4593,14 @@ mod tests {
                 trusted_certificate: None,
             };
             let guard = body::ReceiveGuard::default();
-            let result =
-                connect_client_with_tls(&route, &login, &guard, &ImapTlsSource::Test(tls.client))
-                    .await;
+            let result = connect_client_with_tls(
+                &route,
+                &login,
+                &guard,
+                &ImapTlsSource::Test(tls.client),
+                &LoginTrace::default(),
+            )
+            .await;
             let (_, gate) = guard.check(result).unwrap();
             gate.disable();
             assert_eq!(connections.load(Ordering::SeqCst), 2, "{starttls}");
@@ -4510,6 +4641,7 @@ mod tests {
             &login,
             &guard,
             &ImapTlsSource::Test(other.client),
+            &LoginTrace::default(),
         )
         .await
         .err()
@@ -4524,6 +4656,7 @@ mod tests {
             &login,
             &guard,
             &ImapTlsSource::Test(tls.client.clone()),
+            &LoginTrace::default(),
         )
         .await
         .unwrap();
@@ -4537,6 +4670,7 @@ mod tests {
             &login,
             &guard,
             &ImapTlsSource::Test(tls.client),
+            &LoginTrace::default(),
         )
         .await
         .err()

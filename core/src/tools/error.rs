@@ -158,6 +158,7 @@ impl From<AppError> for ToolError {
             | ErrorCode::Timeout
             | ErrorCode::Authentication
             | ErrorCode::SignInRequired
+            | ErrorCode::ServerBusy
             | ErrorCode::ProviderPolicy
             | ErrorCode::CredentialUntrusted
             | ErrorCode::CredentialMissing

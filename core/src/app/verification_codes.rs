@@ -696,7 +696,15 @@ impl MailxCore {
                 return receiver.await.map_err(|_| imap::ImapError::Rejected)?;
             }
         }
-        imap::open_body_session(&plan.route, &plan.login).await
+        let sink = crate::accounts::lock_service(&self.service)
+            .diagnostics
+            .get();
+        crate::sync::diagnostics::open_body_session(
+            plan,
+            crate::diagnostics::ImapLoginChannel::VerificationCode,
+            sink,
+        )
+        .await
     }
 }
 
