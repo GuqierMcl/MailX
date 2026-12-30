@@ -301,4 +301,111 @@ describe('ConfirmCard', () => {
       await i18n.changeLanguage('zh-CN')
     }
   })
+
+  it('renders move, saveToLocal, and folderCreate confirmations with remote warning', async () => {
+    const { rerender } = render(
+      <ConfirmCard
+        request={{
+          action: 'organize',
+          tool: 'mail_move',
+          details: {
+            type: 'organize',
+            change: {
+              type: 'move',
+              accountName: '工作邮箱',
+              accountAddress: 'me@example.com',
+              sourceFolder: 'INBOX',
+              targetFolder: 'Projects / Q4',
+            },
+            count: 2,
+            subjects: ['项目进度', '报价确认'],
+          },
+        }}
+        status="waiting"
+        onRespond={vi.fn()}
+      />,
+    )
+    const moveCard = screen.getByRole('group', { name: '移动这些邮件？' })
+    expect(moveCard).toHaveTextContent('工作邮箱 <me@example.com>')
+    expect(moveCard).toHaveTextContent('2 封邮件')
+    expect(moveCard).toHaveTextContent('INBOX → Projects / Q4')
+    expect(screen.getByRole('button', { name: '移动' })).toBeInTheDocument()
+
+    rerender(
+      <ConfirmCard
+        request={{
+          action: 'organize',
+          tool: 'mail_save_to_local',
+          details: {
+            type: 'organize',
+            change: { type: 'saveToLocal', targetFolder: 'Receipts / 2027' },
+            count: 1,
+            subjects: ['报销发票'],
+          },
+        }}
+        status="waiting"
+        onRespond={vi.fn()}
+      />,
+    )
+    const saveCard = screen.getByRole('group', { name: '将这些邮件备份复制到本地文件夹？' })
+    expect(saveCard).toHaveTextContent('本地文件夹 / Receipts / 2027')
+    expect(saveCard).toHaveTextContent('保留原文件夹中的源邮件')
+    expect(screen.getByRole('button', { name: '复制到本地' })).toBeInTheDocument()
+
+    rerender(
+      <ConfirmCard
+        request={{
+          action: 'organize',
+          tool: 'mail_folder_create',
+          details: {
+            type: 'organize',
+            change: {
+              type: 'createFolder',
+              accountName: '工作邮箱',
+              accountAddress: 'me@example.com',
+              parentFolder: 'Projects',
+              folderName: '2027',
+              isLocal: false,
+            },
+            count: 0,
+            subjects: [],
+          },
+        }}
+        status="waiting"
+        onRespond={vi.fn()}
+      />,
+    )
+    const createRemote = screen.getByRole('group', { name: '新建这个文件夹？' })
+    expect(createRemote).toHaveTextContent('工作邮箱 <me@example.com>')
+    expect(createRemote).toHaveTextContent('Projects')
+    expect(createRemote).toHaveTextContent('2027')
+    expect(createRemote).toHaveTextContent('将在邮件服务器上直接创建文件夹，创建后无法在对话中撤销')
+    expect(createRemote).not.toHaveTextContent('0 封邮件')
+    expect(screen.getByRole('button', { name: '新建文件夹' })).toBeInTheDocument()
+
+    rerender(
+      <ConfirmCard
+        request={{
+          action: 'organize',
+          tool: 'mail_folder_create',
+          details: {
+            type: 'organize',
+            change: {
+              type: 'createFolder',
+              accountAddress: '',
+              folderName: 'Invoices',
+              isLocal: true,
+            },
+            count: 0,
+            subjects: [],
+          },
+        }}
+        status="waiting"
+        onRespond={vi.fn()}
+      />,
+    )
+    const createLocal = screen.getByRole('group', { name: '新建这个文件夹？' })
+    expect(createLocal).toHaveTextContent('本地文件夹')
+    expect(createLocal).not.toHaveTextContent('将在邮件服务器上直接创建文件夹')
+  })
 })

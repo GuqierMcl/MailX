@@ -15,7 +15,7 @@ mod drafts;
 mod error;
 mod help;
 mod mail;
-mod organize;
+pub(crate) mod organize;
 mod paging;
 pub(crate) mod reminders;
 pub(crate) mod rules;

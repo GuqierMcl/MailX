@@ -432,6 +432,15 @@ pub enum ToolUndo {
     ActionItems {
         restore: Vec<ActionItemStatusRestore>,
     },
+    /// Undo handle for `mail_move`: cancels a queued remote move (`batch_id`)
+    /// before `undo_until`, or moves immediate local-folder messages back to
+    /// `source_folder_id`.
+    Move {
+        batch_id: Option<String>,
+        undo_until: Option<String>,
+        email_ids: Vec<String>,
+        source_folder_id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -600,6 +609,28 @@ pub enum OrganizeChange {
     ActionItemStatus {
         status: crate::mail::action_items::ActionItemStatus,
         item_count: u32,
+    },
+    Move {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        account_name: Option<String>,
+        account_address: String,
+        source_folder: String,
+        target_folder: String,
+    },
+    SaveToLocal {
+        target_folder: String,
+    },
+    CreateFolder {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        account_name: Option<String>,
+        account_address: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        parent_folder: Option<String>,
+        folder_name: String,
+        is_local: bool,
     },
     Refresh,
 }

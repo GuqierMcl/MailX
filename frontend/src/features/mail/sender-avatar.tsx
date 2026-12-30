@@ -49,7 +49,7 @@ type SenderAvatarProps = {
 export const SenderAvatar = memo(function SenderAvatar({ sender, accountId, size = 'default', className }: SenderAvatarProps) {
   const source = useContext(AvatarSourceContext)
   const normalized = sender.address.trim().toLowerCase()
-  const fetchEnabled = Boolean(source?.enabled) && normalized.includes('@')
+  const fetchEnabled = Boolean(source?.enabled) && Boolean(accountId) && normalized.includes('@')
   return (
     <Avatar size={size} className={className}>
       {fetchEnabled && source && (

@@ -4862,6 +4862,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             }}
             onOpenEmail={(email) => openOutsideProfile(email.accountId, () => openEmail(email))}
             onOpenDraft={openAssistantDraft}
+            onOpenContact={(contactId) => openContactInWorkspace(contactId)}
             allAccountScope={activeProfileId !== null}
             accounts={displayAccounts}
             folders={folders}
@@ -5101,6 +5102,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             onOpenPriority={openPriorityFromNow}
             onOpenCategory={openCategoryFromNow}
             onOpenContact={openContactFromNow}
+            onOpenSavedContact={(contactId) => openContactInWorkspace(contactId)}
             onOpenAccount={(accountId) => setAccountsTarget({ accountId })}
             onOpenEmail={(email) => openOutsideProfile(email.accountId, () => openFromNow(email))}
             onReplyEmail={(emailId, intent) => { void compose.respond(emailId, 'reply', intent) }}

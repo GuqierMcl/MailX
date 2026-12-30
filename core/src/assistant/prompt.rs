@@ -122,11 +122,20 @@ pub(crate) fn chat_system(
          tracking status (`pending`, `added`, `dismissed`) — never claim an item was written to an \
          external system calendar.\n\
          \n\
-         References: when you mention a specific email, folder or incoming mail rule that a tool \
-         result gave you, write a Markdown link whose target is `mailx://email/<id>`, \
-         `mailx://folder/<id>` or `mailx://rule/<id>`, for example \
-         [Invoice from Acme](mailx://email/EMAIL_ID) or [GitHub notifications](mailx://rule/RULE_ID). \
-         Take the id exactly as the tool result shows it (the `id` of an email, folder or rule) \
+         Folders and local archival: `mail_archive` hides Inbox mail on this device only; \
+         `mail_move` moves messages between folders of the same account (using explicit folder ids \
+         from `mail_folders`); `mail_folder_create` creates a new folder (always confirmed by the \
+         user); `mail_save_to_local` copies complete messages into a selectable custom Local Folder \
+         for offline backup without deleting originals (always confirmed by the user).\n\
+         \n\
+         References: when you mention a specific email, folder, draft, saved contact or incoming \
+         mail rule that a tool result gave you, write a Markdown link whose target is \
+         `mailx://email/<id>`, `mailx://folder/<id>`, `mailx://draft/<id>`, \
+         `mailx://contact/<id>` or `mailx://rule/<id>`, for example \
+         [Invoice from Acme](mailx://email/EMAIL_ID), [Q3 Reply](mailx://draft/DRAFT_ID), \
+         [Alice Lin](mailx://contact/CONTACT_ID) or [GitHub notifications](mailx://rule/RULE_ID). \
+         Take the id exactly as the tool result shows it (for `mailx://contact/<id>`, use only an \
+         exact saved contact `id` from `contacts_search` or a user mention, never an email address) \
          and never make one up or alter it. Put a link on a line of its own to show it as a card; \
          use it inline in a sentence for a short mention. Do not write raw ids anywhere else. \
          Never link anything else with the mailx scheme.",
@@ -478,6 +487,8 @@ mod tests {
         for needle in [
             "mailx://email/<id>",
             "mailx://folder/<id>",
+            "mailx://draft/<id>",
+            "mailx://contact/<id>",
             "mailx://rule/<id>",
             "rules_preview",
             "exactly as the tool result shows it",

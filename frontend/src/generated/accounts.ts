@@ -3633,7 +3633,7 @@ export type FinishedReason = "stop" | "limit" | "length";
 
 export type ToolStatus = "running" | "done" | "failed" | "denied";
 
-export type ToolUndo = { "type": "archive", token: string, } | { "type": "setAside", token: string, } | { "type": "snooze", token: string, } | { "type": "watchReply", token: string, } | { "type": "remindersDismiss", snoozeToken: string | null, watchReplyToken: string | null, awaitingReplyEmailIds: Array<string>, } | { "type": "flags", restore: Array<FlagRestore>, } | { "type": "tags", restore: Array<TagRestore>, } | { "type": "actionItems", restore: Array<ActionItemStatusRestore>, };
+export type ToolUndo = { "type": "archive", token: string, } | { "type": "setAside", token: string, } | { "type": "snooze", token: string, } | { "type": "watchReply", token: string, } | { "type": "remindersDismiss", snoozeToken: string | null, watchReplyToken: string | null, awaitingReplyEmailIds: Array<string>, } | { "type": "flags", restore: Array<FlagRestore>, } | { "type": "tags", restore: Array<TagRestore>, } | { "type": "actionItems", restore: Array<ActionItemStatusRestore>, } | { "type": "move", batchId: string | null, undoUntil: string | null, emailIds: Array<string>, sourceFolderId: string, };
 
 export type FlagRestore = { emailId: string, isRead: boolean | null, isStarred: boolean | null, };
 
@@ -3655,7 +3655,7 @@ until: string | null, } | { "type": "watchReply",
 /**
  * Normalized UTC RFC 3339 follow-up deadline, or `None` when canceling watch.
  */
-dueAt: string | null, } | { "type": "dismissReminders" } | { "type": "actionItemStatus", status: ActionItemStatus, itemCount: number, } | { "type": "refresh" };
+dueAt: string | null, } | { "type": "dismissReminders" } | { "type": "actionItemStatus", status: ActionItemStatus, itemCount: number, } | { "type": "move", accountName?: string, accountAddress: string, sourceFolder: string, targetFolder: string, } | { "type": "saveToLocal", targetFolder: string, } | { "type": "createFolder", accountName?: string, accountAddress: string, parentFolder?: string, folderName: string, isLocal: boolean, } | { "type": "refresh" };
 
 export type ConfirmDraftChange = { "type": "create" } | { "type": "update", fields: Array<string>, } | { "type": "delete" } | { "type": "attachmentAdded", fileName: string, } | { "type": "attachmentRemoved", fileName: string, };
 

@@ -35,20 +35,22 @@ export type MarkdownBlock =
   | { type: 'table'; align: TableAlign[]; header: Inline[][]; rows: Inline[][][] }
   | { type: 'rule' }
 
-/** What a `mailx://` link in a reply can point to: a mail, a folder, or an incoming mail rule of this app. */
-export type RefKind = 'email' | 'folder' | 'rule'
+/** What a `mailx://` link in a reply can point to: a mail, folder, draft, saved contact, or incoming mail rule of this app. */
+export type RefKind = 'email' | 'folder' | 'draft' | 'contact' | 'rule'
 
 const REF_ID: Record<RefKind, RegExp> = {
   // Core ids are UUIDs; the mock data's ids are short words and numbers. Nothing else (no spaces, slashes or dots-only).
   email: /^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/,
   // A folder id may carry a path (`<account>:projects/mailx` in the mock data).
   folder: /^[A-Za-z0-9][A-Za-z0-9:_/-]{0,127}$/,
+  draft: /^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/,
+  contact: /^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/,
   rule: /^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/,
 }
 
-/** `mailx://email/<id>`, `mailx://folder/<id>`, or `mailx://rule/<id>` as a reference, or null. */
+/** `mailx://email/<id>`, `mailx://folder/<id>`, `mailx://draft/<id>`, `mailx://contact/<id>`, or `mailx://rule/<id>` as a reference, or null. */
 export function parseRef(url: string, label: string): Extract<Inline, { type: 'ref' }> | null {
-  const match = /^mailx:\/\/(email|folder|rule)\/([^\s?#]+)$/.exec(url.trim())
+  const match = /^mailx:\/\/(email|folder|draft|contact|rule)\/([^\s?#]+)$/.exec(url.trim())
   if (!match) return null
   const kind = match[1] as RefKind
   return REF_ID[kind].test(match[2]) ? { type: 'ref', kind, id: match[2], label } : null

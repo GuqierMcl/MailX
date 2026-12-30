@@ -183,7 +183,13 @@ const NOTES: &[(&str, &str)] = &[
         "mail_folder_create",
         "Creates a new mail folder in a permitted account (IMAP, Exchange EWS, Microsoft Graph, or local folders), optionally nested under \
          parentId from mail_folders. Remote accounts execute synchronously against the mail server and return conflict if \
-         a sibling with the same name already exists. Folder deletion and emptying are intentionally never exposed to MCP.",
+         a sibling with the same name already exists. Folder deletion and emptying are intentionally never exposed.",
+    ),
+    (
+        "mail_save_to_local",
+        "Copies 1 to 20 complete messages (fetching full raw MIME bodies when not cached yet) into a selectable custom \
+         Local Folder from mail_folders for offline archival on this device. Originals are always preserved and never \
+         deleted. Both the source accounts and the Local Folders container must be within scope.",
     ),
     (
         "draft_attachments",

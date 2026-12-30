@@ -1271,6 +1271,28 @@ fn summarize(
                 undo: (!restore.is_empty()).then_some(ToolUndo::ActionItems { restore }),
             }
         }
+        "mail_move" => {
+            let email_ids = strings(input.get("emailIds"));
+            let undo = trusted.move_undo.as_ref().map(|u| ToolUndo::Move {
+                batch_id: u.batch_id.clone(),
+                undo_until: u.undo_until.clone(),
+                email_ids: u.email_ids.clone(),
+                source_folder_id: u.source_folder_id.clone(),
+            });
+            ToolActivitySummary::Changed {
+                count: u32::try_from(email_ids.len()).unwrap_or(u32::MAX),
+                email_ids,
+                undo,
+            }
+        }
+        "mail_save_to_local" => ToolActivitySummary::Changed {
+            count: output
+                .get("copiedCount")
+                .and_then(Value::as_u64)
+                .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+            email_ids: strings(output.get("copiedEmailIds")),
+            undo: None,
+        },
         "draft_create" | "draft_reply" => ToolActivitySummary::Draft {
             draft_id: text(output, "draftId", 64),
             subject: text(output, "subject", 200),

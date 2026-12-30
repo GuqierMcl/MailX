@@ -16,6 +16,8 @@ export type ChatEnv = {
   onOpenFolder: (folder: Folder) => void
   /** Opens a saved incoming mail rule in Settings (defaults to `requestSettings`). */
   onOpenRule?: (ruleId: string) => void
+  /** Opens a saved contact in the Contacts workspace. */
+  onOpenContact?: (contactId: string) => void
   /** Answers the pending confirmation. */
   respond: (approved: boolean, options?: { runRuleNow?: boolean }) => void
   /** Asks again after a failure. */

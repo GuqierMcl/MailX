@@ -64,6 +64,7 @@ const ORGANIZE_TOOLS: &[&str] = &[
     "mail_flags",
     "mail_archive",
     "mail_set_aside",
+    "mail_move",
     "mail_tags",
     "mail_snooze",
     "mail_watch_reply",
@@ -71,6 +72,9 @@ const ORGANIZE_TOOLS: &[&str] = &[
     "action_item_set_status",
     "accounts_refresh_sync",
 ];
+/// Non-undoable folder creation and full-MIME local archival copies always
+/// pause on a confirmation card regardless of organize settings.
+const FOLDER_CONFIRM_TOOLS: &[&str] = &["mail_folder_create", "mail_save_to_local"];
 const NEW_DRAFT_TOOLS: &[&str] = &["draft_create", "draft_reply"];
 const DRAFT_CHANGE_TOOLS: &[&str] = &["draft_update", "draft_delete", "draft_attachments"];
 const SEND_TOOLS: &[&str] = &["outbox_send", "outbox_cancel"];
@@ -95,6 +99,7 @@ pub(crate) fn is_known(tool: &str) -> bool {
     [
         READ_TOOLS,
         ORGANIZE_TOOLS,
+        FOLDER_CONFIRM_TOOLS,
         NEW_DRAFT_TOOLS,
         DRAFT_CHANGE_TOOLS,
         SEND_TOOLS,
@@ -125,7 +130,7 @@ pub(crate) fn classify(tool: &str, settings: &AssistantSettings, source: DraftSo
             DraftSource::Missing => Decision::Run,
             DraftSource::Other | DraftSource::Unknown => Decision::Ask,
         }
-    } else if RULE_TOOLS.contains(&tool) {
+    } else if RULE_TOOLS.contains(&tool) || FOLDER_CONFIRM_TOOLS.contains(&tool) {
         Decision::Ask
     } else if SEND_TOOLS.contains(&tool) {
         match settings.send {
@@ -277,13 +282,19 @@ mod tests {
     }
 
     #[test]
-    fn rule_tools_always_ask_even_when_everything_is_direct() {
+    fn rule_and_folder_confirm_tools_always_ask_even_when_everything_is_direct() {
         let s = settings(
             AssistantMode::Direct,
             AssistantMode::Direct,
             AssistantSendMode::Direct,
         );
         all(Decision::Ask, &s, RULE_TOOLS, DraftSource::Missing);
+        all(
+            Decision::Ask,
+            &s,
+            FOLDER_CONFIRM_TOOLS,
+            DraftSource::Missing,
+        );
         all(
             Decision::Run,
             &s,
@@ -312,6 +323,7 @@ mod tests {
         let known: Vec<&str> = [
             READ_TOOLS,
             ORGANIZE_TOOLS,
+            FOLDER_CONFIRM_TOOLS,
             NEW_DRAFT_TOOLS,
             DRAFT_CHANGE_TOOLS,
             SEND_TOOLS,

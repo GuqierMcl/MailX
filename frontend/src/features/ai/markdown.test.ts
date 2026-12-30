@@ -388,19 +388,29 @@ describe('mailx references', () => {
     expect(parseInline('[x](mailx://folder/acc:projects/mailx)')).toEqual([{ type: 'ref', kind: 'folder', id: 'acc:projects/mailx', label: 'x' }])
   })
 
-  it('parses mailx://rule/<id> references as standalone cards or inline chips', () => {
+  it('parses mailx://rule/<id>, mailx://draft/<id>, and mailx://contact/<id> as cards or inline chips', () => {
     expect(parseMarkdown(`[发票分流](mailx://rule/${UUID})`)).toEqual([{ type: 'ref', kind: 'rule', id: UUID, label: '发票分流' }])
     expect(parseMarkdown(`规则[发票分流](mailx://rule/${UUID})已生效。`)).toEqual([{
       type: 'paragraph',
       children: [{ type: 'text', text: '规则' }, { type: 'ref', kind: 'rule', id: UUID, label: '发票分流' }, { type: 'text', text: '已生效。' }],
     }])
-    for (const bad of ['mailx://rule/', 'mailx://rule/../x', 'mailx://rule/a/b']) {
+    expect(parseMarkdown(`[报价草稿](mailx://draft/${UUID})`)).toEqual([{ type: 'ref', kind: 'draft', id: UUID, label: '报价草稿' }])
+    expect(parseMarkdown(`打开[报价草稿](mailx://draft/${UUID})继续编辑。`)).toEqual([{
+      type: 'paragraph',
+      children: [{ type: 'text', text: '打开' }, { type: 'ref', kind: 'draft', id: UUID, label: '报价草稿' }, { type: 'text', text: '继续编辑。' }],
+    }])
+    expect(parseMarkdown(`[Alice Lin](mailx://contact/${UUID})`)).toEqual([{ type: 'ref', kind: 'contact', id: UUID, label: 'Alice Lin' }])
+    expect(parseMarkdown(`联系[Alice](mailx://contact/${UUID})确认。`)).toEqual([{
+      type: 'paragraph',
+      children: [{ type: 'text', text: '联系' }, { type: 'ref', kind: 'contact', id: UUID, label: 'Alice' }, { type: 'text', text: '确认。' }],
+    }])
+    for (const bad of ['mailx://rule/', 'mailx://rule/../x', 'mailx://rule/a/b', 'mailx://draft/', 'mailx://draft/a/b', 'mailx://contact/', 'mailx://contact/a/b', 'mailx://contact/a@b.com']) {
       expect(parseInline(`[label](${bad})`), bad).toEqual([{ type: 'text', text: 'label' }])
     }
   })
 
   it('keeps any other mailx address, or a malformed id, as plain text', () => {
-    for (const bad of ['mailx://email/', 'mailx://email/../x', 'mailx://email/a/b', 'mailx://folder/', 'mailx://folder/-x', 'mailx://folder/a?b=1', 'mailx://other/1', 'mailx://draft/abc', 'mailx:email/abc', `mailx://email/${'a'.repeat(129)}`]) {
+    for (const bad of ['mailx://email/', 'mailx://email/../x', 'mailx://email/a/b', 'mailx://folder/', 'mailx://folder/-x', 'mailx://folder/a?b=1', 'mailx://other/1', 'mailx:email/abc', `mailx://email/${'a'.repeat(129)}`]) {
       expect(parseInline(`[label](${bad})`), bad).toEqual([{ type: 'text', text: 'label' }])
       expect(parseMarkdown(`[label](${bad})`), bad).toEqual([{ type: 'paragraph', children: [{ type: 'text', text: 'label' }] }])
     }

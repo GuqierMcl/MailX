@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { render, screen, waitFor } from '@/test/render'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
-import type { EmailDetail, EmailSummary, Folder, MailRule } from '@/generated/accounts'
+import type { Contact, Draft, EmailDetail, EmailSummary, Folder, MailRule } from '@/generated/accounts'
 import * as settingsRequests from '@/features/settings/settings-requests'
 import { ChatEnvContext, type ChatEnv } from './chat-env'
 import { Markdown } from './markdown-view'
@@ -12,6 +12,49 @@ const account = exampleAccount({ displayName: '工作邮箱' })
 const MAIL = '3f2b8c1e-5d4a-4c7b-9e10-aa11bb22cc33'
 const FOLDER = '9a8b7c6d-1111-4222-8333-444455556666'
 const RULE = '77777777-8888-4999-8aaa-bbbbbbbbbbbb'
+const DRAFT = '44444444-5555-4666-8777-888888888888'
+const CONTACT = '55555555-6666-4777-8888-999999999999'
+
+const draftItem = (over: Partial<Draft> = {}): Draft => ({
+  id: DRAFT,
+  accountId: account.id,
+  senderAddress: null,
+  origin: 'ai',
+  kind: 'new',
+  sourceEmailId: null,
+  inReplyTo: null,
+  references: null,
+  to: [{ name: '李四', address: 'li@example.com' }],
+  cc: [],
+  bcc: [],
+  subject: 'Q4 预算回复草稿',
+  bodyHtml: '<p>你好</p>',
+  bodyText: '你好',
+  attachments: [],
+  revision: 1,
+  templateId: null,
+  untouchedFingerprint: null,
+  createdAt: '2026-10-01T00:00:00Z',
+  updatedAt: '2026-10-01T00:00:00Z',
+  ...over,
+})
+
+const contactItem = (over: Partial<Contact> = {}): Contact => ({
+  id: CONTACT,
+  bookId: 'book-1',
+  displayName: '张敏',
+  company: '星云科技',
+  title: '产品总监',
+  phone: '',
+  notes: '',
+  isStarred: false,
+  source: 'manual',
+  emails: [{ address: 'min@nebula.example', label: 'work', isPrimary: true }],
+  groupIds: [],
+  createdAt: '2026-10-01T00:00:00Z',
+  updatedAt: '2026-10-01T00:00:00Z',
+  ...over,
+})
 
 const rule = (over: Partial<MailRule> = {}): MailRule => ({
   id: RULE,
@@ -50,16 +93,37 @@ const folder = (over: Partial<Folder> = {}): Folder => ({
   id: FOLDER, accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox', selectable: true, countsKnown: true, unreadCount: 4, totalCount: 10, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0, ...over,
 })
 
-function setup(text: string, { email = detail(), folders = [folder()], rules = [rule()] }: { email?: EmailDetail | Error; folders?: Folder[]; rules?: MailRule[] } = {}) {
+function setup(
+  text: string,
+  {
+    email = detail(),
+    folders = [folder()],
+    rules = [rule()],
+    draft = draftItem(),
+    contacts = [contactItem()],
+    withOpenContact = true,
+  }: {
+    email?: EmailDetail | Error
+    folders?: Folder[]
+    rules?: MailRule[]
+    draft?: Draft | Error
+    contacts?: Contact[]
+    withOpenContact?: boolean
+  } = {},
+) {
   const client = testClient([account])
   client.getEmail.mockImplementation(async () => { if (email instanceof Error) throw email; return email })
   client.listMailRules.mockResolvedValue(rules)
+  client.getDraft.mockImplementation(async () => { if (draft instanceof Error) throw draft; return draft })
+  client.listContacts.mockResolvedValue(contacts)
   const env: ChatEnv = {
-    client, accounts: [account], folders, onOpenEmail: vi.fn(), onOpenDraft: vi.fn(), onOpenFolder: vi.fn(), respond: vi.fn(), retry: vi.fn(), focusInput: vi.fn(),
+    client, accounts: [account], folders, onOpenEmail: vi.fn(), onOpenDraft: vi.fn(), onOpenFolder: vi.fn(),
+    onOpenContact: withOpenContact ? vi.fn() : undefined,
+    respond: vi.fn(), retry: vi.fn(), focusInput: vi.fn(),
     undone: new Set(), markUndone: vi.fn(), regenerate: vi.fn(), continueReply: vi.fn(), onEdit: vi.fn(),
   }
-  render(<TooltipProvider><ChatEnvContext value={env}><Markdown text={text} onOpenLink={vi.fn()} /></ChatEnvContext></TooltipProvider>)
-  return { client, env }
+  const view = render(<TooltipProvider><ChatEnvContext value={env}><Markdown text={text} onOpenLink={vi.fn()} /></ChatEnvContext></TooltipProvider>)
+  return { client, env, unmount: view.unmount }
 }
 
 describe('mail and folder references in a reply', () => {
@@ -189,5 +253,52 @@ describe('mail and folder references in a reply', () => {
     const card = await screen.findByRole('button', { name: '打开规则：发票自动归档' })
     expect(card).toHaveTextContent('未知账号')
     expect(card).not.toHaveTextContent('所有账号')
+  })
+
+  it('draws a draft card and inline chip from local data and opens the draft', async () => {
+    const first = setup(`[随便写的标签](mailx://draft/${DRAFT})`)
+    const card = await screen.findByRole('button', { name: '打开草稿：Q4 预算回复草稿' })
+    expect(card).toHaveTextContent('Q4 预算回复草稿')
+    expect(card).toHaveTextContent('李四')
+    expect(card).toHaveTextContent('由 AI 创建的草稿')
+    expect(card).toHaveTextContent('工作邮箱')
+    expect(screen.queryByText('随便写的标签')).not.toBeInTheDocument()
+    await userEvent.click(card)
+    expect(first.env.onOpenDraft).toHaveBeenCalledWith(DRAFT)
+    first.unmount()
+
+    const second = setup(`继续编辑[这份](mailx://draft/${DRAFT})吧。`)
+    const chip = await screen.findByRole('button', { name: '打开草稿：Q4 预算回复草稿' })
+    expect(chip.closest('p')).toHaveTextContent('继续编辑Q4 预算回复草稿吧。')
+    second.unmount()
+
+    setup(`[不存在的草稿](mailx://draft/${DRAFT})`, { draft: new Error('not found') })
+    expect(await screen.findByText('不存在的草稿')).toBeInTheDocument()
+  })
+
+  it('draws a contact card and inline chip from local address book and opens the contact', async () => {
+    const first = setup(`[某人](mailx://contact/${CONTACT})`)
+    const card = await screen.findByRole('button', { name: '查看联系人：张敏' })
+    expect(card).toHaveTextContent('张敏')
+    expect(card).toHaveTextContent('产品总监 · 星云科技 · min@nebula.example')
+    expect(screen.queryByText('某人')).not.toBeInTheDocument()
+    await userEvent.click(card)
+    expect(first.env.onOpenContact).toHaveBeenCalledWith(CONTACT)
+    first.unmount()
+
+    const second = setup(`请联系[这位](mailx://contact/${CONTACT})。`)
+    const chip = await screen.findByRole('button', { name: '查看联系人：张敏' })
+    expect(chip.closest('p')).toHaveTextContent(/请联系.?张敏。/)
+    second.unmount()
+
+    const third = setup(`[未知联系人](mailx://contact/${CONTACT})`, { contacts: [] })
+    expect(await screen.findByText('未知联系人')).toBeInTheDocument()
+    third.unmount()
+
+    const fourth = setup(`[无跳转回调](mailx://contact/${CONTACT})`, { withOpenContact: false })
+    expect(screen.getByText('无跳转回调')).toBeInTheDocument()
+    expect(fourth.client.listContacts).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-slot="ref-card-placeholder"]')).toBeNull()
+    fourth.unmount()
   })
 })

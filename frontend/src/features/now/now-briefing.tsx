@@ -35,6 +35,7 @@ function NowBriefingPanel({
   folders,
   onOpenEmail,
   onOpenDraft,
+  onOpenContact,
   onSelectMailbox,
 }: {
   client: MailxClient
@@ -47,6 +48,7 @@ function NowBriefingPanel({
   folders: Folder[]
   onOpenEmail: (email: { id: string; accountId: string }) => void
   onOpenDraft: (draftId: string) => void
+  onOpenContact?: (contactId: string) => void
   onSelectMailbox: (mailbox: Mailbox) => void
 }) {
   useTranslation()
@@ -56,6 +58,7 @@ function NowBriefingPanel({
     client,
     onOpenEmail,
     onOpenDraft,
+    onOpenContact,
     accounts,
     folders,
     onOpenFolder: (folder) => onSelectMailbox({ kind: 'folder', folder }),
@@ -67,7 +70,7 @@ function NowBriefingPanel({
     focusInput: noop,
     undone: EMPTY_SET,
     markUndone: noop,
-  }), [client, onOpenEmail, onOpenDraft, accounts, folders, onSelectMailbox, run.refresh])
+  }), [client, onOpenEmail, onOpenDraft, onOpenContact, accounts, folders, onSelectMailbox, run.refresh])
 
   const openLink = (url: string) => {
     void client.openExternalLink(url).catch(() => undefined)
@@ -190,6 +193,7 @@ export function NowBriefing({
   folders,
   onOpenEmail,
   onOpenDraft,
+  onOpenContact,
   onSelectMailbox,
 }: {
   client: MailxClient
@@ -202,6 +206,7 @@ export function NowBriefing({
   folders: Folder[]
   onOpenEmail: (email: { id: string; accountId: string }) => void
   onOpenDraft: (draftId: string) => void
+  onOpenContact?: (contactId: string) => void
   onSelectMailbox: (mailbox: Mailbox) => void
 }) {
   useTranslation()
@@ -241,6 +246,7 @@ export function NowBriefing({
             folders={folders}
             onOpenEmail={onOpenEmail}
             onOpenDraft={onOpenDraft}
+            onOpenContact={onOpenContact}
             onSelectMailbox={onSelectMailbox}
           />
         </FailureBoundary>

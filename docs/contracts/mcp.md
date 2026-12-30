@@ -82,7 +82,7 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 
 ## 3. 工具草案
 
-下表列出对 MCP 可见的工具，其中 `show_in_app`、`mail_save_attachment`、`mail_move`、`mail_folder_create` 与 `mail_trash` 仅 MCP 可见，其余（含 `mail_help`）与内置 Agent 共用。工具 ID 按用途分组命名（`accounts_*`、`mail_*`、`draft_*`、`outbox_*`），MCP 名称再加 `mailx_` 前缀；旧名称（如 `list_accounts`、`search_emails`）已不存在，客户端升级后须重新执行 `tools/list`。整理工具与搜索增强的行为详见[整理邮件与 MCP 工具扩展](../architecture/mail-organize-tools.md)。
+下表列出对 MCP 可见的工具，其中 `show_in_app`、`mail_save_attachment` 与 `mail_trash` 仅 MCP 可见，其余（含 `mail_move`、`mail_folder_create`、`mail_save_to_local` 与 `mail_help`）与内置 Agent 共用。工具 ID 按用途分组命名（`accounts_*`、`mail_*`、`draft_*`、`outbox_*`），MCP 名称再加 `mailx_` 前缀；旧名称（如 `list_accounts`、`search_emails`）已不存在，客户端升级后须重新执行 `tools/list`。整理工具与搜索增强的行为详见[整理邮件与 MCP 工具扩展](../architecture/mail-organize-tools.md)。
 
 工具 JSON Schema 拒绝未知字段；ID 与字符串长度有上限。表内字段采用 camelCase，与应用 DTO 一致。
 
@@ -110,8 +110,9 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 | `mailx_reminders_dismiss` | `reminderIds?[]`（`snooze:...` / `watchReply:...` / `awaitingReply:<emailId>`）、`emailIds?[]`（总计 1–50） | `changedCount`；消除到期延后提示、等待回复追踪或被动待回复提醒，仅本机，内置 AI 提供一键撤销 | `mail:organize` |
 | `mailx_calendar_items_list` | `emailId?, accountId?, kind?`（`event` / `task` / `all`）、`status?`（`pending` / `added` / `dismissed` / `all`，默认 `pending`）、`includePast?`（默认 `false`）、`includeArchived?`（默认 `true`）、`startAfter?, startBefore?, receivedAfter?, limit?`（1–50） | `items[]{emailId, accountId, emailSubject, from, receivedAt, itemId, kind, source, status, title, startAt?, endAt?, allDay, cancelled?, location?, url?, notes?, matchedText?}, scannedBodies, bodyScanCapped`；合并 L0 `.ics`、已缓存 L2 与有界 ≤100 封 L1 本地规则扫描，不触发 LLM | `mail:read` |
 | `mailx_action_item_set_status` | `items[]`（1–20 条 `{emailId, itemId}`）、`status`（`pending` / `added` / `dismissed`） | `processedCount, changedCount, status`；仅更新 MailX 本机跟踪状态，不写入外部系统日历，内置 AI 提供一键撤销 | `mail:organize` |
-| `mailx_mail_move` | `accountId, sourceFolderId, targetFolderId, emailIds`（1–50 个不同 ID） | `batchId, undoUntil`，本地整批入队，后台按邮件写回服务器 | `mail:move` |
-| `mailx_mail_folder_create` | `accountId, name, parentId?` | `FolderInfo`（`id, accountId, parentId?, name, role, selectable, unreadCount?, totalCount?`）；在授权账号（IMAP / EWS / Microsoft Graph / 本机文件夹；POP3 不支持）新建文件夹或子文件夹，远端账号需联网同步执行；不暴露删除或清空文件夹能力 | `mail:move` |
+| `mailx_mail_move` | `accountId, sourceFolderId, targetFolderId, emailIds`（1–50 个不同 ID） | `batchId, undoUntil`，本地整批入队，后台按邮件写回服务器（内置 Agent 享有 60 秒排队撤销窗口，本机文件夹移动支持反向移回撤销） | `mail:move` |
+| `mailx_mail_folder_create` | `accountId, name, parentId?` | `FolderInfo`（`id, accountId, parentId?, name, role, selectable, unreadCount?, totalCount?`）；在授权账号（IMAP / EWS / Microsoft Graph / 本机文件夹；POP3 不支持）新建文件夹或子文件夹，远端账号需联网同步执行；不暴露删除或清空文件夹能力（内置 Agent 恒需确认卡） | `mail:move` |
+| `mailx_mail_save_to_local` | `emailIds`（1–20 个不同可见邮件 ID）、`targetFolderId`（可选自定义本机文件夹 ID） | `copiedCount, copiedEmailIds[], targetFolderId`；未缓存时自动拉取完整 MIME 正文后复制到本机文件夹，永不删除源邮件，要求源账号与本机文件夹容器均在授权范围内（内置 Agent 恒需确认卡） | `mail:move` |
 | `mailx_mail_trash` | `emailIds`（1–50 个不同非废纸篓可见邮件 ID） | `batchId, undoUntil`，整批入队移入各账号废纸篓（不含永久删除）；仅当 `mcp.allowTrash` 开启时开放 | `mail:trash` |
 | `mailx_accounts_refresh_sync` | `accountId` | `accountId, accepted, syncStatus, userActionRequired`；只请求正常同步任务刷新，不等待完成 | `mail:sync` |
 | `mailx_rules_list` | `{}` | `rules[]`：授权范围内账号及全局的收信规则列表（含 `id, name, enabled, sortOrder, accountId, matchMode, conditions, actions, stopProcessing, hitCount, lastHitAt, unresolvedFolderName, createdAt, updatedAt`） | `mail:read` |
