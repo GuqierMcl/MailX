@@ -13,6 +13,7 @@
 - **安装包冒烟**：对草稿中的各平台安装包验证安装启动、登录、同步、阅读、搜索、写信发信与附件、删除撤销、本机归档、退出 / 后台运行，以及 MCP、自启动和本次变更。按平台、客户端和服务商记录范围，未覆盖项明确保留为限制；既有手测或容器启动证据不能替代候选安装包的验证。
 - **更新路径**：用带更新器的旧版验证升级后数据可用，检查默认自动下载、关闭开关后手动下载、立即重启与退出时安装。补齐取消、断网重试、缓存恢复和安装失败反馈，按相邻版本和跨度升级分别记录。检查方法见[更新器验证计划](../architecture/updater.md#10-验证计划)。
 - **安装说明**：按实际签名状态核对首次启动提示、安装包平台 / 架构、`SHA256SUMS.txt`、各平台更新包与 `.sig`、`latest.json`。更新包验签与操作系统代码签名是两件事。
+- **自托管服务端镜像**：正式发布 GitHub Release 后，确认 `.github/workflows/publish-server-image.yml` 通过 `linux/amd64` + `linux/arm64` 原生构建、零配置启动与 `healthcheck` 冒烟，并核对 `ghcr.io/guqiermcl/mailx-server` 与 CNB 国内镜像 `docker.cnb.cool/nieex/mailx/mailx-server` 的 `:<version>`、`:v<version>`（以及非预发布 Latest 对应的 `:X.Y`、`:latest`）标签均可匿名拉取。
 
 从预发布版转为正式版时，用 `bun run version:bump release --dry-run` 预览，再执行 `bun run version:bump release`；它会去掉预发布后缀，并将 `[Unreleased]` 归并为当日的小节。随后运行 `bun run version:check --release` 和 `bun run release:notes`，按下文流程合并发版 PR、打标签、验证草稿，最后发布。
 
@@ -46,7 +47,7 @@
 - **普通 PR 禁止修改 `CHANGELOG.md`**：由 CI（`scripts/check-changelog-pr.mjs`）自动拦截，避免并发 PR 频繁冲突；确需单独修复历史日志错字时，可为 PR 加上 `changelog-fix` 标签豁免。
 - **发版 PR 统一汇总**：发版时运行 `bun run release:collect`（或使用项目内置的 `.agents/skills/release/SKILL.md`）收集上一个 `v*` 标签以来的提交与 PR，整理面向用户的中英双语条目写入 `## [Unreleased]`，再由 `bun run version:bump` 归并成版本小节。同一功能的多个 PR 可合并为一条精炼条目并列出全部 PR 链接。
 - 按以下固定顺序分到对应分类（没有内容的分类不写）：`### 🚀 Feature`（新功能）、`### ✨ Optimization`（行为不变的改进）、`### 🩹 Fixed`（缺陷修复）、`### 🔐 Security`（HTML 隔离、凭证、权限、代理等加固）、`### 🔄 Changed`（不兼容的行为、数据格式、配置变化与移除的功能）。每条以 `- ` 开头，`bun run version:check --release` 会校验分类标题、顺序、中英 ` / ` 分隔符与末尾完整 PR 链接。
-- 条目写给用户看，一行一句；测试、CI、重构、文档等内部改动不写。在自托管 `server` 与移动端（`mobile-ffi` / `mobile`）尚未正式发布前，`bun run release:collect` 会将只改动未发布宿主（`server/`、Docker / compose 文件、`mobile-ffi/`、`mobile/` 或其专属架构文档）的提交标记为 `[unreleased-host-only]`（JSON 字段 `unreleasedHostOnly: true`），这类内部提交**不得写入面向桌面用户的 `CHANGELOG.md`**。结尾带 PR 的完整链接，例如 `([#25](https://github.com/GuqierMcl/MailX/pull/25))`：`#25` 这种简写在 Release 页面里会被 GitHub 自动链接，但在仓库的 `.md` 文件里不会，完整链接两处都可点击。
+- 条目写给用户看，一行一句；测试、CI、重构、文档等内部改动不写。移动端（`mobile-ffi` / `mobile`）走独立的 `mobile-v*` 发版与 `mobile/CHANGELOG.md`，`bun run release:collect` 会将只改动移动端（`mobile-ffi/`、`mobile/` 或 `docs/architecture/mobile.md`）的提交标记为 `[unreleased-host-only]`（JSON 字段 `unreleasedHostOnly: true`），这类提交**不得写入根 `CHANGELOG.md`**；自托管 `server` 的面向用户改动随 `v*` 一并记录在根 `CHANGELOG.md` 中。结尾带 PR 的完整链接，例如 `([#25](https://github.com/GuqierMcl/MailX/pull/25))`：`#25` 这种简写在 Release 页面里会被 GitHub 自动链接，但在仓库的 `.md` 文件里不会，完整链接两处都可点击。
 - **预发布版**不新增小节，发布说明取自 `[Unreleased]`，并自动加上“预发布版本”提示。
 - **正式版**：`version:bump` / `version:set` 把 `[Unreleased]` 归并为 `## [x.y.z] - 日期`、留下新的空 `[Unreleased]` 并更新底部对比链接。`[Unreleased]` 为空会被拒绝；确需跳过用 `--no-changelog`。
 - 发布说明末尾追加 `.github/release-install-notes.md`（安装说明：macOS 已签名并公证，Windows 未签名与钥匙串过渡提示）。内容随签名状态调整，见第 9 节。
@@ -156,6 +157,9 @@ GitHub 始终是发布与更新的唯一事实源，CNB（`https://cnb.cool/NIEE
   - GitHub Actions 先把最新 `main` 与目标标签推到 CNB，再调用 CNB OpenAPI 触发 `.cnb.yml` 中的 `api_trigger_mirror_release` 流水线并轮询等待完成；大文件传输完全在 CNB 构建机内网侧执行（使用 CNB 临时注入的 `$CNB_TOKEN`），避免跨境上传限速。
   - CNB 侧增量拉取 CNB 尚未缓存的二进制包与 `.sig`（以及 `SHA256SUMS.txt`、`latest.json`），核对本地 SHA-256，重写 `latest.json` 下载前缀为 `https://cnb.cool/NIEEX/MailX/-/releases/download/<TAG>/` 并保留原 minisign 签名，同时更新 `SHA256SUMS.txt` 中 `latest.json` 对应行的摘要。
   - 所有二进制包与 `.sig` 确认入库后，最后上传 `SHA256SUMS.txt` 与 `latest.json`；只有当该版本非 Pre-release 且等于 GitHub 当前 Latest 时，才在最后一步将 CNB Release 标记为 `make_latest`。若将原 Latest 改回 Pre-release、退回草稿或删除撤回，工作流会同步将其在 CNB 标记为 `prerelease` 并尝试把 CNB 上已存在的当前 GitHub Latest 恢复为 `latest`。
+- **服务端容器镜像同步**（`.github/workflows/publish-server-image.yml` 的 `mirror-cnb` 作业 + `.cnb.yml` 的 `api_trigger_mirror_server_image` + `scripts/sync-cnb-server-image.mjs`）：
+  - 在 GHCR 多架构镜像推送、转正或撤回回退完成后自动触发（位于 `cnb-mirror` 环境，常规发布时非阻塞、绝不影响 GHCR 主发布），通过 CNB OpenAPI 触发云端构建并由 CNB 内置临时 `$CNB_TOKEN` 按 GHCR 精确 SHA-256 manifest 摘要原样搬运全部架构与 attestation 层至公开制品库 `docker.cnb.cool/nieex/mailx/mailx-server`（严格校验每层 SHA-256，且始终最后写入 `:latest`）。
+  - 如需为历史已发布版本补同步或重试 CNB 镜像，可在 Actions 页手动触发 `Publish server container image` 并勾选 `cnb_only: true`（跳过 Rust 重新编译，直接按 GHCR 已有摘要同步至 CNB）。
 
 ## 11. 移动端独立发版（`mobile-v*`）
 
@@ -195,4 +199,4 @@ GitHub 始终是发布与更新的唯一事实源，CNB（`https://cnb.cool/NIEE
 
 - **应用商店正式上架与自动化**：Android 现阶段通过 GitHub Releases / CNB 镜像分发正式签名 `arm64-v8a` APK（兼容 Obtainium 跟踪更新），Google Play `.aab` 测试轨道与 F-Droid 配方待测试阶段收敛后按需接入；iOS 现阶段通过 TestFlight 分发，正式 App Store 上架素材与审核随正式版推进。
 
-- **自托管 `server`**：`server/` 已并入 workspace 共用版本号，当前仍处于测试 / Tier 2 阶段，不纳入桌面发版工作流 `release.yml` 与面向桌面用户的 `CHANGELOG.md`。服务端多架构容器镜像（`ghcr.io/guqiermcl/mailx-server`，`linux/amd64` + `linux/arm64` 原生无 GHA 缓存构建）由独立工作流 `.github/workflows/publish-server-image.yml` 仅针对 `v*` 标签在 GitHub Release 正式发布（`published` / `released`，与持有桌面签名私钥的 `release` 环境完全隔离，草稿阶段绝不推送）且通过单架构零配置容器启动与 `healthcheck` 冒烟后发布 `:<version>` 与 `:v<version>`；仅当该版本非 Pre-release、无预发布后缀且为当前 GitHub Latest Release 时才更新 `:X.Y` 与 `:latest`（Pre-release 取消勾选转正时按 manifest 摘要直接将既有版本提升为 `:X.Y` 与 `:latest`；撤回或降级为 Pre-release / 草稿时将 `:latest` 恢复至当前 GitHub Latest；手动 `workflow_dispatch` 开启 `push: true` 时同样核对 `main` 祖先与 `CI result`）。
+- **自托管 `server` 容器镜像分发**：`server/` 并入根 workspace 共用版本号，面向用户的改动随 `v*` 写入根 `CHANGELOG.md`，容器镜像仍与桌面发版工作流 `release.yml` 解耦，由独立工作流 `.github/workflows/publish-server-image.yml` 负责分发（`ghcr.io/guqiermcl/mailx-server`，`linux/amd64` + `linux/arm64` 原生无 GHA 缓存构建，推送后自动同步相同摘要至 CNB 国内镜像 `docker.cnb.cool/nieex/mailx/mailx-server`）。该工作流仅针对 `v*` 标签在 GitHub Release 正式发布（`published` / `released`，与持有桌面签名私钥的 `release` 环境完全隔离，草稿阶段绝不推送）且通过单架构零配置容器启动与 `healthcheck` 冒烟后发布 `:<version>` 与 `:v<version>`；仅当该版本非 Pre-release、无预发布后缀且为当前 GitHub Latest Release 时才更新 `:X.Y` 与 `:latest`（Pre-release 取消勾选转正时按 manifest 摘要直接将既有版本提升为 `:X.Y` 与 `:latest`；撤回或降级为 Pre-release / 草稿时将 `:latest` 恢复至当前 GitHub Latest；手动 `workflow_dispatch` 开启 `push: true` 时同样核对 `main` 祖先与 `CI result`，开启 `cnb_only: true` 可跳过编译直接补同步已有 GHCR 标签到 CNB）。真实 NAS / 多反向代理组合的完整验收范围另见[验证指引](validation.md)。

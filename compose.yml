@@ -1,10 +1,12 @@
-# Start from the source tree with docker compose -f compose.example.yaml up -d --build
-# For a prebuilt single-owner release, set MAILX_IMAGE in .env and use up -d --no-build.
+# Download this file into a dedicated directory and run: docker compose up -d
+# To pin a specific release tag or digest, set MAILX_IMAGE in .env (for example ghcr.io/guqiermcl/mailx-server:0.10.0).
+# In mainland China, you can set MAILX_IMAGE=docker.cnb.cool/nieex/mailx/mailx-server:latest in .env for faster pulls.
+# To build from a local source checkout instead, uncomment `build: .` and run: docker compose up -d --build
 # Limit access to the deployer until registration is complete at http://localhost:8080.
 services:
   mailx:
-    image: ${MAILX_IMAGE:-}
-    build: .
+    image: ${MAILX_IMAGE:-ghcr.io/guqiermcl/mailx-server:latest}
+    # build: .
     ports:
       - "8080:8080"
       # Optional separate body origin. Also set MAILX_BODY_ORIGIN below.

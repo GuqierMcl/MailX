@@ -2,7 +2,7 @@
 
 MailX 的个人自托管 Web 宿主：同一进程为浏览器工作台提供 HTTP API 与 SSE，为远程 Agent 提供可选的 Streamable HTTP MCP，并通过沙箱隔离邮件正文，可选用独立正文源。账号、同步、检索、草稿、发送与工具逻辑全部来自 `core/`，宿主无关领域命令由 `host-rpc/`（`mailx-host-rpc`）统一分发，本包只负责认证、运行时生命周期、传输与部署边界。
 
-MailX Server 是个人单用户自托管实例，当前处于测试阶段。主人通过本地密码和可选的 TOTP 登录，可在工作台内连接多个邮箱并使用空间。OIDC 仅允许与绑定的发行方和主体完全匹配的身份登录。部署与备份见[自托管指南](../docs/guides/zh-CN/self-hosting.md)，旧版测试实例推荐用空卷重新部署。复用加密同步库、手动迁移和回退见[迁移指南](../docs/guides/zh-CN/self-hosting-migration.md)，宿主设计见 [Web 服务器宿主](../docs/architecture/web-server.md)，验证方式见[验证指引](../docs/development/validation.md)。
+MailX Server 是个人单用户自托管实例。主人通过本地密码和可选的 TOTP 登录，可在工作台内连接多个邮箱并使用空间。OIDC 仅允许与绑定的发行方和主体完全匹配的身份登录。部署与备份见[自托管指南](../docs/guides/zh-CN/self-hosting.md)，旧版测试实例推荐用空卷重新部署。复用加密同步库、手动迁移和回退见[迁移指南](../docs/guides/zh-CN/self-hosting-migration.md)，宿主设计见 [Web 服务器宿主](../docs/architecture/web-server.md)，验证方式见[验证指引](../docs/development/validation.md)。
 
 ## 1. 边界
 
@@ -77,7 +77,7 @@ MailX Server 是个人单用户自托管实例，当前处于测试阶段。主�
 
 附件转存可使用服务器本机磁盘、独立数据盘或已挂载的网络共享目录，无需 NAS。Windows 和 macOS 上的 Docker Desktop、Linux 主机及兼容的 NAS 均可运行 Linux 镜像，将专用可读写目录挂载到容器的 `/exports`。原生 Linux 和 macOS 部署通过 `MAILX_EXPORT_DIR` 指定绝对路径。Windows 原生 Server 暂不提供附件转存。
 
-服务不创建转存根目录，也不调整目录权限。启用前会在所选目录检测读写、目录同步和无覆盖改名。检测失败时保留原设置，普通下载仍可用。正式使用前先试存附件，重新挂载后核对目录和文件标识是否稳定。转存文件需独立备份。记录与恢复见[转存实例表](../docs/architecture/database-migrations.md#自托管实例的附件转存记录)，启用、迁移与清理见[自托管指南](../docs/guides/zh-CN/self-hosting.md#附件转存到服务器目录)。
+服务不创建转存根目录，也不调整目录权限。启用前会在所选目录检测读写、目录同步和无覆盖改名。检测失败时保留原设置，普通下载仍可用。正式使用前先试存附件，重新挂载后核对目录和文件标识是否稳定。转存文件需独立备份。记录与恢复见[转存实例表](../docs/architecture/database-migrations.md#自托管实例的附件转存记录)，启用、迁移与清理见[服务器附件转存](../docs/guides/zh-CN/self-hosting-export.md)。
 
 停机后将整个 `/data` 与主密钥一起备份、恢复。保留所有文件的原名，`<uuid>` 代表实例 UUID。密钥缺失、配对失败或布局无效会阻止启动。服务启动、重试和 `reset-owner` 都核验邮件库中的实例 UUID。邮件库首次打开成功后，实例要求 `mail/mailx-<uuid>.sqlite3` 完整且与认证库配对。容器默认使用 UID/GID 10001。
 
@@ -87,7 +87,7 @@ MailX Server 是个人单用户自托管实例，当前处于测试阶段。主�
 
 默认以单端口运行，可通过 `http://<服务器 IP>:8080` 访问。首次启动时，服务端会在数据目录中生成并保存主密钥，也可通过 `MAILX_MASTER_KEY` 或 `MAILX_MASTER_KEY_FILE` 提供。访问源、可信代理与独立正文源的配置见[自托管指南](../docs/guides/zh-CN/self-hosting.md)。
 
-在「设置 → 服务端」修改访问地址、可信反向代理、网络访问权限、OIDC 统一登录、远程 MCP 和版本检查。主站变更须在新地址重新登录后确认。全局内网出站和自定义代理默认关闭。部署参数和可选访问方式见[自托管指南](../docs/guides/zh-CN/self-hosting.md#环境变量)。
+在「设置 → 服务端」修改访问地址、可信反向代理、网络访问权限、OIDC 统一登录、远程 MCP 和版本检查。主站变更须在新地址重新登录后确认。全局内网出站和自定义代理默认关闭。部署参数和可选访问方式见[自托管指南](../docs/guides/zh-CN/self-hosting.md#常用环境变量)。
 
 ## 6. 本地运行
 
@@ -109,15 +109,15 @@ cargo run -p mailx-server --locked -- serve
 
 「活跃会话」支持备注、单独退出和批量退出。「登录记录」展示 90 天内的安全事件。工作台通过事件流获知其他浏览器的新登录，重新连接后补报。升级前备份完整数据目录和配套主密钥。首次打开可写认证库时，服务端在事务内增建会话详情和失败汇总表，保留已有会话的到期时间。升级前的登录不会补录到历史、摘要或提醒中。升级后实际发生的退出和到期仍会记录，缺失的来源保持为空。无需清库或更换密钥。如需恢复，停止服务后将升级前的完整备份及配对密钥恢复到独立目录，使用对应旧版本核对。
 
-使用本地密码登录已确认的主站后，可以[绑定一个 OIDC 身份](../docs/guides/zh-CN/self-hosting.md#绑定-oidc-身份)。回调验证与主人确认完成后，新绑定生效。更换或解除绑定会撤销先前的 OIDC 会话。
+使用本地密码登录已确认的主站后，可以[绑定一个 OIDC 身份](../docs/guides/zh-CN/self-hosting-access.md#绑定-oidc-统一登录可选)。回调验证与主人确认完成后，新绑定生效。更换或解除绑定会撤销先前的 OIDC 会话。
 
-`recover-access --origin http://127.0.0.1:8080` 在停机并取得实例独占锁后恢复回环访问。两个恢复命令都接受 `--data-dir` 或部署环境中的数据目录，校验有效邮件库快照的迁移记录。操作步骤见[备份与恢复](../docs/guides/zh-CN/self-hosting.md#备份与恢复)。
+`recover-access --origin http://127.0.0.1:8080` 在停机并取得实例独占锁后恢复回环访问。两个恢复命令都接受 `--data-dir` 或部署环境中的数据目录，校验有效邮件库快照的迁移记录。操作步骤见[备份与恢复](../docs/guides/zh-CN/self-hosting-maintenance.md#备份与恢复整个实例)。
 
 直接运行或使用无参数的 `serve` 启动服务。数据目录优先取 `MAILX_DATA_DIR_FILE` 首行，再取 `MAILX_DATA_DIR`。两者均未配置时，本机使用 `data`，镜像默认设置了 `/data`。`init-owner`、`reset-owner` 和 `recover-access` 优先使用显式指定的 `--data-dir`，后两个命令缺少目录来源时会拒绝执行。
 
 停机后可用 `init-owner --email owner@example.com` 在空卷或待注册实例上创建主人。命令以服务用户读取 `--password-file` 指定文件的 UTF-8 首行，未指定时仅在提交成功后输出一次随机初始密码。Web 和命令行都忽略本地密码首尾的空白和 U+FEFF，创建或修改时按处理后的 UTF-8 长度检查 8 至 256 字节。主人、可选的 `--public-origin`、可重复的 `--trusted-proxy` 和审计记录在同一事务内写入。首次登录后请修改密码、启用 TOTP，按需在网页绑定 OIDC。
 
-自动部署每次启动前均可执行该命令。退出码 `0` 表示创建成功，`3` 表示实例校验通过且主人邮箱一致，此时保留原密码和配置。`1` 表示配置、实例、锁或邮箱不匹配等错误，`2` 表示参数用法错误。只在 `0` 或 `3` 时启动服务。建库后注册仍可能回滚，不能用数据库文件是否存在判断注册状态。详见[离线预置](../docs/guides/zh-CN/self-hosting.md#命令行离线预置主人可选)。
+自动部署每次启动前均可执行该命令。退出码 `0` 表示创建成功，`3` 表示实例校验通过且主人邮箱一致，此时保留原密码和配置。`1` 表示配置、实例、锁或邮箱不匹配等错误，`2` 表示参数用法错误。只在 `0` 或 `3` 时启动服务。建库后注册仍可能回滚，不能用数据库文件是否存在判断注册状态。详见[离线预置](../docs/guides/zh-CN/self-hosting-maintenance.md#离线预置主人账号)。
 
 `healthcheck` 按 `MAILX_BIND` 或 `MAILX_BIND_FILE` 访问主监听器的 `/api/v1/healthz`。通配地址使用对应 IPv4 或 IPv6 回环地址。`reset-owner` 仅对已注册且密钥匹配的实例重置主人凭据、TOTP 和恢复码，并撤销全部 Web 会话。请在本机保存一次性输出的临时密码、验证器密钥和 8 个恢复码，添加新的验证器条目后登录网页并修改密码。参数见 `mailx-server --help`。
 

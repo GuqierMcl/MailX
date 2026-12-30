@@ -508,22 +508,29 @@ impl Storage {
         &self,
         account_ids: Option<&[String]>,
     ) -> Result<Vec<String>, AppError> {
-        let filter = account_ids.map(|ids| encode(&ids)).transpose()?;
-        let mut statement = self.db.prepare(
-            "SELECT lower(email_address) FROM accounts
-             WHERE ?1 IS NULL OR id IN (SELECT value FROM json_each(?1))
-             UNION
-             SELECT lower(address) FROM sender_identities
-             WHERE is_wildcard = 0
-               AND (?1 IS NULL OR account_id IN (SELECT value FROM json_each(?1)))
-             UNION
-             SELECT lower(json_extract(envelope, '$.from')) FROM outbox
-             WHERE state = 'accepted' AND json_extract(envelope, '$.fromWildcard') = 1
-               AND (?1 IS NULL OR account_id IN (SELECT value FROM json_each(?1)))",
-        )?;
-        let rows = statement
-            .query_map([&filter], |row| row.get(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+        own_addresses_on(&self.db, account_ids)
     }
+}
+
+pub(super) fn own_addresses_on(
+    db: &rusqlite::Connection,
+    account_ids: Option<&[String]>,
+) -> Result<Vec<String>, AppError> {
+    let filter = account_ids.map(|ids| encode(&ids)).transpose()?;
+    let mut statement = db.prepare(
+        "SELECT lower(email_address) FROM accounts
+         WHERE ?1 IS NULL OR id IN (SELECT value FROM json_each(?1))
+         UNION
+         SELECT lower(address) FROM sender_identities
+         WHERE is_wildcard = 0
+           AND (?1 IS NULL OR account_id IN (SELECT value FROM json_each(?1)))
+         UNION
+         SELECT lower(json_extract(envelope, '$.from')) FROM outbox
+         WHERE state = 'accepted' AND json_extract(envelope, '$.fromWildcard') = 1
+           AND (?1 IS NULL OR account_id IN (SELECT value FROM json_each(?1)))",
+    )?;
+    let rows = statement
+        .query_map([&filter], |row| row.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }

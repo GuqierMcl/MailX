@@ -56,6 +56,7 @@ bridge 读取发现文件后连接核心，先发送一行握手（bridge 协议
 | Trae | 官方 `trae://trae.ai-ide/mcp-import?type=stdio`；单个服务配置编码方式同上，仍需在客户端确认 | [Trae 安装链接](https://docs.trae.ai/ide/mcp-server-install-links) |
 | Kimi Code | 用户级 `~/.kimi-code/mcp.json` 的 `mcpServers.mailx`（支持绝对路径 `KIMI_CODE_HOME` 覆盖），保留其他配置与注释；项目级配置与组织策略仍可能优先 | [Kimi Code MCP](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/mcp.html) |
 | ZCode | 用户级 `~/.zcode/cli/config.json` 的 `mcp.servers.mailx`（检测到 `ZCODE_HOME` 时退回手动复制），保留其他 CLI 设置；严格 schema 只写 `command` 与 `args`，已打开的任务需发送 `/reload` | [ZCode MCP](https://zcode.z.ai/docs/mcp-services) |
+| Antigravity | 用户级 `~/.gemini/config/mcp_config.json` 的 `mcpServers.mailx`（App / IDE / CLI 共用），保留其他配置与策略字段；工作区 `.agents/mcp_config.json` 仍可能覆盖同名条目 | [Antigravity MCP](https://antigravity.google/docs/mcp) |
 | DeepSeek Harness | 提供 `@deepseek-ai/dsh-mcp-client` 的 Cordis YAML 配置与官方设置指引，不自动改写 Harness 的配置树 | [官方 MCP 管理器](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-manager/README.md) |
 
 配置写入只改 MailX 条目；重复相同配置不写盘，同名不同配置需用户明确替换。完整内容先写入同目录的临时文件并同步；新建用不覆盖目标的硬链接发布。更新已有配置时先将实际文件移到唯一的 `.mailx-<UUID>.bak` 备份，再核对内容并发布；若其他程序创建了新目标则保留它并返回不可用，普通失败只在目标缺失时从备份恢复。实际备份始终保留，不根据旧快照重写，也不自动合并外部改动。硬链接不可用的文件系统拒绝自动写入，仍可复制配置。移除只删除匹配 MailX 的条目，不恢复整个旧文件。无效或无法安全解析的文件保持原样。客户端自身的项目配置或组织策略仍可能覆盖用户级配置。
@@ -66,12 +67,12 @@ bridge 读取发现文件后连接核心，先发送一行握手（bridge 协议
 
 | 命令 | 输入 | 结果 |
 | --- | --- | --- |
-| `mcp_agents` | `{}` | 九个客户端的接入方式、配置状态、可用性、专属片段和官方说明链接；只读取本机配置 |
+| `mcp_agents` | `{}` | 十个客户端的接入方式、配置状态、可用性、专属片段和官方说明链接；只读取本机配置 |
 | `mcp_agent_setup` | `id, replace?` | `configured / unchanged / handoff / conflict / unavailable` 与重新读取的客户端状态 |
 | `mcp_agent_remove` | `id` | `removed / unchanged / conflict / unavailable` 与重新读取的客户端状态 |
 | `mcp_diagnose` | `{}` | `ok, code, toolCount?`；错误类别为 disabled、coreUnavailable、bridgeUnavailable、timeout 或 protocolError |
 
-`id` 为 `claudeCode / codex / cursor / openCode / hermes / trae / kimiCode / zcode / deepseekHarness`；片段以当前适配器的格式为准，不统一包装为 `mcpServers`。DeepSeek Harness 没有自动写入或移除入口。手动配置与接入状态都不改变 `Grant`。
+`id` 为 `claudeCode / codex / cursor / openCode / hermes / trae / kimiCode / zcode / antigravity / deepseekHarness`；片段以当前适配器的格式为准，不统一包装为 `mcpServers`。DeepSeek Harness 没有自动写入或移除入口。手动配置与接入状态都不改变 `Grant`。
 
 界面分别显示接入配置、服务器运行与实际会话。官方安装链接打开成功返回待客户端确认状态，不代表配置已保存或已连接。连接诊断通过真实 bridge 执行 `initialize` 与 `tools/list`，不读取邮件，不执行写入工具；超时或异常时清理子进程。诊断通过只证明 bridge 可用，不代表目标客户端已接受配置。会话名称仍为客户端自报信息，不能据此授予权限。接入和诊断不会自动开启总开关，也不会启动另一个邮件核心。
 
@@ -103,6 +104,12 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 | `mailx_mail_tags` | `emailIds`（1–50 个不同 ID）、`addTags?[]`、`removeTags?[]`（标签 UUID 或名称）、`createMissing?`（默认 `false`）、`color?`（`#rrggbb`） | `processedCount, changedCount, createdTags?[]{id,name,color,unreadCount,totalCount}`；仅本机，严格校验邮件账号授权范围 | `mail:organize` |
 | `mailx_mail_archive` | `emailIds`（1–50 个不同 ID）、`archive`（必填布尔：true 隐藏，false 恢复本机收件箱显示） | `processedCount, changedCount`，仅本机，全有或全无 | `mail:archive` |
 | `mailx_mail_set_aside` | `emailIds`（1–50 个不同 ID）、`setAside`（必填布尔：true 暂放到收件箱外且不设提醒，false 移回收件箱） | `processedCount, changedCount`，仅本机，全有或全无（与本机归档和延后互斥，内置 AI 对话确认后执行并提供撤销） | `mail:archive` |
+| `mailx_mail_snooze` | `emailIds`（1–50 个不同收件箱邮件 ID）、`snoozedUntil?`（带时区偏移的未来 RFC 3339，1 分钟至 366 天；省略取消延后，运行时亦兼容 `null`） | `processedCount, changedCount, snoozedUntil?`（取消延后时省略）；仅本机，全有或全无，内置 AI 提供一键撤销 | `mail:organize` |
+| `mailx_mail_watch_reply` | `emailIds`（1–50 个不同本人已发邮件 ID，支持 `local-sent:<outboxId>`）、`dueAt?`（带时区偏移的未来 RFC 3339，1 分钟至 366 天；省略取消跟进，运行时亦兼容 `null`） | `processedCount, changedCount, dueAt?`（取消跟进时省略）；仅本机，全有或全无，收到回复自动解除，内置 AI 提供一键撤销 | `mail:organize` |
+| `mailx_reminders_list` | `accountId?, kind?`（`snooze` / `watchReply` / `awaitingReply` / `all`）、`state?`（`due` / `upcoming` / `all`）、`limit?`（1–50） | `items[]{reminderId, kind, isDue, dueAt, emailId, conversationId?, accountId, accountName, counterpart, additionalRecipients, subject, messageAt}, dueCount, upcomingCount, awaitingReplyCount` | `mail:read` |
+| `mailx_reminders_dismiss` | `reminderIds?[]`（`snooze:...` / `watchReply:...` / `awaitingReply:<emailId>`）、`emailIds?[]`（总计 1–50） | `changedCount`；消除到期延后提示、等待回复追踪或被动待回复提醒，仅本机，内置 AI 提供一键撤销 | `mail:organize` |
+| `mailx_calendar_items_list` | `emailId?, accountId?, kind?`（`event` / `task` / `all`）、`status?`（`pending` / `added` / `dismissed` / `all`，默认 `pending`）、`includePast?`（默认 `false`）、`includeArchived?`（默认 `true`）、`startAfter?, startBefore?, receivedAfter?, limit?`（1–50） | `items[]{emailId, accountId, emailSubject, from, receivedAt, itemId, kind, source, status, title, startAt?, endAt?, allDay, cancelled?, location?, url?, notes?, matchedText?}, scannedBodies, bodyScanCapped`；合并 L0 `.ics`、已缓存 L2 与有界 ≤100 封 L1 本地规则扫描，不触发 LLM | `mail:read` |
+| `mailx_action_item_set_status` | `items[]`（1–20 条 `{emailId, itemId}`）、`status`（`pending` / `added` / `dismissed`） | `processedCount, changedCount, status`；仅更新 MailX 本机跟踪状态，不写入外部系统日历，内置 AI 提供一键撤销 | `mail:organize` |
 | `mailx_mail_move` | `accountId, sourceFolderId, targetFolderId, emailIds`（1–50 个不同 ID） | `batchId, undoUntil`，本地整批入队，后台按邮件写回服务器 | `mail:move` |
 | `mailx_mail_folder_create` | `accountId, name, parentId?` | `FolderInfo`（`id, accountId, parentId?, name, role, selectable, unreadCount?, totalCount?`）；在授权账号（IMAP / EWS / Microsoft Graph / 本机文件夹；POP3 不支持）新建文件夹或子文件夹，远端账号需联网同步执行；不暴露删除或清空文件夹能力 | `mail:move` |
 | `mailx_mail_trash` | `emailIds`（1–50 个不同非废纸篓可见邮件 ID） | `batchId, undoUntil`，整批入队移入各账号废纸篓（不含永久删除）；仅当 `mcp.allowTrash` 开启时开放 | `mail:trash` |

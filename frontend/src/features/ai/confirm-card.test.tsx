@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import { render, screen } from '@/test/render'
+import { i18n } from '@/i18n'
+import { formatFullTime } from '@/features/mail/format'
 import type { ConfirmationRequest } from '@/generated/accounts'
 import { ConfirmCard, ConfirmOutcomeLine } from './confirm-card'
 
@@ -166,5 +168,137 @@ describe('ConfirmCard', () => {
   it('renders saved rule outcome line', () => {
     render(<ConfirmOutcomeLine outcome={{ callId: 'c1', tool: 'rules_upsert', action: 'rule', outcome: 'approved', at: 0 }} />)
     expect(screen.getByText('已同意 · 规则已处理')).toBeInTheDocument()
+  })
+
+  it('renders snooze, watchReply, dismissReminders, and actionItemStatus organize confirmations', async () => {
+    const snoozeUntil = '2027-01-04T01:00:00.000Z'
+    const { rerender } = render(
+      <ConfirmCard
+        request={{
+          action: 'organize',
+          tool: 'mail_snooze',
+          details: { type: 'organize', change: { type: 'snooze', until: snoozeUntil }, count: 2, subjects: ['周会材料'] },
+        }}
+        status="waiting"
+        onRespond={vi.fn()}
+      />,
+    )
+    const snoozeCard = screen.getByRole('group', { name: '延后处理这些邮件？' })
+    expect(snoozeCard).toHaveTextContent('2 封邮件')
+    expect(snoozeCard).toHaveTextContent('周会材料')
+    expect(snoozeCard).toHaveTextContent('提醒时间')
+    expect(snoozeCard).toHaveTextContent(formatFullTime(snoozeUntil))
+    expect(screen.getByRole('button', { name: '延后' })).toBeInTheDocument()
+
+    rerender(
+      <ConfirmCard
+        request={{
+          action: 'organize',
+          tool: 'mail_snooze',
+          details: { type: 'organize', change: { type: 'snooze', until: null }, count: 1, subjects: ['周会材料'] },
+        }}
+        status="waiting"
+        onRespond={vi.fn()}
+      />,
+    )
+    expect(screen.getByRole('group', { name: '取消这些邮件的延后提醒？' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '取消延后' })).toBeInTheDocument()
+
+    rerender(
+      <ConfirmCard
+        request={{
+          action: 'organize',
+          tool: 'mail_watch_reply',
+          details: { type: 'organize', change: { type: 'watchReply', dueAt: '2027-01-06T01:00:00.000Z' }, count: 1, subjects: ['年度报价单'] },
+        }}
+        status="waiting"
+        onRespond={vi.fn()}
+      />,
+    )
+    const watchCard = screen.getByRole('group', { name: '为这些已发邮件设置等待回复提醒？' })
+    expect(watchCard).toHaveTextContent('提醒时间')
+    expect(watchCard).toHaveTextContent(formatFullTime('2027-01-06T01:00:00.000Z'))
+    expect(screen.getByRole('button', { name: '设置提醒' })).toBeInTheDocument()
+
+    rerender(
+      <ConfirmCard
+        request={{
+          action: 'organize',
+          tool: 'mail_watch_reply',
+          details: { type: 'organize', change: { type: 'watchReply', dueAt: null }, count: 1, subjects: ['年度报价单'] },
+        }}
+        status="waiting"
+        onRespond={vi.fn()}
+      />,
+    )
+    expect(screen.getByRole('group', { name: '取消这些邮件的等待回复提醒？' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '取消提醒' })).toBeInTheDocument()
+
+    rerender(
+      <ConfirmCard
+        request={{
+          action: 'organize',
+          tool: 'reminders_dismiss',
+          details: { type: 'organize', change: { type: 'dismissReminders' }, count: 3, subjects: ['周会材料', '年度报价单'] },
+        }}
+        status="waiting"
+        onRespond={vi.fn()}
+      />,
+    )
+    const dismissCard = screen.getByRole('group', { name: '消除这些提醒？' })
+    expect(dismissCard).toHaveTextContent('提醒')
+    expect(dismissCard).toHaveTextContent('3 条提醒')
+    expect(screen.getByRole('button', { name: '消除提醒' })).toBeInTheDocument()
+
+    rerender(
+      <ConfirmCard
+        request={{
+          action: 'organize',
+          tool: 'action_item_set_status',
+          details: { type: 'organize', change: { type: 'actionItemStatus', status: 'added', itemCount: 2 }, count: 1, subjects: ['项目评审邀请'] },
+        }}
+        status="waiting"
+        onRespond={vi.fn()}
+      />,
+    )
+    const statusCard = screen.getByRole('group', { name: '更新这些日程或待办的本机状态？' })
+    expect(statusCard).toHaveTextContent('不写入外部系统日历')
+    expect(statusCard).toHaveTextContent('已处理 / 已添加')
+    expect(screen.getByRole('button', { name: '更新状态' })).toBeInTheDocument()
+
+    await i18n.changeLanguage('en')
+    try {
+      rerender(
+        <ConfirmCard
+          request={{
+            action: 'organize',
+            tool: 'reminders_dismiss',
+            details: { type: 'organize', change: { type: 'dismissReminders' }, count: 1, subjects: ['Weekly sync'] },
+          }}
+          status="waiting"
+          onRespond={vi.fn()}
+        />,
+      )
+      const enDismiss = screen.getByRole('group', { name: 'Dismiss these reminders?' })
+      expect(enDismiss).toHaveTextContent('Reminders')
+      expect(enDismiss).toHaveTextContent('1 reminder')
+
+      rerender(
+        <ConfirmCard
+          request={{
+            action: 'organize',
+            tool: 'action_item_set_status',
+            details: { type: 'organize', change: { type: 'actionItemStatus', status: 'added', itemCount: 1 }, count: 1, subjects: ['Review invite'] },
+          }}
+          status="waiting"
+          onRespond={vi.fn()}
+        />,
+      )
+      expect(screen.getByRole('group', { name: 'Update local tracking status for these items?' })).toHaveTextContent(
+        'Mark 1 item as "Added / Done" (MailX local status only; does not write to external calendars)',
+      )
+    } finally {
+      await i18n.changeLanguage('zh-CN')
+    }
   })
 })

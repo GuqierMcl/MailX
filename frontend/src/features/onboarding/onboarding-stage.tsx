@@ -6,6 +6,7 @@ import {
   Add01Icon,
   ArrowRight01Icon,
   CheckmarkCircle02Icon,
+  CloudSyncIcon,
   FileImportIcon,
   LanguagesIcon,
   Loading03Icon,
@@ -421,7 +422,19 @@ export function OnboardingStage({
               </div>
 
               {!showAccountSummary && (
-                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-1">
+                  <button
+                    type="button"
+                    data-testid="onboarding-connect-sync-trigger"
+                    onClick={() => onOpenSettings({ section: 'syncBackup' })}
+                    className="inline-flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  >
+                    <HugeiconsIcon icon={CloudSyncIcon} className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t('onboarding:account.cloudSyncHint')}</span>
+                    <span className="font-medium text-foreground underline-offset-4 hover:underline">
+                      {t('onboarding:account.cloudSyncAction')}
+                    </span>
+                  </button>
                   <button
                     type="button"
                     data-testid="onboarding-import-backup-trigger"

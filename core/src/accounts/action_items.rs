@@ -9,7 +9,10 @@ use crate::{
         action_items::{ActionItemStatus, DetectedActionItem},
         calendar,
     },
-    storage::action_items::{ActionExtractionKey, StoredActionExtraction},
+    storage::action_items::{
+        ActionExtractionKey, ActionItemStatusRestoreRow, CalendarItemsQueryOutcome,
+        CalendarQueryParams, StoredActionExtraction,
+    },
 };
 
 impl AccountService {
@@ -102,5 +105,21 @@ impl AccountService {
             .optional()?;
         let (subject, received_at) = row.ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
         Ok((subject, Some(received_at)))
+    }
+
+    pub(crate) fn query_calendar_items(
+        &self,
+        params: &CalendarQueryParams,
+    ) -> Result<CalendarItemsQueryOutcome, AppError> {
+        self.storage.query_calendar_items(params)
+    }
+
+    pub(crate) fn set_action_items_status_with_restores(
+        &mut self,
+        items: &[(String, String)],
+        status: ActionItemStatus,
+    ) -> Result<(u32, u32, Vec<ActionItemStatusRestoreRow>), AppError> {
+        self.storage
+            .set_action_items_status_with_restores(items, status)
     }
 }

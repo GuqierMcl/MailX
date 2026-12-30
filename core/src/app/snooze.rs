@@ -15,7 +15,7 @@ use crate::events::{
 };
 use crate::mail::{ReminderItem, RemindersSnapshot};
 use crate::storage::archives::ArchiveKey;
-use crate::storage::reply_watches::ReplyWatchEntry;
+use crate::storage::reply_watches::{ReplyWatchEntry, ToolReminderKindRow, ToolRemindersResult};
 use crate::storage::set_aside::SetAsideEntry;
 use crate::storage::snoozes::SnoozeEntry;
 use crate::{AppError, ErrorCode};
@@ -35,6 +35,15 @@ pub struct SnoozeOutcome {
     pub undo_token: Option<String>,
     /// Ids a `partial` request skipped, in input order; always empty otherwise.
     pub skipped_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DismissRemindersOutcome {
+    pub changed_count: u32,
+    pub email_ids: Vec<String>,
+    pub snooze_undo_token: Option<String>,
+    pub watch_reply_undo_token: Option<String>,
+    pub awaiting_reply_email_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, ts_rs::TS)]
@@ -680,5 +689,98 @@ impl MailxCore {
             None,
         );
         Ok(())
+    }
+
+    pub(crate) fn list_tool_reminders(
+        &self,
+        account_ids: Option<&[String]>,
+        kind: Option<ToolReminderKindRow>,
+        state_due: Option<bool>,
+        limit: usize,
+    ) -> Result<ToolRemindersResult, AppError> {
+        self.read_accounts()?
+            .list_tool_reminders(account_ids, kind, state_due, limit)
+    }
+
+    pub(crate) fn watchable_email_account_id(
+        &self,
+        email_id: &str,
+    ) -> Result<(String, Option<String>), AppError> {
+        self.read_accounts()?.watchable_email_account_id(email_id)
+    }
+
+    pub(crate) fn resolve_tool_reminder_subject(
+        &self,
+        reminder_id: &str,
+    ) -> Result<Option<(String, String)>, AppError> {
+        self.read_accounts()?
+            .resolve_tool_reminder_subject(reminder_id)
+    }
+
+    /// Dismisses explicit reminders and/or passive awaiting-reply reminders,
+    /// registering undo tokens in the existing registries (lock order:
+    /// `service` -> `archive_undo` -> `snooze_undo` -> `set_aside_undo` -> `watch_reply_undo`).
+    pub(crate) fn dismiss_reminders_with_undo(
+        &self,
+        reminder_ids: &[String],
+        email_ids: &[String],
+        source: MailChangeSource,
+    ) -> Result<DismissRemindersOutcome, AppError> {
+        let mut service = self.accounts()?;
+        let mut archive_registry = self
+            .archive_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut snooze_registry = self
+            .snooze_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut set_aside_registry = self
+            .set_aside_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut watch_registry = self
+            .watch_reply_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let captured = service.dismiss_reminders_capturing_undo(reminder_ids, email_ids)?;
+        if !captured.touched_snooze_keys.is_empty() {
+            archive_registry.invalidate(&captured.touched_snooze_keys);
+            snooze_registry.invalidate(&captured.touched_snooze_keys);
+            set_aside_registry.invalidate(&captured.touched_snooze_keys);
+        }
+        if !captured.touched_watch_keys.is_empty() {
+            watch_registry.invalidate(&captured.touched_watch_keys);
+        }
+        let snooze_undo_token = if !captured.snooze_entries.is_empty() {
+            Some(snooze_registry.add(captured.snooze_entries))
+        } else {
+            None
+        };
+        let watch_reply_undo_token = if !captured.watch_entries.is_empty() {
+            Some(watch_registry.add(captured.watch_entries))
+        } else {
+            None
+        };
+        let email_ids_out = captured.effects.email_ids.clone();
+        drop(watch_registry);
+        drop(set_aside_registry);
+        drop(snooze_registry);
+        drop(archive_registry);
+        drop(service);
+        self.snooze.wake();
+        self.emit_mail_state(
+            captured.effects,
+            source,
+            MailStateChangeKind::ReminderDismissed,
+            None,
+        );
+        Ok(DismissRemindersOutcome {
+            changed_count: captured.changed_count,
+            email_ids: email_ids_out,
+            snooze_undo_token,
+            watch_reply_undo_token,
+            awaiting_reply_email_ids: captured.awaiting_reply_email_ids,
+        })
     }
 }

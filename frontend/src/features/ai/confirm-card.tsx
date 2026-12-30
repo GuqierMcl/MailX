@@ -13,13 +13,39 @@ import { cn } from '@/lib/utils'
 import type { ConfirmStatus, SavedOutcome } from './chat-model'
 
 /** Which words the card uses: the action, narrowed by what exactly it changes. */
-type ConfirmKind = 'send' | 'retrySend' | 'cancelSend' | 'archive' | 'unarchive' | 'setAside' | 'unsetAside' | 'flags' | 'tags' | 'refresh' | 'draftCreate' | 'draftUpdate' | 'draftDelete' | 'ruleCreate' | 'ruleUpdate' | 'ruleDelete' | 'ruleRun'
+type ConfirmKind =
+  | 'send'
+  | 'retrySend'
+  | 'cancelSend'
+  | 'archive'
+  | 'unarchive'
+  | 'setAside'
+  | 'unsetAside'
+  | 'flags'
+  | 'tags'
+  | 'snooze'
+  | 'unsnooze'
+  | 'watchReply'
+  | 'unwatchReply'
+  | 'dismissReminders'
+  | 'actionItemStatus'
+  | 'refresh'
+  | 'draftCreate'
+  | 'draftUpdate'
+  | 'draftDelete'
+  | 'ruleCreate'
+  | 'ruleUpdate'
+  | 'ruleDelete'
+  | 'ruleRun'
 
 function confirmKind({ details }: ConfirmationRequest): ConfirmKind {
   switch (details.type) {
     case 'send': return 'send'
     case 'outbox': return details.retry ? 'retrySend' : 'cancelSend'
-    case 'organize': return details.change.type
+    case 'organize':
+      if (details.change.type === 'snooze') return details.change.until ? 'snooze' : 'unsnooze'
+      if (details.change.type === 'watchReply') return details.change.dueAt ? 'watchReply' : 'unwatchReply'
+      return details.change.type
     case 'draft': return details.change.type === 'create' ? 'draftCreate' : details.change.type === 'delete' ? 'draftDelete' : 'draftUpdate'
     case 'rule': return details.change === 'create' ? 'ruleCreate' : details.change === 'update' ? 'ruleUpdate' : details.change === 'delete' ? 'ruleDelete' : 'ruleRun'
   }
@@ -60,7 +86,7 @@ function formatRuleActions(actions: ConfirmRuleActions): string {
 
 /** The facts of one request as label/value pairs, from the host's own data. */
 function rows(details: ConfirmationDetails): { label: string; value: string; block?: boolean }[] {
-  const field = (name: 'from' | 'to' | 'cc' | 'bcc' | 'subject' | 'body' | 'attachments' | 'scheduledAt' | 'emails' | 'draft' | 'change' | 'rule' | 'scope' | 'conditions' | 'actions' | 'newTags' | 'matched') => t(`ai:chat.confirm.field.${name}`)
+  const field = (name: 'from' | 'to' | 'cc' | 'bcc' | 'subject' | 'body' | 'attachments' | 'scheduledAt' | 'remindAt' | 'emails' | 'reminders' | 'draft' | 'change' | 'rule' | 'scope' | 'conditions' | 'actions' | 'newTags' | 'matched') => t(`ai:chat.confirm.field.${name}`)
   switch (details.type) {
     case 'send': return [
       { label: field('from'), value: details.accountName ? `${details.accountName} <${details.accountAddress}>` : details.accountAddress },
@@ -80,11 +106,24 @@ function rows(details: ConfirmationDetails): { label: string; value: string; blo
     case 'organize': {
       const subjects = details.subjects.map((subject) => subject.trim() || t('ai:chat.confirm.noSubject'))
       const more = details.count > subjects.length
+      const isDismissReminders = details.change.type === 'dismissReminders'
       return [
-        { label: field('emails'), value: t('ai:chat.confirm.emailCount', { count: details.count }) },
+        {
+          label: field(isDismissReminders ? 'reminders' : 'emails'),
+          value: t(isDismissReminders ? 'ai:chat.confirm.reminderCount' : 'ai:chat.confirm.emailCount', { count: details.count }),
+        },
         ...(subjects.length > 0 ? [{ label: '', value: subjects.join('\n') + (more ? '\n…' : ''), block: true }] : []),
         ...(details.change.type === 'flags' ? [{ label: field('change'), value: flagChange(details.change.isRead, details.change.isStarred) }] : []),
         ...(details.change.type === 'tags' ? [{ label: field('change'), value: tagChange(details.change.add, details.change.remove) }] : []),
+        ...(details.change.type === 'snooze' && details.change.until ? [{ label: field('remindAt'), value: formatFullTime(details.change.until) }] : []),
+        ...(details.change.type === 'watchReply' && details.change.dueAt ? [{ label: field('remindAt'), value: formatFullTime(details.change.dueAt) }] : []),
+        ...(details.change.type === 'actionItemStatus' ? [{
+          label: field('change'),
+          value: t('ai:chat.confirm.change.actionItemStatus', {
+            count: details.change.itemCount,
+            status: t(`ai:chat.confirm.actionItemStatus.${details.change.status}`),
+          }),
+        }] : []),
       ]
     }
     case 'draft': return [

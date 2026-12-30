@@ -10,6 +10,7 @@ import trae from '@/assets/agents/trae.svg'
 import kimiCodeLight from '@/assets/agents/kimi-code-light.png'
 import kimiCodeDark from '@/assets/agents/kimi-code-dark.png'
 import zcode from '@/assets/agents/zcode.svg'
+import antigravity from '@/assets/agents/antigravity.svg'
 import deepseek from '@/assets/agents/deepseek.svg'
 import type { McpAgentId } from './types'
 
@@ -20,6 +21,7 @@ const LOGOS = {
   hermes: { light: hermesLight, dark: hermesDark },
   trae: { light: trae, dark: trae },
   kimiCode: { light: kimiCodeLight, dark: kimiCodeDark },
+  antigravity: { light: antigravity, dark: antigravity },
   deepseekHarness: { light: deepseek, dark: deepseek },
 } as const
 

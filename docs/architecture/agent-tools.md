@@ -95,6 +95,12 @@ core 目前没有日志后端，存储中也没有审计表；工具层因此把
 | `show_in_app` | | ✓ | `emailId` 或 `draftId` 二选一：邮件先检查范围，再让宿主把 MailX 带到前台并打开（只读，但会移动用户焦点）；草稿检查账号范围后打开已有草稿窗口，不发送；`mail:read`；已实现 |
 | `mail_flags` | ✓ | ✓ | 1–50 封、已读与星标分别报告 queued / unchanged / localOnly / failed，允许部分成功 |
 | `mail_archive` | ✓ | ✓ | 1–50 个目标，必填布尔 `archive`：true 本机归档、false 恢复，整批原子；真实计数与 UI 精确撤销 |
+| `mail_snooze` | ✓ | ✓ | 1–50 封收件箱邮件，传未来带时区偏移 RFC 3339 时间戳（1 分钟–366 天）延后，省略 `snoozedUntil` 取消延后（运行时亦兼容 `null`），仅本机、支持 UI 一键撤销 |
+| `mail_watch_reply` | ✓ | ✓ | 1–50 封本人已发邮件（含 `local-sent:`）设置或取消等待回复提醒（传未来带时区偏移 RFC 3339 设置，省略 `dueAt` 取消，运行时亦兼容 `null`），仅本机、支持 UI 一键撤销 |
+| `reminders_list` | ✓ | ✓ | 经只读连接池查询授权账号内到期与待触发的延后、等待回复及近 14 天被动「待我回复」提醒（支持 `kind` / `state` / `accountId` 筛选） |
+| `reminders_dismiss` | ✓ | ✓ | 消除到期延后提示、等待回复追踪或被动「待我回复」提醒（支持 `reminderIds` / `emailIds`，支持 UI 一键撤销还原） |
+| `calendar_items_list` | ✓ | ✓ | 经只读连接池查询单封或跨邮件的日程与待办（合并 L0 `.ics`、已缓存 L2 与有界 ≤100 封 L1 本地规则扫描，不调用 LLM，默认含已归档近 30 天未过期 pending 项） |
+| `action_item_set_status` | ✓ | ✓ | 批量（1–20 条）更新 MailX 本机日程/待办跟踪状态（`pending` / `added` / `dismissed`），绝不写入外部系统日历，支持 UI 一键撤销 |
 | `mail_trash` | | ✓ | 1–50 个目标，按账号将邮件移入各账号废纸篓（固定禁止永久删除与清空废纸篓）；默认关闭，须在设置弹窗确认开启 `mcp.allowTrash` 授予 `mail:trash` 后可用 |
 | `accounts_refresh_sync` | ✓ | ✓ | 按账号唤醒正常同步任务，不自动恢复服务商策略停止状态 |
 | `rules_list` | ✓ | ✓ | 列出授权范围内账号及全局的收信自动化规则（单账号规则属于范围外账号时隐藏） |
@@ -112,7 +118,7 @@ core 目前没有日志后端，存储中也没有审计表；工具层因此把
 | `mail_save_attachment` | | ✓ | 将指定收到的附件写入宿主提供的导出目录，创建唯一文件，不覆盖，不暴露内部 blob 路径；需要 `mail:read` 与 `files:write`（自托管 Web 端通过 `without_local_filesystem` 移除） |
 | `mail_help` | ✓ | ✓ | `tool?`：返回调用方可用的工具目录，给出 `tool` 时附该工具的长说明与 `inputSchema`（长说明在 `core/src/tools/help.rs`，工具列表里的描述保持简短）；`mail:read` |
 
-三十四个 MCP 工具（其中三十个也对内置 Agent 可见；`mail_trash` 仅对 MCP 提供，默认关闭并在弹窗确认开启 `mcp.allowTrash` 后开放移入废纸篓；自托管服务端 `mailx-server` 经 `without_local_filesystem()` 与 `Grant::remote_mcp_for` 隐藏本机导出工具 `mail_save_attachment` 并禁止 `files:read` / `files:write`）已实现，输入输出与限制见 [MCP 草案](../contracts/mcp.md#3-工具草案)（schema 以 `ToolDescriptor` 为准）。其余为候选，进入实现前单独补齐 schema。MCP 的 resources / prompts 等协议特有能力若后续提供，只存在于 MCP 适配层。
+四十四个 MCP 工具（其中三十九个也对内置 Agent 可见；`mail_trash` 仅对 MCP 提供，默认关闭并在弹窗确认开启 `mcp.allowTrash` 后开放移入废纸篓；自托管服务端 `mailx-server` 经 `without_local_filesystem()` 与 `Grant::remote_mcp_for` 隐藏本机导出工具 `mail_save_attachment` 并禁止 `files:read` / `files:write`）已实现，输入输出与限制见 [MCP 草案](../contracts/mcp.md#3-工具草案)（schema 以 `ToolDescriptor` 为准）。其余为候选，进入实现前单独补齐 schema。MCP 的 resources / prompts 等协议特有能力若后续提供，只存在于 MCP 适配层。
 
 发送工具随本地 MCP 总开关授权，直接发信无需逐封确认。首次发送核对草稿版本和幂等键，复用现有快照、发送队列与事件；规则见[发送与附件工具](mail-send-tools.md)。
 

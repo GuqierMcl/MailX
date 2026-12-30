@@ -5,7 +5,7 @@ description: 'MailX 桌面端与自托管服务端主版本发版工作流（v* 
 
 # MailX 桌面端 / 服务端主版本发版工作流
 
-本 Skill 对应 [发版流程](../../../docs/development/release.md)（桌面端 `v*` 标签与根 `CHANGELOG.md`，服务端镜像随正式 Release 自动触发）。**移动端独立发版（`mobile-v*` 标签与 `mobile/CHANGELOG.md`）请使用 `release-mobile` Skill，不要在本流程中改动 `mobile/package.json` 或 `mobile/CHANGELOG.md`。** 普通 PR 禁止修改 `CHANGELOG.md`，所有面向桌面用户的更新日志都在发版 PR 中一次性汇总生成。
+本 Skill 对应 [发版流程](../../../docs/development/release.md)（桌面端 `v*` 标签与根 `CHANGELOG.md`，服务端镜像随正式 Release 自动触发）。**移动端独立发版（`mobile-v*` 标签与 `mobile/CHANGELOG.md`）请使用 `release-mobile` Skill，不要在本流程中改动 `mobile/package.json` 或 `mobile/CHANGELOG.md`。** 普通 PR 禁止修改 `CHANGELOG.md`，所有面向桌面端与自托管服务端用户的更新日志都在发版 PR 中一次性汇总生成。
 
 ## 执行步骤
 
@@ -26,7 +26,7 @@ gh run list -R GuqierMcl/MailX --branch main --workflow ci.yml --limit 3
 bun run release:collect
 ```
 
-（若只需本地离线查看，可加 `--no-gh`；如需结构化输出，可加 `--json`。在自托管 `server` 与移动端（`mobile-ffi` / `mobile`）尚未正式发布前，脚本会自动将只改动未发布宿主及其专属架构文档的提交标记为 `[unreleased-host-only]` / JSON `unreleasedHostOnly: true`。连续发多个预发布版时，脚本默认只收集上一个预发布 tag 以来的增量提交，应把新条目合并/追加到现有 `[Unreleased]` 中；如需从上一个正式版整体重整，显式传 `--from vX.Y.Z`。）
+（若只需本地离线查看，可加 `--no-gh`；如需结构化输出，可加 `--json`。移动端（`mobile-ffi` / `mobile`）走独立的 `mobile-v*` 发版与 `mobile/CHANGELOG.md`，脚本会自动将只改动移动端及其专属架构文档的提交标记为 `[unreleased-host-only]` / JSON `unreleasedHostOnly: true`；自托管 `server` 的面向用户改动随 `v*` 纳入根 `CHANGELOG.md`。连续发多个预发布版时，脚本默认只收集上一个预发布 tag 以来的增量提交，应把新条目合并/追加到现有 `[Unreleased]` 中；如需从上一个正式版整体重整，显式传 `--from vX.Y.Z`。）
 
 ### 3. 确定版本号方案
 
@@ -42,7 +42,7 @@ bun run release:collect
 按以下规则将收集结果整理成用户可读的中英双语条目，写入 `CHANGELOG.md` 的 `## [Unreleased]` 下：
 
 1. **严格只写用户可见变化**：
-   - 必须跳过：CI / 工作流、测试、重构、代码格式化、开发脚本、Agent Skill / 协作文档、内部文档、不带来用户行为变化的依赖升级，以及在 `server` 与 `mobile` 尚未正式发布前所有带 `[unreleased-host-only]`（`unreleasedHostOnly: true`）标记的提交（**严禁**将未发布宿主的内部提交写入面向桌面用户的 `CHANGELOG.md`）；
+   - 必须跳过：CI / 工作流、测试、重构、代码格式化、开发脚本、Agent Skill / 协作文档、内部文档、不带来用户行为变化的依赖升级，以及所有带 `[unreleased-host-only]`（`unreleasedHostOnly: true`）标记的移动端专属提交（**严禁**将 `mobile-ffi` / `mobile` 独立发版的变更写入根 `CHANGELOG.md`）；自托管 `server` 的面向用户变化可随桌面端一并写入根 `CHANGELOG.md`；
    - 从“用户在使用 MailX 时能感知到什么变化”出发来写，不暴露内部模块名、函数名或实现细节。
 2. **同类合并**：同一功能拆成多个 PR 时，优先合并为 1 条精炼条目，末尾附上所有相关 PR 的完整链接，例如 `([#253](https://github.com/GuqierMcl/MailX/pull/253), [#272](https://github.com/GuqierMcl/MailX/pull/272))`。
 3. **固定分类与顺序**（空分类省略）：
@@ -104,4 +104,4 @@ git branch -d release/vX.Y.Z
 gh run list -R GuqierMcl/MailX --workflow release.yml --limit 1 --json databaseId,status,displayTitle,url
 ```
 
-**重要**：推送标签只会创建**草稿 Release**；绝不替用户点击正式发布（不勾 Pre-release 发布即向所有带更新器的用户推送更新），提醒用户在构建完成后核对草稿安装包与 `SHA256SUMS.txt` 再决定发布。
+**重要**：推送标签只会创建**草稿 Release**；绝不替用户点击正式发布（不勾 Pre-release 发布即向所有带更新器的用户推送更新），提醒用户在构建完成后核对草稿安装包与 `SHA256SUMS.txt` 再决定发布。正式发布后，`.github/workflows/publish-server-image.yml` 会自动为该 `v*` 标签构建并推送 `ghcr.io/guqiermcl/mailx-server` 多架构镜像（非预发布且为 Latest Release 时同步更新 `:X.Y` 与 `:latest`），随后自动按相同摘要同步至 CNB 国内镜像 `docker.cnb.cool/nieex/mailx/mailx-server`，发布完成后提醒用户确认该工作流通过。

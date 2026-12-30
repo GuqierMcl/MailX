@@ -42,4 +42,4 @@ MailX checks for new versions shortly after launch and while running. Manage upd
 Closing the window while keeping MailX in the background does not install an update — quit the app completely to finish upgrading. On macOS, upgrading from an older unsigned build to a signed one asks for Keychain access once; choose **Always Allow**.
 :::
 
-Want to keep a backup before upgrading? See [how to back up your local data](/en/docs/troubleshooting/#where-is-my-data-stored-how-do-i-back-it-up).
+Want to keep a backup before upgrading? See [how to back up your local data](/en/docs/troubleshooting/#where-is-my-data-stored-how-do-i-back-it-up). Want to run MailX on your own server or NAS and open it in a browser? See [Self-hosting quick start](/en/docs/self-hosting/).

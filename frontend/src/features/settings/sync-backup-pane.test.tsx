@@ -71,7 +71,7 @@ describe('SyncBackupPane', () => {
     expect(screen.queryByText('信任指定服务器证书')).not.toBeInTheDocument()
   })
 
-  it('supports GitHub CLI empty-token setup, switching providers via More menu, self-hosted Gitea danger gating, and CNB setup', async () => {
+  it('supports GitHub CLI empty-token setup, switching providers inside Edit modal, self-hosted Gitea danger gating, and CNB setup', async () => {
     const client = createMockClient()
     render(<SyncBackupPane client={client} />)
 
@@ -84,14 +84,14 @@ describe('SyncBackupPane', () => {
     expect(screen.getByText(/GitHub Gist \(gh\)/)).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: /自动同步/ })).toHaveAttribute('aria-checked', 'true')
 
-    // Once configured, the 7 flat provider buttons are hidden in favor of Edit + More menu.
+    // Once configured, the 7 flat provider buttons are hidden in favor of direct Edit + Disconnect buttons.
     expect(screen.queryByRole('button', { name: 'Gitea' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '编辑' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '断开' })).toBeInTheDocument()
 
-    // 2. Open More menu -> Switch storage provider -> pick Gitea to check danger gating.
-    await userEvent.click(screen.getByRole('button', { name: '更多存储操作' }))
-    await userEvent.click(await screen.findByRole('menuitem', { name: '切换存储方式…' }))
-    const switcher = await screen.findByTestId('e2ee-switch-provider-panel')
+    // 2. Open Edit modal -> switch storage provider pill to Gitea to check danger gating.
+    await userEvent.click(screen.getByRole('button', { name: '编辑' }))
+    const switcher = await screen.findByTestId('e2ee-modal-provider-switcher')
     await userEvent.click(within(switcher).getByRole('button', { name: 'Gitea' }))
     expect(await screen.findByText('Gitea 仓库')).toBeInTheDocument()
     expect(screen.queryByText('信任指定服务器证书')).not.toBeInTheDocument()
@@ -101,10 +101,9 @@ describe('SyncBackupPane', () => {
     expect(await screen.findByRole('switch', { name: /允许不加密的 HTTP 连接/ })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '取消' }))
 
-    // 3. Switch storage provider -> CNB repository setup saves repo + filePath and displays repository summary.
-    await userEvent.click(screen.getByRole('button', { name: '更多存储操作' }))
-    await userEvent.click(await screen.findByRole('menuitem', { name: '切换存储方式…' }))
-    const switcher2 = await screen.findByTestId('e2ee-switch-provider-panel')
+    // 3. Open Edit modal -> switch storage provider pill to CNB repository setup saves repo + filePath and displays repository summary.
+    await userEvent.click(screen.getByRole('button', { name: '编辑' }))
+    const switcher2 = await screen.findByTestId('e2ee-modal-provider-switcher')
     await userEvent.click(within(switcher2).getByRole('button', { name: 'CNB' }))
     expect(await screen.findByText('CNB 仓库')).toBeInTheDocument()
     await userEvent.type(screen.getByLabelText('访问令牌（Token）'), 'cnb_secret_tok')
@@ -411,9 +410,8 @@ describe('SyncBackupPane', () => {
     await userEvent.click(screen.getByRole('button', { name: '确认清除' }))
     await waitFor(() => expect(clearSecretsSpy).toHaveBeenCalledOnce())
 
-    // Disconnect via More menu requires confirmation dialog before calling RPC.
-    await userEvent.click(screen.getByRole('button', { name: '更多存储操作' }))
-    await userEvent.click(await screen.findByRole('menuitem', { name: '断开同步' }))
+    // Disconnect directly from the Server row requires confirmation dialog before calling RPC.
+    await userEvent.click(screen.getByRole('button', { name: '断开' }))
     expect(await screen.findByText('断开云端同步？')).toBeInTheDocument()
     expect(disconnectSpy).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: '确认断开' }))
@@ -506,5 +504,106 @@ describe('SyncBackupPane', () => {
       }),
     ))
     await waitFor(() => expect(offlineSwitch).toHaveAttribute('aria-checked', 'true'))
+  })
+
+  it('joins an existing vault on a fresh desktop using a 24-word recovery key with merge preview confirmation', async () => {
+    const client = createMockClient()
+    const setupSpy = vi.spyOn(client, 'e2eeSyncSetupOrUnlock')
+    vi.spyOn(client, 'e2eeSyncTestConnection').mockResolvedValueOnce({
+      reachable: true,
+      remoteVaultExists: true,
+      remoteVaultId: 'remote-vault-recovery-1',
+      remoteFormatVersion: 1,
+      remoteAppVersion: '0.10.0',
+      remoteUpdatedAtMs: Date.now(),
+      remoteIncompatibleFormat: false,
+      certificateRejected: null,
+      error: null,
+    })
+    setupSpy.mockResolvedValueOnce({
+      state: 'needsMergeConfirmation',
+      preview: {
+        vaultId: 'remote-vault-recovery-1',
+        formatVersion: 1,
+        appVersion: '0.10.0',
+        updatedByDevice: 'dev_mobile',
+        updatedAtMs: Date.now(),
+        sourceKind: 'cloudSync',
+        remoteAccountCount: 1,
+        remoteSignatureCount: 1,
+        remoteTemplateCount: 0,
+        remoteTagCount: 2,
+        remoteRuleCount: 0,
+        hasRemotePreferences: true,
+        hasRemoteSecrets: false,
+        duplicateAccountEmails: [],
+        staleDeviceWarning: false,
+        passthroughRecordCount: 0,
+      },
+    })
+    render(<SyncBackupPane client={client} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'WebDAV' }))
+    await userEvent.type(await screen.findByLabelText('服务器地址'), 'https://dav.example.com/dav/')
+    await userEvent.click(screen.getByRole('button', { name: '测试连接' }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: '连接已有同步库' })).toBeChecked())
+
+    // Switch to 24-word recovery key via the inline shortcut link.
+    await userEvent.click(screen.getByRole('button', { name: '忘记同步密码？改用 24 词恢复密钥' }))
+    expect(screen.getByRole('radio', { name: '使用 24 词恢复密钥' })).toBeChecked()
+
+    // Pasting numbered words normalizes cleanly and enforces new passphrase confirmation.
+    await userEvent.type(screen.getByLabelText('恢复密钥'), '1. ABANDON\n2. ability, 3. able')
+    await userEvent.type(screen.getByLabelText('新同步密码'), 'recovered-pass-1')
+    await userEvent.type(screen.getByLabelText('确认新同步密码'), 'recovered-pass-1')
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    expect(await screen.findByText('确认首次同步合并策略')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '确认并同步' }))
+
+    await waitFor(() => expect(setupSpy).toHaveBeenCalledTimes(2))
+    expect(setupSpy).toHaveBeenNthCalledWith(1, {
+      passphrase: 'recovered-pass-1',
+      recoveryKey: 'abandon ability able',
+      confirmMerge: null,
+    })
+    expect(setupSpy).toHaveBeenNthCalledWith(2, {
+      passphrase: 'recovered-pass-1',
+      recoveryKey: 'abandon ability able',
+      confirmMerge: 'merge',
+    })
+    expect(await screen.findByText('同步密码已重设，本机保持解锁。')).toBeInTheDocument()
+  })
+
+  it('exposes recovery-key reset directly in unlocked security controls and inside the change-passphrase dialog', async () => {
+    const client = createMockClient()
+    const resetSpy = vi.spyOn(client, 'e2eeSyncResetPassphrase')
+    render(<SyncBackupPane client={client} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'GitHub' }))
+    await fillNewVaultPassphrase('unlocked-pass-1')
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await dismissFirstRecoveryDialog()
+    await waitFor(() => expect(screen.getByTestId('e2ee-sync-phase-badge')).toHaveTextContent('已就绪'))
+
+    // Unlocked security row directly surfaces View recovery key, Change passphrase, Reset with recovery key, and Lock device.
+    expect(screen.getByRole('button', { name: '查看恢复密钥' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '用恢复密钥重设' })).toBeInTheDocument()
+
+    // Users who open Change passphrase without remembering their current password can jump straight to recovery-key reset.
+    await userEvent.click(screen.getByRole('button', { name: '修改同步密码' }))
+    await userEvent.click(await screen.findByRole('button', { name: '忘记同步密码？改用 24 词恢复密钥' }))
+    expect(await screen.findByText('用恢复密钥重设同步密码')).toBeInTheDocument()
+
+    await userEvent.type(screen.getByLabelText('恢复密钥'), '1. Abandon 2. Ability 3. Able')
+    await userEvent.type(screen.getByLabelText('新同步密码'), 'unlocked-pass-2')
+    await userEvent.type(screen.getByLabelText('确认新同步密码'), 'unlocked-pass-2')
+    await userEvent.click(screen.getByRole('button', { name: '重设同步密码' }))
+
+    await waitFor(() => expect(resetSpy).toHaveBeenCalledOnce())
+    expect(resetSpy).toHaveBeenCalledWith({
+      recoveryKey: 'abandon ability able',
+      newPassphrase: 'unlocked-pass-2',
+    })
   })
 })

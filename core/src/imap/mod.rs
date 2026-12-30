@@ -188,9 +188,25 @@ impl From<ImapProtocolError> for ImapError {
         }
         // NO/BAD, parser errors and I/O wrappers may contain server-controlled
         // header or credential data. Never forward their Display/Debug output.
-        Self::Protocol("IMAP command failed".into())
+        match error {
+            ImapProtocolError::ConnectionLost => Self::Net(NetError::Connect(
+                CONNECTION_CLOSED_BEFORE_COMPLETION.into(),
+            )),
+            ImapProtocolError::Io(io_err) => match io_err.kind() {
+                std::io::ErrorKind::TimedOut => Self::Timeout,
+                std::io::ErrorKind::Other
+                | std::io::ErrorKind::InvalidData
+                | std::io::ErrorKind::OutOfMemory => Self::Protocol("IMAP command failed".into()),
+                _ => Self::Net(NetError::Connect("IMAP connection reset or closed".into())),
+            },
+            _ => Self::Protocol("IMAP command failed".into()),
+        }
     }
 }
+
+/// The reason of a connection closed mid-command (EOF or untagged `BYE`).
+pub(in crate::imap) const CONNECTION_CLOSED_BEFORE_COMPLETION: &str =
+    "IMAP connection closed before completion";
 
 /// The reason of a connection that ended before the sign-in finished. The
 /// server was reached, so it differs from one that could not be opened.
@@ -204,21 +220,34 @@ fn login_disconnected() -> ImapError {
 /// server-controlled text: the library's parse errors embed the raw response.
 fn read_failure(command: &str, error: &std::io::Error) -> ImapError {
     use std::io::ErrorKind;
-    let cause = match error.kind() {
-        // The library reports undecodable responses as `io::ErrorKind::Other`.
-        ErrorKind::Other => "server response could not be parsed",
-        ErrorKind::InvalidData => "invalid data in the connection stream",
-        ErrorKind::UnexpectedEof => "connection ended in the middle of a response",
-        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe => {
-            "connection was reset by the server or network"
-        }
-        ErrorKind::OutOfMemory => "response exceeded the buffer limit",
-        _ => "network error while reading response",
-    };
-    ImapError::Protocol(match command_verb(command) {
+    let format_cause = |cause: &str| match command_verb(command) {
         Some(verb) => format!("{verb}: {cause}"),
         None => cause.into(),
-    })
+    };
+    match error.kind() {
+        // The library reports undecodable responses as `io::ErrorKind::Other`.
+        ErrorKind::Other => {
+            ImapError::Protocol(format_cause("server response could not be parsed"))
+        }
+        ErrorKind::InvalidData => {
+            ImapError::Protocol(format_cause("invalid data in the connection stream"))
+        }
+        ErrorKind::OutOfMemory => {
+            ImapError::Protocol(format_cause("response exceeded the buffer limit"))
+        }
+        ErrorKind::TimedOut => ImapError::Timeout,
+        ErrorKind::UnexpectedEof => ImapError::Net(NetError::Connect(format_cause(
+            "connection ended in the middle of a response",
+        ))),
+        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe => {
+            ImapError::Net(NetError::Connect(format_cause(
+                "connection was reset by the server or network",
+            )))
+        }
+        _ => ImapError::Net(NetError::Connect(format_cause(
+            "network error while reading response",
+        ))),
+    }
 }
 
 /// The leading upper-case verb(s) of a command, such as `STATUS` or
@@ -836,8 +865,14 @@ fn is_transient_login_info(text: &str) -> bool {
         b"temporary failure",
         b"temporary authentication failure",
         b"temporary system error",
+        b"temporary system problem",
         b"temporary internal error",
         b"temporarily unavailable",
+        b"system error",
+        b"try again later",
+        b"exceeded command or bandwidth",
+        b"bandwidth limit",
+        b"quota exceeded",
         b"rate limit",
         b"throttled",
         b"server unavailable",
@@ -866,11 +901,16 @@ fn refusal_mentions(text: &str, needles: &[&[u8]]) -> bool {
         b"invalid",
         b"incorrect",
         b"wrong password",
+        b"bad password",
+        b"bad credentials",
         b"failed login",
+        b"login failed",
+        b"authentication failed",
         b"account locked",
         b"locked out",
         b"lockout",
         b"suspended",
+        b"disabled",
         b"expired",
     ];
     let bytes = text.as_bytes();
@@ -1088,6 +1128,10 @@ impl Session {
     /// Reading it clears it so each rejection is attributed once.
     pub(crate) fn take_rejected_command(&mut self) -> Option<String> {
         self.last_rejected_command.take()
+    }
+
+    pub(crate) fn restore_rejected_command(&mut self, command: Option<String>) {
+        self.last_rejected_command = command;
     }
 
     /// The verb of the command that last failed with an unusable response, if
@@ -1583,7 +1627,11 @@ impl Session {
                 .checked_command::<()>("UNSELECT", |_, _| Ok(None))
                 .await
             {
-                Ok(_) | Err(ImapError::Rejected) => return Ok(()),
+                Ok(_) => {
+                    self.mailbox_open = false;
+                    return Ok(());
+                }
+                Err(ImapError::Rejected) => return Ok(()),
                 Err(error) => return Err(error),
             }
         }
@@ -2486,7 +2534,9 @@ impl Session {
                         .await
                         .map_err(|error| read_failure(command, &error))?
                         .ok_or_else(|| {
-                            ImapError::Protocol("IMAP connection closed before completion".into())
+                            ImapError::Net(NetError::Connect(
+                                CONNECTION_CLOSED_BEFORE_COMPLETION.into(),
+                            ))
                         })?;
                     (library.borrow_owner(), library.parsed())
                 };
@@ -2539,9 +2589,9 @@ impl Session {
                         status: Status::Bye,
                         ..
                     } => {
-                        return Err(ImapError::Protocol(
-                            "IMAP connection closed before completion".into(),
-                        ));
+                        return Err(ImapError::Net(NetError::Connect(
+                            CONNECTION_CLOSED_BEFORE_COMPLETION.into(),
+                        )));
                     }
                     Response::Done { .. } => {
                         return Err(ImapError::Protocol(
@@ -2891,11 +2941,17 @@ mod tests {
     fn read_failures_name_the_command_and_cause_without_server_text() {
         use std::io::{Error as IoError, ErrorKind};
         let secret = "SUBJECT leaked-secret";
-        let cases = [
-            (
-                IoError::other(format!("Error(..) during parsing of {secret}")),
-                "UID FETCH: server response could not be parsed",
-            ),
+
+        let ImapError::Protocol(text) = read_failure(
+            "UID FETCH 1:5 (UID FLAGS)",
+            &IoError::other(format!("Error(..) during parsing of {secret}")),
+        ) else {
+            panic!("not a protocol error");
+        };
+        assert_eq!(text, "UID FETCH: server response could not be parsed");
+        assert!(!text.contains("leaked-secret"));
+
+        for (error, expected) in [
             (
                 IoError::new(ErrorKind::UnexpectedEof, secret),
                 "UID FETCH: connection ended in the middle of a response",
@@ -2905,23 +2961,32 @@ mod tests {
                 "UID FETCH: connection was reset by the server or network",
             ),
             (
-                IoError::new(ErrorKind::TimedOut, secret),
+                IoError::new(ErrorKind::NotConnected, secret),
                 "UID FETCH: network error while reading response",
             ),
-        ];
-        for (error, expected) in cases {
-            let ImapError::Protocol(text) = read_failure("UID FETCH 1:5 (UID FLAGS)", &error)
+        ] {
+            let ImapError::Net(NetError::Connect(text)) =
+                read_failure("UID FETCH 1:5 (UID FLAGS)", &error)
             else {
-                panic!("not a protocol error");
+                panic!("not a network connect error");
             };
             assert_eq!(text, expected);
             assert!(!text.contains("leaked-secret"));
         }
-        let ImapError::Protocol(text) = read_failure(
+
+        assert_eq!(
+            read_failure(
+                "UID FETCH 1:5 (UID FLAGS)",
+                &IoError::new(ErrorKind::TimedOut, secret),
+            ),
+            ImapError::Timeout
+        );
+
+        let ImapError::Net(NetError::Connect(text)) = read_failure(
             "STATUS \"Inbox\" (MESSAGES)",
             &IoError::new(ErrorKind::BrokenPipe, "x"),
         ) else {
-            panic!()
+            panic!("not a network connect error");
         };
         assert_eq!(
             text,
@@ -3122,6 +3187,14 @@ mod tests {
             ("{tag} NO [UNAVAILABLE] secret-marker try again\r\n", true),
             ("{tag} NO [SERVERBUG] secret-marker bug\r\n", true),
             ("{tag} NO [INUSE] secret-marker busy\r\n", true),
+            (
+                "{tag} NO [ALERT] Temporary system problem. Try again later. secret-marker\r\n",
+                true,
+            ),
+            (
+                "{tag} NO [ALERT] Account exceeded command or bandwidth limits. secret-marker\r\n",
+                true,
+            ),
             (
                 "{tag} BAD User is authenticated but not connected. secret-marker\r\n",
                 false,
@@ -3400,11 +3473,28 @@ mod tests {
             "{tag} NO Temporary authentication failure secret-marker\r\n",
             "{tag} NO Too many simultaneous connections secret-marker\r\n",
             "{tag} NO [ALERT] Too many simultaneous connections. (Failure) secret-marker\r\n",
+            "{tag} NO [ALERT] Temporary system problem. Try again later. secret-marker\r\n",
+            "{tag} NO [ALERT] Account exceeded command or bandwidth limits. secret-marker\r\n",
+            "{tag} NO [ALERT] System error (Failure) secret-marker\r\n",
             "{tag} BAD Request is throttled. Suggested Backoff Time: 1000 milliseconds\r\n",
         ] {
             let error = run(vec![("LOGIN", reply)]).await.unwrap_err();
             assert_eq!(error, ImapError::ServerBusy, "{reply:?}");
         }
+        for permanent in [
+            "{tag} NO Invalid password, please try again later secret-marker\r\n",
+            "{tag} NO Login failed, please try again later secret-marker\r\n",
+            "{tag} NO Authentication failed, please try again later secret-marker\r\n",
+            "{tag} NO Account disabled, please try again later secret-marker\r\n",
+        ] {
+            let error = run(vec![("LOGIN", permanent)]).await.unwrap_err();
+            assert!(
+                matches!(error, ImapError::Authentication(_)),
+                "{permanent:?} -> {error:?}"
+            );
+            assert!(!format!("{error:?} {error}").contains("secret-marker"));
+        }
+
         let error = run(vec![("LOGIN", "{tag} BAD Server error secret-marker\r\n")])
             .await
             .unwrap_err();
@@ -5656,7 +5746,7 @@ mod tests {
         server.await.unwrap();
 
         // A disconnect during `search_existing_uids_quiet` after silent-ignore `UID EXPUNGE`
-        // must propagate as `Err(ImapError::Protocol(_))`, never silently succeed.
+        // must propagate as an unusable connection error, never silently succeed.
         let (client, server) = tokio::io::duplex(64 * 1024);
         let script = vec![
             ("LOGIN".into(), "{tag} OK\r\n".into()),

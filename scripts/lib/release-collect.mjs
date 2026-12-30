@@ -45,7 +45,7 @@ const MOBILE_HOST_FILE = /^(mobile-ffi\/|mobile\/)/;
 const MOBILE_DIRECT_FILE = /^(mobile\/|mobile-ffi\/|scripts\/build-mobile-)/;
 const MOBILE_SHARED_FILE =
   /^(core\/|host-rpc\/|locales\/|frontend\/src\/generated\/|frontend\/src\/lib\/core-rpc-client\.ts$|frontend\/src\/assets\/providers\/|branding\/mobile\/)/;
-const UNRELEASED_HOST_DOC = /^docs\/architecture\/(mobile|web-server)\.md$/;
+const UNRELEASED_HOST_DOC = /^docs\/architecture\/mobile\.md$/;
 
 /** Summarizes changed file paths into coarse repo areas. */
 export function classifyAreas(files) {
@@ -70,14 +70,14 @@ export function classifyAreas(files) {
 
 /**
  * Returns true when every changed file belongs exclusively to hosts that are
- * not part of Desktop releases (`server/`, Docker/compose files, `mobile-ffi/`,
- * `mobile/`, or their architecture docs).
+ * excluded from the root `v*` release (currently Mobile: `mobile-ffi/`,
+ * `mobile/`, or `docs/architecture/mobile.md`, which releases independently
+ * under `mobile-v*` tags and `mobile/CHANGELOG.md`).
  */
 export function isUnreleasedHostOnly(files) {
   if (!files || files.length === 0) return false;
   return files.every(
     (file) =>
-      SERVER_HOST_FILE.test(file) ||
       MOBILE_HOST_FILE.test(file) ||
       UNRELEASED_HOST_DOC.test(file),
   );

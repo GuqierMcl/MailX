@@ -33,6 +33,18 @@ pub(crate) struct SnoozeEntry {
     removed_set_aside: Option<String>,
 }
 
+impl SnoozeEntry {
+    pub(super) fn dismissed(key: ArchiveKey, before: StoredSnooze, after: StoredSnooze) -> Self {
+        Self {
+            key,
+            before_snooze: Some(before),
+            after_snooze: Some(after),
+            removed_archive_at: None,
+            removed_set_aside: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct SnoozeChange {
     pub(crate) processed_count: u32,
@@ -57,7 +69,7 @@ pub(crate) struct SnoozeLookup {
     pub(crate) reminder_dismissed: bool,
 }
 
-fn inbox_key(
+pub(super) fn inbox_key(
     tx: &Transaction<'_>,
     message_id: &str,
 ) -> Result<Option<(String, String, String)>, AppError> {

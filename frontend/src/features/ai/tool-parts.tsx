@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowDown01Icon, Cancel01Icon, File01Icon, Loading03Icon, Tick02Icon } from '@hugeicons/core-free-icons'
@@ -12,6 +12,7 @@ import type { ToolUndo } from '@/generated/accounts'
 import { SenderAvatar } from '@/features/mail/sender-avatar'
 import { displayName, formatFullTime } from '@/features/mail/format'
 import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
+import { mailKeys } from '@/lib/query-client'
 import { useAssistantEmail } from './use-assistant-email'
 import { cn } from '@/lib/utils'
 import { toolEmailIds } from './chat-model'
@@ -19,9 +20,41 @@ import { CHIP_LIMIT, UNDO_WINDOW_MS, toolLabel } from './tool-labels'
 import { useChatEnv } from './chat-env'
 import type { RunTool } from './use-assistant-run'
 
-async function runUndo(client: MailxClient, undo: ToolUndo) {
+type SingleToolUndo = Exclude<ToolUndo, { type: 'remindersDismiss' | 'actionItems' }>
+type PendingUndo =
+  | { type: 'single'; undo: SingleToolUndo }
+  | { type: 'remindersDismiss'; snoozeToken: string | null; watchReplyToken: string | null; awaitingReplyEmailIds: string[] }
+  | { type: 'actionItems'; restore: Extract<ToolUndo, { type: 'actionItems' }>['restore'] }
+
+type UndoSettlement =
+  | { kind: 'done'; succeededAny: boolean; invalidateOverviews: boolean }
+  | { kind: 'gone'; invalidateOverviews: boolean }
+  | { kind: 'retry'; remaining: PendingUndo; error: unknown; succeededAny: boolean; invalidateOverviews: boolean }
+
+function initialPendingUndo(undo: ToolUndo): PendingUndo {
+  if (undo.type === 'remindersDismiss') {
+    return {
+      type: 'remindersDismiss',
+      snoozeToken: undo.snoozeToken ?? null,
+      watchReplyToken: undo.watchReplyToken ?? null,
+      awaitingReplyEmailIds: [...undo.awaitingReplyEmailIds],
+    }
+  }
+  if (undo.type === 'actionItems') {
+    return { type: 'actionItems', restore: [...undo.restore] }
+  }
+  return { type: 'single', undo }
+}
+
+function isNotFoundError(error: unknown): boolean {
+  return error instanceof MailxClientError && error.failure.code === 'notFound'
+}
+
+async function runSingleUndo(client: MailxClient, undo: SingleToolUndo) {
   if (undo.type === 'archive') return client.undoArchive(undo.token)
   if (undo.type === 'setAside') return client.undoSetAside(undo.token)
+  if (undo.type === 'snooze') return client.undoSnooze(undo.token)
+  if (undo.type === 'watchReply') return client.undoWatchReply(undo.token)
   if (undo.type === 'tags') {
     const groups = new Map<string, { addTagIds: string[]; removeTagIds: string[]; emailIds: string[] }>()
     for (const item of undo.restore) {
@@ -56,13 +89,110 @@ async function runUndo(client: MailxClient, undo: ToolUndo) {
   await Promise.all([...groups.values()].map((group) => client.setFlags(group.ids, group.flag, group.value)))
 }
 
+async function executePendingUndo(client: MailxClient, pending: PendingUndo): Promise<UndoSettlement> {
+  if (pending.type === 'single') {
+    try {
+      await runSingleUndo(client, pending.undo)
+      return { kind: 'done', succeededAny: true, invalidateOverviews: false }
+    } catch (error: unknown) {
+      if (isNotFoundError(error)) return { kind: 'gone', invalidateOverviews: false }
+      return { kind: 'retry', remaining: pending, error, succeededAny: false, invalidateOverviews: false }
+    }
+  }
+
+  if (pending.type === 'remindersDismiss') {
+    type Step = { kind: 'snooze' | 'watchReply' | 'awaiting'; promise: Promise<unknown> }
+    const steps: Step[] = []
+    if (pending.snoozeToken) {
+      steps.push({ kind: 'snooze', promise: client.undoSnooze(pending.snoozeToken) })
+    }
+    if (pending.watchReplyToken) {
+      steps.push({ kind: 'watchReply', promise: client.undoWatchReply(pending.watchReplyToken) })
+    }
+    if (pending.awaitingReplyEmailIds.length > 0) {
+      steps.push({ kind: 'awaiting', promise: client.setReplyDismissed(pending.awaitingReplyEmailIds, false) })
+    }
+    const results = await Promise.allSettled(steps.map((step) => step.promise))
+    let succeededCount = 0
+    let firstError: unknown = null
+    let hasRetryable = false
+    const remaining: Extract<PendingUndo, { type: 'remindersDismiss' }> = {
+      type: 'remindersDismiss',
+      snoozeToken: null,
+      watchReplyToken: null,
+      awaitingReplyEmailIds: [],
+    }
+    for (let i = 0; i < results.length; i += 1) {
+      const outcome = results[i]
+      const step = steps[i]
+      if (outcome.status === 'fulfilled') {
+        succeededCount += 1
+        continue
+      }
+      if (isNotFoundError(outcome.reason)) continue
+      if (!hasRetryable) {
+        hasRetryable = true
+        firstError = outcome.reason
+      }
+      if (step.kind === 'snooze') remaining.snoozeToken = pending.snoozeToken
+      else if (step.kind === 'watchReply') remaining.watchReplyToken = pending.watchReplyToken
+      else remaining.awaitingReplyEmailIds = pending.awaitingReplyEmailIds
+    }
+    if (hasRetryable) {
+      return { kind: 'retry', remaining, error: firstError, succeededAny: succeededCount > 0, invalidateOverviews: false }
+    }
+    if (succeededCount > 0) {
+      return { kind: 'done', succeededAny: true, invalidateOverviews: false }
+    }
+    return { kind: 'gone', invalidateOverviews: false }
+  }
+
+  const results = await Promise.allSettled(
+    pending.restore.map((item) => client.setActionItemStatus(item.emailId, item.itemId, item.status)),
+  )
+  let succeededCount = 0
+  let firstError: unknown = null
+  const retryable: Extract<ToolUndo, { type: 'actionItems' }>['restore'] = []
+  for (let i = 0; i < results.length; i += 1) {
+    const outcome = results[i]
+    if (outcome.status === 'fulfilled') {
+      succeededCount += 1
+      continue
+    }
+    if (isNotFoundError(outcome.reason)) continue
+    if (retryable.length === 0) firstError = outcome.reason
+    retryable.push(pending.restore[i])
+  }
+  const invalidateOverviews = succeededCount > 0
+  if (retryable.length > 0) {
+    return {
+      kind: 'retry',
+      remaining: { type: 'actionItems', restore: retryable },
+      error: firstError,
+      succeededAny: succeededCount > 0,
+      invalidateOverviews,
+    }
+  }
+  if (succeededCount > 0) {
+    return { kind: 'done', succeededAny: true, invalidateOverviews: true }
+  }
+  return { kind: 'gone', invalidateOverviews: false }
+}
+
 /** "撤销" for a finished organize step: for a minute, once; then it is gone. */
 function UndoButton({ tool, undo }: { tool: RunTool; undo: ToolUndo }) {
   const { client, undone, markUndone } = useChatEnv()
+  const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
   const [gone, setGone] = useState(false)
   const [started] = useState(() => tool.settledAt ?? Date.now())
   const [expired, setExpired] = useState(false)
+  const pendingRef = useRef<PendingUndo>(initialPendingUndo(undo))
+  const succeededAnyRef = useRef(false)
+  useEffect(() => {
+    pendingRef.current = initialPendingUndo(undo)
+    succeededAnyRef.current = false
+  }, [tool.callId, undo])
   useEffect(() => {
     const timer = setTimeout(() => setExpired(true), Math.max(0, started + UNDO_WINDOW_MS - Date.now()))
     return () => clearTimeout(timer)
@@ -72,11 +202,23 @@ function UndoButton({ tool, undo }: { tool: RunTool; undo: ToolUndo }) {
   const run = () => {
     if (busy) return
     setBusy(true)
-    runUndo(client, undo).then(() => markUndone(tool.callId), (error: unknown) => {
+    executePendingUndo(client, pendingRef.current).then((settlement) => {
+      if (settlement.invalidateOverviews) {
+        void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+      }
+      if (settlement.kind === 'done') {
+        markUndone(tool.callId)
+        return
+      }
       setBusy(false)
-      // The host no longer has it (the time ran out there, or something else touched those emails).
-      if (error instanceof MailxClientError && error.failure.code === 'notFound') setGone(true)
-      else toast.error(`${t('ai:chat.undoFailed')} ${errorText(error)}`)
+      if (settlement.kind === 'gone') {
+        if (succeededAnyRef.current) markUndone(tool.callId)
+        else setGone(true)
+        return
+      }
+      if (settlement.succeededAny) succeededAnyRef.current = true
+      pendingRef.current = settlement.remaining
+      toast.error(`${t('ai:chat.undoFailed')} ${errorText(settlement.error)}`)
     })
   }
   return (

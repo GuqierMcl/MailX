@@ -748,6 +748,9 @@ pub struct E2eeSetupOrUnlockRequest {
     #[ts(type = "string")]
     pub passphrase: SecretValue,
     #[serde(default)]
+    #[ts(optional, type = "string")]
+    pub recovery_key: Option<SecretValue>,
+    #[serde(default)]
     pub confirm_merge: Option<E2eeMergeStrategy>,
 }
 

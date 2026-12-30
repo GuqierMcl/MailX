@@ -51,7 +51,7 @@ describe('settings dialog navigation', () => {
 describe('MCP settings page', () => {
   it('lists all requested agents and keeps manual setup explicit', async () => {
     const { client } = renderMcp()
-    for (const name of ['Claude Code', 'Codex', 'Cursor', 'OpenCode', 'Hermes', 'Trae', 'Kimi Code', 'ZCode', 'DeepSeek Harness']) {
+    for (const name of ['Claude Code', 'Codex', 'Cursor', 'OpenCode', 'Hermes', 'Trae', 'Kimi Code', 'ZCode', 'Antigravity', 'DeepSeek Harness']) {
       expect(await screen.findByText(name)).toBeInTheDocument()
     }
     expect(screen.queryByRole('button', { name: '接入 DeepSeek Harness' })).not.toBeInTheDocument()
@@ -187,6 +187,8 @@ describe('MCP settings page', () => {
     expect(JSON.parse(writeText.mock.calls.at(-1)![0] as string)).toEqual(JSON.parse(SNIPPET))
     await userEvent.click(screen.getByRole('button', { name: '复制 ZCode 配置' }))
     expect(JSON.parse(writeText.mock.calls.at(-1)![0] as string)).toEqual({ mcp: { servers: { mailx: { command: '/opt/MailX/mailx-mcp', args: ['--discovery', '/data/mcp-discovery.json'] } } } })
+    await userEvent.click(screen.getByRole('button', { name: '复制 Antigravity 配置' }))
+    expect(JSON.parse(writeText.mock.calls.at(-1)![0] as string)).toEqual(JSON.parse(SNIPPET))
   })
 
   it('sets up and removes ZCode without claiming a live connection', async () => {
@@ -239,6 +241,22 @@ describe('MCP settings page', () => {
     await userEvent.click(screen.getByRole('button', { name: '检查配置' }))
     await waitFor(() => expect(screen.getByRole('button', { name: '接入 Kimi Code' })).toBeDisabled())
     expect(screen.getByRole('button', { name: '复制 Kimi Code 配置' })).toBeEnabled()
+  })
+
+  it('sets up and removes Antigravity and disables automatic setup when unavailable', async () => {
+    const { client } = renderMcp()
+    await userEvent.click(await screen.findByRole('button', { name: '接入 Antigravity' }))
+    expect(client.setupMcpAgent).toHaveBeenCalledWith('antigravity', false)
+    expect(await screen.findByText('已添加配置，请重载客户端以连接。')).toBeInTheDocument()
+    await userEvent.click(await screen.findByRole('button', { name: '移除 Antigravity 配置' }))
+    expect(client.removeMcpAgent).toHaveBeenCalledWith('antigravity')
+    expect(await screen.findByText('已移除 MailX 配置，请重载客户端以断开连接。')).toBeInTheDocument()
+
+    const agents = await client.getMcpAgents()
+    client.getMcpAgents.mockResolvedValueOnce(agents.map((agent) => agent.id === 'antigravity' ? { ...agent, configuration: 'unavailable', available: false } : agent))
+    await userEvent.click(screen.getByRole('button', { name: '检查配置' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '接入 Antigravity' })).toBeDisabled())
+    expect(screen.getByRole('button', { name: '复制 Antigravity 配置' })).toBeEnabled()
   })
 
   it('asks for confirmation before turning the server on, and cancel keeps it off', async () => {

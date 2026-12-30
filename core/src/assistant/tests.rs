@@ -4506,7 +4506,7 @@ async fn multi_step_mail_queries_auto_compact_and_persist_checkpoint() {
     // + system prompt) so a verbose earlier reply triggers proactive
     // auto-compaction on the next turn.
     fx.ai
-        .set_default_model(Some(model_ref(&fx.connection_id, "m", Some(14_000))))
+        .set_default_model(Some(model_ref(&fx.connection_id, "m", Some(16_000))))
         .await
         .unwrap();
     let long_reply =
@@ -4651,7 +4651,7 @@ async fn chat_injects_client_time_zone_into_system_prompt() {
 async fn regenerating_a_compacted_turn_preserves_checkpoint_across_reload() {
     let fx = Fx::new().await;
     fx.ai
-        .set_default_model(Some(model_ref(&fx.connection_id, "m", Some(14_000))))
+        .set_default_model(Some(model_ref(&fx.connection_id, "m", Some(16_000))))
         .await
         .unwrap();
     let long_reply =
@@ -5009,4 +5009,203 @@ async fn rules_ai_draft_checks_consent_and_drops_excluded_account_current_form()
     );
     assert!(!sent_prompt.contains("SecretTag"), "{sent_prompt}");
     assert!(!sent_prompt.contains("Secret Payroll"), "{sent_prompt}");
+}
+
+#[tokio::test]
+async fn reminders_and_calendar_tools_follow_organize_policy_and_build_confirm_details() {
+    let fx = Fx::new().await;
+    let direct = AssistantSettings {
+        organize: AssistantMode::Direct,
+        ..AssistantSettings::default()
+    };
+    let ask = AssistantSettings {
+        organize: AssistantMode::Ask,
+        ..AssistantSettings::default()
+    };
+
+    for read_tool in ["reminders_list", "calendar_items_list"] {
+        assert!(policy::is_known(read_tool));
+        assert!(policy::is_read(read_tool));
+        assert_eq!(
+            policy::classify(read_tool, &ask, policy::DraftSource::Unknown),
+            policy::Decision::Run
+        );
+    }
+    for write_tool in [
+        "mail_snooze",
+        "mail_watch_reply",
+        "reminders_dismiss",
+        "action_item_set_status",
+    ] {
+        assert!(policy::is_known(write_tool));
+        assert!(!policy::is_read(write_tool));
+        assert_eq!(
+            policy::classify(write_tool, &direct, policy::DraftSource::Unknown),
+            policy::Decision::Run
+        );
+        assert_eq!(
+            policy::classify(write_tool, &ask, policy::DraftSource::Unknown),
+            policy::Decision::Ask
+        );
+    }
+
+    let grant = policy::grant(&ask, std::slice::from_ref(&fx.account));
+    let seen = std::collections::HashSet::new();
+    let future = (chrono::Utc::now() + chrono::Duration::days(2))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+
+    let snooze_req = confirm::build(
+        &fx.core,
+        &grant,
+        "mail_snooze",
+        &json!({ "emailIds": [fx.emails[0]], "snoozedUntil": future }),
+        &seen,
+    )
+    .unwrap();
+    assert_eq!(snooze_req.action, ConfirmAction::Organize);
+    match snooze_req.details {
+        ConfirmationDetails::Organize {
+            change: OrganizeChange::Snooze { until },
+            count,
+            ..
+        } => {
+            assert_eq!(count, 1);
+            assert!(until.is_some());
+        }
+        other => panic!("unexpected snooze confirm details: {other:?}"),
+    }
+
+    let unsnooze_req = confirm::build(
+        &fx.core,
+        &grant,
+        "mail_snooze",
+        &json!({ "emailIds": [fx.emails[0]], "snoozedUntil": null }),
+        &seen,
+    )
+    .unwrap();
+    assert!(matches!(
+        unsnooze_req.details,
+        ConfirmationDetails::Organize {
+            change: OrganizeChange::Snooze { until: None },
+            count: 1,
+            ..
+        }
+    ));
+
+    let watch_req = confirm::build(
+        &fx.core,
+        &grant,
+        "mail_watch_reply",
+        &json!({ "emailIds": [fx.emails[0]], "dueAt": future }),
+        &seen,
+    )
+    .unwrap();
+    assert!(matches!(
+        watch_req.details,
+        ConfirmationDetails::Organize {
+            change: OrganizeChange::WatchReply { due_at: Some(_) },
+            count: 1,
+            ..
+        }
+    ));
+
+    let dismiss_req = confirm::build(
+        &fx.core,
+        &grant,
+        "reminders_dismiss",
+        &json!({ "reminderIds": [format!("awaitingReply:{}", fx.emails[0])] }),
+        &seen,
+    )
+    .unwrap();
+    assert!(matches!(
+        dismiss_req.details,
+        ConfirmationDetails::Organize {
+            change: OrganizeChange::DismissReminders,
+            count: 1,
+            ..
+        }
+    ));
+
+    let status_req = confirm::build(
+        &fx.core,
+        &grant,
+        "action_item_set_status",
+        &json!({
+            "items": [{ "emailId": fx.emails[0], "itemId": "ics:1" }],
+            "status": "added"
+        }),
+        &seen,
+    )
+    .unwrap();
+    assert!(matches!(
+        status_req.details,
+        ConfirmationDetails::Organize {
+            change: OrganizeChange::ActionItemStatus {
+                status: crate::mail::action_items::ActionItemStatus::Added,
+                item_count: 1,
+            },
+            count: 1,
+            ..
+        }
+    ));
+
+    // Regression (M6): confirm::build rejects empty/oversized inputs on reminders_dismiss
+    // and action_item_set_status, deduplicates emailIds, and ignores nonexistent reminder IDs.
+    assert!(confirm::build(&fx.core, &grant, "reminders_dismiss", &json!({}), &seen).is_err());
+    let over_reminders: Vec<String> = (0..51)
+        .map(|i| format!("awaitingReply:missing-{i}"))
+        .collect();
+    assert!(
+        confirm::build(
+            &fx.core,
+            &grant,
+            "reminders_dismiss",
+            &json!({ "reminderIds": over_reminders }),
+            &seen,
+        )
+        .is_err()
+    );
+    let dedup_dismiss = confirm::build(
+        &fx.core,
+        &grant,
+        "reminders_dismiss",
+        &json!({
+            "reminderIds": [format!("snooze:{}:nonexistent-key", fx.account)],
+            "emailIds": [fx.emails[0], fx.emails[0]]
+        }),
+        &seen,
+    )
+    .unwrap();
+    assert!(matches!(
+        dedup_dismiss.details,
+        ConfirmationDetails::Organize {
+            change: OrganizeChange::DismissReminders,
+            count: 1,
+            ..
+        }
+    ));
+
+    assert!(
+        confirm::build(
+            &fx.core,
+            &grant,
+            "action_item_set_status",
+            &json!({ "items": [], "status": "added" }),
+            &seen,
+        )
+        .is_err()
+    );
+    let over_items: Vec<serde_json::Value> = (0..21)
+        .map(|i| json!({ "emailId": fx.emails[0], "itemId": format!("ics:{i}") }))
+        .collect();
+    assert!(
+        confirm::build(
+            &fx.core,
+            &grant,
+            "action_item_set_status",
+            &json!({ "items": over_items, "status": "added" }),
+            &seen,
+        )
+        .is_err()
+    );
 }

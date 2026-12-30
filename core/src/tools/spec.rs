@@ -341,6 +341,21 @@ impl ToolCall<'_> {
         self.trusted.borrow_mut().set_aside_undo_token = token;
     }
 
+    /// Keeps the snooze undo token for the host UI.
+    pub(super) fn keep_snooze_undo(&self, token: Option<String>) {
+        self.trusted.borrow_mut().snooze_undo_token = token;
+    }
+
+    /// Keeps the watch-for-reply undo token for the host UI.
+    pub(super) fn keep_watch_reply_undo(&self, token: Option<String>) {
+        self.trusted.borrow_mut().watch_reply_undo_token = token;
+    }
+
+    /// Keeps the combined undo payload for `reminders_dismiss`.
+    pub(super) fn keep_reminders_dismiss_undo(&self, undo: super::trusted::RemindersDismissUndo) {
+        self.trusted.borrow_mut().reminders_dismiss_undo = Some(undo);
+    }
+
     /// Keeps a message's flags from before the call, for the host UI's undo.
     pub(super) fn keep_previous_flags(&self, flags: PreviousFlags) {
         self.trusted.borrow_mut().previous_flags.push(flags);
@@ -349,6 +364,14 @@ impl ToolCall<'_> {
     /// Keeps inverse tag edits for the host UI's undo.
     pub(super) fn keep_tag_restores(&self, restores: Vec<super::trusted::PreviousEmailTags>) {
         self.trusted.borrow_mut().tag_restores = restores;
+    }
+
+    /// Keeps prior action-item statuses for the host UI's undo.
+    pub(super) fn keep_action_item_restores(
+        &self,
+        restores: Vec<super::trusted::PreviousActionItemStatus>,
+    ) {
+        self.trusted.borrow_mut().action_item_restores = restores;
     }
 
     /// Records an account or email id for the call log.
@@ -418,6 +441,7 @@ impl Tools {
         super::mail::register(&mut tools);
         super::drafts::register(&mut tools);
         super::organize::register(&mut tools);
+        super::reminders::register(&mut tools);
         super::rules::register(&mut tools);
         super::sending::register(&mut tools);
         super::attachments::register(&mut tools);

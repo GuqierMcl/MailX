@@ -93,6 +93,39 @@ const NOTES: &[(&str, &str)] = &[
          reference list (no reminder time), false returns them to the inbox. Never touches the server; atomic across the batch.",
     ),
     (
+        "mail_snooze",
+        "Local to this device: hides 1 to 50 visible Inbox messages until snoozedUntil (RFC 3339 with explicit \
+         timezone offset, at least 1 minute in the future and within 366 days), or omit snoozedUntil to unsnooze back to Inbox. \
+         Never touches any mail server; atomic across the batch.",
+    ),
+    (
+        "mail_watch_reply",
+        "Local to this device: tracks 1 to 50 of your own sent messages (synced Sent message ids or local-sent:<outboxId>) \
+         and alerts you if no reply arrives by dueAt (RFC 3339 with explicit timezone offset, 1 minute to 366 days ahead), \
+         or omit dueAt to cancel tracking. Automatically resolves when a reply arrives.",
+    ),
+    (
+        "reminders_list",
+        "Lists due and upcoming snoozes (kind:snooze), watch-for-reply follow-ups on your sent mail (kind:watchReply), \
+         and passive 14-day incoming Inbox mail awaiting your reply (kind:awaitingReply) across permitted accounts.",
+    ),
+    (
+        "reminders_dismiss",
+        "Dismisses awakened snooze cues, reply watches, or passive awaiting-your-reply reminders using reminderIds from \
+         reminders_list or emailIds. Local only.",
+    ),
+    (
+        "calendar_items_list",
+        "Read-only query over calendar events and tasks detected in local mail: merges L0 .ics invites, cached L2 AI \
+         extractions, and bounded L1 local date/task rules (up to 100 cached bodies per call, never invokes an LLM). \
+         Defaults to pending, non-past items across Inbox and archived mail received in the last 30 days.",
+    ),
+    (
+        "action_item_set_status",
+        "Updates MailX's local tracking status (pending, added, dismissed) for 1 to 20 (emailId, itemId) pairs from \
+         calendar_items_list. Local to MailX only; never writes to external or OS calendars.",
+    ),
+    (
         "mail_flags",
         "Sets target values for read and starred, at least one of them. Each field reports queued, unchanged, \
          localOnly (the server cannot keep that star) or failed with a code; partial success is possible. \

@@ -183,6 +183,12 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "tags_list",
             "mail_tags",
             "accounts_refresh_sync",
+            "reminders_list",
+            "mail_snooze",
+            "mail_watch_reply",
+            "reminders_dismiss",
+            "calendar_items_list",
+            "action_item_set_status",
             "rules_list",
             "rules_preview",
             "rules_upsert",
@@ -277,6 +283,8 @@ async fn list_for_hides_tools_the_grant_cannot_use() {
             "templates_list",
             "categories_list",
             "tags_list",
+            "reminders_list",
+            "calendar_items_list",
             "rules_list",
             "rules_preview",
             "mail_read_attachment",
@@ -4207,4 +4215,872 @@ async fn rules_tools_enforce_move_and_trash_permissions() {
         )
         .unwrap();
     assert_eq!(del["deleted"], true);
+}
+
+#[tokio::test]
+async fn mail_snooze_validates_time_bounds_supports_undo_and_enforces_scope() {
+    let f = fx();
+    let email_id = f.emails[0].clone();
+    let future_offset = (chrono::Utc::now() + chrono::Duration::days(3))
+        .with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap())
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+
+    // Rejects missing timezone offset, past, < 60s, and > 366 days.
+    for bad in [
+        "2027-06-01T09:00:00".to_owned(),
+        (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339(),
+        (chrono::Utc::now() + chrono::Duration::seconds(20)).to_rfc3339(),
+        (chrono::Utc::now() + chrono::Duration::days(400)).to_rfc3339(),
+    ] {
+        assert_eq!(
+            code(f.call(
+                &agent(),
+                "mail_snooze",
+                json!({ "emailIds": [email_id], "snoozedUntil": bad }),
+            )),
+            ToolErrorCode::InvalidInput,
+            "expected invalid input for {bad}"
+        );
+    }
+
+    // AccountScope::Only rejects out-of-scope account.
+    let other_scope = with_grant(
+        agent(),
+        Grant::new(
+            AccountScope::Only(vec!["other-acct".into()]),
+            Grant::mcp_default().actions,
+        ),
+    );
+    assert_eq!(
+        code(f.call(
+            &other_scope,
+            "mail_snooze",
+            json!({ "emailIds": [email_id], "snoozedUntil": future_offset }),
+        )),
+        ToolErrorCode::NotFound
+    );
+
+    // Valid snooze normalizes to UTC and emits an undo token.
+    let (out, trusted) = f.tools.call_traced(
+        &agent(),
+        "mail_snooze",
+        json!({ "emailIds": [email_id], "snoozedUntil": future_offset }),
+    );
+    let out = out.unwrap();
+    assert_eq!(out["processedCount"], 1);
+    assert_eq!(out["changedCount"], 1);
+    assert!(out["snoozedUntil"].as_str().unwrap().ends_with('Z'));
+    let undo_token = trusted.snooze_undo_token.expect("snooze undo token");
+
+    let listed = f
+        .call(
+            &agent(),
+            "reminders_list",
+            json!({ "kind": "snooze", "state": "upcoming" }),
+        )
+        .unwrap();
+    assert_eq!(listed["upcomingCount"], 1);
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"][0]["emailId"], email_id);
+
+    // Undo restores the message to Inbox with no snooze.
+    f.core.undo_email_snooze(&undo_token).unwrap();
+    let after_undo = f
+        .call(&agent(), "reminders_list", json!({ "kind": "snooze" }))
+        .unwrap();
+    assert_eq!(after_undo["upcomingCount"], 0);
+    assert!(after_undo["items"].as_array().unwrap().is_empty());
+
+    // Snooze again, then unsnooze by omitting snoozedUntil (output also omits snoozedUntil).
+    f.call(
+        &agent(),
+        "mail_snooze",
+        json!({ "emailIds": [email_id], "snoozedUntil": future_offset }),
+    )
+    .unwrap();
+    let unsnoozed = f
+        .call(&agent(), "mail_snooze", json!({ "emailIds": [email_id] }))
+        .unwrap();
+    assert_eq!(unsnoozed["changedCount"], 1);
+    assert!(unsnoozed.get("snoozedUntil").is_none());
+
+    // Passing null still works at runtime and omits snoozedUntil in output.
+    f.call(
+        &agent(),
+        "mail_snooze",
+        json!({ "emailIds": [email_id], "snoozedUntil": future_offset }),
+    )
+    .unwrap();
+    let unsnoozed_null = f
+        .call(
+            &agent(),
+            "mail_snooze",
+            json!({ "emailIds": [email_id], "snoozedUntil": null }),
+        )
+        .unwrap();
+    assert_eq!(unsnoozed_null["changedCount"], 1);
+    assert!(unsnoozed_null.get("snoozedUntil").is_none());
+}
+
+#[tokio::test]
+async fn mail_watch_reply_supports_sent_and_local_sent_rejects_incoming_and_undoes() {
+    let f = fx();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let due_at = (chrono::Utc::now() + chrono::Duration::days(2))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+
+    // Incoming external message cannot be watched for reply.
+    f.db.execute(
+        "UPDATE messages SET from_address = 'external@other.test' WHERE id = ?1",
+        [&f.emails[0]],
+    )
+    .unwrap();
+    assert_eq!(
+        code(f.call(
+            &agent(),
+            "mail_watch_reply",
+            json!({ "emailIds": [f.emails[0]], "dueAt": due_at }),
+        )),
+        ToolErrorCode::NotFound
+    );
+
+    // Seed a Sent folder + synced own-sent message + accepted local-sent outbox copy.
+    let source_id: String =
+        f.db.query_row(
+            "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+            [&f.account],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let sent_folder = Uuid::new_v4().to_string();
+    let sent_email = Uuid::new_v4().to_string();
+    let outbox_id = Uuid::new_v4().to_string();
+    f.db.execute(
+        "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, parent_id, name, delimiter, role, selectable, attributes, unread_count, total_count, uid_next, uid_validity, synced_at)
+         SELECT ?1, ?2, ?3, 'Sent', NULL, 'Sent', delimiter, 'sent', 1, attributes, 0, 0, uid_next, 7, synced_at
+         FROM folders WHERE role = 'inbox' LIMIT 1",
+        params![sent_folder, f.account, source_id],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO messages (id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                               message_id_header, subject, from_address, to_addresses,
+                               cc_addresses, reply_to_addresses, received_at, sent_at,
+                               is_read, is_flagged, flags, has_attachment, remote_state, updated_at)
+         VALUES (?1, ?2, ?3, ?4, 7, 101, 'sent-msg-1@example.test', 'Proposal',
+                 'me@example.test', '[{\"name\":\"Bob\",\"address\":\"bob@example.test\"}]',
+                 '[]', '[]', ?5, ?5, 1, 0, '[]', 0, 'present', ?5)",
+        params![sent_email, f.account, source_id, sent_folder, now],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO outbox (id, account_id, client_mutation_id, queue_canonical, message_id,
+                             envelope, subject, recipients_preview, recipient_count, state,
+                             not_before, first_queued_at, created_at, updated_at, accepted_at,
+                             snapshot_hash, snapshot_size)
+         VALUES (?1, ?2, ?3, '{}', '<local-quote-1@example.test>', '{}', 'Local Quote',
+                 '[{\"name\":\"Carol\",\"address\":\"carol@example.test\"}]', 1, 'accepted',
+                 ?4, ?4, ?4, ?4, ?4, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 128)",
+        params![outbox_id, f.account, Uuid::new_v4().to_string(), now],
+    )
+    .unwrap();
+    let local_sent_id = format!("local-sent:{outbox_id}");
+
+    // Out-of-scope account cannot watch either synced Sent or local-sent.
+    let other_scope = with_grant(
+        agent(),
+        Grant::new(
+            AccountScope::Only(vec!["other-acct".into()]),
+            Grant::mcp_default().actions,
+        ),
+    );
+    assert_eq!(
+        code(f.call(
+            &other_scope,
+            "mail_watch_reply",
+            json!({ "emailIds": [sent_email, local_sent_id], "dueAt": due_at }),
+        )),
+        ToolErrorCode::NotFound
+    );
+
+    // Watch both and undo cleanly via trusted token.
+    let (out, trusted) = f.tools.call_traced(
+        &agent(),
+        "mail_watch_reply",
+        json!({ "emailIds": [sent_email, local_sent_id], "dueAt": due_at }),
+    );
+    let out = out.unwrap();
+    assert_eq!(out["processedCount"], 2);
+    assert_eq!(out["changedCount"], 2);
+    let undo_token = trusted
+        .watch_reply_undo_token
+        .expect("watch reply undo token");
+
+    let listed = f
+        .call(&agent(), "reminders_list", json!({ "kind": "watchReply" }))
+        .unwrap();
+    assert_eq!(listed["upcomingCount"], 2);
+    assert_eq!(listed["items"].as_array().unwrap().len(), 2);
+
+    f.core.undo_email_watch_reply(&undo_token).unwrap();
+    let after_undo = f
+        .call(&agent(), "reminders_list", json!({ "kind": "watchReply" }))
+        .unwrap();
+    assert_eq!(after_undo["upcomingCount"], 0);
+
+    // Watch again, then cancel by omitting dueAt (output omits dueAt).
+    f.call(
+        &agent(),
+        "mail_watch_reply",
+        json!({ "emailIds": [sent_email], "dueAt": due_at }),
+    )
+    .unwrap();
+    let canceled = f
+        .call(
+            &agent(),
+            "mail_watch_reply",
+            json!({ "emailIds": [sent_email] }),
+        )
+        .unwrap();
+    assert_eq!(canceled["changedCount"], 1);
+    assert!(canceled.get("dueAt").is_none());
+}
+
+#[tokio::test]
+async fn reminders_list_and_dismiss_cover_due_upcoming_awaiting_reply_and_empty_scope() {
+    let f = fx();
+    let now_dt = chrono::Utc::now();
+    let now = now_dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let recent =
+        (now_dt - chrono::Duration::hours(2)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let past_due = (now_dt - chrono::Duration::seconds(30))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let future_due =
+        (now_dt + chrono::Duration::days(2)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+    let (source_id, own_email): (String, String) =
+        f.db.query_row(
+            "SELECT mailbox_source_id, email_address FROM accounts WHERE id = ?1",
+            [&f.account],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+
+    // Email 0: just-expired snooze (still has snoozed_until <= now before background tick).
+    let key0 = format!("i:{}", f.emails[0]);
+    f.db.execute(
+        "UPDATE messages SET message_id_header = NULL WHERE id = ?1",
+        [&f.emails[0]],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_snoozes (account_id, mailbox_source_id, archive_key, snoozed_at, snoozed_until, awakened_at, notified_at, reminder_dismissed)
+         VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, 0)",
+        params![f.account, source_id, key0, recent, past_due],
+    )
+    .unwrap();
+
+    // Email 1: passive 14-day awaiting-your-reply Inbox message (read, unreplied, direct to own email).
+    let to_json = serde_json::to_string(&vec![MailAddress {
+        name: None,
+        address: own_email.clone(),
+    }])
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET is_read = 1, is_replied = 0, received_at = ?1, from_address = 'client@external.test', to_addresses = ?2 WHERE id = ?3",
+        params![recent, to_json, f.emails[1]],
+    )
+    .unwrap();
+
+    // Seed Sent message with active watch.
+    let sent_folder = Uuid::new_v4().to_string();
+    let sent_email = Uuid::new_v4().to_string();
+    f.db.execute(
+        "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, parent_id, name, delimiter, role, selectable, attributes, unread_count, total_count, uid_next, uid_validity, synced_at)
+         SELECT ?1, ?2, ?3, 'Sent', NULL, 'Sent', delimiter, 'sent', 1, attributes, 0, 0, uid_next, 7, synced_at
+         FROM folders WHERE role = 'inbox' LIMIT 1",
+        params![sent_folder, f.account, source_id],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO messages (id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                               message_id_header, subject, from_address, to_addresses,
+                               cc_addresses, reply_to_addresses, received_at, sent_at,
+                               is_read, is_flagged, flags, has_attachment, remote_state, updated_at)
+         VALUES (?1, ?2, ?3, ?4, 7, 201, 'watched-sent@example.test', 'Waiting on contract',
+                 ?5, '[{\"name\":\"Alice\",\"address\":\"alice@example.test\"}]',
+                 '[]', '[]', ?6, ?6, 1, 0, '[]', 0, 'present', ?6)",
+        params![
+            sent_email,
+            f.account,
+            source_id,
+            sent_folder,
+            own_email,
+            now
+        ],
+    )
+    .unwrap();
+    f.call(
+        &agent(),
+        "mail_watch_reply",
+        json!({ "emailIds": [sent_email], "dueAt": future_due }),
+    )
+    .unwrap();
+
+    // Empty AccountScope::Only must return empty without leaking all accounts.
+    let empty_scope = with_grant(
+        agent(),
+        Grant::new(AccountScope::Only(vec![]), Grant::mcp_default().actions),
+    );
+    let empty_out = f.call(&empty_scope, "reminders_list", json!({})).unwrap();
+    assert_eq!(empty_out["dueCount"], 0);
+    assert_eq!(empty_out["upcomingCount"], 0);
+    assert_eq!(empty_out["awaitingReplyCount"], 0);
+    assert!(empty_out["items"].as_array().unwrap().is_empty());
+
+    // Full list shows 1 due snooze, 1 upcoming watchReply, and 1 awaitingReply.
+    let all = f.call(&agent(), "reminders_list", json!({})).unwrap();
+    assert_eq!(all["dueCount"], 1);
+    assert_eq!(all["upcomingCount"], 1);
+    assert_eq!(all["awaitingReplyCount"], 1);
+    let items = all["items"].as_array().unwrap();
+    let snooze_rid = items.iter().find(|it| it["kind"] == "snooze").unwrap()["reminderId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let watch_rid = items.iter().find(|it| it["kind"] == "watchReply").unwrap()["reminderId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let awaiting_rid = items
+        .iter()
+        .find(|it| it["kind"] == "awaitingReply")
+        .unwrap()["reminderId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Dismiss all three in one call and verify full undo restoration.
+    let (dismissed, trusted) = f.tools.call_traced(
+        &agent(),
+        "reminders_dismiss",
+        json!({ "reminderIds": [snooze_rid, watch_rid, awaiting_rid] }),
+    );
+    let dismissed = dismissed.unwrap();
+    assert_eq!(dismissed["changedCount"], 3);
+    let undo = trusted
+        .reminders_dismiss_undo
+        .expect("reminders dismiss undo");
+    assert!(undo.snooze_token.is_some());
+    assert!(undo.watch_reply_token.is_some());
+    assert_eq!(undo.awaiting_reply_email_ids, vec![f.emails[1].clone()]);
+
+    let after_dismiss = f.call(&agent(), "reminders_list", json!({})).unwrap();
+    assert_eq!(after_dismiss["dueCount"], 0);
+    assert_eq!(after_dismiss["upcomingCount"], 0);
+    assert_eq!(after_dismiss["awaitingReplyCount"], 0);
+
+    // Undo all three using existing MailxCore methods.
+    f.core
+        .undo_email_snooze(undo.snooze_token.as_deref().unwrap())
+        .unwrap();
+    f.core
+        .undo_email_watch_reply(undo.watch_reply_token.as_deref().unwrap())
+        .unwrap();
+    f.core
+        .set_email_reply_dismissed(&undo.awaiting_reply_email_ids, false)
+        .unwrap();
+
+    let after_undo = f.call(&agent(), "reminders_list", json!({})).unwrap();
+    assert_eq!(after_undo["dueCount"], 1);
+    assert_eq!(after_undo["upcomingCount"], 1);
+    assert_eq!(after_undo["awaitingReplyCount"], 1);
+
+    // Regression (H1): dismissing by emailIds must be idempotent on an awakened snooze
+    // and must NEVER write bogus message_reply_dismissals rows for upcoming snoozes or
+    // ordinary non-awaiting-reply Inbox emails.
+    let dismiss_e0_first = f
+        .call(
+            &agent(),
+            "reminders_dismiss",
+            json!({ "emailIds": [f.emails[0]] }),
+        )
+        .unwrap();
+    assert_eq!(dismiss_e0_first["changedCount"], 1);
+    let dismiss_e0_second = f
+        .call(
+            &agent(),
+            "reminders_dismiss",
+            json!({ "emailIds": [f.emails[0]] }),
+        )
+        .unwrap();
+    assert_eq!(dismiss_e0_second["changedCount"], 0);
+
+    // Email 2: upcoming snooze (snoozed_until > now) must NOT be dismissed or corrupted.
+    let upcoming_id = f.emails[2].clone();
+    f.call(
+        &agent(),
+        "mail_snooze",
+        json!({ "emailIds": [upcoming_id], "snoozedUntil": future_due }),
+    )
+    .unwrap();
+    let dismiss_upcoming = f
+        .call(
+            &agent(),
+            "reminders_dismiss",
+            json!({ "emailIds": [upcoming_id] }),
+        )
+        .unwrap();
+    assert_eq!(dismiss_upcoming["changedCount"], 0);
+
+    // Unsnooze email 2, delete its snooze row, mark it unread -> ordinary non-awaiting Inbox
+    // message must NOT get a bogus reply dismissal row.
+    f.call(
+        &agent(),
+        "mail_snooze",
+        json!({ "emailIds": [upcoming_id] }),
+    )
+    .unwrap();
+    f.db.execute(
+        "DELETE FROM message_snoozes WHERE archive_key = ?1",
+        [format!("i:{upcoming_id}")],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET is_read = 0 WHERE id = ?1",
+        [&upcoming_id],
+    )
+    .unwrap();
+    let dismiss_unread = f
+        .call(
+            &agent(),
+            "reminders_dismiss",
+            json!({ "emailIds": [upcoming_id] }),
+        )
+        .unwrap();
+    assert_eq!(dismiss_unread["changedCount"], 0);
+
+    let dismissal_count: i64 =
+        f.db.query_row("SELECT COUNT(*) FROM message_reply_dismissals", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        dismissal_count, 0,
+        "none of awakened snooze, upcoming snooze, or unread email should write message_reply_dismissals"
+    );
+}
+
+#[tokio::test]
+async fn calendar_items_list_and_action_item_set_status_merge_l0_l1_l2_and_undo() {
+    let dir = TempDir::new().unwrap();
+    let future_ics = concat!(
+        "Content-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n",
+        "--b1\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSee invite.\r\n",
+        "--b1\r\nContent-Type: text/calendar; method=REQUEST; name=\"invite.ics\"\r\n\r\n",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\n",
+        "BEGIN:VEVENT\r\nUID:future-evt-1@example.test\r\nSUMMARY:Roadmap Sync\r\n",
+        "DTSTART:20270615T100000Z\r\nDTEND:20270615T110000Z\r\nLOCATION:Room 4A\r\n",
+        "END:VEVENT\r\nEND:VCALENDAR\r\n--b1--\r\n"
+    )
+    .as_bytes()
+    .to_vec();
+    let l1_html_eml = concat!(
+        "Content-Type: text/html; charset=utf-8\r\n\r\n",
+        "<p>Design sync at 2027-06-20 14:00.</p>",
+        "<blockquote><p>Old thread meeting on 2027-06-21 15:00.</p></blockquote>"
+    )
+    .as_bytes()
+    .to_vec();
+    let past_ics = concat!(
+        "Content-Type: text/calendar; method=REQUEST; name=\"past.ics\"\r\n\r\n",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\n",
+        "BEGIN:VEVENT\r\nUID:past-evt-1@example.test\r\nSUMMARY:Old Retro\r\n",
+        "DTSTART:20200110T100000Z\r\nDTEND:20200110T110000Z\r\n",
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    .as_bytes()
+    .to_vec();
+    let cancelled_ics = concat!(
+        "Content-Type: text/calendar; method=CANCEL; name=\"cancel.ics\"\r\n\r\n",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:CANCEL\r\n",
+        "BEGIN:VEVENT\r\nUID:cancel-evt-1@example.test\r\nSUMMARY:Cancelled Standup\r\n",
+        "STATUS:CANCELLED\r\n",
+        "DTSTART:20270618T100000Z\r\nDTEND:20270618T110000Z\r\n",
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    .as_bytes()
+    .to_vec();
+    let cross_tz_ics = concat!(
+        "Content-Type: text/calendar; method=REQUEST; name=\"tz.ics\"\r\n\r\n",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\n",
+        "BEGIN:VEVENT\r\nUID:tz-evt-1@example.test\r\nSUMMARY:Late UTC Sync\r\n",
+        "DTSTART:20270615T223000Z\r\nDTEND:20270615T233000Z\r\n",
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    .as_bytes()
+    .to_vec();
+    let refs: Vec<&[u8]> = vec![
+        &future_ics,
+        &l1_html_eml,
+        &past_ics,
+        &cancelled_ics,
+        &cross_tz_ics,
+    ];
+    let recorded_events = Arc::new(Mutex::new(Vec::<crate::MailStateChanged>::new()));
+    let sink_events = Arc::clone(&recorded_events);
+    let (core, emails) = MailxCore::body_test_fixture_with_events(
+        dir.path(),
+        tokio::runtime::Handle::current(),
+        &refs,
+        Arc::new(move |event: &crate::CoreEvent| {
+            if let crate::CoreEvent::MailStateChanged(changed) = event {
+                sink_events.lock().unwrap().push(changed.clone());
+            }
+        }),
+    )
+    .unwrap();
+    let f = fx_from(dir, core, emails);
+    let recent = (chrono::Utc::now() - chrono::Duration::hours(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    for id in &f.emails {
+        f.db.execute(
+            "UPDATE messages SET received_at = ?1 WHERE id = ?2",
+            params![recent, id],
+        )
+        .unwrap();
+    }
+
+    // Archive email 0 locally to verify includeArchived: true (default) still finds its .ics invite.
+    f.core
+        .change_email_archive(&[f.emails[0].clone()], true, crate::MailChangeSource::User)
+        .unwrap();
+
+    // Add a duplicate L2 event on email 0 at the same time (must be deduplicated against L0)
+    // plus a distinct L2 task (must be kept).
+    let l2_json = serde_json::to_string(&vec![
+        crate::mail::action_items::DetectedActionItem {
+            id: "ai:dup-l0".into(),
+            kind: crate::mail::action_items::ActionItemKind::Event,
+            source: crate::mail::action_items::ActionItemSource::Ai,
+            status: crate::mail::action_items::ActionItemStatus::Pending,
+            title: "Duplicate Roadmap Sync".into(),
+            start_at: Some("2027-06-15T10:00:00Z".into()),
+            end_at: None,
+            all_day: false,
+            rrule: None,
+            cancelled: false,
+            location: None,
+            url: None,
+            notes: None,
+            matched_text: None,
+        },
+        crate::mail::action_items::DetectedActionItem {
+            id: "ai:task-1".into(),
+            kind: crate::mail::action_items::ActionItemKind::Task,
+            source: crate::mail::action_items::ActionItemSource::Ai,
+            status: crate::mail::action_items::ActionItemStatus::Pending,
+            title: "Send Q3 budget".into(),
+            start_at: None,
+            end_at: None,
+            all_day: false,
+            rrule: None,
+            cancelled: false,
+            location: None,
+            url: None,
+            notes: None,
+            matched_text: None,
+        },
+    ])
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_action_extractions (message_id, source_sha256, prompt_version, items_json, updated_at)
+         VALUES (?1, 'hash0', 1, ?2, ?3)",
+        params![f.emails[0], l2_json, recent],
+    )
+    .unwrap();
+
+    // Regression (M2 & M4): seed L2 duplicate on email 4 with local +08:00 date across UTC midnight,
+    // plus an all-day item on 2027-04-30 to verify startAfter with explicit +08:00 offset.
+    let cross_tz_l2 = serde_json::to_string(&vec![
+        crate::mail::action_items::DetectedActionItem {
+            id: "ai:dup-tz".into(),
+            kind: crate::mail::action_items::ActionItemKind::Event,
+            source: crate::mail::action_items::ActionItemSource::Ai,
+            status: crate::mail::action_items::ActionItemStatus::Pending,
+            title: "Duplicate Late UTC Sync".into(),
+            start_at: Some("2027-06-16T06:30:00+08:00".into()),
+            end_at: None,
+            all_day: false,
+            rrule: None,
+            cancelled: false,
+            location: None,
+            url: None,
+            notes: None,
+            matched_text: None,
+        },
+        crate::mail::action_items::DetectedActionItem {
+            id: "ai:allday-apr30".into(),
+            kind: crate::mail::action_items::ActionItemKind::Event,
+            source: crate::mail::action_items::ActionItemSource::Ai,
+            status: crate::mail::action_items::ActionItemStatus::Pending,
+            title: "April 30 Holiday".into(),
+            start_at: Some("2027-04-30".into()),
+            end_at: None,
+            all_day: true,
+            rrule: None,
+            cancelled: false,
+            location: None,
+            url: None,
+            notes: None,
+            matched_text: None,
+        },
+    ])
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_action_extractions (message_id, source_sha256, prompt_version, items_json, updated_at)
+         VALUES (?1, 'hash4', 1, ?2, ?3)",
+        params![f.emails[4], cross_tz_l2, recent],
+    )
+    .unwrap();
+
+    // Default query: includes archived email 0 (L0 event + L2 task, dup L2 suppressed),
+    // includes L1 event on email 1 (quoted 2027-06-21 ignored), excludes past email 2.
+    let listed = f.call(&agent(), "calendar_items_list", json!({})).unwrap();
+    let items = listed["items"].as_array().unwrap();
+    let titles: Vec<&str> = items
+        .iter()
+        .map(|it| it["title"].as_str().unwrap())
+        .collect();
+    assert!(titles.contains(&"Roadmap Sync"), "{items:?}");
+    assert!(titles.contains(&"Send Q3 budget"), "{items:?}");
+    assert!(titles.contains(&"Late UTC Sync"), "{items:?}");
+    assert!(!titles.contains(&"Duplicate Roadmap Sync"), "{items:?}");
+    assert!(
+        !titles.contains(&"Duplicate Late UTC Sync"),
+        "UTC vs +08:00 across midnight must deduplicate: {items:?}"
+    );
+    assert!(!titles.contains(&"Old Retro"), "{items:?}");
+    assert!(
+        !titles.contains(&"Cancelled Standup"),
+        "cancelled .ics must be excluded when status is pending: {items:?}"
+    );
+    assert!(
+        items
+            .iter()
+            .find(|it| it["title"] == "Roadmap Sync")
+            .unwrap()
+            .get("cancelled")
+            .is_none(),
+        "non-cancelled items should omit cancelled field"
+    );
+
+    // Regression (M1): status: "all" exposes cancelled: true on cancelled .ics invites.
+    let all_status = f
+        .call(
+            &agent(),
+            "calendar_items_list",
+            json!({ "emailId": f.emails[3], "status": "all" }),
+        )
+        .unwrap();
+    let cancelled_entry = all_status["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["title"] == "Cancelled Standup")
+        .expect("cancelled standup returned under status=all");
+    assert_eq!(cancelled_entry["cancelled"], true);
+
+    // Regression (H2): startBefore with default includePast=false must still exclude past events.
+    let before_without_past = f
+        .call(
+            &agent(),
+            "calendar_items_list",
+            json!({ "startBefore": "2028-01-01" }),
+        )
+        .unwrap();
+    assert!(
+        !before_without_past["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|it| it["title"] == "Old Retro"),
+        "startBefore without includePast:true must not bypass !include_past"
+    );
+    let before_with_past = f
+        .call(
+            &agent(),
+            "calendar_items_list",
+            json!({ "startBefore": "2028-01-01", "includePast": true }),
+        )
+        .unwrap();
+    assert!(
+        before_with_past["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|it| it["title"] == "Old Retro")
+    );
+
+    // Regression (M4): startAfter with +08:00 offset preserves caller's offset date for all-day items.
+    let may_only = f
+        .call(
+            &agent(),
+            "calendar_items_list",
+            json!({ "startAfter": "2027-05-01T00:00:00+08:00" }),
+        )
+        .unwrap();
+    assert!(
+        !may_only["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|it| it["title"] == "April 30 Holiday"),
+        "2027-04-30 all-day event must not match startAfter 2027-05-01T00:00:00+08:00"
+    );
+    assert!(
+        items.iter().any(|it| it["emailId"] == f.emails[1]
+            && it["source"] == "rule"
+            && it["startAt"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("2027-06-20"))),
+        "expected L1 event on 2027-06-20: {items:?}"
+    );
+    assert!(
+        !items.iter().any(|it| it["emailId"] == f.emails[1]
+            && it["startAt"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("2027-06-21"))),
+        "quoted date inside blockquote must be ignored by L1: {items:?}"
+    );
+
+    // includeArchived: false omits archived email 0.
+    let unarchived_only = f
+        .call(
+            &agent(),
+            "calendar_items_list",
+            json!({ "includeArchived": false }),
+        )
+        .unwrap();
+    assert!(
+        !unarchived_only["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|it| it["emailId"] == f.emails[0])
+    );
+
+    // includePast: true surfaces email 2's past .ics event.
+    let with_past = f
+        .call(
+            &agent(),
+            "calendar_items_list",
+            json!({ "includePast": true }),
+        )
+        .unwrap();
+    assert!(
+        with_past["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|it| it["title"] == "Old Retro")
+    );
+
+    // AccountScope::Only isolates single-email and cross-email reads.
+    let other_scope = with_grant(
+        agent(),
+        Grant::new(
+            AccountScope::Only(vec!["other-acct".into()]),
+            Grant::mcp_default().actions,
+        ),
+    );
+    assert_eq!(
+        code(f.call(
+            &other_scope,
+            "calendar_items_list",
+            json!({ "emailId": f.emails[0] }),
+        )),
+        ToolErrorCode::NotFound
+    );
+    assert!(
+        f.call(&other_scope, "calendar_items_list", json!({}))
+            .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Update status of L0 + L1 items and verify trusted restores.
+    let l0_item_id = items
+        .iter()
+        .find(|it| it["title"] == "Roadmap Sync")
+        .unwrap()["itemId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let l1_item_id = items
+        .iter()
+        .find(|it| it["emailId"] == f.emails[1])
+        .unwrap()["itemId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Regression (M3): non-ASCII itemId exceeding 128 UTF-8 bytes must be rejected
+    // so UI undo (which checks byte length <= 128) can never fail with Validation.
+    let long_cjk_item_id = "日".repeat(50); // 50 chars, 150 UTF-8 bytes
+    assert_eq!(
+        code(f.call(
+            &agent(),
+            "action_item_set_status",
+            json!({
+                "items": [{ "emailId": f.emails[0], "itemId": long_cjk_item_id }],
+                "status": "added"
+            }),
+        )),
+        ToolErrorCode::InvalidInput
+    );
+
+    recorded_events.lock().unwrap().clear();
+    let (status_out, trusted) = f.tools.call_traced(
+        &agent(),
+        "action_item_set_status",
+        json!({
+            "items": [
+                { "emailId": f.emails[0], "itemId": l0_item_id },
+                { "emailId": f.emails[1], "itemId": l1_item_id }
+            ],
+            "status": "added"
+        }),
+    );
+    let status_out = status_out.unwrap();
+    assert_eq!(status_out["processedCount"], 2);
+    assert_eq!(status_out["changedCount"], 2);
+    assert_eq!(status_out["status"], "added");
+    assert_eq!(trusted.action_item_restores.len(), 2);
+    assert!(
+        trusted
+            .action_item_restores
+            .iter()
+            .all(|r| r.status == crate::mail::action_items::ActionItemStatus::Pending)
+    );
+    // Regression (Frontend M1): MailStateChanged::ActionItems is emitted so Now overview invalidates.
+    assert!(
+        recorded_events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| ev.kind == crate::MailStateChangeKind::ActionItems && ev.changed_count == 2),
+        "expected MailStateChanged::ActionItems event"
+    );
+
+    // Pending list no longer contains those two; status: "added" returns them.
+    let added_list = f
+        .call(
+            &agent(),
+            "calendar_items_list",
+            json!({ "status": "added" }),
+        )
+        .unwrap();
+    assert_eq!(added_list["items"].as_array().unwrap().len(), 2);
 }

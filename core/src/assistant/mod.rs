@@ -62,17 +62,17 @@ pub use rule_draft::{
 use runs::Runs;
 use summary::SummaryCache;
 pub use types::{
-    AssistantEvent, AssistantEventKind, AssistantPurpose, CachedEmailActionItems,
-    CachedEmailSummary, ChatContext, ChatTurn, ChatTurnConfirmation, ChatTurnReasoning,
-    ChatTurnTool, ComposeAssistState, ComposeTask, ConfirmAction, ConfirmAttachment,
-    ConfirmDraftChange, ConfirmOutcome, ConfirmRuleActions, ConfirmRuleChange, ConfirmRuleWarning,
-    ConfirmWarning, ConfirmationDetails, ConfirmationRequest, ConversationChange,
-    ConversationDetail, ConversationList, ConversationSummary, ConversationsChanged,
-    DEFAULT_CONVERSATION_PAGE, FinishedReason, FlagRestore, MAX_COMPOSE_INSTRUCTION_CHARS,
-    MAX_COMPOSE_TEXT_CHARS, MAX_CONTEXT_EMAILS, MAX_CONVERSATION_PAGE, MAX_MESSAGE_CHARS, Occasion,
-    OrganizeChange, PendingConfirmation, RewriteStyle, RunKind, RunKindTag, RunReasoning,
-    RunSnapshot, RunState, StartRun, TagRestore, ToolActivity, ToolActivitySummary, ToolStatus,
-    ToolUndo, TurnState,
+    ActionItemStatusRestore, AssistantEvent, AssistantEventKind, AssistantPurpose,
+    CachedEmailActionItems, CachedEmailSummary, ChatContext, ChatTurn, ChatTurnConfirmation,
+    ChatTurnReasoning, ChatTurnTool, ComposeAssistState, ComposeTask, ConfirmAction,
+    ConfirmAttachment, ConfirmDraftChange, ConfirmOutcome, ConfirmRuleActions, ConfirmRuleChange,
+    ConfirmRuleWarning, ConfirmWarning, ConfirmationDetails, ConfirmationRequest,
+    ConversationChange, ConversationDetail, ConversationList, ConversationSummary,
+    ConversationsChanged, DEFAULT_CONVERSATION_PAGE, FinishedReason, FlagRestore,
+    MAX_COMPOSE_INSTRUCTION_CHARS, MAX_COMPOSE_TEXT_CHARS, MAX_CONTEXT_EMAILS,
+    MAX_CONVERSATION_PAGE, MAX_MESSAGE_CHARS, Occasion, OrganizeChange, PendingConfirmation,
+    RewriteStyle, RunKind, RunKindTag, RunReasoning, RunSnapshot, RunState, StartRun, TagRestore,
+    ToolActivity, ToolActivitySummary, ToolStatus, ToolUndo, TurnState,
 };
 
 /// The built-in assistant. Cheap to clone; clones share their runs.

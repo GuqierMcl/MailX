@@ -1,5 +1,6 @@
 //! Data a tool call produces for the trusted host UI only. Tool output goes
 //! to the model (or an MCP client); this never does.
+use crate::mail::action_items::ActionItemStatus;
 
 /// A message's flags before a flag change, so the UI can restore them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,6 +18,23 @@ pub struct PreviousEmailTags {
     pub remove_tag_ids: Vec<String>,
 }
 
+/// Prior local action-item tracking status before an `action_item_set_status` call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviousActionItemStatus {
+    pub email_id: String,
+    pub item_id: String,
+    pub status: ActionItemStatus,
+}
+
+/// Combined undo tokens/ids produced by `reminders_dismiss`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemindersDismissUndo {
+    pub snooze_token: Option<String>,
+    pub watch_reply_token: Option<String>,
+    pub awaiting_reply_email_ids: Vec<String>,
+    pub affected_email_ids: Vec<String>,
+}
+
 /// Side results of one call, from [`Tools::call_traced`](super::Tools::call_traced).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TrustedOutput {
@@ -26,9 +44,20 @@ pub struct TrustedOutput {
     /// One-use token of `undo_email_set_aside` for a `mail_set_aside` call that
     /// changed something.
     pub set_aside_undo_token: Option<String>,
+    /// One-use token of `undo_email_snooze` for a `mail_snooze` call that
+    /// changed something.
+    pub snooze_undo_token: Option<String>,
+    /// One-use token of `undo_email_watch_reply` for a `mail_watch_reply` call
+    /// that changed something.
+    pub watch_reply_undo_token: Option<String>,
+    /// Undo receipt for `reminders_dismiss` (awakened snooze cues, reply watches,
+    /// and/or passive awaiting-reply dismissals).
+    pub reminders_dismiss_undo: Option<RemindersDismissUndo>,
     /// For `mail_flags`: the flags of each checked message before the
     /// call (messages that were not changed are included).
     pub previous_flags: Vec<PreviousFlags>,
     /// For `mail_tags`: inverse tag edits for each message whose tags changed.
     pub tag_restores: Vec<PreviousEmailTags>,
+    /// For `action_item_set_status`: prior status of each item whose status changed.
+    pub action_item_restores: Vec<PreviousActionItemStatus>,
 }

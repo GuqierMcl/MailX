@@ -16,6 +16,14 @@ export function useMailStateChanges(client: MailxClient) {
       void queryClient.invalidateQueries({ queryKey: tagKeys.all })
       return
     }
+    if (change.kind === 'actionItems') {
+      void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+      void queryClient.invalidateQueries({
+        queryKey: mailKeys.all,
+        predicate: (query) => query.queryKey[1] === 'email',
+      })
+      return
+    }
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
     void queryClient.invalidateQueries({ queryKey: categoryKeys.all })

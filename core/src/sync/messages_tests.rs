@@ -1359,6 +1359,14 @@ async fn every_completed_folder_rejection_continues_on_the_same_connection() {
         if fallback {
             inbox[index + 1].1 = "{tag} NO private rejected contents\r\n".into();
         }
+        if rejected_step == 4 {
+            // A rejected flags FETCH probes UID SEARCH on the same connection to
+            // distinguish an expunged UID from a genuine folder rejection.
+            inbox.push((
+                "UID SEARCH UID 2".into(),
+                "* SEARCH 2\r\n{tag} OK\r\n".into(),
+            ));
+        }
         script.extend(inbox);
         script.extend(folder_commands("Later", 21, &[2]));
         add_headers(&mut script, &[(2, "Later mail")]);
@@ -4808,4 +4816,208 @@ async fn imap_unhidden_history_respects_user_cancelled_and_paused_backfill() {
             crate::sync::backfill::BackfillPhase::Running
         );
     }
+}
+
+#[tokio::test]
+async fn flag_refresh_recovers_from_rejected_fetch_when_expunged_uid_is_confirmed_absent() {
+    let fixture = fixture();
+    let old_time = chrono::Utc::now() - chrono::Duration::days(90);
+    let recent_time = chrono::Utc::now() - chrono::Duration::hours(2);
+
+    // Round 1: UID 200 is inside the 30-day window; UID 50 is 90 days old and starred.
+    let mut first = authenticate_commands();
+    first.extend([
+        (
+            "STATUS ".into(),
+            "* STATUS INBOX (MESSAGES 2 UNSEEN 0 UIDNEXT 201 UIDVALIDITY 21)\r\n{tag} OK\r\n"
+                .into(),
+        ),
+        (
+            "EXAMINE ".into(),
+            "* 2 EXISTS\r\n* OK [UIDVALIDITY 21] ok\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH SINCE ".into(),
+            "* SEARCH 200\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH FLAGGED".into(),
+            "* SEARCH 50\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID FETCH 50,200 (UID FLAGS INTERNALDATE".into(),
+            format!(
+                "{}{}{}",
+                header_with(200, "Recent", "\\Seen", recent_time),
+                header_with(50, "Old Star", "\\Seen \\Flagged", old_time),
+                "{tag} OK headers\r\n"
+            ),
+        ),
+    ]);
+    run(&fixture, first, true).await.unwrap();
+
+    // Round 2: UID 50 has been expunged remotely, and the server (like Feishu / go-imap)
+    // replies with tagged NO to `UID FETCH 50,200 (UID FLAGS)`. Reconcile via
+    // `UID SEARCH UID 50,200`, mark UID 50 deleted, and refresh UID 200's flags.
+    let mut second = authenticate_commands();
+    second.extend([
+        (
+            "STATUS ".into(),
+            "* STATUS INBOX (MESSAGES 1 UNSEEN 0 UIDNEXT 201 UIDVALIDITY 21)\r\n{tag} OK\r\n"
+                .into(),
+        ),
+        (
+            "EXAMINE ".into(),
+            "* 1 EXISTS\r\n* OK [UIDVALIDITY 21] ok\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH SINCE ".into(),
+            "* SEARCH 200\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH FLAGGED".into(),
+            "* SEARCH\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID FETCH 50,200 (UID FLAGS)".into(),
+            "{tag} NO message does not exist\r\n".into(),
+        ),
+        (
+            "UID SEARCH UID 50,200".into(),
+            "* SEARCH 200\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID FETCH 200 (UID FLAGS)".into(),
+            "* 1 FETCH (UID 200 FLAGS (\\Seen \\Flagged))\r\n{tag} OK\r\n".into(),
+        ),
+    ]);
+    run(&fixture, second, true).await.unwrap();
+
+    let all = fixture
+        .service
+        .lock()
+        .unwrap()
+        .list_emails(&EmailListQuery::default())
+        .unwrap();
+    assert_eq!(all.items.len(), 1);
+    assert_eq!(all.items[0].subject, "Recent");
+    assert!(all.items[0].is_starred);
+
+    // Round 3: Genuine tagged NO when all requested UIDs still exist must still fail.
+    let mut third = authenticate_commands();
+    third.extend([
+        (
+            "STATUS ".into(),
+            "* STATUS INBOX (MESSAGES 1 UNSEEN 0 UIDNEXT 201 UIDVALIDITY 21)\r\n{tag} OK\r\n"
+                .into(),
+        ),
+        (
+            "EXAMINE ".into(),
+            "* 1 EXISTS\r\n* OK [UIDVALIDITY 21] ok\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH SINCE ".into(),
+            "* SEARCH 200\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH FLAGGED".into(),
+            "* SEARCH 200\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID FETCH 200 (UID FLAGS)".into(),
+            "{tag} NO temporary folder restriction\r\n".into(),
+        ),
+        (
+            "UID SEARCH UID 200".into(),
+            "* SEARCH 200\r\n{tag} OK\r\n".into(),
+        ),
+    ]);
+    let err = run(&fixture, third, true).await.unwrap_err();
+    assert!(
+        matches!(err, SyncError::Imap(ImapError::Rejected)),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn mid_sync_disconnect_classifies_as_network_failure_rather_than_protocol() {
+    use crate::diagnostics::{DiagnosticEvent, DiagnosticSink};
+
+    let fixture = fixture();
+    let targets = replace_targets(&fixture, &[("INBOX", true)]);
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let sink: DiagnosticSink = {
+        let records = records.clone();
+        Arc::new(move |event| records.lock().unwrap().push(event))
+    };
+
+    let mut first = authenticate_commands();
+    first.extend([
+        (
+            "STATUS \"INBOX\" ".into(),
+            "* STATUS INBOX (MESSAGES 1 UNSEEN 0 UIDNEXT 10 UIDVALIDITY 21)\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "EXAMINE ".into(),
+            "* 1 EXISTS\r\n* OK [UIDVALIDITY 21] ok\r\n{tag} OK\r\n".into(),
+        ),
+        ("UID SEARCH SINCE ".into(), "* BYE going away\r\n".into()),
+    ]);
+    let (session, server) = scripted_session(first).await;
+
+    let mut resumed = authenticate_commands();
+    resumed.extend([
+        (
+            "STATUS \"INBOX\" ".into(),
+            "* STATUS INBOX (MESSAGES 1 UNSEEN 0 UIDNEXT 10 UIDVALIDITY 21)\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "EXAMINE ".into(),
+            "* 1 EXISTS\r\n* OK [UIDVALIDITY 21] ok\r\n{tag} OK\r\n".into(),
+        ),
+        ("UID SEARCH SINCE ".into(), String::new()),
+    ]);
+    let mut remaining = Some(resumed);
+    let resume_server = Arc::new(Mutex::new(None));
+
+    let diagnostics = crate::sync::diagnostics::RoundDiagnostics::new(sink.clone(), &fixture.token);
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets,
+        session,
+        &mut FolderMemory::new(),
+        Some(&diagnostics),
+        || {
+            let script = remaining.take();
+            let resume_server = resume_server.clone();
+            async move {
+                match script {
+                    Some(script) => {
+                        let (session, server) = scripted_session(script).await;
+                        *resume_server.lock().unwrap() = Some(server);
+                        Ok(session)
+                    }
+                    None => Err(ImapError::Net(NetError::Connect("refused".into()))),
+                }
+            }
+        },
+    )
+    .await;
+    let Outcome::Partial(failure) = result else {
+        panic!("expected Outcome::Partial");
+    };
+    assert_eq!(failure.code, SyncFailureCode::Network);
+    assert!(failure.will_retry);
+    server.await.unwrap();
+    let server = resume_server.lock().unwrap().take().unwrap();
+    server.await.unwrap();
+
+    let records = records.lock().unwrap();
+    assert!(
+        !records
+            .iter()
+            .any(|event| matches!(event, DiagnosticEvent::SyncFolderFailure { .. })),
+        "mid-sync disconnect must not be logged as a protocol/folder failure: {records:?}"
+    );
 }

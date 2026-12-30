@@ -2,10 +2,14 @@
 title: 迁移自托管实例
 description: 用空卷部署单用户版 MailX Server，重新配置或同步邮箱账号，按需手动迁移本地邮件并保留回退方案。
 sidebar:
-  label: 迁移自托管实例
+  label: 从旧测试版迁移
 ---
 
-从测试期的旧版 MailX Server 切换到单用户版时，**推荐使用空卷全新部署，在新版重新配置所有设置**。旧版按用户保存数据，新版将邮件库和凭据绑定到实例。即使旧站只有一人使用，新版也会拒绝直接打开旧卷。同版本备份请使用[整卷恢复流程](/zh-CN/docs/self-hosting/#备份与恢复)。
+:::note
+本页**仅适用于早期多用户测试版（0.9.x 测试实例）**向单主人架构切换。全新部署请直接阅读[快速部署](/zh-CN/docs/self-hosting/)，同版本日常备份与恢复请看[备份、升级与恢复](/zh-CN/docs/self-hosting-maintenance/)。
+:::
+
+从测试期的旧版 MailX Server 切换到单用户版时，**推荐使用空卷全新部署，在新版重新配置所有设置**。旧版按用户保存数据，新版将邮件库和凭据绑定到实例。即使旧站只有一人使用，新版也会拒绝直接打开旧卷。同版本备份请使用[整卷恢复流程](/zh-CN/docs/self-hosting-maintenance/#备份与恢复整个实例)。
 
 **每位原用户使用一个独立的新实例。** 多个邮箱和空间可放在同一人的工作台中。每个实例都要有独立的持久卷、主密钥和访问地址。保留旧实例，直到所有人都核对完毕。
 
@@ -245,11 +249,11 @@ ORDER BY t.sort_order, t.created_at, t.id, f.rowid;
 
 #### 停机时恢复新实例的主人登录
 
-如已注册的单主人实例需要重置本地登录，先停机并备份。使用该实例的部署目录、同版镜像、原卷、运行用户和配套主密钥，在可信终端运行一次性维护容器。以下命令使用示例 Compose 配置，请换成实际文件和登录邮箱。
+如已注册的单主人实例需要重置本地登录，先停机并备份。使用该实例的部署目录、同版镜像、原卷、运行用户和配套主密钥，在可信终端运行一次性维护容器。以下命令默认使用当前目录的 `compose.yml`，请按实际配置和登录邮箱替换。
 
 ```sh
-docker compose -f compose.example.yaml stop mailx
-docker compose -f compose.example.yaml run --rm --no-deps mailx reset-owner --email owner@example.com
+docker compose stop mailx
+docker compose run --rm --no-deps mailx reset-owner --email owner@example.com
 ```
 
-命令会撤销 Web 会话、重置本地密码并启用两步验证。成功后妥善保存临时密码和恢复码，用新密钥配置验证器，再执行 `docker compose -f compose.example.yaml start mailx`，登录并更换临时密码。此命令仅用于已注册的单主人卷。
+命令会撤销 Web 会话、重置本地密码并启用两步验证。成功后妥善保存临时密码和恢复码，用新密钥配置验证器，再执行 `docker compose start mailx`，登录并更换临时密码。此命令仅用于已注册的单主人卷。
