@@ -198,6 +198,9 @@ pub(super) async fn submit(
                 if Settings::load(db)?.revision != revision {
                     return Err(Failure::Conflict);
                 }
+                for dir in dirs {
+                    dir.register(db)?;
+                }
                 enqueue(db, &id, &key, &items, false)
             })?;
             service.worker.wake.notify_one();

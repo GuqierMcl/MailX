@@ -174,15 +174,27 @@ impl Service {
         if id.is_empty() {
             return Ok((dir, trail));
         }
-        let path: String = self.db(|db| {
-            db.query_row(
-                "SELECT path FROM attachment_export_directories WHERE id=?1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .ok_or(Failure::Changed)
+        let registered: Option<String> = self.db(|db| {
+            Ok(db
+                .query_row(
+                    "SELECT path FROM attachment_export_directories WHERE id=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?)
         })?;
+        let path = match registered {
+            Some(path) => path,
+            None => self
+                .browsed
+                .lock()
+                .map_err(|_| Failure::Storage)?
+                .iter()
+                .rev()
+                .find(|d| d.id == id)
+                .map(|d| d.path.clone())
+                .ok_or(Failure::Changed)?,
+        };
         for name in path.split('/') {
             let child = dir.child(name).map_err(|err| {
                 if err == Failure::Missing {

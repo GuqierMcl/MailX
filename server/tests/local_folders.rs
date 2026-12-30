@@ -828,6 +828,67 @@ mod exports {
         .await
         .unwrap()
     }
+    #[test]
+    fn attachment_export_with_one_blocking_thread_and_browsed_folders() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let result = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                let root = test_support::instance_dir();
+                std::fs::create_dir_all(root.path().join("A/B")).unwrap();
+                let h = Harness::with_exports(Some(root.path()));
+                let s = h.register_owner().await;
+                let db = rusqlite::Connection::open(h.data.path().join("auth/instance.sqlite3"))
+                    .unwrap();
+                let count = || {
+                    db.query_row(
+                        "SELECT count(*) FROM attachment_export_directories",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .unwrap()
+                };
+                let top = call(&h, &s, Method::GET, "directories", None).await;
+                let parent = top["items"][0]["id"].as_str().unwrap();
+                let nested = call(
+                    &h,
+                    &s,
+                    Method::GET,
+                    &format!("directories?id={parent}"),
+                    None,
+                )
+                .await;
+                let child = &nested["items"][0]["id"];
+                assert_eq!(nested["items"][0]["path"], "A/B");
+                assert_eq!(count(), 0);
+                call(
+                    &h,
+                    &s,
+                    Method::PATCH,
+                    "settings",
+                    Some(json!({"revision":0,"enabled":true,"folder":parent,"independent":false})),
+                )
+                .await;
+                assert_eq!(count(), 1);
+                let mut req = source(&h, &s).await;
+                req["folders"] = json!([child]);
+                call(&h, &s, Method::POST, "jobs", Some(req.clone())).await;
+                let items = wait(&h, &s, &req["requestId"]).await;
+                assert_eq!(items[0]["status"], "done");
+                assert_eq!(count(), 2);
+                assert_eq!(
+                    std::fs::read(root.path().join("A/B/invoice.txt")).unwrap(),
+                    b"data"
+                );
+            })
+            .await
+        });
+        runtime.shutdown_timeout(Duration::from_secs(1));
+        result.expect("Core metadata and content must not wait on the calling blocking thread");
+    }
     #[tokio::test]
     async fn attachment_export_reclaimed_path_retires_the_old_cleanup_right() {
         let root = test_support::instance_dir();

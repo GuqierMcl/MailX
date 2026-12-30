@@ -33,6 +33,9 @@ impl Settings {
         })?)
     }
     pub fn save(&self, db: &Connection) -> Result<()> {
+        if let Some(folder) = &self.folder {
+            folder.register(db)?;
+        }
         let sql = "UPDATE attachment_export_settings
                    SET revision=revision+1,enabled=?1,folder=?2,independent=?3
                    WHERE id=1 AND revision=?4";
@@ -112,16 +115,14 @@ pub(super) struct Parent {
     #[serde(default)]
     id: String,
 }
-fn register(service: &Service, session: &ValidatedSession, dirs: &[Directory]) -> Result<()> {
-    service.write(session, |db| {
-        let mut insert = db.prepare(
+impl Directory {
+    pub(super) fn register(&self, db: &Connection) -> Result<()> {
+        db.execute(
             "INSERT OR IGNORE INTO attachment_export_directories (id,path) VALUES (?1,?2)",
+            params![self.id, self.path],
         )?;
-        for d in dirs {
-            insert.execute(params![d.id, d.path])?;
-        }
         Ok(())
-    })
+    }
 }
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -135,12 +136,21 @@ pub(super) async fn browse(
     Query(parent): Query<Browse>,
 ) -> Result<Response> {
     access
-        .on_mount(move |service, session| {
+        .on_mount(move |service, _| {
             let (dir, trail) = service.resolve(&parent.id)?;
             let mut items = dir.children(&parent.name, parent.offset as usize)?;
             let more = items.len() > 20;
             items.truncate(20);
-            register(service, session, &items)?;
+            // GET only caches bounded lookup hints. Reopen the full chain on
+            // every use and only persist a selection in a CSRF-checked write.
+            let mut browsed = service.browsed.lock().map_err(|_| Failure::Storage)?;
+            for item in trail.iter().chain(&items) {
+                if browsed.len() == 4096 {
+                    browsed.pop_front();
+                }
+                browsed.push_back(item.clone());
+            }
+            drop(browsed);
             Ok(json!({"items":items,"trail":trail,"hasMore":more}))
         })
         .await
@@ -171,7 +181,7 @@ pub(super) async fn create(
                 Ok(())
             })?;
             let child = dir.create(&req.name)?;
-            register(service, session, std::slice::from_ref(&child))?;
+            service.write(session, |db| child.register(db))?;
             Ok(child)
         })
         .await
@@ -231,14 +241,19 @@ pub(super) async fn favorite(
     let runtime = access.state.ready_runtime();
     access
         .on_mount(move |service, session| {
-            let sql = if method == http::Method::PUT {
-                service.directory(&id)?;
+            let folder = (method == http::Method::PUT)
+                .then(|| service.directory(&id))
+                .transpose()?;
+            let sql = if folder.is_some() {
                 "INSERT OR IGNORE INTO attachment_export_favorites(folder) VALUES (?)"
             } else {
                 // An unavailable directory can still be removed from favorites.
                 "DELETE FROM attachment_export_favorites WHERE folder=?"
             };
             service.write(session, |db| {
+                if let Some(dir) = folder {
+                    dir.info.register(db)?;
+                }
                 db.execute(sql, [id])?;
                 Ok(())
             })?;

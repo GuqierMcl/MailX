@@ -121,6 +121,7 @@ pub(crate) struct Service {
     available: bool,
     worker: Arc<worker::Worker>,
     mount_io: Arc<tokio::sync::Semaphore>,
+    browsed: Arc<std::sync::Mutex<std::collections::VecDeque<Directory>>>,
 }
 impl Service {
     pub(crate) fn new(config: Arc<ServerConfig>, database: InstanceDatabase) -> Self {
@@ -149,6 +150,7 @@ impl Service {
             database,
             available,
             worker,
+            browsed: Arc::default(),
             mount_io: Arc::new(tokio::sync::Semaphore::new(2)),
         }
     }
