@@ -74,7 +74,7 @@ import { SyncTasksButton } from './sync-tasks-button'
 import { E2eeSyncTitleIcon } from '@/features/settings/e2ee-sync-title-icon'
 import { useBackfillTasks } from './use-backfill-tasks'
 import { useOfflineDownload } from './use-offline-download'
-import { UNCOUNTED_ROLES } from './folder-tree'
+import { UNCOUNTED_ROLES, partitionFolderTree } from './folder-tree'
 import { folderLabel, mailboxAccountId, mailboxTitle, STARRED_EXCLUDED_ROLES, totalSetAsideCount, totalSnoozedCount, type Mailbox } from './mailbox'
 import { acceptsSyncState, folderSyncStatus } from './folder-sync-state'
 import { useEmailBody, usePrefetchEmail, type OpenedEmail } from './use-email-body'
@@ -156,6 +156,7 @@ import { forgetUserRemovals, removeAsUser, removedByUser } from './own-removals'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
 import { NO_VERIFICATION_CODES, useReaderAddonSlots } from './reader-addon-slots'
 import { isMailView } from './mailbox'
+import type { AccountScopeControl, AccountScopeOption } from './account-scope-subtitle'
 import { DraftList, OutboxList } from '@/features/outbox/compose-lists'
 import { DraftDetail, DraftPlaceholder, OutboxDetail } from '@/features/outbox/compose-details'
 import { useComposeActions, useComposeEvents, useDrafts, useOutbox, type OpenIntent } from '@/features/outbox/use-compose'
@@ -689,11 +690,12 @@ export function Workbench({ client }: { client: MailxClient }) {
   // The outbox entry exists only while something is unfinished; if the view is open
   // when the last item completes, fall back to the inbox.
   // Picking a mailbox from anywhere (sidebar, rail, palette, notification) ends the contact view.
-  const switchMailbox = useCallback((next: Mailbox) => {
+  const switchMailbox = useCallback((next: Mailbox, options?: { preserveCategoryView?: boolean }) => {
     setContact(null)
     setContactReturnTarget(null)
     setContextAnchorStack([])
-    setCategoryView(null)
+    if (options?.preserveCategoryView) savedInboxScroll.current = 0
+    else setCategoryView(null)
     setSlide(null)
     liveScroll.current = 0
     setRestoreScroll(0)
@@ -737,14 +739,14 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [inline])
   // Navigating away from the reading-pane inline composer saves it first (`leave`).
   // A floating composer stays open across emails, folders, Now and Contacts.
-  const showMailbox = useCallback((next: Mailbox) => {
-    if (inline.surface() !== 'inline') return switchMailbox(next)
+  const showMailbox = useCallback((next: Mailbox, options?: { preserveCategoryView?: boolean }) => {
+    if (inline.surface() !== 'inline') return switchMailbox(next, options)
     if (next.kind === 'now' || next.kind === 'contacts') {
-      void leaveInline().then((ok) => { if (ok) switchMailbox(next) })
+      void leaveInline().then((ok) => { if (ok) switchMailbox(next, options) })
       return
     }
     void leaveInline()
-    switchMailbox(next)
+    switchMailbox(next, options)
   }, [inline, leaveInline, switchMailbox])
   const leaveInlineFor = useCallback(() => { if (inline.surface() === 'inline') void leaveInline() }, [inline, leaveInline])
   const scopedOutboxCount = mailbox.kind === 'outbox' && mailbox.accountId ? (outboxCountsByAccount[mailbox.accountId] ?? 0) : outboxCount
@@ -4284,6 +4286,240 @@ export function Workbench({ client }: { client: MailxClient }) {
       ? undefined
       : t('profiles:allAccounts')
 
+  const headerScopeSpec = ((): {
+    options: AccountScopeOption[]
+    targetsByAccountId: Map<string, Mailbox>
+    allTarget: Mailbox
+    preserveCategoryView: boolean
+  } | undefined => {
+    if (globalSearchActive || contactView) return undefined
+    const remoteProfileAccounts = profileAccounts.filter((account) => account.authentication.kind !== 'local')
+    if (remoteProfileAccounts.length < 2) return undefined
+
+    const allLabel = activeProfile
+      ? t('mail:accountScopeAllInProfile', { name: activeProfile.name })
+      : t('profiles:allAccounts')
+    const allColor = activeProfile?.color ?? null
+    const formatCount = (count: number, known = true) => (!known ? '—' : count > 0 ? String(count) : null)
+
+    const buildSpec = (
+      entries: Array<{ account: Account; badge: string | null; target: Mailbox }>,
+      allTarget: Mailbox,
+      allBadge: string | null,
+      preserveCategoryView = false,
+    ) => {
+      if (entries.length < 2) return undefined
+      const options: AccountScopeOption[] = [
+        { accountId: null, label: allLabel, color: allColor, badge: allBadge },
+        ...entries.map(({ account, badge }) => ({
+          accountId: account.id,
+          label: account.displayName,
+          subtitle: account.emailAddress,
+          color: account.color,
+          badge,
+        })),
+      ]
+      const targetsByAccountId = new Map(entries.map(({ account, target }) => [account.id, target]))
+      return { options, targetsByAccountId, allTarget, preserveCategoryView }
+    }
+
+    // 1. Inbox (Unified Inbox, single-account remote Inbox, and Focused Inbox category sub-views)
+    if (
+      (activeMailbox.kind === 'unified' && activeMailbox.role === 'inbox')
+      || (activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'inbox' && activeMailbox.folder.origin === 'remote')
+    ) {
+      const entries = remoteProfileAccounts.flatMap((account) => {
+        const folder = profileFolders.find((item) => item.accountId === account.id && item.selectable && item.origin === 'remote' && item.role === 'inbox')
+        if (!folder) return []
+        return [{
+          account,
+          folder,
+          badge: showingCategoryList ? null : formatCount(folder.unreadCount, folder.countsKnown),
+          target: { kind: 'folder', folder } as Mailbox,
+        }]
+      })
+      const allKnown = entries.every((entry) => entry.folder.countsKnown)
+      const allUnread = entries.reduce((sum, entry) => sum + entry.folder.unreadCount, 0)
+      return buildSpec(
+        entries,
+        { kind: 'unified', role: 'inbox' },
+        showingCategoryList ? null : formatCount(allUnread, allKnown),
+        Boolean(showingCategoryList),
+      )
+    }
+
+    // 2. Sent (Unified Sent & single-account remote Sent)
+    if (
+      (activeMailbox.kind === 'unified' && activeMailbox.role === 'sent')
+      || (activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'sent' && activeMailbox.folder.origin === 'remote')
+    ) {
+      const entries = remoteProfileAccounts.flatMap((account) => {
+        const folder = profileFolders.find((item) => item.accountId === account.id && item.origin === 'remote' && item.selectable && item.role === 'sent')
+        if (!folder) return []
+        return [{ account, badge: null, target: { kind: 'folder', folder } as Mailbox }]
+      })
+      return buildSpec(entries, { kind: 'unified', role: 'sent' }, null)
+    }
+
+    // 3. Unread (match sidebar `unreadByAccount`: partition visible folder tree so Gmail virtualSummary & hidden subtrees are excluded)
+    if (activeMailbox.kind === 'unread') {
+      let allKnown = true
+      let allUnread = 0
+      const entries = remoteProfileAccounts.map((account) => {
+        const visibleTree = partitionFolderTree(profileFolders.filter((item) => item.accountId === account.id)).visible
+        const known = visibleTree.every((node) => node.countsKnown)
+        const unread = visibleTree.reduce((sum, node) => sum + node.unreadWithChildren, 0)
+        if (!known) allKnown = false
+        allUnread += unread
+        return {
+          account,
+          badge: formatCount(unread, known),
+          target: { kind: 'unread', accountId: account.id } as Mailbox,
+        }
+      })
+      return buildSpec(entries, { kind: 'unread' }, formatCount(allUnread, allKnown))
+    }
+
+    // 4. Starred
+    if (activeMailbox.kind === 'starred') {
+      const entries = remoteProfileAccounts.map((account) => ({
+        account,
+        badge: null,
+        target: { kind: 'starred', accountId: account.id } as Mailbox,
+      }))
+      return buildSpec(entries, { kind: 'starred' }, null)
+    }
+
+    // 5. Archived (local archive or server archive)
+    if (activeMailbox.kind === 'archived') {
+      if (activeMailbox.source === 'server') {
+        const entries = remoteProfileAccounts.flatMap((account) => {
+          const folder = profileFolders.find((item) => item.accountId === account.id && item.origin === 'remote' && item.selectable && item.role === 'archive')
+          if (!folder) return []
+          return [{
+            account,
+            folder,
+            badge: formatCount(folder.unreadCount, folder.countsKnown),
+            target: { kind: 'archived', accountId: account.id, source: 'server' } as Mailbox,
+          }]
+        })
+        const allKnown = entries.every((entry) => entry.folder.countsKnown)
+        const allUnread = entries.reduce((sum, entry) => sum + entry.folder.unreadCount, 0)
+        return buildSpec(entries, { kind: 'archived', accountId: null, source: 'server' }, formatCount(allUnread, allKnown))
+      }
+      const entries = remoteProfileAccounts.flatMap((account) => {
+        const folder = profileFolders.find((item) => item.accountId === account.id && item.origin === 'remote' && item.selectable && item.role === 'inbox')
+        if (!folder) return []
+        return [{
+          account,
+          unread: folder.archivedUnreadCount,
+          badge: formatCount(folder.archivedUnreadCount, true),
+          target: { kind: 'archived', accountId: account.id } as Mailbox,
+        }]
+      })
+      const allUnread = entries.reduce((sum, entry) => sum + entry.unread, 0)
+      return buildSpec(entries, { kind: 'archived', accountId: null }, formatCount(allUnread, true))
+    }
+
+    // 6. Snoozed / Reminders (only include accounts with active reminders or the currently selected account; inbox folder is optional for watchReply reminders)
+    if (activeMailbox.kind === 'snoozed') {
+      const entries = remoteProfileAccounts.flatMap((account) => {
+        const folder = profileFolders.find((item) => item.accountId === account.id && item.origin === 'remote' && item.selectable && item.role === 'inbox')
+        const entry = reminders.snapshot.accounts.find((item) => item.accountId === account.id)
+        const count = Math.max(folder?.snoozedCount ?? 0, (entry?.dueCount ?? 0) + (entry?.upcomingCount ?? 0))
+        if (count === 0 && activeMailbox.accountId !== account.id) return []
+        return [{
+          account,
+          count,
+          badge: formatCount(count, true),
+          target: { kind: 'snoozed', accountId: account.id } as Mailbox,
+        }]
+      })
+      const total = Math.max(totalSnoozedCount(profileFolders, null), reminders.totalCount)
+      return buildSpec(entries, { kind: 'snoozed', accountId: null }, formatCount(total, true))
+    }
+
+    // 7. Set Aside (only include accounts with active items or the currently selected account)
+    if (activeMailbox.kind === 'setAside') {
+      const entries = remoteProfileAccounts.flatMap((account) => {
+        const folder = profileFolders.find((item) => item.accountId === account.id && item.origin === 'remote' && item.selectable && item.role === 'inbox')
+        if (!folder) return []
+        const count = folder.setAsideCount ?? 0
+        if (count === 0 && activeMailbox.accountId !== account.id) return []
+        return [{
+          account,
+          count,
+          badge: formatCount(count, true),
+          target: { kind: 'setAside', accountId: account.id } as Mailbox,
+        }]
+      })
+      const total = totalSetAsideCount(profileFolders, null)
+      return buildSpec(entries, { kind: 'setAside', accountId: null }, formatCount(total, true))
+    }
+
+    // 8. Drafts
+    if (activeMailbox.kind === 'drafts') {
+      let total = 0
+      const entries = remoteProfileAccounts.map((account) => {
+        const count = draftCountsByAccount[account.id] ?? 0
+        total += count
+        return {
+          account,
+          badge: formatCount(count, true),
+          target: { kind: 'drafts', accountId: account.id } as Mailbox,
+        }
+      })
+      return buildSpec(entries, { kind: 'drafts' }, formatCount(total, true))
+    }
+
+    // 9. Outbox (only include accounts with queued/failed items or the currently selected account)
+    if (activeMailbox.kind === 'outbox') {
+      let total = 0
+      const entries = remoteProfileAccounts.flatMap((account) => {
+        const count = outboxCountsByAccount[account.id] ?? 0
+        total += count
+        if (count === 0 && activeMailbox.accountId !== account.id) return []
+        return [{
+          account,
+          badge: formatCount(count, true),
+          target: { kind: 'outbox', accountId: account.id } as Mailbox,
+        }]
+      })
+      return buildSpec(entries, { kind: 'outbox' }, formatCount(total, true))
+    }
+
+    // 10. Blocked senders
+    if (activeMailbox.kind === 'blocked') {
+      const entries = remoteProfileAccounts.map((account) => ({
+        account,
+        badge: null,
+        target: { kind: 'blocked', accountId: account.id } as Mailbox,
+      }))
+      return buildSpec(entries, { kind: 'blocked' }, null)
+    }
+
+    return undefined
+  })()
+
+  const headerScopeControl: AccountScopeControl | undefined = headerScopeSpec
+    ? {
+        selectedAccountId,
+        options: headerScopeSpec.options,
+        onSelect: (nextAccountId) => {
+          if ((selectedAccountId ?? null) === nextAccountId) return
+          const target = nextAccountId
+            ? headerScopeSpec.targetsByAccountId.get(nextAccountId)
+            : headerScopeSpec.allTarget
+          if (!target) return
+          exitAnySelection()
+          if (openedState?.previewOnly && nextAccountId && openedState.accountId !== nextAccountId) {
+            closeReader()
+          }
+          showMailbox(target, headerScopeSpec.preserveCategoryView ? { preserveCategoryView: true } : undefined)
+        },
+      }
+    : undefined
+
   // What the next message to the assistant is about: the draft being written, the emails picked in
   // the list, the draft previewed, or the email open in the reader (ai-chat-ui.md 5.1).
   const draftSubject = (id: string) => drafts.data?.find((draft) => draft.id === id)?.subject.trim() || t('mail:noSubject')
@@ -4948,6 +5184,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 accounts={!selectedAccountId && profileAccounts.length > 1 ? profileAccounts : null}
                 scopeAccount={headerScopeAccount}
                 scopeName={headerScopeName}
+                scopeControl={headerScopeControl}
                 selectedId={selectedDraft}
                 listDensity={listDensity}
                 listDividers={listDividers}
@@ -4964,6 +5201,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 accounts={!selectedAccountId && profileAccounts.length > 1 ? profileAccounts : null}
                 scopeAccount={headerScopeAccount}
                 scopeName={headerScopeName}
+                scopeControl={headerScopeControl}
                 selectedId={selectedOutbox?.id ?? null}
                 listDensity={listDensity}
                 listDividers={listDividers}
@@ -4992,6 +5230,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               accountName={globalSearchActive
                 ? (activeProfile ? undefined : t('profiles:allAccounts'))
                 : headerScopeName}
+              accountScopeControl={headerScopeControl}
               contact={!globalSearchActive && contactView ? {
                 folderGroup: contactView.folderGroup,
                 name: contactView.name,
