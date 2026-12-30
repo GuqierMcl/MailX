@@ -1752,7 +1752,7 @@ hidden: Array<string>,
  */
 ambientMode?: NowAmbientMode,
 /**
- * Registered ambient scene id; empty string means the default (`seasonal`).
+ * Registered ambient scene id; empty string means the default (`auto`).
  */
 ambientScene?: string, };
 

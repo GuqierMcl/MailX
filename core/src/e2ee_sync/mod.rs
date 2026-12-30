@@ -10136,13 +10136,53 @@ mod integration_tests {
             .unwrap();
         core_d.e2ee_sync().run_now().await.unwrap();
 
-        // Device B syncs the remote OPENPGP_KEY tombstone -> MUST keep its local private key!
+        // Device B syncs the remote OPENPGP_KEY tombstone -> MUST keep its local private key,
+        // and a subsequent sync on Device B MUST NOT synthesize a SECRET_OPENPGP tombstone!
+        core_b.e2ee_sync().run_now().await.unwrap();
         core_b.e2ee_sync().run_now().await.unwrap();
         let b_after_peer_delete = core_b.openpgp_state().unwrap();
         assert_eq!(b_after_peer_delete.keys.len(), 1);
         assert!(
             b_after_peer_delete.keys[0].has_secret,
             "remote OPENPGP_KEY tombstone must NEVER destroy a local private key"
+        );
+        // Fresh Device E joining with openpgp=true, secrets=true still retrieves the secret key
+        // because Device D (public-only peer) did not tombstone SECRET_OPENPGP and Device B did not synthesize one.
+        let dir_e = TempDir::new().unwrap();
+        let core_e = crate::MailxCore::open(
+            dir_e.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        )
+        .unwrap();
+        core_e
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories {
+                    secrets: true,
+                    ..model::E2eeSyncCategories::default()
+                },
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_e
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("pgp-sync-pass".into()),
+                recovery_key: None,
+                confirm_merge: Some(E2eeMergeStrategy::Merge),
+            })
+            .await
+            .unwrap();
+        let e_state = core_e.openpgp_state().unwrap();
+        assert_eq!(e_state.keys.len(), 1);
+        assert!(
+            e_state.keys[0].has_secret,
+            "public-only peer delete must not cause owner device to wipe remote SECRET_OPENPGP"
         );
         // Running restore_from_remote on Device B also MUST preserve its local private key!
         core_b.e2ee_sync().restore_from_remote().await.unwrap();

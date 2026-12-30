@@ -968,22 +968,21 @@ pub(super) fn collect_local_records(
     // 3c. OpenPGP public keys, per-sender defaults, and opt-in secret keys
     if categories.openpgp {
         for (fingerprint, public_key, secret_opt) in storage.export_synced_openpgp_keys()? {
-            if matches!(transfer, ProfileTransfer::Cloud(_))
-                && remotely_tombstoned_openpgp_keys.contains(&fingerprint)
+            if !(matches!(transfer, ProfileTransfer::Cloud(_))
+                && remotely_tombstoned_openpgp_keys.contains(&fingerprint))
             {
-                continue;
+                let payload = SyncedOpenPgpKeyPayload {
+                    fingerprint: fingerprint.clone(),
+                    public_key_b64: B64.encode(&public_key),
+                };
+                let bytes =
+                    serde_json::to_vec(&payload).map_err(|_| AppError::new(ErrorCode::Internal))?;
+                plain_entries.push((
+                    record_kinds::OPENPGP_KEY.to_owned(),
+                    fingerprint.clone(),
+                    bytes,
+                ));
             }
-            let payload = SyncedOpenPgpKeyPayload {
-                fingerprint: fingerprint.clone(),
-                public_key_b64: B64.encode(&public_key),
-            };
-            let bytes =
-                serde_json::to_vec(&payload).map_err(|_| AppError::new(ErrorCode::Internal))?;
-            plain_entries.push((
-                record_kinds::OPENPGP_KEY.to_owned(),
-                fingerprint.clone(),
-                bytes,
-            ));
             if categories.secrets
                 && let Some((sec_bytes, sec_ref)) = secret_opt
             {

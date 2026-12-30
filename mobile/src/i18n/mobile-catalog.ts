@@ -748,7 +748,7 @@ export const mobileCatalogZh = {
         catOfflineCacheHint: "同步全局与各账号提前下载离线邮件范围（默认关闭）。",
         secretsEnableTitle: "开启凭据与 API 密钥同步？",
         secretsEnableBody:
-          "邮箱密码与 API 密钥将由你的同步口令端到端加密后再上传，服务端无法读取。OAuth 登录令牌始终不同步。",
+          "非 OAuth 邮箱密码、API 密钥与 OpenPGP 个人私钥将由你的同步口令端到端加密后再上传，服务端无法读取。OAuth 登录令牌始终不同步。",
         secretsEnableConfirm: "确认开启",
         securityTitle: "密钥与设备管理",
         viewRecoveryKey: "查看 24 词恢复密钥",
@@ -1779,7 +1779,7 @@ export const mobileCatalogEn = {
         catOfflineCacheHint: "Syncs global & per-account offline download ranges (off by default).",
         secretsEnableTitle: "Sync passwords & API keys?",
         secretsEnableBody:
-          "Mail passwords and API keys will be end-to-end encrypted with your Sync Passphrase before upload. OAuth tokens are never synced.",
+          "Non-OAuth mail passwords, API keys, and OpenPGP private keys will be end-to-end encrypted with your Sync Passphrase before upload. OAuth tokens are never synced.",
         secretsEnableConfirm: "Enable",
         securityTitle: "Encryption & device",
         viewRecoveryKey: "View 24-word recovery key",

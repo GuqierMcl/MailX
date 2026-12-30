@@ -46,7 +46,7 @@ pub struct NowSettings {
     #[serde(default)]
     #[ts(as = "Option<NowAmbientMode>", optional)]
     pub ambient_mode: NowAmbientMode,
-    /// Registered ambient scene id; empty string means the default (`seasonal`).
+    /// Registered ambient scene id; empty string means the default (`auto`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[ts(as = "Option<String>", optional)]
     pub ambient_scene: String,

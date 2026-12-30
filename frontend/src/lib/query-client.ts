@@ -246,6 +246,7 @@ export function invalidateSyncedCaches(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: categoryKeys.all })
   void queryClient.invalidateQueries({ queryKey: ruleKeys.all })
   void queryClient.invalidateQueries({ queryKey: contactKeys.all })
+  void queryClient.invalidateQueries({ queryKey: openPgpKeys.all })
   void queryClient.invalidateQueries({ queryKey: aiKeys.all })
   void queryClient.invalidateQueries({ queryKey: translationKeys.all })
   void queryClient.invalidateQueries({ queryKey: networkKeys.all })
