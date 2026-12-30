@@ -93,6 +93,8 @@ export type NowPageProps = {
   onOpenCategory?: (category: MailCategory) => void
   /** One person's mail across folders and accounts, in the workbench's contact view. */
   onOpenContact: (contact: { address: string; name: string | null }) => void
+  /** Opens a saved contact card in the first-level Contacts workspace. */
+  onOpenSavedContact?: (contactId: string) => void
   onOpenAccount: (accountId: string) => void
   /** Shows the message in the reader, in the view it belongs to. */
   onOpenEmail: (email: { id: string; accountId: string }) => void
@@ -126,7 +128,7 @@ function readAiPromptDismissed(): boolean {
   try { return localStorage.getItem(instanceStorageKey(NOW_AI_PROMPT_DISMISSED_KEY)) === '1' } catch { return false }
 }
 
-export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, folders, syncStates, draftCount, drafts, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenAccount, onOpenEmail, onReplyEmail, onOpenDraft, onOpenSettings, onMailto, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
+export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, folders, syncStates, draftCount, drafts, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenSavedContact, onOpenAccount, onOpenEmail, onReplyEmail, onOpenDraft, onOpenSettings, onMailto, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
   const ambientContext = useAmbientContext()
   const { now, language, segment } = ambientContext
   const minute = useMinuteClock()
@@ -555,11 +557,12 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
       ...attachments.map((item) => item.email),
     ],
     folders,
+    drafts: drafts ?? [],
     tags,
     rules: rulesQuery.data ?? [],
     accountsById,
     excludedAccountIds: excludedAiAccounts,
-  }), [contactDirectory.contacts, snoozes, awaitingReplies, actionItems, inboxRows, attachments, folders, tags, rulesQuery.data, accountsById, excludedAiAccounts])
+  }), [contactDirectory.contacts, snoozes, awaitingReplies, actionItems, inboxRows, attachments, folders, drafts, tags, rulesQuery.data, accountsById, excludedAiAccounts])
 
   return (
     <div data-slot="now-page" className="relative min-h-0 flex-1 overflow-hidden bg-background">
@@ -576,6 +579,7 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
         onConversationChange={setInConversation}
         onOpenEmail={onOpenEmail}
         onOpenDraft={onOpenDraft ?? noop}
+        onOpenContact={onOpenSavedContact}
         accounts={accounts}
         folders={folders}
         onSelectMailbox={onSelectMailbox}
@@ -606,6 +610,7 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
                   folders={folders}
                   onOpenEmail={onOpenEmail}
                   onOpenDraft={onOpenDraft ?? noop}
+                  onOpenContact={onOpenSavedContact}
                   onSelectMailbox={onSelectMailbox}
                 />
                 {nothingPending && (

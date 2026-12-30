@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Contact, EmailSummary, Folder, MailRule, MailTag } from '@/generated/accounts'
+import type { Contact, DraftSummary, EmailSummary, Folder, MailRule, MailTag } from '@/generated/accounts'
 import { ChatInput } from './chat-input'
 import { applyMention, buildMentionCandidates, detectActiveMention, type ChatMentionSources } from './chat-mention-utils'
 
@@ -175,10 +175,40 @@ const RULES: MailRule[] = [
   },
 ]
 
+const DRAFTS: DraftSummary[] = [
+  {
+    id: 'draft-visible',
+    accountId: 'acc-1',
+    senderAddress: null,
+    origin: 'user',
+    kind: 'new',
+    sourceEmailId: null,
+    subject: 'Q4 Follow-up Draft',
+    preview: '',
+    to: [{ name: 'Alice', address: 'alice@example.test' }],
+    revision: 1,
+    updatedAt: '2026-12-20T10:00:00.000Z',
+  },
+  {
+    id: 'draft-excluded',
+    accountId: 'acc-secret',
+    senderAddress: null,
+    origin: 'user',
+    kind: 'new',
+    sourceEmailId: null,
+    subject: 'Secret Draft',
+    preview: '',
+    to: [],
+    revision: 1,
+    updatedAt: '2026-12-20T10:00:00.000Z',
+  },
+]
+
 const SOURCES: ChatMentionSources = {
   contacts: CONTACTS,
   emails: EMAILS,
   folders: FOLDERS,
+  drafts: DRAFTS,
   tags: TAGS,
   rules: RULES,
   excludedAccountIds: new Set(['acc-secret']),
@@ -202,17 +232,26 @@ describe('detectActiveMention', () => {
 })
 
 describe('buildMentionCandidates', () => {
-  it('filters out emails, folders, and single-account rules belonging to AI-excluded accounts', () => {
+  it('filters out emails, folders, drafts, and single-account rules belonging to AI-excluded accounts', () => {
     const all = buildMentionCandidates('', SOURCES)
     expect(all.map((item) => item.label)).toEqual([
       'Alice Lin',
       'Q4 Budget Review',
       'Projects',
+      'Q4 Follow-up Draft',
       'Urgent',
       'Invoice Triage',
     ])
     expect(buildMentionCandidates('Secret', SOURCES)).toEqual([])
     expect(buildMentionCandidates('PrivateVault', SOURCES)).toEqual([])
+    expect(buildMentionCandidates('Alice', SOURCES)[0]).toMatchObject({
+      kind: 'contact',
+      insertText: '[Alice Lin <alice@example.test>](mailx://contact/c1) ',
+    })
+    expect(buildMentionCandidates('Follow-up', SOURCES)[0]).toMatchObject({
+      kind: 'draft',
+      insertText: '[Q4 Follow-up Draft](mailx://draft/draft-visible) ',
+    })
     expect(buildMentionCandidates('Invoice', SOURCES)[0]).toMatchObject({
       kind: 'rule',
       insertText: '[Invoice Triage](mailx://rule/rule-visible) ',
@@ -221,6 +260,47 @@ describe('buildMentionCandidates', () => {
       kind: 'rule',
       insertText: '[Newsletter Cleanup](mailx://rule/rule-global) ',
     })
+  })
+
+  it('keeps incoming rules visible on empty query when all categories are full and sanitizes backslashes and blank contacts', () => {
+    const richSources: ChatMentionSources = {
+      contacts: [
+        CONTACTS[0],
+        { ...CONTACTS[0], id: 'c2', displayName: 'Bob \\ Chen', emails: [{ ...CONTACTS[0].emails[0], address: 'bob@example.test', isPrimary: true }] },
+        { ...CONTACTS[0], id: 'c3', displayName: '   []\\  ', emails: [] },
+      ],
+      emails: [
+        EMAILS[0],
+        { ...EMAILS[0], id: 'mail-2', subject: 'Path C:\\' },
+      ],
+      folders: [
+        FOLDERS[0],
+        { ...FOLDERS[0], id: 'folder-2', name: 'Clients' },
+      ],
+      drafts: [
+        DRAFTS[0],
+        { ...DRAFTS[0], id: 'draft-2', subject: 'Trailing \\' },
+      ],
+      tags: [
+        TAGS[0],
+        { ...TAGS[0], id: 't2', name: 'Finance', color: 'blue' },
+      ],
+      rules: RULES,
+      excludedAccountIds: new Set(['acc-secret']),
+    }
+    const empty = buildMentionCandidates('', richSources)
+    expect(empty).toHaveLength(9)
+    expect(empty.some((item) => item.kind === 'rule')).toBe(true)
+
+    const bob = buildMentionCandidates('Bob', richSources)[0]
+    expect(bob?.insertText).toBe('[Bob Chen <bob@example.test>](mailx://contact/c2) ')
+    expect(buildMentionCandidates('c3', richSources)).toEqual([])
+    expect(empty.find((item) => item.id === 'contact:c3')).toBeUndefined()
+
+    const pathMail = buildMentionCandidates('Path', richSources)[0]
+    expect(pathMail?.insertText).toBe('[Path C:](mailx://email/mail-2) ')
+    const trailingDraft = buildMentionCandidates('Trailing', richSources)[0]
+    expect(trailingDraft?.insertText).toBe('[Trailing](mailx://draft/draft-2) ')
   })
 })
 

@@ -13,6 +13,8 @@ type CountedTool =
   | 'mail_contacts'
   | 'mail_archive'
   | 'mail_set_aside'
+  | 'mail_move'
+  | 'mail_save_to_local'
   | 'mail_snooze'
   | 'mail_watch_reply'
   | 'reminders_list'
@@ -25,6 +27,7 @@ type CountedTool =
   | 'rules_preview'
   | 'rules_run'
 type PlainTool = 'accounts_list' | 'mail_folders' | 'categories_list' | 'tags_list' | 'draft_list' | 'draft_read' | 'outbox_read' | 'accounts_refresh_sync'
+  | 'mail_folder_create'
   | 'draft_create' | 'draft_reply' | 'draft_update' | 'draft_delete' | 'draft_attachments'
   | 'outbox_send' | 'outbox_cancel' | 'show_in_app' | 'mail_save_attachment' | 'mail_help' | 'rules_upsert' | 'rules_delete' | 'other'
 const COUNTED: ReadonlySet<string> = new Set<CountedTool>([
@@ -35,6 +38,8 @@ const COUNTED: ReadonlySet<string> = new Set<CountedTool>([
   'mail_contacts',
   'mail_archive',
   'mail_set_aside',
+  'mail_move',
+  'mail_save_to_local',
   'mail_snooze',
   'mail_watch_reply',
   'reminders_list',
@@ -48,7 +53,7 @@ const COUNTED: ReadonlySet<string> = new Set<CountedTool>([
   'rules_run',
 ])
 const PLAIN: ReadonlySet<string> = new Set<PlainTool>([
-  'accounts_list', 'mail_folders', 'categories_list', 'tags_list', 'draft_list', 'draft_read', 'outbox_read', 'accounts_refresh_sync', 'draft_create', 'draft_reply',
+  'accounts_list', 'mail_folders', 'categories_list', 'tags_list', 'draft_list', 'draft_read', 'outbox_read', 'accounts_refresh_sync', 'mail_folder_create', 'draft_create', 'draft_reply',
   'draft_update', 'draft_delete', 'draft_attachments', 'outbox_send', 'outbox_cancel', 'show_in_app', 'mail_save_attachment', 'mail_help', 'rules_upsert', 'rules_delete',
 ])
 

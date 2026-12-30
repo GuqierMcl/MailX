@@ -82,6 +82,7 @@ impl MailxCore {
                     plan.backend,
                 )?;
                 self.sync.notify_folders_changed(&plan.account_id, false);
+                self.emit_folder_mail_state(&plan.account_id);
                 Ok(folder)
             }
             MailBackend::Ews => {
@@ -133,6 +134,7 @@ impl MailxCore {
                     plan.backend,
                 )?;
                 self.sync.notify_folders_changed(&plan.account_id, false);
+                self.emit_folder_mail_state(&plan.account_id);
                 Ok(folder)
             }
             MailBackend::Graph => {
@@ -174,6 +176,7 @@ impl MailxCore {
                     plan.backend,
                 )?;
                 self.sync.notify_folders_changed(&plan.account_id, false);
+                self.emit_folder_mail_state(&plan.account_id);
                 Ok(folder)
             }
         }

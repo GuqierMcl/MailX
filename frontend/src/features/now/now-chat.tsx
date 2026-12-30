@@ -62,7 +62,7 @@ function Pill({ onClick, children, className }: { onClick: () => void; children:
  * views (`useViewSwap`); reduced motion swaps at once. The input is mounted once outside both, so its
  * text and focus ride through the change.
  */
-export function NowChatShell({ client, chat, usable, globalMailScope, service, summary, suggestions = [], mentionSources, onConversationChange, onOpenEmail, onOpenDraft, accounts, folders, onSelectMailbox, focusToken = 0, openConversation = false, queuedPrompt, onQueuedPromptHandled, children }: {
+export function NowChatShell({ client, chat, usable, globalMailScope, service, summary, suggestions = [], mentionSources, onConversationChange, onOpenEmail, onOpenDraft, onOpenContact, accounts, folders, onSelectMailbox, focusToken = 0, openConversation = false, queuedPrompt, onQueuedPromptHandled, children }: {
   client: MailxClient
   /** Null where no conversation is kept (no provider): the page is then just the overview. */
   chat: AssistantChat | null
@@ -80,6 +80,7 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
   onConversationChange?: (active: boolean) => void
   onOpenEmail: (email: { id: string; accountId: string }) => void
   onOpenDraft: (draftId: string) => void
+  onOpenContact?: (contactId: string) => void
   /** What the folder cards in replies are drawn from, and how a click on one opens its mailbox. */
   accounts: Account[]
   folders: Folder[]
@@ -244,11 +245,11 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
   }, [conversation, pendingId, scroller])
 
   const env = useMemo<ChatEnv | null>(() => chat && {
-    client, onOpenEmail, onOpenDraft, accounts, folders, onOpenFolder: (folder) => onSelectMailbox({ kind: 'folder', folder }), respond: (approved, options) => { void chat.respond(approved, options) }, retry,
+    client, onOpenEmail, onOpenDraft, onOpenContact, accounts, folders, onOpenFolder: (folder) => onSelectMailbox({ kind: 'folder', folder }), respond: (approved, options) => { void chat.respond(approved, options) }, retry,
     newChat, openSettings,
     regenerate, continueReply, onEdit: editMessage,
     focusInput, undone: chat.undone, markUndone: chat.markUndone,
-  }, [accounts, chat, client, continueReply, editMessage, focusInput, folders, newChat, onOpenDraft, onOpenEmail, onSelectMailbox, openSettings, regenerate, retry])
+  }, [accounts, chat, client, continueReply, editMessage, focusInput, folders, newChat, onOpenContact, onOpenDraft, onOpenEmail, onSelectMailbox, openSettings, regenerate, retry])
 
   const showConfirmPill = chat?.pending && (!conversation || !cardShown)
   const canSuggest = !conversation && !hasMessages && !showConfirmPill && !typing && !mentionOpen && suggestions.length > 0

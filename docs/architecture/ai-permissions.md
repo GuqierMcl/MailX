@@ -19,7 +19,8 @@
 | 类别 | 工具 | 默认 | 设置中可改为 |
 | --- | --- | --- | --- |
 | 查找与阅读 | 列出账号、搜索邮件、读邮件、列出文件夹、列出分类 / 标签、列出提醒（`reminders_list`）、查询邮件日程与待办（`calendar_items_list`）、列出 / 试运行收信规则（`rules_list`、`rules_preview`）、列出 / 读取草稿、查看发件箱、查看工具说明（`mail_help`） | 直接执行（已同意发送内容） | — |
-| 整理 | 标记已读 / 星标、归档 / 取消归档（`mail_archive`）、暂放（`mail_set_aside`）、贴/移标签（`mail_tags`）、延后与等待回复提醒（`mail_snooze`、`mail_watch_reply`、`reminders_dismiss`）、更新本机日程/待办状态（`action_item_set_status`）、刷新同步 | 直接执行，可撤销 | 每次询问 |
+| 整理 | 标记已读 / 星标、归档 / 取消归档（`mail_archive`）、暂放（`mail_set_aside`）、移动邮件到同账号文件夹（`mail_move`，远端移动提供 60 秒排队撤销窗口，本机文件夹移动支持反向移回撤销）、贴/移标签（`mail_tags`）、延后与等待回复提醒（`mail_snooze`、`mail_watch_reply`、`reminders_dismiss`）、更新本机日程/待办状态（`action_item_set_status`）、刷新同步 | 直接执行，可撤销 | 每次询问 |
+| 文件夹与本机备份 | 新建文件夹（`mail_folder_create`）、复制备份到本机文件夹（`mail_save_to_local`，保留源邮件不删除） | 每次确认（始终弹出确认卡） | — |
 | 收信规则变更 | 创建 / 更新收信规则（`rules_upsert`）、删除收信规则（`rules_delete`）、对现有收件箱执行规则（`rules_run`） | 每次确认（始终弹出确认卡） | — |
 | AI 的草稿 | 新建草稿、回复 / 转发草稿；修改、删除来源为 AI 的草稿及其附件 | 直接执行 | 每次询问 |
 | 用户的草稿 | 修改、删除来源为用户或 MCP 的草稿，增删其附件 | 每次询问 | — |
@@ -48,7 +49,7 @@
 
 整理类操作直接执行后，对话里显示一行结果（如“归档了 3 封”），带“撤销”。撤销复用现有的整理撤销能力（`MailStateChanged` 的 `undoToken`，见[整理邮件工具](mail-organize-tools.md)），过期后按钮消失。标记已读 / 星标的撤销按原值写回。
 
-实现选择：**不新增 `assistant_undo`**。工具层的 `Tools::call_traced` 在工具输出之外另给宿主一份只给可信界面的结果（归档 / 暂放 / 延后 / 等待回复 / 消除提醒的 `undoToken`、标记 / 标签 / 本机日程待办状态调用前的值），助手把它放进该调用的 `tool` 事件摘要（`ToolActivitySummary.changed.undo`），随事件只到达主窗口，不进入模型看到的任何文字。界面用已有的 `emails_undo_archive`、`emails_undo_set_aside`、`emails_undo_snooze`、`emails_undo_watch_reply`、`emails_set_reply_dismissed`、`mail_set_action_item_status`、`emails_set_tags` 与 `emails_set_flags` 撤销，核心因此不保存撤销数据，撤销与用户自己的整理走同一路径。标记、标签与日程/待办状态撤销是写回原值，不检查其间是否另有修改。
+实现选择：**不新增 `assistant_undo`**。工具层的 `Tools::call_traced` 在工具输出之外另给宿主一份只给可信界面的结果（归档 / 暂放 / 延后 / 等待回复 / 消除提醒的 `undoToken`、标记 / 标签 / 本机日程待办状态调用前的值），助手把它放进该调用的 `tool` 事件摘要（`ToolActivitySummary.changed.undo`），随事件只到达主窗口，不进入模型看到的任何文字。界面用已有的 `emails_undo_archive`、`emails_undo_set_aside`、`emails_undo_move`、`emails_move`、`emails_undo_snooze`、`emails_undo_watch_reply`、`emails_set_reply_dismissed`、`mail_set_action_item_status`、`emails_set_tags` 与 `emails_set_flags` 撤销，核心因此不保存撤销数据，撤销与用户自己的整理走同一路径。标记、标签与日程/待办状态撤销是写回原值，不检查其间是否另有修改。
 
 ## 5. 范围、上限与审计
 

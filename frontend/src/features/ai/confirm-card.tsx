@@ -21,6 +21,9 @@ type ConfirmKind =
   | 'unarchive'
   | 'setAside'
   | 'unsetAside'
+  | 'move'
+  | 'saveToLocal'
+  | 'folderCreate'
   | 'flags'
   | 'tags'
   | 'snooze'
@@ -45,6 +48,7 @@ function confirmKind({ details }: ConfirmationRequest): ConfirmKind {
     case 'organize':
       if (details.change.type === 'snooze') return details.change.until ? 'snooze' : 'unsnooze'
       if (details.change.type === 'watchReply') return details.change.dueAt ? 'watchReply' : 'unwatchReply'
+      if (details.change.type === 'createFolder') return 'folderCreate'
       return details.change.type
     case 'draft': return details.change.type === 'create' ? 'draftCreate' : details.change.type === 'delete' ? 'draftDelete' : 'draftUpdate'
     case 'rule': return details.change === 'create' ? 'ruleCreate' : details.change === 'update' ? 'ruleUpdate' : details.change === 'delete' ? 'ruleDelete' : 'ruleRun'
@@ -86,7 +90,7 @@ function formatRuleActions(actions: ConfirmRuleActions): string {
 
 /** The facts of one request as label/value pairs, from the host's own data. */
 function rows(details: ConfirmationDetails): { label: string; value: string; block?: boolean }[] {
-  const field = (name: 'from' | 'to' | 'cc' | 'bcc' | 'subject' | 'body' | 'attachments' | 'scheduledAt' | 'remindAt' | 'emails' | 'reminders' | 'draft' | 'change' | 'rule' | 'scope' | 'conditions' | 'actions' | 'newTags' | 'matched') => t(`ai:chat.confirm.field.${name}`)
+  const field = (name: 'from' | 'to' | 'cc' | 'bcc' | 'subject' | 'body' | 'attachments' | 'scheduledAt' | 'remindAt' | 'emails' | 'reminders' | 'account' | 'folder' | 'targetFolder' | 'parentFolder' | 'folderName' | 'draft' | 'change' | 'rule' | 'scope' | 'conditions' | 'actions' | 'newTags' | 'matched') => t(`ai:chat.confirm.field.${name}`)
   switch (details.type) {
     case 'send': return [
       { label: field('from'), value: details.accountName ? `${details.accountName} <${details.accountAddress}>` : details.accountAddress },
@@ -104,15 +108,38 @@ function rows(details: ConfirmationDetails): { label: string; value: string; blo
       { label: field('subject'), value: details.subject.trim() || t('ai:chat.confirm.noSubject') },
     ]
     case 'organize': {
+      if (details.change.type === 'createFolder') {
+        const acctLabel = details.change.isLocal
+          ? t('mail:localFolders')
+          : details.change.accountName
+            ? `${details.change.accountName} <${details.change.accountAddress}>`
+            : details.change.accountAddress
+        return [
+          { label: field('account'), value: acctLabel },
+          ...(details.change.parentFolder ? [{ label: field('parentFolder'), value: details.change.parentFolder }] : []),
+          { label: field('folderName'), value: details.change.folderName },
+        ]
+      }
       const subjects = details.subjects.map((subject) => subject.trim() || t('ai:chat.confirm.noSubject'))
       const more = details.count > subjects.length
       const isDismissReminders = details.change.type === 'dismissReminders'
+      const moveAccountLabel = details.change.type === 'move'
+        ? (details.change.accountAddress
+            ? (details.change.accountName ? `${details.change.accountName} <${details.change.accountAddress}>` : details.change.accountAddress)
+            : t('mail:localFolders'))
+        : null
       return [
+        ...(moveAccountLabel ? [{ label: field('account'), value: moveAccountLabel }] : []),
         {
           label: field(isDismissReminders ? 'reminders' : 'emails'),
           value: t(isDismissReminders ? 'ai:chat.confirm.reminderCount' : 'ai:chat.confirm.emailCount', { count: details.count }),
         },
         ...(subjects.length > 0 ? [{ label: '', value: subjects.join('\n') + (more ? '\n…' : ''), block: true }] : []),
+        ...(details.change.type === 'move' ? [{ label: field('folder'), value: `${details.change.sourceFolder} → ${details.change.targetFolder}` }] : []),
+        ...(details.change.type === 'saveToLocal' ? [
+          { label: field('targetFolder'), value: `${t('mail:localFolders')} / ${details.change.targetFolder}` },
+          { label: field('change'), value: t('ai:chat.confirm.change.saveToLocal') },
+        ] : []),
         ...(details.change.type === 'flags' ? [{ label: field('change'), value: flagChange(details.change.isRead, details.change.isStarred) }] : []),
         ...(details.change.type === 'tags' ? [{ label: field('change'), value: tagChange(details.change.add, details.change.remove) }] : []),
         ...(details.change.type === 'snooze' && details.change.until ? [{ label: field('remindAt'), value: formatFullTime(details.change.until) }] : []),
@@ -237,6 +264,9 @@ export function ConfirmCard({ request, status, onRespond, onAnswered, cardRef }:
   const title = t(`ai:chat.confirm.title.${kind}`)
   const sendWarnings = request.details.type === 'send' ? request.details.warnings : []
   const ruleWarnings = request.details.type === 'rule' ? request.details.warnings : []
+  const remoteFolderCreateWarning = request.details.type === 'organize'
+    && request.details.change.type === 'createFolder'
+    && !request.details.change.isLocal
   const canRunNow = request.details.type === 'rule' && request.details.canRunNow
   const previewActionable = request.details.type === 'rule' ? request.details.previewActionable : 0
 
@@ -288,10 +318,11 @@ export function ConfirmCard({ request, status, onRespond, onAnswered, cardRef }:
               </div>
             ))}
           </dl>
-          {(sendWarnings.length > 0 || ruleWarnings.length > 0) && (
+          {(sendWarnings.length > 0 || ruleWarnings.length > 0 || remoteFolderCreateWarning) && (
             <ul className="mt-3 flex flex-col gap-0.5 text-xs text-amber-600 dark:text-amber-400">
               {sendWarnings.map((warning) => <li key={warning}>{t(`ai:chat.confirm.warning.${warning}`)}</li>)}
               {ruleWarnings.map((warning) => <li key={warning}>{t(`ai:chat.confirm.ruleWarning.${warning}`)}</li>)}
+              {remoteFolderCreateWarning && <li>{t('ai:chat.confirm.folderCreateRemoteWarning')}</li>}
             </ul>
           )}
           {canRunNow && (

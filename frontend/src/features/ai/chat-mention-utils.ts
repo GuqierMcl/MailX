@@ -1,7 +1,7 @@
-import type { Account, Contact, EmailSummary, Folder, MailRule, MailTag } from '@/generated/accounts'
+import type { Account, Contact, DraftSummary, EmailSummary, Folder, MailRule, MailTag } from '@/generated/accounts'
 import { folderLabel } from '@/features/mail/mailbox'
 
-export type MentionKind = 'contact' | 'email' | 'folder' | 'tag' | 'rule'
+export type MentionKind = 'contact' | 'email' | 'folder' | 'draft' | 'tag' | 'rule'
 
 export type ActiveMention = {
   /** Index of the leading `@` character in the input string. */
@@ -26,11 +26,12 @@ export type ChatMentionSources = {
   contacts?: readonly Contact[]
   emails?: readonly EmailSummary[]
   folders?: readonly Folder[]
+  drafts?: readonly DraftSummary[]
   tags?: readonly MailTag[]
   rules?: readonly MailRule[]
   /** Optional account map for disambiguating same-named folders across accounts. */
   accountsById?: ReadonlyMap<string, Account>
-  /** Account IDs excluded from AI in settings; their emails and folders are never suggested. */
+  /** Account IDs excluded from AI in settings; their emails, folders, drafts, and single-account rules are never suggested. */
   excludedAccountIds?: ReadonlySet<string>
 }
 
@@ -39,7 +40,7 @@ export function mentionOptionId(listboxId: string, index: number): string {
 }
 
 const MAX_MENTION_QUERY_LEN = 40
-const MAX_MENTION_RESULTS = 8
+const MAX_MENTION_RESULTS = 9
 const ALLOWED_BEFORE_AT = /[\s([{'"“‘（【「『《，。、：；？！]/
 
 /**
@@ -73,7 +74,7 @@ export function applyMention(
 }
 
 function sanitizeBracketLabel(raw: string): string {
-  return raw.replace(/[\r\n[\]]+/g, ' ').replace(/\s+/g, ' ').trim()
+  return raw.replace(/[\r\n[\]\\]+/g, ' ').replace(/\s+/g, ' ').trim()
 }
 
 function matches(needle: string, ...fields: (string | null | undefined)[]): boolean {
@@ -82,8 +83,9 @@ function matches(needle: string, ...fields: (string | null | undefined)[]): bool
 }
 
 /**
- * Builds up to 8 local mention candidates across Contacts, Emails, Folders, and
- * Tags, strictly excluding emails and folders belonging to AI-excluded accounts.
+ * Builds up to 9 local mention candidates across Contacts, Emails, Folders,
+ * Drafts, Tags, and Incoming Mail Rules, strictly excluding emails, folders,
+ * drafts, and single-account rules belonging to AI-excluded accounts.
  */
 export function buildMentionCandidates(query: string, sources: ChatMentionSources): MentionCandidate[] {
   const needle = query.trim().toLowerCase()
@@ -95,18 +97,21 @@ export function buildMentionCandidates(query: string, sources: ChatMentionSource
   let contactCount = 0
   for (const contact of sources.contacts ?? []) {
     if (contactCount >= contactCap || results.length >= MAX_MENTION_RESULTS) break
-    const primaryEmail = contact.emails[0]?.address ?? ''
-    if (!primaryEmail && !contact.displayName) continue
+    const primaryEmail = contact.emails.find((e) => e.isPrimary)?.address ?? contact.emails[0]?.address ?? ''
+    const cleanEmail = sanitizeBracketLabel(primaryEmail)
+    const cleanName = sanitizeBracketLabel(contact.displayName)
+    const display = cleanName || cleanEmail
+    if (!display) continue
     if (!matches(needle, contact.displayName, ...contact.emails.map((e) => e.address))) continue
-    const display = contact.displayName.trim() || primaryEmail
-    const insertText = primaryEmail && contact.displayName.trim()
-      ? `@${contact.displayName.trim()} <${primaryEmail}> `
-      : `@${display} `
+    const mentionLabel = cleanEmail && cleanName
+      ? `${cleanName} <${cleanEmail}>`
+      : display
+    const insertText = `[${mentionLabel}](mailx://contact/${contact.id}) `
     results.push({
       id: `contact:${contact.id}`,
       kind: 'contact',
       label: display,
-      detail: primaryEmail && primaryEmail !== display ? primaryEmail : undefined,
+      detail: cleanEmail && cleanEmail !== display ? cleanEmail : undefined,
       insertText,
     })
     contactCount += 1
@@ -158,7 +163,27 @@ export function buildMentionCandidates(query: string, sources: ChatMentionSource
     folderCount += 1
   }
 
-  // 4. Local Mail Tags
+  // 4. Drafts (strictly excluding AI-excluded accounts)
+  const draftCap = needle ? 3 : 1
+  let draftCount = 0
+  for (const draft of sources.drafts ?? []) {
+    if (draftCount >= draftCap || results.length >= MAX_MENTION_RESULTS) break
+    if (excluded?.has(draft.accountId)) continue
+    const recipientText = draft.to.map((to) => to.name?.trim() || to.address).join(', ')
+    const subjectLabel = sanitizeBracketLabel(draft.subject) || sanitizeBracketLabel(recipientText)
+    if (!subjectLabel) continue
+    if (!matches(needle, draft.subject, ...draft.to.flatMap((to) => [to.name, to.address]))) continue
+    results.push({
+      id: `draft:${draft.id}`,
+      kind: 'draft',
+      label: subjectLabel,
+      detail: recipientText && recipientText !== subjectLabel ? recipientText : undefined,
+      insertText: `[${subjectLabel}](mailx://draft/${draft.id}) `,
+    })
+    draftCount += 1
+  }
+
+  // 5. Local Mail Tags
   const tagCap = needle ? 3 : 1
   let tagCount = 0
   for (const tag of sources.tags ?? []) {
@@ -174,7 +199,7 @@ export function buildMentionCandidates(query: string, sources: ChatMentionSource
     tagCount += 1
   }
 
-  // 5. Incoming Mail Rules (strictly excluding rules tied to AI-excluded accounts)
+  // 6. Incoming Mail Rules (strictly excluding rules tied to AI-excluded accounts)
   const ruleCap = needle ? 3 : 1
   let ruleCount = 0
   for (const rule of sources.rules ?? []) {

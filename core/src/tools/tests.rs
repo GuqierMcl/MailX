@@ -179,6 +179,9 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "mail_flags",
             "mail_archive",
             "mail_set_aside",
+            "mail_move",
+            "mail_folder_create",
+            "mail_save_to_local",
             "categories_list",
             "tags_list",
             "mail_tags",
@@ -201,9 +204,7 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "mail_read_attachment",
         ];
         if audience == Audience::Mcp {
-            expected.insert(15, "mail_move");
             expected.insert(16, "mail_trash");
-            expected.insert(17, "mail_folder_create");
             expected.push("show_in_app");
         }
         expected.extend(["mail_conversation", "mail_contacts", "contacts_search"]);
@@ -3554,16 +3555,30 @@ async fn mail_folder_create_enforces_grants_and_creates_nested_local_folders() {
     let local_seed = f.core.create_local_folder("Seed", None).unwrap();
     let local_account_id = local_seed.account_id.clone();
 
-    // Built-in agent does not see mail_folder_create.
-    let agent_ctx = agent();
+    // Built-in agent without MailMove is denied; with MailMove it can create folders.
+    let agent_read_only = with_grant(
+        agent(),
+        Grant {
+            accounts: AccountScope::All,
+            actions: [Action::MailRead].into_iter().collect(),
+        },
+    );
     assert_eq!(
         code(f.call(
-            &agent_ctx,
+            &agent_read_only,
             "mail_folder_create",
             json!({ "accountId": local_account_id, "name": "Nope" })
         )),
-        ToolErrorCode::UnknownTool
+        ToolErrorCode::NotPermitted
     );
+    let agent_created = f
+        .call(
+            &agent(),
+            "mail_folder_create",
+            json!({ "accountId": local_account_id, "name": "AgentFolder" }),
+        )
+        .unwrap();
+    assert_eq!(agent_created["name"], "AgentFolder");
 
     // MCP without MailMove is denied.
     let read_only = with_grant(
@@ -5083,4 +5098,208 @@ async fn calendar_items_list_and_action_item_set_status_merge_l0_l1_l2_and_undo(
         )
         .unwrap();
     assert_eq!(added_list["items"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn builtin_agent_mail_move_uses_60s_window_and_supports_undo_and_local_moves() {
+    let f = fx_real(3);
+    let inbox_id: String =
+        f.db.query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND role = 'inbox' LIMIT 1",
+            [&f.account],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let archive_id = add_folder_for_account(&f, &f.account, "Archive", "archive");
+    let before = chrono::Utc::now();
+
+    let (out, trusted) = f.tools.call_traced(
+        &agent(),
+        "mail_move",
+        json!({
+            "accountId": f.account,
+            "sourceFolderId": inbox_id,
+            "targetFolderId": archive_id,
+            "emailIds": [f.emails[0]],
+        }),
+    );
+    let out = out.unwrap();
+    let batch_id = out["batchId"].as_str().unwrap().to_owned();
+    let undo_until = chrono::DateTime::parse_from_rfc3339(out["undoUntil"].as_str().unwrap())
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    assert!(
+        undo_until >= before + chrono::Duration::seconds(50),
+        "BuiltinAgent move must use 60s queue undo window, got {undo_until}"
+    );
+    let move_undo = trusted.move_undo.expect("move_undo receipt");
+    assert_eq!(move_undo.batch_id.as_deref(), Some(batch_id.as_str()));
+    assert_eq!(move_undo.source_folder_id, inbox_id);
+    assert_eq!(move_undo.email_ids, vec![f.emails[0].clone()]);
+
+    // Undo cancels the queued server move cleanly.
+    f.core.undo_move(&batch_id).unwrap();
+    let restored = f.core.get_email(&f.emails[0]).unwrap();
+    assert_eq!(restored.summary.folder_id, inbox_id);
+    assert!(!restored.summary.pending_changes);
+}
+
+#[tokio::test]
+async fn mail_save_to_local_and_folder_create_enforce_scope_and_preserve_originals() {
+    let dir = TempDir::new().unwrap();
+    let raw_eml = b"Content-Type: text/plain; charset=utf-8\r\n\r\nBackup me locally.\r\n";
+    let refs: Vec<&[u8]> = vec![raw_eml];
+    let (core, emails) = MailxCore::body_test_fixture_with_events(
+        dir.path(),
+        tokio::runtime::Handle::current(),
+        &refs,
+        Arc::new(|_: &crate::CoreEvent| {}),
+    )
+    .unwrap();
+    let f = fx_from(dir, core, emails);
+    let local_folder = f.core.create_local_folder("Receipts", None).unwrap();
+    let local_account_id = local_folder.account_id.clone();
+
+    // BuiltinAgent can create a subfolder inside Local Folders when permitted.
+    let sub = f
+        .call(
+            &agent(),
+            "mail_folder_create",
+            json!({
+                "accountId": local_account_id,
+                "name": "2027",
+                "parentId": local_folder.id,
+            }),
+        )
+        .unwrap();
+    let sub_id = sub["id"].as_str().unwrap().to_owned();
+    assert_eq!(sub["parentId"], local_folder.id);
+
+    // Cross-account parentId returns NotFound without revealing foreign folder existence.
+    let remote_inbox_id: String =
+        f.db.query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND role = 'inbox' LIMIT 1",
+            [&f.account],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        code(f.call(
+            &mcp(),
+            "mail_folder_create",
+            json!({
+                "accountId": local_account_id,
+                "name": "Cross",
+                "parentId": remote_inbox_id,
+            }),
+        )),
+        ToolErrorCode::NotFound
+    );
+
+    // Out-of-scope target Local Folder returns NotFound (no existence/role oracle).
+    let no_local_scope = with_grant(
+        agent(),
+        Grant::new(
+            AccountScope::Only(vec![f.account.clone()]),
+            Grant::mcp_default().actions,
+        ),
+    );
+    assert_eq!(
+        code(f.call(
+            &no_local_scope,
+            "mail_save_to_local",
+            json!({ "emailIds": [f.emails[0]], "targetFolderId": sub_id }),
+        )),
+        ToolErrorCode::NotFound
+    );
+
+    // Out-of-scope source email returns NotFound even when Local Folders is permitted.
+    let local_only_scope = with_grant(
+        agent(),
+        Grant::new(
+            AccountScope::Only(vec![local_account_id.clone()]),
+            Grant::mcp_default().actions,
+        ),
+    );
+    assert_eq!(
+        code(f.call(
+            &local_only_scope,
+            "mail_save_to_local",
+            json!({ "emailIds": [f.emails[0]], "targetFolderId": sub_id }),
+        )),
+        ToolErrorCode::NotFound
+    );
+
+    // Non-local target folder is rejected with InvalidInput.
+    let inbox_id: String =
+        f.db.query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND role = 'inbox' LIMIT 1",
+            [&f.account],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        code(f.call(
+            &agent(),
+            "mail_save_to_local",
+            json!({ "emailIds": [f.emails[0]], "targetFolderId": inbox_id }),
+        )),
+        ToolErrorCode::InvalidInput
+    );
+
+    // local-sent: ids are rejected.
+    assert_eq!(
+        code(f.call(
+            &agent(),
+            "mail_save_to_local",
+            json!({ "emailIds": ["local-sent:abc"], "targetFolderId": sub_id }),
+        )),
+        ToolErrorCode::InvalidInput
+    );
+
+    // Permitted copy succeeds, preserves the original, and returns copiedEmailIds.
+    let saved = f
+        .call(
+            &agent(),
+            "mail_save_to_local",
+            json!({ "emailIds": [f.emails[0]], "targetFolderId": sub_id }),
+        )
+        .unwrap();
+    assert_eq!(saved["copiedCount"], 1);
+    assert_eq!(saved["targetFolderId"], sub_id);
+    let copied_id = saved["copiedEmailIds"][0].as_str().unwrap().to_owned();
+    assert_ne!(copied_id, f.emails[0]);
+    let original = f.core.get_email(&f.emails[0]).unwrap();
+    assert_eq!(original.summary.account_id, f.account);
+    let copied = f.core.get_email(&copied_id).unwrap();
+    assert_eq!(copied.summary.account_id, local_account_id);
+    assert_eq!(copied.summary.folder_id, sub_id);
+
+    // Attempting to save a message already in Local Folders fails with InvalidInput.
+    assert_eq!(
+        code(f.call(
+            &agent(),
+            "mail_save_to_local",
+            json!({ "emailIds": [copied_id], "targetFolderId": local_folder.id }),
+        )),
+        ToolErrorCode::InvalidInput
+    );
+
+    // Moving between two Local Folders emits reverse-move undo (batch_id = None).
+    let (moved, trusted) = f.tools.call_traced(
+        &agent(),
+        "mail_move",
+        json!({
+            "accountId": local_account_id,
+            "sourceFolderId": sub_id,
+            "targetFolderId": local_folder.id,
+            "emailIds": [copied_id],
+        }),
+    );
+    moved.unwrap();
+    let local_undo = trusted.move_undo.expect("local move undo receipt");
+    assert!(local_undo.batch_id.is_none());
+    assert!(local_undo.undo_until.is_none());
+    assert_eq!(local_undo.source_folder_id, sub_id);
+    assert_eq!(local_undo.email_ids, vec![copied_id]);
 }

@@ -15,7 +15,7 @@ import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { Account, ChatContext, EmailPage, EmailSummary, Folder } from '@/generated/accounts'
 import type { Mailbox } from '@/features/mail/mailbox'
 import type { MailxClient } from '@/lib/mailx-client'
-import { mailKeys, ruleKeys } from '@/lib/query-client'
+import { composeKeys, mailKeys, ruleKeys } from '@/lib/query-client'
 import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
 import { AiConsentDialog } from './ai-consent-dialog'
@@ -314,6 +314,7 @@ type IslandProps = {
   onClose: () => void
   onOpenEmail: (email: { id: string; accountId: string }) => void
   onOpenDraft: (draftId: string) => void
+  onOpenContact?: (contactId: string) => void
   allAccountScope?: boolean
   accounts: Account[]
   folders: Folder[]
@@ -330,7 +331,7 @@ type IslandProps = {
   onPrefillConsumed?: (key: number) => void
 }
 
-function AssistantIslandView({ client, chat, service, view, width, overlay, onWidthCommit, onClose, onOpenEmail, onOpenDraft, allAccountScope, accounts, folders, onSelectMailbox, focusToken, ask, onAskConsumed, prefill, onPrefillConsumed }: IslandProps) {
+function AssistantIslandView({ client, chat, service, view, width, overlay, onWidthCommit, onClose, onOpenEmail, onOpenDraft, onOpenContact, allAccountScope, accounts, folders, onSelectMailbox, focusToken, ask, onAskConsumed, prefill, onPrefillConsumed }: IslandProps) {
   useTranslation()
   const reduced = usePrefersReducedMotion()
   const queryClient = useQueryClient()
@@ -339,6 +340,11 @@ function AssistantIslandView({ client, chat, service, view, width, overlay, onWi
   const rulesQuery = useQuery({
     queryKey: ruleKeys.list(),
     queryFn: () => client.listMailRules(),
+    staleTime: 10_000,
+  })
+  const draftsQuery = useQuery({
+    queryKey: composeKeys.drafts(),
+    queryFn: () => client.listDrafts(),
     staleTime: 10_000,
   })
   const settings = useSettings(client)
@@ -380,11 +386,12 @@ function AssistantIslandView({ client, chat, service, view, width, overlay, onWi
     contacts: contactDirectory.contacts,
     emails: cachedEmails,
     folders,
+    drafts: draftsQuery.data ?? [],
     tags,
     rules: rulesQuery.data ?? [],
     accountsById,
     excludedAccountIds: excludedAiAccounts,
-  }), [contactDirectory.contacts, cachedEmails, folders, tags, rulesQuery.data, accountsById, excludedAiAccounts])
+  }), [contactDirectory.contacts, cachedEmails, folders, draftsQuery.data, tags, rulesQuery.data, accountsById, excludedAiAccounts])
   const [input, setInput] = useState<HTMLTextAreaElement | null>(null)
   /** The run that stopped for consent; `restore` puts a typed message back if the user declines. */
   const [waiting, setWaiting] = useState<Waiting | null>(null)
@@ -511,12 +518,12 @@ function AssistantIslandView({ client, chat, service, view, width, overlay, onWi
   const openSettings = useCallback(() => requestSettings({ section: 'ai' }), [])
 
   const env = useMemo<ChatEnv>(() => ({
-    client, onOpenEmail, onOpenDraft, accounts, folders, onOpenFolder: (folder) => onSelectMailbox({ kind: 'folder', folder }),
+    client, onOpenEmail, onOpenDraft, onOpenContact, accounts, folders, onOpenFolder: (folder) => onSelectMailbox({ kind: 'folder', folder }),
     respond: (approved, options) => { void chat.respond(approved, options) }, retry,
     newChat, openSettings,
     regenerate, continueReply, onEdit: editMessage,
     focusInput, undone: chat.undone, markUndone: chat.markUndone,
-  }), [accounts, chat, client, continueReply, editMessage, focusInput, folders, newChat, onOpenDraft, onOpenEmail, onSelectMailbox, openSettings, regenerate, retry])
+  }), [accounts, chat, client, continueReply, editMessage, focusInput, folders, newChat, onOpenContact, onOpenDraft, onOpenEmail, onSelectMailbox, openSettings, regenerate, retry])
 
   // Esc anywhere in the island stops a reply; the mail behind it stays as it is (the workbench leaves Esc from here alone).
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

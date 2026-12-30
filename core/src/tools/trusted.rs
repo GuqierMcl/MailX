@@ -35,6 +35,18 @@ pub struct RemindersDismissUndo {
     pub affected_email_ids: Vec<String>,
 }
 
+/// Undo handle for `mail_move`. Remote server moves carry `batch_id` +
+/// `undo_until` so `undo_move` cancels before server execution; immediate
+/// local-to-local moves leave `batch_id` empty and undo by moving back to
+/// `source_folder_id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoveUndo {
+    pub batch_id: Option<String>,
+    pub undo_until: Option<String>,
+    pub email_ids: Vec<String>,
+    pub source_folder_id: String,
+}
+
 /// Side results of one call, from [`Tools::call_traced`](super::Tools::call_traced).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TrustedOutput {
@@ -53,6 +65,8 @@ pub struct TrustedOutput {
     /// Undo receipt for `reminders_dismiss` (awakened snooze cues, reply watches,
     /// and/or passive awaiting-reply dismissals).
     pub reminders_dismiss_undo: Option<RemindersDismissUndo>,
+    /// Undo receipt for `mail_move` (queued server move batch or local reverse move).
+    pub move_undo: Option<MoveUndo>,
     /// For `mail_flags`: the flags of each checked message before the
     /// call (messages that were not changed are included).
     pub previous_flags: Vec<PreviousFlags>,

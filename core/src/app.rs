@@ -125,6 +125,10 @@ const SENT_SYNC_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
 /// keep their undo prompt open for the same time.
 pub const DELETE_UNDO_WINDOW: chrono::Duration = chrono::Duration::seconds(5);
 
+/// How long an AI-initiated server move waits before running, matching the
+/// built-in assistant's 60-second chat undo button window.
+pub const AI_MOVE_UNDO_WINDOW: chrono::Duration = chrono::Duration::seconds(60);
+
 /// Cheap to clone; every clone shares the same store and workers. Methods
 /// block on the store for a short transaction and must not be called from
 /// inside an async task without `spawn_blocking`.
@@ -1770,6 +1774,10 @@ impl MailxCore {
             .mail_folders_with_options(account_id, self.unread_counts_main_list_only())
     }
 
+    pub(crate) fn mail_folders_light(&self, account_id: &str) -> Result<Vec<Folder>, AppError> {
+        self.read_accounts()?.mail_folders_light(account_id)
+    }
+
     /// Creates a folder in the local container, which is created on demand.
     pub fn create_local_folder(
         &self,
@@ -2749,6 +2757,171 @@ impl MailxCore {
             server_copies_gone: scheduled.server_copies_gone,
             skipped_ids: scheduled.skipped_ids,
         })
+    }
+
+    /// Tool-layer move helper: supports caller-specific queue delay (60s for
+    /// built-in AI, 5s for MCP) and emits `MailStateChanged` so UI lists and
+    /// folder counts update immediately.
+    pub(crate) fn move_emails_for_tool(
+        &self,
+        email_ids: &[String],
+        target_folder_id: &str,
+        mode: crate::storage::moves::MoveMode<'_>,
+        delay: chrono::Duration,
+        source: crate::MailChangeSource,
+    ) -> Result<EmailMove, AppError> {
+        let scheduled = self.accounts()?.schedule_move(
+            email_ids,
+            target_folder_id,
+            mode,
+            chrono::Utc::now(),
+            delay,
+        )?;
+        if !scheduled.immediate {
+            self.sync.changes_waiting(&scheduled.account_id);
+        } else {
+            self.sync
+                .notify_folders_changed(&scheduled.account_id, false);
+        }
+        let moved_ids: Vec<String> = email_ids
+            .iter()
+            .filter(|id| !scheduled.skipped_ids.contains(id))
+            .take(500)
+            .cloned()
+            .collect();
+        let changed_count = u32::try_from(moved_ids.len()).unwrap_or(u32::MAX);
+        if changed_count > 0 {
+            self.events
+                .emit(&CoreEvent::MailStateChanged(crate::MailStateChanged {
+                    account_ids: vec![scheduled.account_id.clone()],
+                    email_ids: moved_ids,
+                    source,
+                    kind: crate::MailStateChangeKind::Flags,
+                    changed_count,
+                    undo_token: None,
+                }));
+        }
+        Ok(EmailMove {
+            batch_id: scheduled.batch_id,
+            undo_until: scheduled
+                .due_at
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            undoable: !scheduled.immediate,
+            server_copies_gone: scheduled.server_copies_gone,
+            skipped_ids: scheduled.skipped_ids,
+        })
+    }
+
+    /// Resolves a folder's owning account, origin, role, and selectability on
+    /// the read pool.
+    pub(crate) fn folder_location(
+        &self,
+        folder_id: &str,
+    ) -> Result<crate::storage::folders::FolderLocation, AppError> {
+        self.read_accounts()?.folder_location(folder_id)
+    }
+
+    /// Resolves a saved account's backend kind on the read pool without
+    /// deserializing connection rows or credentials.
+    pub(crate) fn account_backend(
+        &self,
+        account_id: &str,
+    ) -> Result<crate::accounts::backend::MailBackend, AppError> {
+        self.read_accounts()?.account_backend(account_id)
+    }
+
+    /// Validates a remote folder creation request against cached folder state
+    /// on the read pool without touching the server.
+    pub(crate) fn prepare_remote_folder_create_check(
+        &self,
+        account_id: &str,
+        name: &str,
+        parent_id: Option<&str>,
+    ) -> Result<crate::storage::folders::RemoteFolderCreatePlan, AppError> {
+        self.read_accounts()?
+            .prepare_remote_folder_create(account_id, name, parent_id)
+    }
+
+    /// Blocking tool-layer helper for `mail_save_to_local`: ensures each source
+    /// message has a complete raw MIME body cached (downloading via the
+    /// account's route when needed), atomically copies them into the target
+    /// Local Folder without deleting originals, and emits `MailStateChanged`.
+    pub(crate) fn save_emails_to_local_for_tool(
+        &self,
+        email_ids: &[String],
+        target_folder_id: &str,
+        target_account_id: &str,
+        timeout: std::time::Duration,
+        source: crate::MailChangeSource,
+    ) -> Result<Vec<String>, crate::tools::ToolError> {
+        use crate::mail::{BodyFailureCode, BodyState};
+        use crate::sync::bodies::BlockingFetchError;
+        use crate::tools::{ToolError, ToolErrorCode};
+
+        let batch_deadline = std::time::Instant::now() + timeout.saturating_mul(3);
+        for id in email_ids {
+            let needs_fetch = {
+                let service = self.read_accounts().map_err(ToolError::from)?;
+                let summary = service.email_summary(id).map_err(ToolError::from)?;
+                if summary.body_state != BodyState::Ready {
+                    true
+                } else {
+                    let identity = service.body_identity(id).map_err(ToolError::from)?;
+                    service
+                        .body_cache(&identity)
+                        .map_err(ToolError::from)?
+                        .is_none_or(|cached| cached.is_partial)
+                }
+            };
+            if needs_fetch {
+                let remaining = batch_deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err(ToolError::new(ToolErrorCode::DownloadTimeout));
+                }
+                let step_timeout = remaining.min(timeout);
+                let detail = match self.fetch_body_full_blocking(id.clone(), step_timeout) {
+                    Ok(detail) => detail,
+                    Err(BlockingFetchError::Timeout) => {
+                        return Err(ToolError::new(ToolErrorCode::DownloadTimeout));
+                    }
+                    Err(BlockingFetchError::Unavailable) => {
+                        return Err(ToolError::new(ToolErrorCode::Unavailable));
+                    }
+                    Err(BlockingFetchError::App(error)) => {
+                        return Err(match error.code {
+                            ErrorCode::NotFound => ToolError::new(ToolErrorCode::NotFound),
+                            _ => ToolError::new(ToolErrorCode::DownloadFailed),
+                        });
+                    }
+                };
+                if detail.body.is_none() || detail.summary.body_state != BodyState::Ready {
+                    return Err(ToolError::new(match detail.body_failure {
+                        Some(BodyFailureCode::TooLarge) => ToolErrorCode::BodyTooLarge,
+                        Some(BodyFailureCode::Stale) => ToolErrorCode::NotFound,
+                        _ => ToolErrorCode::DownloadFailed,
+                    }));
+                }
+            }
+        }
+        let copied_ids = self
+            .accounts()
+            .map_err(ToolError::from)?
+            .copy_messages_to_local(email_ids, target_folder_id)
+            .map_err(ToolError::from)?;
+        self.sync.notify_folders_changed(target_account_id, false);
+        let changed_count = u32::try_from(copied_ids.len()).unwrap_or(u32::MAX);
+        if changed_count > 0 {
+            self.events
+                .emit(&CoreEvent::MailStateChanged(crate::MailStateChanged {
+                    account_ids: vec![target_account_id.to_owned()],
+                    email_ids: copied_ids.iter().take(500).cloned().collect(),
+                    source,
+                    kind: crate::MailStateChangeKind::Flags,
+                    changed_count,
+                    undo_token: None,
+                }));
+        }
+        Ok(copied_ids)
     }
 
     /// Takes back a move from [`MailxCore::move_emails`]; its emails show in

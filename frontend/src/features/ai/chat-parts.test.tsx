@@ -331,9 +331,95 @@ describe('ToolRow', () => {
       expect(toolLabel(tool({ name: 'reminders_dismiss', summary: { type: 'changed', count: 2, emailIds: [], undo: null } }))).toBe('Dismissed 2 reminders')
       expect(toolLabel(tool({ name: 'action_item_set_status', summary: { type: 'changed', count: 1, emailIds: [], undo: null } }))).toBe('Updated status on 1 item')
       expect(toolLabel(tool({ name: 'action_item_set_status', summary: { type: 'changed', count: 2, emailIds: [], undo: null } }))).toBe('Updated status on 2 items')
+      expect(toolLabel(tool({ name: 'mail_move', summary: { type: 'changed', count: 1, emailIds: [], undo: null } }))).toBe('Moved 1 email')
+      expect(toolLabel(tool({ name: 'mail_move', summary: { type: 'changed', count: 2, emailIds: [], undo: null } }))).toBe('Moved 2 emails')
+      expect(toolLabel(tool({ name: 'mail_folder_create', summary: { type: 'done' } }))).toBe('Created folder')
+      expect(toolLabel(tool({ name: 'mail_save_to_local', summary: { type: 'changed', count: 1, emailIds: [], undo: null } }))).toBe('Copied 1 email to Local Folders')
+      expect(toolLabel(tool({ name: 'mail_save_to_local', summary: { type: 'changed', count: 2, emailIds: [], undo: null } }))).toBe('Copied 2 emails to Local Folders')
     } finally {
       await i18n.changeLanguage('zh-CN')
     }
+  })
+
+  it('undoes queued server moves via undoMove, local moves via moveEmails, and hides on alreadyMoving', async () => {
+    const futureUntil = new Date(Date.now() + 50_000).toISOString()
+    const serverMoveEnv = setup()
+    const serverQc = createQueryClient()
+    const invSpy = vi.spyOn(serverQc, 'invalidateQueries')
+    const { unmount: unmountServer } = render(
+      <QueryClientProvider client={serverQc}>
+        {serverMoveEnv.view(<ToolRow tool={tool({
+          callId: 'mv1',
+          name: 'mail_move',
+          summary: {
+            type: 'changed',
+            count: 2,
+            emailIds: ['m1', 'm2'],
+            undo: { type: 'move', batchId: 'batch-1', undoUntil: futureUntil, emailIds: ['m1', 'm2'], sourceFolderId: 'inbox' },
+          },
+        })} />)}
+      </QueryClientProvider>,
+    )
+    expect(screen.getByText('移动了 2 封邮件')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await waitFor(() => expect(serverMoveEnv.markUndone).toHaveBeenCalledWith('mv1'))
+    expect(serverMoveEnv.client.undoMove).toHaveBeenCalledWith('batch-1')
+    expect(invSpy).toHaveBeenCalledWith({ queryKey: mailKeys.emailLists() })
+    expect(invSpy).toHaveBeenCalledWith({ queryKey: mailKeys.emailDetails() })
+    expect(invSpy).toHaveBeenCalledWith({ queryKey: mailKeys.tree() })
+    expect(invSpy).toHaveBeenCalledWith({ queryKey: mailKeys.conversations() })
+    expect(invSpy).toHaveBeenCalledWith({ queryKey: mailKeys.reminders() })
+    unmountServer()
+
+    // Skewed server wall-clock undoUntil in the past must not hide Undo while client settledAt is fresh.
+    const skewedMoveEnv = setup()
+    const { unmount: unmountSkewed } = render(skewedMoveEnv.view(<ToolRow tool={tool({
+      callId: 'mv-skew',
+      name: 'mail_move',
+      settledAt: Date.now(),
+      summary: {
+        type: 'changed',
+        count: 1,
+        emailIds: ['m1'],
+        undo: { type: 'move', batchId: 'batch-skew', undoUntil: new Date(Date.now() - 120_000).toISOString(), emailIds: ['m1'], sourceFolderId: 'inbox' },
+      },
+    })} />))
+    expect(screen.getByRole('button', { name: '撤销' })).toBeInTheDocument()
+    unmountSkewed()
+
+    // Immediate local folder move undoes by moving back to sourceFolderId.
+    const localMoveEnv = setup()
+    const { unmount: unmountLocal } = render(localMoveEnv.view(<ToolRow tool={tool({
+      callId: 'mv2',
+      name: 'mail_move',
+      summary: {
+        type: 'changed',
+        count: 1,
+        emailIds: ['lm1'],
+        undo: { type: 'move', batchId: null, undoUntil: null, emailIds: ['lm1'], sourceFolderId: 'local-src' },
+      },
+    })} />))
+    await userEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await waitFor(() => expect(localMoveEnv.markUndone).toHaveBeenCalledWith('mv2'))
+    expect(localMoveEnv.client.moveEmails).toHaveBeenCalledWith(['lm1'], 'local-src', true)
+    unmountLocal()
+
+    // alreadyMoving hides the Undo button cleanly without marking undone.
+    const lateMoveEnv = setup()
+    lateMoveEnv.client.undoMove.mockRejectedValueOnce(new MailxClientError({ code: 'alreadyMoving', message: 'started', field: null }))
+    render(lateMoveEnv.view(<ToolRow tool={tool({
+      callId: 'mv3',
+      name: 'mail_move',
+      summary: {
+        type: 'changed',
+        count: 1,
+        emailIds: ['m1'],
+        undo: { type: 'move', batchId: 'batch-late', undoUntil: futureUntil, emailIds: ['m1'], sourceFolderId: 'inbox' },
+      },
+    })} />))
+    await userEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: '撤销' })).not.toBeInTheDocument())
+    expect(lateMoveEnv.markUndone).not.toHaveBeenCalled()
   })
 })
 

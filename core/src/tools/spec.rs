@@ -356,6 +356,11 @@ impl ToolCall<'_> {
         self.trusted.borrow_mut().reminders_dismiss_undo = Some(undo);
     }
 
+    /// Keeps the move undo payload for `mail_move`.
+    pub(super) fn keep_move_undo(&self, undo: super::trusted::MoveUndo) {
+        self.trusted.borrow_mut().move_undo = Some(undo);
+    }
+
     /// Keeps a message's flags from before the call, for the host UI's undo.
     pub(super) fn keep_previous_flags(&self, flags: PreviousFlags) {
         self.trusted.borrow_mut().previous_flags.push(flags);
