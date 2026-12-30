@@ -434,3 +434,276 @@ fn unwrap_handles_empty_nested_multiple_literal_text_and_sender_summary_edge_cas
     assert!(!malformed_out.contains("<details"), "{malformed_out}");
     assert!(malformed_out.contains("Unclosed 中文"), "{malformed_out}");
 }
+
+#[test]
+fn alimail_spaced_chinese_headers_and_rule_divider_fold() {
+    let html = concat!(
+        "<div>收到，感谢同步。</div>",
+        "<div>------------------------------------------------------------------</div>",
+        "<div>",
+        "<div>发件人：张三 &lt;zhangsan@example.com&gt;</div>",
+        "<div>时\u{3000}间：2026年12月29日 18:00</div>",
+        "<div>收件人：李四 &lt;lisi@example.com&gt;</div>",
+        "<div>主\u{3000}题：Re: 季度复盘</div>",
+        "</div>",
+        "<div>上一封邮件正文</div>",
+    );
+    assert_folded(html, "收到，感谢同步。", "上一封邮件正文");
+    let out = fold(html);
+    let (before, rest) = out.split_once(OPEN).unwrap();
+    assert!(!before.contains("--------"), "{before}");
+    assert!(rest.contains("--------"), "{rest}");
+    assert!(rest.contains("发件人：张三"), "{rest}");
+}
+
+#[test]
+fn traditional_chinese_headers_and_attribution_fold() {
+    let header_html = concat!(
+        "<div>好的，收到。</div>",
+        "<div><b>發件人：</b>王五<br><b>發送時間：</b>2026/12/29 10:00<br><b>主題：</b>Re: 專案進度</div>",
+        "<div>先前內容</div>",
+    );
+    assert_folded(header_html, "好的，收到。", "先前內容");
+
+    let attr_html = r#"<div>沒問題。</div><div>在 2026年12月29日 10:00，王五 &lt;w@example.com&gt; 寫道：</div><blockquote><div>原本的訊息</div></blockquote>"#;
+    assert_folded(attr_html, "沒問題。", "原本的訊息");
+    assert!(!fold(attr_html).split_once(OPEN).unwrap().0.contains("寫道"));
+}
+
+#[test]
+fn netease_is_reply_content_folds_preceding_attribution_inside_details() {
+    let html = r#"<div>好的，马上处理。</div><div style="line-height:1.7">在 2026-12-29 14:30:00，"张三" &lt;a@163.com&gt; 写道：</div><blockquote id="isReplyContent" style="padding-left:1ex;margin:0 0 0 0.8ex;border-left:#ccc 1px solid"><div>历史邮件内容</div></blockquote>"#;
+    assert_folded(html, "好的，马上处理。", "历史邮件内容");
+    let out = fold(html);
+    let (before, rest) = out.split_once(OPEN).unwrap();
+    assert!(!before.contains("写道"), "{before}");
+    assert!(rest.contains("写道"), "{rest}");
+}
+
+#[test]
+fn border_left_quote_div_folds_only_with_attribution_and_never_swallows_inline_replies() {
+    let with_attr = concat!(
+        "<div>同意这个方案。</div>",
+        "<div>在 2026-12-29 18:00，李四 &lt;lisi@company.com&gt; 写道：</div>",
+        r#"<div style="border-left: 2px solid #ccc; padding-left: 12px;"><div>上一封正文内容</div></div>"#,
+    );
+    assert_folded(with_attr, "同意这个方案。", "上一封正文内容");
+    assert!(!fold(with_attr).split_once(OPEN).unwrap().0.contains("写道"));
+
+    let attr_inside = concat!(
+        "<div>Sounds good.</div>",
+        r#"<div style="border-left:1px solid #d0d7de;padding-left:8px"><div>On Dec 29, 2026, Bob &lt;bob@example.com&gt; wrote:</div><div>Earlier body</div></div>"#,
+    );
+    assert_folded(attr_inside, "Sounds good.", "Earlier body");
+
+    // Plain callout box with border-left and no attribution must never be folded.
+    let callout = concat!(
+        "<div>Here is the summary:</div>",
+        r#"<div style="border-left: 4px solid #3b82f6; padding-left: 12px;">Tip: remember to save before closing.</div>"#,
+    );
+    assert_unchanged(callout);
+
+    // Inline reply below a border-left quote div must never be folded.
+    let inline_below = concat!(
+        "<div>在 2026-12-29 18:00，李四 &lt;lisi@company.com&gt; 写道：</div>",
+        r#"<div style="border-left: 2px solid #ccc; padding-left: 12px;"><div>问题一</div></div>"#,
+        "<div>我的回复在下面</div>",
+    );
+    assert_unchanged(inline_below);
+
+    // Interleaved attributed border-left quote divs must never fold only the trailing one.
+    let interleaved_divs = concat!(
+        "<div>Hi</div>",
+        "<div>On Mon, Bob wrote:</div>",
+        r#"<div style="border-left: 1px solid #ccc">q1</div>"#,
+        "<div>a1</div>",
+        "<div>On Mon, Bob wrote:</div>",
+        r#"<div style="border-left: 1px solid #ccc">q2</div>"#,
+    );
+    assert_unchanged(interleaved_divs);
+
+    // Thunderbird `.moz-cite-prefix` folds with its trailing cite blockquote,
+    // but never swallows an inline reply below the quote.
+    let moz_trailing = concat!(
+        "<div>Got it.</div>",
+        r#"<div class="moz-cite-prefix">On Mon, Bob wrote:</div>"#,
+        r#"<blockquote type="cite"><div>original</div></blockquote>"#,
+    );
+    assert_folded(moz_trailing, "Got it.", "original");
+    assert!(
+        !fold(moz_trailing)
+            .split_once(OPEN)
+            .unwrap()
+            .0
+            .contains("wrote:")
+    );
+
+    let moz_inline = concat!(
+        "<div>Hi</div>",
+        r#"<div class="moz-cite-prefix">On Mon, Bob wrote:</div>"#,
+        r#"<blockquote type="cite"><div>q</div></blockquote>"#,
+        "<div>my answer below</div>",
+    );
+    assert_unchanged(moz_inline);
+}
+
+#[test]
+fn reply_mentioning_forwarded_in_prose_still_folds_while_real_forwards_stay_unfolded() {
+    let prose_reply_1 = r#"<div>好的，这封我已转发给财务跟进。</div><div class="gmail_quote"><div class="gmail_attr">On Mon, Bob wrote:</div><blockquote>Earlier quote</blockquote></div>"#;
+    assert_folded(prose_reply_1, "已转发给财务", "Earlier quote");
+
+    let prose_reply_2 = r#"<div>请勿转发邮件给外部人员，谢谢。</div><div>------------------ 原始邮件 ------------------</div><div>发件人: 张三</div><div>主题: Re: 保密协议</div><div>历史正文</div>"#;
+    assert_folded(prose_reply_2, "请勿转发邮件", "历史正文");
+
+    // Real forward banners remain unfolded.
+    assert_unchanged(
+        r#"<div>FYI</div><div>---------- 已转发的邮件 ----------</div><div>发件人: 张三</div><div>主题: 计划</div><div>正文</div>"#,
+    );
+    assert_unchanged(
+        r#"<div>FYI</div><div>--- 转发邮件 ---</div><div>发件人: 张三</div><div>主题: 计划</div><div>正文</div>"#,
+    );
+}
+
+#[test]
+fn user_blockquote_in_reply_does_not_prevent_folding_explicit_trailing_history() {
+    let gmail = concat!(
+        "<p>关于你提到的第二点：</p>",
+        "<blockquote>预算控制在 10 万以内</blockquote>",
+        "<p>我这边同意，按这个推进。</p>",
+        r#"<div class="gmail_quote"><div class="gmail_attr">On Mon, Alice wrote:</div><blockquote class="gmail_quote">Earlier thread history</blockquote></div>"#,
+    );
+    assert_folded(gmail, "预算控制在 10 万以内", "Earlier thread history");
+    let before = fold(gmail).split_once(OPEN).unwrap().0.to_owned();
+    assert!(before.contains("<blockquote>预算控制在 10 万以内</blockquote>"));
+
+    let mailx = concat!(
+        "<p>针对这条建议：</p>",
+        "<blockquote>先发灰度版本</blockquote>",
+        "<p>赞同。</p>",
+        "<p>2026-12-29 17:36，alice@example.com 写道：</p>",
+        "<blockquote><p>原邮件全文</p></blockquote>",
+    );
+    assert_folded(mailx, "先发灰度版本", "原邮件全文");
+
+    // Genuine interleaved replies remain unfolded.
+    assert_unchanged(
+        "<blockquote>q1</blockquote><div>a1</div><div class=\"gmail_quote\"><blockquote>q2</blockquote></div>",
+    );
+    assert_unchanged(
+        "<div>intro</div><blockquote>q1</blockquote><div>a1</div><blockquote>q2</blockquote>",
+    );
+    assert_unchanged(
+        "<div>intro</div><div>On Mon, Bob wrote:</div><blockquote>q1</blockquote><div>a1</div><div class=\"gmail_quote\"><blockquote>q2</blockquote></div>",
+    );
+}
+
+#[test]
+fn trailing_tracking_pixel_does_not_block_folding_while_real_trailing_image_does() {
+    let attr_pixel = concat!(
+        "<div>Got it, thanks!</div>",
+        r#"<div class="gmail_quote"><div class="gmail_attr">On Mon, Bob wrote:</div><blockquote>Original body</blockquote></div>"#,
+        r#"<img data-mailx-remote="https://track.example/open.gif" width="1" height="1" alt="">"#,
+    );
+    assert_folded(attr_pixel, "Got it, thanks!", "Original body");
+
+    let style_pixel = concat!(
+        "<div>收到。</div>",
+        r#"<blockquote type="cite"><div>Earlier text</div></blockquote>"#,
+        r#"<img data-mailx-remote="https://track.example/pixel.png" style="width:1px;height:1px;display:none">"#,
+    );
+    assert_folded(style_pixel, "收到。", "Earlier text");
+
+    // Real visible image after the quote is trailing content and must not be folded.
+    let real_image = concat!(
+        "<div>Look below the quote:</div>",
+        r#"<div class="gmail_quote"><blockquote>Original body</blockquote></div>"#,
+        r#"<img data-mailx-remote="https://cdn.example/chart.png" width="400" height="240">"#,
+    );
+    assert_unchanged(real_image);
+
+    // Message with only a 1x1 tracking pixel before a quote has no visible reply content.
+    let pixel_only_before = concat!(
+        r#"<img data-mailx-remote="https://track.example/open.gif" width="1" height="1">"#,
+        r#"<div class="gmail_quote"><blockquote>Original body</blockquote></div>"#,
+    );
+    assert_unchanged(pixel_only_before);
+}
+
+#[test]
+fn review_regressions_preserve_user_text_and_outer_nested_quotes() {
+    // Long rule line followed by user reply text inside the same container must never be absorbed.
+    let long_dashes = "-".repeat(160);
+    let long_rule_with_text = format!(
+        "<div>Hi</div><div>{long_dashes}<p>My reply text</p></div><div>发件人：张三</div><div>发送时间：2026-12-29</div><div>原文</div>"
+    );
+    let out = fold(&long_rule_with_text);
+    let (before, rest) = out.split_once(OPEN).expect(&out);
+    assert!(before.contains("My reply text"), "{before}");
+    assert!(!rest.contains("My reply text"), "{rest}");
+    assert!(rest.contains("发件人：张三"), "{rest}");
+
+    // Header run must never start on `Label::Meta` (such as user prose starting with "回复：").
+    let meta_prose = concat!(
+        "<div>张三你好：</div>",
+        "<div>回复：同意方案，明天推进。</div>",
+        "<div>发件人：张三</div>",
+        "<div>发送时间：2026-12-29</div>",
+        "<div>原文内容</div>",
+    );
+    let meta_out = fold(meta_prose);
+    let (meta_before, meta_rest) = meta_out.split_once(OPEN).expect(&meta_out);
+    assert!(
+        meta_before.contains("回复：同意方案，明天推进。"),
+        "{meta_before}"
+    );
+    assert!(!meta_rest.contains("回复：同意方案"), "{meta_rest}");
+    assert!(meta_rest.contains("发件人：张三"), "{meta_rest}");
+
+    // Pure-quote border-left div containing an inner `.gmail_quote` must stay unfolded, not half-folded.
+    let pure_border_left_nested = concat!(
+        r#"<div style="border-left:2px solid #ccc">"#,
+        "<div>On Mon, Bob wrote:</div>",
+        "<div>Earlier</div>",
+        r#"<div class="gmail_quote"><blockquote>Oldest</blockquote></div>"#,
+        "</div>",
+    );
+    assert_unchanged(pure_border_left_nested);
+
+    // Reply above an outer border-left quote containing `.gmail_quote` must fold the OUTER quote whole.
+    let reply_border_left_nested = concat!(
+        "<div>Thanks!</div>",
+        "<div>在 2026-12-29 10:00，Bob 写道：</div>",
+        r#"<div style="border-left:2px solid #ccc">"#,
+        "<div>Outer quote</div>",
+        r#"<div class="gmail_quote"><blockquote>Oldest</blockquote></div>"#,
+        "</div>",
+    );
+    assert_folded(reply_border_left_nested, "Thanks!", "Outer quote");
+    let (bl_before, bl_rest) = fold(reply_border_left_nested)
+        .split_once(OPEN)
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        .unwrap();
+    assert!(!bl_before.contains("Outer quote"), "{bl_before}");
+    assert!(
+        bl_rest.contains("Outer quote") && bl_rest.contains("Oldest"),
+        "{bl_rest}"
+    );
+
+    // Reply above an outer bare blockquote enclosing `.gmail_quote` must fold the OUTER blockquote whole.
+    let reply_outer_bq_nested = concat!(
+        "<div>Hi</div>",
+        "<blockquote><p>Outer</p>",
+        r#"<div class="gmail_quote"><blockquote>Inner</blockquote></div>"#,
+        "</blockquote>",
+    );
+    assert_folded(reply_outer_bq_nested, "Hi", "Outer");
+    let (bq_before, bq_rest) = fold(reply_outer_bq_nested)
+        .split_once(OPEN)
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        .unwrap();
+    assert!(!bq_before.contains("Outer"), "{bq_before}");
+    assert!(
+        bq_rest.contains("Outer") && bq_rest.contains("Inner"),
+        "{bq_rest}"
+    );
+}

@@ -222,8 +222,10 @@ export function makeBodyHeightCacheKey(
   emailId: string,
   darkMode: boolean,
   loadRemoteImages: boolean,
+  foldQuotes = true,
 ): string {
-  return `${emailId}:${darkMode ? "d" : "l"}:${loadRemoteImages ? "img" : "noimg"}`;
+  const base = `${emailId}:${darkMode ? "d" : "l"}:${loadRemoteImages ? "img" : "noimg"}`;
+  return foldQuotes ? base : `${base}:expanded`;
 }
 
 export function getCachedMobileBodyHeight(key: string): number | null {

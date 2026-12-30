@@ -35,7 +35,7 @@ export function bodyAutoSizeEnabled(): boolean {
 export function bodyDocumentUrl(
   emailId: string,
   documentToken: string,
-  options: { dark: boolean; autoSize: boolean; bilingualStyle?: TranslationComparisonStyle },
+  options: { dark: boolean; autoSize: boolean; bilingualStyle?: TranslationComparisonStyle; inConversation?: boolean },
 ): string {
   if (currentHost() === 'browser') {
     const base = getActiveWebBodyOrigin() || window.location.origin
@@ -43,6 +43,7 @@ export function bodyDocumentUrl(
     if (options.dark) url.searchParams.set('scheme', 'dark')
     if (options.autoSize) url.searchParams.set('autosize', '1')
     if (options.bilingualStyle) url.searchParams.set('bilingual', options.bilingualStyle)
+    if (options.inConversation) url.searchParams.set('conversation', '1')
     return url.href
   }
   const url = new URL(convertFileSrc('', 'mailx-body'))
@@ -51,6 +52,7 @@ export function bodyDocumentUrl(
   if (options.dark) url.searchParams.set('scheme', 'dark')
   if (options.autoSize) url.searchParams.set('autosize', '1')
   if (options.bilingualStyle) url.searchParams.set('bilingual', options.bilingualStyle)
+  if (options.inConversation) url.searchParams.set('conversation', '1')
   return url.href
 }
 

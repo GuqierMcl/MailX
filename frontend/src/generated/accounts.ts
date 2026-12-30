@@ -1456,6 +1456,8 @@ export type WeekStartsOn = "sunday" | "monday" | "tuesday" | "wednesday" | "thur
 
 export type ConversationMode = "readerOnly" | "listAndReader" | "off";
 
+export type QuoteFoldMode = "always" | "conversationOnly" | "never";
+
 export type ThreadOrder = "oldestFirst" | "newestFirst";
 
 export type ThreadExpand = "all" | "unreadAndLatest";
@@ -1518,9 +1520,9 @@ threadExpand: ThreadExpand,
  */
 collapseLongThreads: boolean,
 /**
- * Fold trailing quoted messages in received replies behind a toggle.
+ * Where trailing quoted messages in received replies are folded behind a toggle.
  */
-foldQuotedReplies: boolean, groupByDate: boolean, weekStartsOn: WeekStartsOn,
+foldQuotedReplies: QuoteFoldMode, groupByDate: boolean, weekStartsOn: WeekStartsOn,
 /**
  * Interactive motion level for the sidebar and folded icon rail.
  */

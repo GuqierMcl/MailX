@@ -309,6 +309,7 @@ export const mobileClient = {
     loadRemoteImages?: boolean;
     originPrefix?: string;
     darkMode?: boolean;
+    inConversation?: boolean;
   }) => rpcCall<PreparedMobileBody>("emails_prepare_body", args),
 
   emailReleaseBody: (token: string) =>

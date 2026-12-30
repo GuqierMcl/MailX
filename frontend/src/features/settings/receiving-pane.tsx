@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
-import type { AttachmentDisplay, AttachmentPosition, ConversationDeleteSentPolicy, ConversationMode, InboxView, OfflineWindow, SubjectChangeThreading, SyncInterval, SyncWindow, ThreadExpand, ThreadOrder } from '@/generated/accounts'
+import type { AttachmentDisplay, AttachmentPosition, ConversationDeleteSentPolicy, ConversationMode, InboxView, OfflineWindow, QuoteFoldMode, SubjectChangeThreading, SyncInterval, SyncWindow, ThreadExpand, ThreadOrder } from '@/generated/accounts'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Image01Icon, Pdf01Icon } from '@hugeicons/core-free-icons'
 import { ErrorNotice } from '@/components/error-notice'
@@ -149,6 +149,11 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
     { value: 'all', label: t('settings:threadExpandAll') },
     { value: 'unreadAndLatest', label: t('settings:threadExpandUnreadAndLatest') },
   ]
+  const foldQuotedRepliesOptions: { value: QuoteFoldMode; label: string }[] = [
+    { value: 'always', label: t('settings:foldQuotedRepliesAlways') },
+    { value: 'conversationOnly', label: t('settings:foldQuotedRepliesConversationOnly') },
+    { value: 'never', label: t('settings:foldQuotedRepliesNever') },
+  ]
   const attachmentPositionOptions: { value: AttachmentPosition; label: string }[] = [
     { value: 'bottom', label: t('settings:attachmentPositionBottom') },
     { value: 'top', label: t('settings:attachmentPositionTop') },
@@ -161,7 +166,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
   const threadOrder = settings.data?.settings.appearance.threadOrder ?? 'oldestFirst'
   const threadExpand = settings.data?.settings.appearance.threadExpand ?? 'all'
   const collapseLongThreads = settings.data?.settings.appearance.collapseLongThreads ?? true
-  const foldQuotedReplies = settings.data?.settings.appearance.foldQuotedReplies ?? true
+  const foldQuotedReplies = settings.data?.settings.appearance.foldQuotedReplies ?? 'always'
   const attachmentDisplay = settings.data?.settings.appearance.attachmentDisplay ?? 'full'
   const attachmentPosition = settings.data?.settings.appearance.attachmentPosition ?? 'bottom'
   const downloadDirectory = settings.data?.settings.general.downloadDirectory ?? null
@@ -408,12 +413,13 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onCheckedChange={(next) => updateAppearance.mutate({ collapseLongThreads: next })}
           />
         </SettingsRow>
-        <SettingsRow label={t('settings:foldQuotedReplies')} description={t('settings:foldQuotedRepliesHint')} htmlFor="appearance.foldQuotedReplies" anchor="receiving.foldQuotedReplies">
-          <Switch
-            id="appearance.foldQuotedReplies"
-            checked={foldQuotedReplies}
+        <SettingsRow label={t('settings:foldQuotedReplies')} description={t('settings:foldQuotedRepliesHint')} wideControl anchor="receiving.foldQuotedReplies">
+          <SettingsSegmentedControl
+            ariaLabel={t('settings:foldQuotedReplies')}
+            value={foldQuotedReplies}
+            options={foldQuotedRepliesOptions}
             disabled={!settings.data}
-            onCheckedChange={(next) => updateAppearance.mutate({ foldQuotedReplies: next })}
+            onChange={(next) => updateAppearance.mutate({ foldQuotedReplies: next })}
           />
         </SettingsRow>
         <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'autoMarkAsReadDelaySeconds', 'markReadOnArchiveOrDelete', 'autoGroupSenders', 'subjectChangeThreading', 'conversationDeleteSent']} />

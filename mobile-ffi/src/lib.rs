@@ -1265,7 +1265,7 @@ mod tests {
         assert_eq!(prepared["ok"], true, "{prepared}");
         let url = CString::new(prepared["data"]["bodyUrl"].as_str().unwrap()).unwrap();
 
-        // Default foldQuotedReplies=true folds trailing quoted replies.
+        // Default foldQuotedReplies="always" folds trailing quoted replies.
         let folded_resp = unsafe { mailx_body_fetch(url.as_ptr()) };
         assert_eq!(folded_resp.status, 200);
         let folded_body = unsafe {
@@ -1282,30 +1282,78 @@ mod tests {
             "{folded_body}"
         );
 
-        // Disabling foldQuotedReplies serves expanded quoted content without host markers.
-        let updated = call_invoke(
+        // Conversation-only folds only when prepared with inConversation=true.
+        let conv_only = call_invoke(
             "settings_update",
-            Some(json!({ "request": { "appearance": { "foldQuotedReplies": false } } })),
+            Some(
+                json!({ "request": { "appearance": { "foldQuotedReplies": "conversationOnly" } } }),
+            ),
         );
-        assert_eq!(updated["ok"], true, "{updated}");
-        let expanded_resp = unsafe { mailx_body_fetch(url.as_ptr()) };
-        assert_eq!(expanded_resp.status, 200);
-        let expanded_body = unsafe {
+        assert_eq!(conv_only["ok"], true, "{conv_only}");
+        let single_resp = unsafe { mailx_body_fetch(url.as_ptr()) };
+        assert_eq!(single_resp.status, 200);
+        let single_body = unsafe {
             std::str::from_utf8(slice::from_raw_parts(
-                expanded_resp.body_ptr,
-                expanded_resp.body_len,
+                single_resp.body_ptr,
+                single_resp.body_len,
             ))
             .unwrap()
             .to_owned()
         };
-        unsafe { mailx_body_response_free(expanded_resp) };
+        unsafe { mailx_body_response_free(single_resp) };
         assert!(
-            !expanded_body.contains("<details class=\"mailx-quote\""),
-            "{expanded_body}"
+            !single_body.contains("<details class=\"mailx-quote\""),
+            "{single_body}"
         );
-        assert!(!expanded_body.contains("data-mailx-"), "{expanded_body}");
-        assert!(expanded_body.contains("Reply text"), "{expanded_body}");
-        assert!(expanded_body.contains("Quoted history"), "{expanded_body}");
+
+        let conv_prepared = call_invoke(
+            "emails_prepare_body",
+            Some(json!({ "emailId": email_id, "inConversation": true })),
+        );
+        assert_eq!(conv_prepared["ok"], true, "{conv_prepared}");
+        let conv_url = CString::new(conv_prepared["data"]["bodyUrl"].as_str().unwrap()).unwrap();
+        let conv_resp = unsafe { mailx_body_fetch(conv_url.as_ptr()) };
+        assert_eq!(conv_resp.status, 200);
+        let conv_body = unsafe {
+            std::str::from_utf8(slice::from_raw_parts(
+                conv_resp.body_ptr,
+                conv_resp.body_len,
+            ))
+            .unwrap()
+            .to_owned()
+        };
+        unsafe { mailx_body_response_free(conv_resp) };
+        assert!(
+            conv_body.contains("<details class=\"mailx-quote\">"),
+            "{conv_body}"
+        );
+
+        // Setting "never" (and legacy boolean false) serves expanded quoted content without host markers.
+        for val in [json!("never"), json!(false)] {
+            let updated = call_invoke(
+                "settings_update",
+                Some(json!({ "request": { "appearance": { "foldQuotedReplies": val } } })),
+            );
+            assert_eq!(updated["ok"], true, "{updated}");
+            let expanded_resp = unsafe { mailx_body_fetch(conv_url.as_ptr()) };
+            assert_eq!(expanded_resp.status, 200);
+            let expanded_body = unsafe {
+                std::str::from_utf8(slice::from_raw_parts(
+                    expanded_resp.body_ptr,
+                    expanded_resp.body_len,
+                ))
+                .unwrap()
+                .to_owned()
+            };
+            unsafe { mailx_body_response_free(expanded_resp) };
+            assert!(
+                !expanded_body.contains("<details class=\"mailx-quote\""),
+                "{expanded_body}"
+            );
+            assert!(!expanded_body.contains("data-mailx-"), "{expanded_body}");
+            assert!(expanded_body.contains("Reply text"), "{expanded_body}");
+            assert!(expanded_body.contains("Quoted history"), "{expanded_body}");
+        }
 
         let _ = take_json(mailx_shutdown());
     }

@@ -453,10 +453,14 @@ export function ExpandedMessageCard({
   const [bodyRetryNonce, setBodyRetryNonce] = useState(0);
   const [attachmentBusyId, setAttachmentBusyId] = useState<string | null>(null);
 
+  const foldMode = settings?.settings.appearance.foldQuotedReplies ?? "always";
+  const effectiveFoldQuotes =
+    foldMode === "always" || (foldMode === "conversationOnly" && isThreadMode);
   const cacheKey = makeBodyHeightCacheKey(
     summary.id,
     mailBodyDark,
     loadRemoteImages,
+    effectiveFoldQuotes,
   );
   const [bodyHeight, setBodyHeight] = useState<number>(
     () => getCachedMobileBodyHeight(cacheKey) ?? 132,
@@ -547,6 +551,7 @@ export function ExpandedMessageCard({
           loadRemoteImages,
           originPrefix: bodyOriginPrefixForPlatform(Platform.OS),
           darkMode: mailBodyDark,
+          inConversation: isThreadMode,
         });
         if (cancelled) {
           void mobileClient.emailReleaseBody(prep.token).catch(() => undefined);
@@ -576,7 +581,16 @@ export function ExpandedMessageCard({
     return () => {
       cancelled = true;
     };
-  }, [summary.id, bodyRetryNonce, loadRemoteImages, mailBodyDark, queryClient, t]);
+  }, [
+    summary.id,
+    bodyRetryNonce,
+    loadRemoteImages,
+    mailBodyDark,
+    effectiveFoldQuotes,
+    isThreadMode,
+    queryClient,
+    t,
+  ]);
 
   const handleLinkPress = async (
     emailId: string,

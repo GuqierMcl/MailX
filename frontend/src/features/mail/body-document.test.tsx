@@ -2140,7 +2140,7 @@ describe('auto-height body document and feedback guard', () => {
       revision: nextRevision,
       settings: {
         ...current.settings,
-        appearance: { ...current.settings.appearance, foldQuotedReplies: false },
+        appearance: { ...current.settings.appearance, foldQuotedReplies: 'never' },
       },
     })
     act(() => {
@@ -2165,7 +2165,7 @@ describe('auto-height body document and feedback guard', () => {
       const updateAppearance = useUpdateAppearance(client)
       return (
         <>
-          <button type="button" onClick={() => updateAppearance.mutate({ foldQuotedReplies: false })}>
+          <button type="button" onClick={() => updateAppearance.mutate({ foldQuotedReplies: 'never' })}>
             disable-fold
           </button>
           <BodyDocument client={client} emailId="one" />
@@ -2190,7 +2190,7 @@ describe('auto-height body document and feedback guard', () => {
         revision: current.revision + 1,
         settings: {
           ...current.settings,
-          appearance: { ...current.settings.appearance, foldQuotedReplies: false },
+          appearance: { ...current.settings.appearance, foldQuotedReplies: 'never' },
         },
       })
     })
@@ -2231,7 +2231,7 @@ describe('auto-height body document and feedback guard', () => {
       revision: nextRevision,
       settings: {
         ...current.settings,
-        appearance: { ...current.settings.appearance, foldQuotedReplies: false },
+        appearance: { ...current.settings.appearance, foldQuotedReplies: 'never' },
       },
     })
     act(() => {
@@ -2244,5 +2244,44 @@ describe('auto-height body document and feedback guard', () => {
     expect(translatedFrames.some((el) => el.getAttribute('src')?.includes('token-3') || el.getAttribute('src')?.includes('token-4'))).toBe(true)
     // Translated container stays visible (not inert/hidden) across the generation transition.
     expect(translatedFrames[translatedFrames.length - 1].closest('[inert]')).toBeNull()
+  })
+
+  it('passes conversation=1 and folds only in Conversation view when foldQuotedReplies is conversationOnly', async () => {
+    const { client } = setup()
+    let emitSettingsChanged: ((change: { revision: number }) => void) | undefined
+    client.onSettingsChanged.mockImplementation(async (listener) => {
+      emitSettingsChanged = listener
+      return () => { emitSettingsChanged = undefined }
+    })
+
+    const { rerender } = render(<BodyDocument client={client} emailId="one" inConversation />)
+    const convFrame = await frame()
+    expect(convFrame).toHaveAttribute('src', expect.stringContaining('conversation=1'))
+    expect(client.prepareBody).toHaveBeenCalledTimes(1)
+
+    // Switching to conversationOnly keeps Conversation view folded (same effective state -> no redundant prepare).
+    const current = await client.getSettings()
+    const nextRevision = current.revision + 1
+    client.getSettings.mockResolvedValue({
+      ...current,
+      revision: nextRevision,
+      settings: {
+        ...current.settings,
+        appearance: { ...current.settings.appearance, foldQuotedReplies: 'conversationOnly' },
+      },
+    })
+    act(() => {
+      emitSettingsChanged?.({ revision: nextRevision })
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(client.prepareBody).toHaveBeenCalledTimes(1)
+
+    // Switching from Conversation view to Single-message view under conversationOnly re-prepares without conversation=1.
+    rerender(<BodyDocument client={client} emailId="one" inConversation={false} />)
+    await waitFor(() => expect(client.prepareBody).toHaveBeenCalledTimes(2))
+    await waitFor(() => {
+      const frames = screen.getAllByTitle('邮件 HTML 正文')
+      expect(frames.some((el) => el.getAttribute('src')?.includes('token-2') && !el.getAttribute('src')?.includes('conversation=1'))).toBe(true)
+    })
   })
 })

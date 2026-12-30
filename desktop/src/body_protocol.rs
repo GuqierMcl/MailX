@@ -420,6 +420,7 @@ enum Route {
         dark: bool,
         autosize: bool,
         bilingual: Option<TranslationComparisonStyle>,
+        conversation: bool,
     },
     Print {
         token: String,
@@ -504,7 +505,7 @@ fn parse_route(value: &str) -> Option<(Route, String)> {
     }
     // Only a document may carry presentation hints; they grant no capabilities.
     let is_document = segments.first().map(String::as_str) == Some("document");
-    let (dark, autosize, bilingual) = {
+    let (dark, autosize, bilingual, conversation) = {
         let mut rest = pairs.get(1..).unwrap_or(&[]);
         if !rest.is_empty() && !is_document {
             return None;
@@ -531,10 +532,17 @@ fn parse_route(value: &str) -> Option<(Route, String)> {
             }
             _ => None,
         };
+        let conversation = match rest.first() {
+            Some((k, v)) if k == "conversation" && v == "1" => {
+                rest = &rest[1..];
+                true
+            }
+            _ => false,
+        };
         if !rest.is_empty() {
             return None;
         }
-        (dark, autosize, bilingual)
+        (dark, autosize, bilingual, conversation)
     };
     let route = match segments.first()?.as_str() {
         "remote" if segments.len() == 3 => {
@@ -554,6 +562,7 @@ fn parse_route(value: &str) -> Option<(Route, String)> {
             dark,
             autosize,
             bilingual,
+            conversation,
         },
         "print" if segments.len() == 2 && *id == token => Route::Print { token },
         kind @ ("part" | "partindex" | "link" | "action") if segments.len() == 3 => {
@@ -1358,6 +1367,7 @@ impl BodyProtocol {
                 dark,
                 autosize,
                 bilingual,
+                conversation,
             } => {
                 let document = self.resolve(&id, &token)?;
                 document.delivered.store(false, Ordering::SeqCst);
@@ -1370,7 +1380,7 @@ impl BodyProtocol {
                 let fold_quoted_replies = self
                     .appearance
                     .lock()
-                    .map(|appearance| appearance.fold_quoted_replies)
+                    .map(|appearance| appearance.fold_quoted_replies.should_fold(conversation))
                     .unwrap_or(true);
                 let detect_enabled = self.detect_action_items.lock().map(|v| *v).unwrap_or(true);
                 let run_l1 =

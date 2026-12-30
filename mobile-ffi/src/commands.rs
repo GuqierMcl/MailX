@@ -90,6 +90,8 @@ struct PrepareBodyArgs {
     origin_prefix: Option<String>,
     #[serde(default)]
     dark_mode: bool,
+    #[serde(default)]
+    in_conversation: bool,
 }
 
 #[derive(Deserialize)]
@@ -690,9 +692,12 @@ pub(crate) fn dispatch(
                             &core,
                             &settings,
                             args.email_id,
-                            args.load_remote_images,
-                            args.origin_prefix.as_deref(),
-                            args.dark_mode,
+                            crate::body_protocol::PrepareMobileBodyOptions {
+                                load_remote_images: args.load_remote_images,
+                                origin_prefix: args.origin_prefix.as_deref(),
+                                dark_mode: args.dark_mode,
+                                in_conversation: args.in_conversation,
+                            },
                         )
                         .await
                 })
