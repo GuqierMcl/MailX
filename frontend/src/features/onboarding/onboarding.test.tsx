@@ -205,4 +205,17 @@ describe('Welcome Island onboarding', () => {
     expect(await screen.findByRole('navigation', { name: '邮箱导航' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { level: 1, name: '一切就绪，祝你使用愉快' })).not.toBeInTheDocument()
   }, 15000)
+
+  it('lets fresh users jump directly from onboarding account step to Settings → Sync & Backup', async () => {
+    const client = createMockClient({ seed: 'empty' })
+    renderWorkbench(client)
+
+    await userEvent.click(await screen.findByRole('button', { name: '开始使用' }))
+    const syncTrigger = await screen.findByTestId('onboarding-connect-sync-trigger')
+    expect(syncTrigger).toHaveTextContent('连接云端同步库')
+
+    await userEvent.click(syncTrigger)
+    const dialog = await screen.findByRole('dialog', { name: '设置' })
+    expect(await within(dialog).findByTestId('e2ee-sync-phase-badge')).toHaveTextContent('未配置')
+  }, 15000)
 })

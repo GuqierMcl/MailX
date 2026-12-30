@@ -5940,6 +5940,32 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
     },
     async e2eeSyncSetupOrUnlock(request) {
+      if (request.recoveryKey !== undefined) {
+        if (!request.recoveryKey.trim()) {
+          throw new MailxClientError({ code: 'syncRecoveryKeyInvalid', message: '恢复密钥不正确。', field: null })
+        }
+        if (!request.passphrase) {
+          throw new MailxClientError({ code: 'syncPassphraseInvalid', message: '同步密码错误。', field: 'passphrase' })
+        }
+        e2eeSyncPassphrase = request.passphrase
+        const nowMs = Date.now()
+        e2eeSyncStatusState = {
+          ...e2eeSyncStatusState,
+          vaultId: e2eeSyncStatusState.vaultId ?? 'mock-vault-0001',
+          remoteAppVersion: '0.8.0',
+          remoteUpdatedByDevice: e2eeSyncStatusState.deviceId,
+          remoteUpdatedAtMs: nowMs,
+          phase: 'idle',
+          lastSyncAt: new Date(nowMs).toISOString(),
+          lastError: null,
+        }
+        emitE2eeSync(0)
+        return {
+          state: 'ready',
+          status: structuredClone(e2eeSyncStatusState),
+          createdNewVault: false,
+        }
+      }
       if (!request.passphrase) {
         throw new MailxClientError({ code: 'syncPassphraseInvalid', message: '同步密码错误。', field: 'passphrase' })
       }

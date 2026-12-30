@@ -3858,7 +3858,7 @@ export type E2eeConnectionTestResult = { reachable: boolean, remoteVaultExists: 
 
 export type E2eeMergeStrategy = "merge" | "preferRemote" | "preferLocal";
 
-export type E2eeSetupOrUnlockRequest = { passphrase: string, confirmMerge: E2eeMergeStrategy | null, };
+export type E2eeSetupOrUnlockRequest = { passphrase: string, recoveryKey?: string, confirmMerge: E2eeMergeStrategy | null, };
 
 export type E2eeMergePreview = { vaultId: string, formatVersion: number, appVersion: string | null, sourceKind: E2eeDocumentSource | null, createdAtMs?: number, updatedAtMs: number, updatedByDevice: string, remoteAccountCount: number, remoteSignatureCount: number, remoteTemplateCount: number, remoteTagCount: number, remoteRuleCount: number, hasRemotePreferences: boolean, hasRemoteSecrets: boolean, passthroughRecordCount: number, duplicateAccountEmails: Array<string>, staleDeviceWarning: boolean, };
 

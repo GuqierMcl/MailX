@@ -207,7 +207,10 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   // Sync & backup
   { id: 'syncBackup.backupAll', section: 'syncBackup', labelKey: 'syncBackup.backupAllLabel', descriptionKey: 'syncBackup.backupAllDesc', keywords: 'backup restore export 备份 恢复 导出' },
   { id: 'syncBackup.cloudSync', section: 'syncBackup', labelKey: 'syncBackup.cloudSyncSection', keywords: 'cloud sync server 云同步 服务器 同步' },
+  { id: 'syncBackup.server', section: 'syncBackup', labelKey: 'syncBackup.serverLabel', keywords: 'webdav s3 github gist gitee gitea gitlab cnb switch provider disconnect 切换 存储 断开 同步' },
   { id: 'syncBackup.autoSync', section: 'syncBackup', labelKey: 'syncBackup.autoSyncShortLabel', descriptionKey: 'syncBackup.autoSyncShortDesc', keywords: 'auto sync 自动 同步' },
+  { id: 'syncBackup.syncActions', section: 'syncBackup', labelKey: 'syncBackup.syncRowLabel', keywords: 'sync now restore from remote 立即同步 从远端恢复' },
+  { id: 'syncBackup.security', section: 'syncBackup', labelKey: 'syncBackup.securityRowLabel', descriptionKey: 'syncBackup.securityRowDesc', keywords: 'recovery key 24 words passphrase forgot reset change lock 恢复密钥 24词 忘记 同步密码 重设 修改 锁定' },
   { id: 'syncBackup.categories', section: 'syncBackup', labelKey: 'syncBackup.categoriesSection', keywords: 'sync categories 同步 内容 分类' },
   { id: 'syncBackup.catAccounts', section: 'syncBackup', labelKey: 'syncBackup.catAccounts', descriptionKey: 'syncBackup.catAccountsDesc', keywords: 'sync accounts 同步 账号' },
   { id: 'syncBackup.catSecrets', section: 'syncBackup', labelKey: 'syncBackup.catSecrets', descriptionKey: 'syncBackup.catSecretsDesc', keywords: 'sync secrets credentials 同步 密码 凭据' },

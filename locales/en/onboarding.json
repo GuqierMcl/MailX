@@ -53,6 +53,8 @@
     "connectedDescription": "Your mailbox is ready. Continue to set up AI capabilities, or add another mailbox while you're here.",
     "continueToAi": "Next: Power up AI",
     "addAnotherMailbox": "Add another mailbox",
+    "cloudSyncHint": "Already using cloud sync on another device?",
+    "cloudSyncAction": "Connect cloud sync",
     "importBackupHint": "Already have an encrypted backup from MailX Desktop or another instance?",
     "importBackupAction": "Restore from .mailxbak backup",
     "importBackupTitle": "Restore from .mailxbak backup",
