@@ -123,6 +123,7 @@ struct RepackedDocument {
     app_version: Option<String>,
     updated_by_device: String,
     updated_at_ms: u64,
+    key_slots: Vec<crypto::KeySlot>,
 }
 
 struct SyncingGuard<'a>(&'a Mutex<RuntimeStatus>);
@@ -1594,6 +1595,16 @@ impl CloudSyncManager {
         if passphrase.is_empty() {
             return Err(AppError::validation("passphrase"));
         }
+        let recovery_key = match req.recovery_key.as_ref() {
+            Some(raw) => {
+                let trimmed = raw.expose_secret().trim();
+                if trimmed.is_empty() {
+                    return Err(AppError::new(ErrorCode::SyncRecoveryKeyInvalid));
+                }
+                Some(trimmed)
+            }
+            None => None,
+        };
 
         let _guard = self.sync_lock.lock().await;
         let state_row = {
@@ -1618,6 +1629,9 @@ impl CloudSyncManager {
 
         match remote_opt {
             None => {
+                if recovery_key.is_some() {
+                    return Err(AppError::new(ErrorCode::NotFound));
+                }
                 // Remote is empty: initialize a brand-new Vault DEK, wrap it, push while
                 // holding `sync_lock`, and only persist `vault_id` + DEK once the remote
                 // document (with its passphrase key_slot) is safely stored.
@@ -1674,19 +1688,28 @@ impl CloudSyncManager {
                 if doc.format_version > SUPPORTED_FORMAT_VERSION {
                     return Err(AppError::new(ErrorCode::SyncVaultIncompatible));
                 }
-                let dek = unwrap_dek_with_passphrase(
-                    &doc.vault_id,
-                    doc.format_version,
-                    &doc.key_slots,
-                    passphrase,
-                )
-                .map_err(|e| match e {
-                    crypto::CryptoError::InvalidPassphrase => {
-                        AppError::new(ErrorCode::SyncPassphraseInvalid)
-                    }
-                    _ => AppError::new(ErrorCode::SyncCorruptData),
-                })?;
-                validate_remote_document(&doc, &dek)?;
+                let dek = if let Some(phrase) = recovery_key {
+                    let dek = decode_recovery_key(phrase)
+                        .map_err(|_| AppError::new(ErrorCode::SyncRecoveryKeyInvalid))?;
+                    validate_remote_document(&doc, &dek)
+                        .map_err(|_| AppError::new(ErrorCode::SyncRecoveryKeyInvalid))?;
+                    dek
+                } else {
+                    let dek = unwrap_dek_with_passphrase(
+                        &doc.vault_id,
+                        doc.format_version,
+                        &doc.key_slots,
+                        passphrase,
+                    )
+                    .map_err(|e| match e {
+                        crypto::CryptoError::InvalidPassphrase => {
+                            AppError::new(ErrorCode::SyncPassphraseInvalid)
+                        }
+                        _ => AppError::new(ErrorCode::SyncCorruptData),
+                    })?;
+                    validate_remote_document(&doc, &dek)?;
+                    dek
+                };
 
                 let already_bound_same_vault =
                     state_row.vault_id.as_deref() == Some(doc.vault_id.as_str());
@@ -1712,8 +1735,30 @@ impl CloudSyncManager {
                     return Ok(E2eeSetupOrUnlockOutcome::NeedsMergeConfirmation { preview });
                 }
 
+                let repacked_after_recovery = if recovery_key.is_some() {
+                    // Push the re-wrapped passphrase slot first: if the backend rejects the
+                    // update, local binding and accounts remain completely untouched.
+                    Some(
+                        self.push_rewrapped_slot(
+                            &*transport,
+                            doc.clone(),
+                            remote_raw.etag.as_deref(),
+                            &dek,
+                            passphrase,
+                        )
+                        .await?,
+                    )
+                } else {
+                    None
+                };
+
+                let snapshot_slots = repacked_after_recovery
+                    .as_ref()
+                    .map(|(repacked, _)| repacked.key_slots.clone())
+                    .unwrap_or_else(|| doc.key_slots.clone());
+
                 // Write local safety snapshot before first merge using the unlocked vault's
-                // existing key slots (zero redundant Argon2id KDF cost).
+                // key slots (zero redundant Argon2id KDF cost).
                 if !already_bound_same_vault && has_local_accounts {
                     let service = self.upgrade_service()?;
                     let svc = lock_service(&service);
@@ -1725,7 +1770,7 @@ impl CloudSyncManager {
                         &self.data_dir,
                         &doc.vault_id,
                         &dek,
-                        doc.key_slots.clone(),
+                        snapshot_slots,
                     );
                 }
 
@@ -1752,6 +1797,10 @@ impl CloudSyncManager {
                     svc.storage().save_e2ee_sync_state(&row)?;
                 }
 
+                // Do not call `record_repack` before `run_sync_internal_locked`: recording the
+                // repacked ETag early would let subsequent background syncs skip the initial pull
+                // if `run_sync_internal_locked` fails transiently. `execute_sync_loop` records
+                // the final ETag/timestamp once remote records have actually been pulled.
                 let strategy = req.confirm_merge.unwrap_or(E2eeMergeStrategy::Merge);
                 Box::pin(self.run_sync_internal_locked(true, strategy, !already_bound_same_vault))
                     .await?;
@@ -2084,6 +2133,7 @@ impl CloudSyncManager {
             app_version: doc.app_version,
             updated_by_device: doc.updated_by_device,
             updated_at_ms: doc.updated_at_ms,
+            key_slots: doc.key_slots,
         };
         Ok((repacked, put_outcome))
     }
@@ -4476,6 +4526,7 @@ mod integration_tests {
                 .e2ee_sync()
                 .setup_or_unlock(E2eeSetupOrUnlockRequest {
                     passphrase: SecretValue::new("shared-vault-pass".into()),
+                    recovery_key: None,
                     confirm_merge: None,
                 }),
         )
@@ -4549,6 +4600,7 @@ mod integration_tests {
                 .e2ee_sync()
                 .setup_or_unlock(E2eeSetupOrUnlockRequest {
                     passphrase: SecretValue::new("shared-vault-pass".into()),
+                    recovery_key: None,
                     confirm_merge: None,
                 }),
         )
@@ -4571,6 +4623,7 @@ mod integration_tests {
                 .e2ee_sync()
                 .setup_or_unlock(E2eeSetupOrUnlockRequest {
                     passphrase: SecretValue::new("shared-vault-pass".into()),
+                    recovery_key: None,
                     confirm_merge: Some(E2eeMergeStrategy::Merge),
                 }),
         )
@@ -4800,6 +4853,7 @@ mod integration_tests {
             .e2ee_sync()
             .setup_or_unlock(E2eeSetupOrUnlockRequest {
                 passphrase: SecretValue::new("restore-vault-pass".into()),
+                recovery_key: None,
                 confirm_merge: None,
             })
             .await
@@ -5022,6 +5076,7 @@ mod integration_tests {
             .e2ee_sync()
             .setup_or_unlock(E2eeSetupOrUnlockRequest {
                 passphrase: SecretValue::new("vault-pass-old".into()),
+                recovery_key: None,
                 confirm_merge: None,
             })
             .await
@@ -5089,6 +5144,7 @@ mod integration_tests {
             .e2ee_sync()
             .setup_or_unlock(E2eeSetupOrUnlockRequest {
                 passphrase: SecretValue::new("vault-pass-old".into()),
+                recovery_key: None,
                 confirm_merge: None,
             })
             .await
@@ -5099,6 +5155,7 @@ mod integration_tests {
             .e2ee_sync()
             .setup_or_unlock(E2eeSetupOrUnlockRequest {
                 passphrase: SecretValue::new("vault-pass-new".into()),
+                recovery_key: None,
                 confirm_merge: None,
             })
             .await
@@ -5163,6 +5220,159 @@ mod integration_tests {
         // The refused device stays locked and keeps its own data.
         assert_eq!(other_core.e2ee_sync().status().unwrap().vault_id, None);
         assert_eq!(other_core.accounts_list().unwrap().len(), 1);
+
+        // Empty/whitespace recovery key must fail closed rather than falling back to passphrase mode.
+        let blank_key_err = other_core
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("joined-via-recovery-pass".into()),
+                recovery_key: Some(SecretValue::new("   ".into())),
+                confirm_merge: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(blank_key_err.code, ErrorCode::SyncRecoveryKeyInvalid);
+
+        // A valid 24-word recovery key from a different vault must fail MAC verification cleanly.
+        let foreign_phrase = encode_recovery_key(&VaultDek::generate().unwrap());
+        let foreign_key_err = other_core
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("joined-via-recovery-pass".into()),
+                recovery_key: Some(SecretValue::new(foreign_phrase)),
+                confirm_merge: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(foreign_key_err.code, ErrorCode::SyncRecoveryKeyInvalid);
+
+        // Joining via `setup_or_unlock` with the recovery key returns a dry-run merge
+        // preview first without rewriting the remote passphrase slot or local state.
+        let preview_outcome = other_core
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("joined-via-recovery-pass".into()),
+                recovery_key: Some(SecretValue::new(phrase.clone())),
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+        match preview_outcome {
+            E2eeSetupOrUnlockOutcome::NeedsMergeConfirmation { preview } => {
+                assert_eq!(preview.remote_account_count, 1);
+            }
+            other => panic!("expected merge preview, got {other:?}"),
+        }
+        assert_eq!(other_core.e2ee_sync().status().unwrap().vault_id, None);
+        assert_eq!(other_core.accounts_list().unwrap().len(), 1);
+
+        // Confirming the merge rewraps the remote slot, writes a local safety snapshot,
+        // and merges both accounts without needing the forgotten passphrase.
+        let joined = other_core
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("joined-via-recovery-pass".into()),
+                recovery_key: Some(SecretValue::new(phrase.clone())),
+                confirm_merge: Some(E2eeMergeStrategy::Merge),
+            })
+            .await
+            .unwrap();
+        match joined {
+            E2eeSetupOrUnlockOutcome::Ready {
+                status,
+                created_new_vault,
+                recovery_key,
+            } => {
+                assert_eq!(status.phase, E2eeSyncPhase::Idle);
+                assert!(!created_new_vault);
+                assert!(recovery_key.is_none());
+            }
+            other => panic!("expected ready outcome, got {other:?}"),
+        }
+        assert_eq!(other_core.accounts_list().unwrap().len(), 2);
+        let snapshots: Vec<_> = std::fs::read_dir(other_dir.path().join("sync-backups"))
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("before-merge-"))
+            })
+            .collect();
+        assert_eq!(snapshots.len(), 1, "expected pre-merge safety snapshot");
+
+        // The old passphrase is now rejected and the new one unlocks on the first device.
+        core.e2ee_sync().lock().unwrap();
+        let old_rejected = core
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("vault-pass-new".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(old_rejected.code, ErrorCode::SyncPassphraseInvalid);
+        let reopened_after_join = core
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("joined-via-recovery-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            reopened_after_join,
+            E2eeSetupOrUnlockOutcome::Ready { .. }
+        ));
+
+        // Providing a recovery key against an empty remote fails closed with NotFound
+        // instead of initializing a brand-new vault.
+        *stored.lock().unwrap() = None;
+        let empty_remote_dir = TempDir::new().unwrap();
+        let empty_remote_core = crate::MailxCore::open(
+            empty_remote_dir.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        )
+        .unwrap();
+        empty_remote_core
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::Webdav {
+                    url: format!("http://{addr}/dav/"),
+                    remote_path: "mailx/does-not-exist.v1.json".into(),
+                    username: "alice".into(),
+                    password: SecretUpdate::Replace {
+                        value: SecretValue::new("dav-pass".into()),
+                    },
+                    allow_insecure_http: true,
+                    trusted_certificate: None,
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        let empty_remote_err = empty_remote_core
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("new-pass-should-not-create".into()),
+                recovery_key: Some(SecretValue::new(phrase)),
+                confirm_merge: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(empty_remote_err.code, ErrorCode::NotFound);
+        assert_eq!(
+            empty_remote_core.e2ee_sync().status().unwrap().vault_id,
+            None
+        );
+        assert!(stored.lock().unwrap().is_none());
 
         server_task.abort();
     }
@@ -5775,6 +5985,7 @@ mod integration_tests {
                 .e2ee_sync()
                 .setup_or_unlock(E2eeSetupOrUnlockRequest {
                     passphrase: SecretValue::new("audit-pass".into()),
+                    recovery_key: None,
                     confirm_merge: None,
                 })
                 .await
@@ -5812,6 +6023,7 @@ mod integration_tests {
                 .e2ee_sync()
                 .setup_or_unlock(E2eeSetupOrUnlockRequest {
                     passphrase: SecretValue::new("audit-pass".into()),
+                    recovery_key: None,
                     confirm_merge: None,
                 })
                 .await
@@ -6338,6 +6550,7 @@ mod integration_tests {
             .e2ee_sync()
             .setup_or_unlock(E2eeSetupOrUnlockRequest {
                 passphrase: SecretValue::new("sync-pass-1".into()),
+                recovery_key: None,
                 confirm_merge: None,
             })
             .await
@@ -6361,6 +6574,7 @@ mod integration_tests {
             .e2ee_sync()
             .setup_or_unlock(E2eeSetupOrUnlockRequest {
                 passphrase: SecretValue::new("sync-pass-1".into()),
+                recovery_key: None,
                 confirm_merge: Some(E2eeMergeStrategy::Merge),
             })
             .await
@@ -6619,6 +6833,7 @@ mod integration_tests {
             .e2ee_sync()
             .setup_or_unlock(E2eeSetupOrUnlockRequest {
                 passphrase: SecretValue::new("correct horse battery staple".into()),
+                recovery_key: None,
                 confirm_merge: None,
             })
             .await
@@ -6627,6 +6842,7 @@ mod integration_tests {
             .e2ee_sync()
             .setup_or_unlock(E2eeSetupOrUnlockRequest {
                 passphrase: SecretValue::new("correct horse battery staple".into()),
+                recovery_key: None,
                 confirm_merge: Some(E2eeMergeStrategy::Merge),
             })
             .await
@@ -7827,6 +8043,7 @@ mod integration_tests {
             .e2ee_sync()
             .setup_or_unlock(E2eeSetupOrUnlockRequest {
                 passphrase: SecretValue::new("offline-pass-1".into()),
+                recovery_key: None,
                 confirm_merge: None,
             })
             .await
@@ -7861,6 +8078,7 @@ mod integration_tests {
             .e2ee_sync()
             .setup_or_unlock(E2eeSetupOrUnlockRequest {
                 passphrase: SecretValue::new("offline-pass-1".into()),
+                recovery_key: None,
                 confirm_merge: Some(E2eeMergeStrategy::Merge),
             })
             .await
@@ -8128,6 +8346,7 @@ mod integration_tests {
             .e2ee_sync()
             .setup_or_unlock(E2eeSetupOrUnlockRequest {
                 passphrase: SecretValue::new("review-pass-1".into()),
+                recovery_key: None,
                 confirm_merge: None,
             })
             .await
@@ -8147,6 +8366,7 @@ mod integration_tests {
             .e2ee_sync()
             .setup_or_unlock(E2eeSetupOrUnlockRequest {
                 passphrase: SecretValue::new("review-pass-1".into()),
+                recovery_key: None,
                 confirm_merge: Some(E2eeMergeStrategy::Merge),
             })
             .await
@@ -8378,6 +8598,7 @@ mod integration_tests {
             .e2ee_sync()
             .setup_or_unlock(E2eeSetupOrUnlockRequest {
                 passphrase: SecretValue::new("legacy-pass-1".into()),
+                recovery_key: None,
                 confirm_merge: Some(E2eeMergeStrategy::Merge),
             })
             .await
@@ -8415,6 +8636,7 @@ mod integration_tests {
             .e2ee_sync()
             .setup_or_unlock(E2eeSetupOrUnlockRequest {
                 passphrase: SecretValue::new("legacy-pass-1".into()),
+                recovery_key: None,
                 confirm_merge: Some(E2eeMergeStrategy::Merge),
             })
             .await

@@ -7,6 +7,41 @@
  */
 export const RECOVERY_KEY_FILE_NAME = 'MailX-sync-recovery-key.txt'
 
+const LOWER_ALPHA_WORD = /^[a-z]+$/
+
+function parseLineWords(line: string): string[] {
+  const cleaned = line
+    .replace(/(?:\(\d+\)|\b\d+\s*[.)、:：-])\s*/g, ' ')
+    .replace(/[,，;；\t]+/g, ' ')
+    .trim()
+  if (!cleaned) return []
+  return cleaned
+    .split(/\s+/)
+    .map((word) => word.trim().toLowerCase())
+    .filter(Boolean)
+}
+
+/**
+ * Extracts recovery-key words from plain text, numbered lists (`1. word ...`),
+ * or a pasted `MailX-sync-recovery-key.txt` document.
+ */
+export function parseRecoveryKeyWords(raw: string): string[] {
+  const lines = raw.split(/\r?\n/)
+  if (lines.length > 1) {
+    for (const line of lines) {
+      const words = parseLineWords(line)
+      if (words.length === 24 && words.every((word) => LOWER_ALPHA_WORD.test(word))) {
+        return words
+      }
+    }
+  }
+  return parseLineWords(raw.replace(/\r?\n+/g, ' '))
+}
+
+export function normalizeRecoveryKeyInput(raw: string): string {
+  return parseRecoveryKeyWords(raw).join(' ')
+}
+
 export function recoveryKeyText(words: readonly string[]): string {
   return [
     'MailX 同步恢复密钥 / MailX sync recovery key',

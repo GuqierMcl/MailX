@@ -444,7 +444,7 @@ mobile/src/lib/
 | `e2ee_sync_status` | 返回配置摘要（脱敏）、后端类型、分类开关、自动同步开关、当前状态（`unconfigured` / `locked` / `idle` / `debouncing` / `syncing` / `error`）、待推送变更数、上次同步时间、待处理事项（需重登 OAuth 数 / 需确认安全数 / Gist 跳过附件数） |
 | `e2ee_sync_save_config` | 保存同步后端、分类开关、自动同步开关、独立 `ServiceRoute` 与危险选项确认；凭据字段按写入型 `SecretValue` 进 `SecretStore` |
 | `e2ee_sync_test_connection` | 经指定同步路由探测远端连通性、鉴权状态、证书摘要（用于信任单张证书弹窗）与远端是否已存在 Vault |
-| `e2ee_sync_setup_or_unlock` | 输入 Sync Passphrase：若远端为空则初始化新 Vault；首次接入已有 Vault 时解包 DEK，本机已有账号则返回预检报告并等待确认，空实例直接合并。应用时将 DEK 缓存在 `SecretStore` |
+| `e2ee_sync_setup_or_unlock` | 输入 Sync Passphrase（或可选 24 词 `recoveryKey` + 新 Sync Passphrase）：若远端为空则初始化新 Vault（提供 `recoveryKey` 时若远端为空直接报错）；首次接入已有 Vault 时用口令或恢复密钥解包 DEK，本机已有账号则返回预检报告并等待确认，确认后再重包装口令槽（恢复密钥路径）并合并，空实例直接应用。应用时将 DEK 缓存在 `SecretStore` |
 | `e2ee_sync_change_passphrase` | 验证旧口令（或已解锁状态）后，用新口令重包装 `key_slots` 中的 `wrappedDek` 并推送更新 |
 | `e2ee_sync_recovery_key` | 用当前同步口令解锁后，返回 `DEK` 的恢复密钥（24 个单词）；不落盘、不缓存 |
 | `e2ee_sync_reset_passphrase` | 用恢复密钥还原 `DEK` 并通过文档 MAC 校验后，设新口令并重包装密钥槽；本机随即保持解锁 |

@@ -52,6 +52,8 @@
     "connectedDescription": "你的邮箱已准备就绪。你可以直接继续体验 AI 能力，或顺手再添加一个常用邮箱。",
     "continueToAi": "下一步：点亮 AI",
     "addAnotherMailbox": "再添加一个邮箱",
+    "cloudSyncHint": "已在其他设备开启云同步？",
+    "cloudSyncAction": "连接云端同步库",
     "importBackupHint": "已有 MailX 桌面端或其他实例的加密备份？",
     "importBackupAction": "从 .mailxbak 备份恢复",
     "importBackupTitle": "从 .mailxbak 备份恢复",
