@@ -87,13 +87,29 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
       refetchOnWindowFocus: true,
     })),
   })
-  // Changes whenever any query's data does, so the result below stays the same object otherwise.
-  const dataKey = queries.map((query) => query.dataUpdatedAt).join()
-  const statuses = useMemo(
-    () => new Map(targets.map((target, i) => [target.emailId, queries[i]?.data])),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `dataKey` and `sourceIdentity` track `queries`
-    [targets, dataKey, sourceIdentity],
-  )
+  // Keyed on actual ready recognition payload fields (not `dataUpdatedAt`) so:
+  // 1) same-millisecond updates when `bodyState`/`allowFetch` changes never collide, and
+  // 2) non-OTP emails resolving to `notFound` keep `readyStatusesKey === ""`, preserving
+  //    `statuses` and `VerificationCodes` identity so `ReaderAddons` does not re-render the list.
+  let readyStatusesKey = ''
+  for (let i = 0; i < targets.length; i += 1) {
+    const data = queries[i]?.data
+    const ready = readyVerificationCode(data)
+    if (ready) {
+      readyStatusesKey += `${targets[i]!.emailId}\x00${ready.code}\x00${ready.recognitionId}\x1f`
+    }
+  }
+  const statuses = useMemo(() => {
+    const next = new Map<string, VerificationCodeStatus>()
+    for (let i = 0; i < targets.length; i += 1) {
+      const data = queries[i]?.data
+      if (data && readyVerificationCode(data)) {
+        next.set(targets[i]!.emailId, data)
+      }
+    }
+    return next
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `readyStatusesKey` and `sourceIdentity` track all ready recognition results
+  }, [readyStatusesKey, sourceIdentity])
 
   const refresh = useCallback((ids?: string[]) => {
     const relevant = ids?.length ? ids : undefined

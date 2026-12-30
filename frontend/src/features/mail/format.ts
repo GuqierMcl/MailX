@@ -70,6 +70,46 @@ const sameDay = (a: Date, b: Date) =>
 
 const activeLocale = () => i18n.resolvedLanguage ?? i18n.language ?? 'zh-CN'
 
+const dtfCache = new Map<string, Intl.DateTimeFormat>()
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    dtfCache.clear()
+  })
+}
+
+export function cachedDateTimeFormat(
+  locale: string,
+  key: string,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  const cacheKey = `${locale}\0${key}`
+  let formatter = dtfCache.get(cacheKey)
+  if (!formatter) {
+    try {
+      formatter = new Intl.DateTimeFormat(locale, options)
+    } catch {
+      formatter = new Intl.DateTimeFormat(undefined, options)
+    }
+    dtfCache.set(cacheKey, formatter)
+  }
+  return formatter
+}
+
+const TIME_H23_OPTIONS: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }
+const WEEKDAY_SHORT_OPTIONS: Intl.DateTimeFormatOptions = { weekday: 'short' }
+const MONTH_DAY_NUM_OPTIONS: Intl.DateTimeFormatOptions = { month: 'numeric', day: 'numeric' }
+const YEAR_MONTH_DAY_NUM_OPTIONS: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'numeric', day: 'numeric' }
+const FULL_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
+  year: 'numeric',
+  month: 'long',
+  day: 'numeric',
+  weekday: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+}
+const SCHEDULED_DAY_OPTIONS: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' }
+const SCHEDULED_YEAR_DAY_OPTIONS: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'short', day: 'numeric' }
+
 /**
  * Relative label for very recent messages (< 1 hour old, allowing up to 2 minutes
  * of forward clock skew from a sender's server). Older timestamps return `null`
@@ -91,25 +131,20 @@ export function formatListTime(value: string, now = new Date()) {
   const recent = formatRecentRelativeTime(date, now)
   if (recent) return recent
   const locale = activeLocale()
-  if (sameDay(date, now)) return date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  if (sameDay(date, now)) return cachedDateTimeFormat(locale, 'time-h23', TIME_H23_OPTIONS).format(date)
   const yesterday = new Date(now)
   yesterday.setDate(now.getDate() - 1)
   if (sameDay(date, yesterday)) return t('mail:yesterday')
   const days = (now.getTime() - date.getTime()) / 86_400_000
-  if (days >= 0 && days < 7) return date.toLocaleDateString(locale, { weekday: 'short' })
-  if (date.getFullYear() === now.getFullYear()) return date.toLocaleDateString(locale, { month: 'numeric', day: 'numeric' })
-  return date.toLocaleDateString(locale, { year: 'numeric', month: 'numeric', day: 'numeric' })
+  if (days >= 0 && days < 7) return cachedDateTimeFormat(locale, 'weekday-short', WEEKDAY_SHORT_OPTIONS).format(date)
+  if (date.getFullYear() === now.getFullYear()) return cachedDateTimeFormat(locale, 'month-day-num', MONTH_DAY_NUM_OPTIONS).format(date)
+  return cachedDateTimeFormat(locale, 'year-month-day-num', YEAR_MONTH_DAY_NUM_OPTIONS).format(date)
 }
 
-export function formatFullTime(value: string) {
-  return new Date(value).toLocaleString(activeLocale(), {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-    weekday: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
+export function formatFullTime(value: string, locale = activeLocale()) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return cachedDateTimeFormat(locale, 'full-time', FULL_TIME_OPTIONS).format(date)
 }
 
 /** Compact label for a future scheduled send time ("今天 18:00", "明天 09:00", "12月10日 09:00"). */
@@ -117,14 +152,14 @@ export function formatScheduledTime(value: string | Date, now = new Date()) {
   const date = typeof value === 'string' ? new Date(value) : value
   if (Number.isNaN(date.getTime())) return ''
   const locale = activeLocale()
-  const time = date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  const time = cachedDateTimeFormat(locale, 'time-h23', TIME_H23_OPTIONS).format(date)
   if (sameDay(date, now)) return t('composer:schedule.todayAt', { time })
   const tomorrow = new Date(now)
   tomorrow.setDate(now.getDate() + 1)
   if (sameDay(date, tomorrow)) return t('composer:schedule.tomorrowAt', { time })
   const day = date.getFullYear() === now.getFullYear()
-    ? date.toLocaleDateString(locale, { month: 'short', day: 'numeric' })
-    : date.toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' })
+    ? cachedDateTimeFormat(locale, 'sched-day', SCHEDULED_DAY_OPTIONS).format(date)
+    : cachedDateTimeFormat(locale, 'sched-year-day', SCHEDULED_YEAR_DAY_OPTIONS).format(date)
   return `${day} ${time}`
 }
 

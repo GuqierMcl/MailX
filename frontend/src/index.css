@@ -445,6 +445,27 @@ html[data-translucent].dark .app-canvas {
   }
 }
 
+/* Suppress pointer hover flashes and 150ms color/divider/avatar transitions while the
+   virtualized mail list is actively scrolling (unlayered so it beats Tailwind's
+   `hover:bg-foreground/5` utility while keeping focus/selection/menu intact). */
+[data-list-scrolling] .mail-row,
+[data-list-scrolling] .mail-list-divider,
+[data-list-scrolling] .mail-avatar-check,
+[data-list-scrolling] [data-slot="email-mailbox-badge"] {
+  transition: none;
+}
+[data-list-scrolling] .mail-row:hover:not(:focus-within):not([data-menu-open]):not(.mail-selected):not([data-picked]) {
+  --row-wash: transparent;
+  background-color: transparent;
+  box-shadow: none;
+}
+[data-list-scrolling] .mail-row:not([data-picked]) [data-slot="email-avatar-check"] {
+  opacity: 0;
+}
+[data-list-scrolling] .mail-row:not([data-picked]) [data-slot="email-mailbox-badge"] {
+  opacity: 1;
+}
+
 /* Optional hairline between adjacent list rows (appearance.listDividers).
    Sits in the inter-row gap without changing row height, and steps aside
    next to selected, picked, menu-open, hovered, focused or swiped rows. */
@@ -453,8 +474,8 @@ html[data-translucent].dark .app-canvas {
   transition: opacity 150ms ease-out;
 }
 .mail-list-divider[data-hidden],
-.mail-row:is(:hover, :focus-within, [data-swipe-side], [data-menu-open]) + .mail-list-divider,
-.mail-list-divider:has(+ .mail-row:is(:hover, :focus-within, [data-swipe-side], [data-menu-open])),
+.mail-row:is(:hover:not([data-list-scrolling] *), :focus-within, [data-swipe-side], [data-menu-open]) + .mail-list-divider,
+.mail-list-divider:has(+ .mail-row:is(:hover:not([data-list-scrolling] *), :focus-within, [data-swipe-side], [data-menu-open])),
 .mail-compose-row:is(:hover, :focus-visible) > .mail-list-divider,
 .mail-compose-row:has(+ .mail-compose-row:is(:hover, :focus-visible)) > .mail-list-divider {
   opacity: 0;
