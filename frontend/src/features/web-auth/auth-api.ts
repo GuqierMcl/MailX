@@ -253,7 +253,7 @@ export function subscribeWebSessionExpired(listener: () => void): () => void {
   }
 }
 
-export async function authRequest<T>(path: string, init?: RequestInit): Promise<T> {
+async function authRequest<T>(path: string, init?: RequestInit, confirmWrite?: (data: T | undefined) => boolean): Promise<T> {
   const requestToken = activeCsrfToken
   const method = (init?.method ?? 'GET').toUpperCase()
   const headers = new Headers(init?.headers)
@@ -293,6 +293,14 @@ export async function authRequest<T>(path: string, init?: RequestInit): Promise<
     body = null
   }
 
+  // A gateway can return an error after a write commits. Only an explicit
+  // failure or the expected confirmation establishes the outcome.
+  if (confirmWrite) {
+    const failed = body?.ok === false && typeof body.error?.code === 'string' && body.error.code.length > 0
+    const confirmed = response.ok && body?.ok === true && confirmWrite(body.data)
+    if (!failed && !confirmed) throw new WebAuthApiError('transport', 'Unconfirmed write')
+  }
+
   if (!response.ok || !body || body.ok === false) {
     const code = body?.error?.code ?? 'request_failed'
     if (requestToken && path !== '/api/v1/auth/session') {
@@ -304,6 +312,8 @@ export async function authRequest<T>(path: string, init?: RequestInit): Promise<
 
   return body.data as T
 }
+
+export { authRequest, localCredentials }
 
 export function fetchAuthSession(signal?: AbortSignal): Promise<AuthSessionResponse> {
   return authRequest<AuthSessionResponse>('/api/v1/auth/session', { cache: 'no-store', signal })
@@ -395,6 +405,15 @@ async function sessionPost<T extends AuthSessionResponse | { session: AuthSessio
       else requestWebSessionRefresh()
     }
   }
+}
+
+// Rust uses Unicode White_Space plus U+FEFF. JS \s already includes U+FEFF.
+export function trimLocalPassword(value: string) {
+  return value.replace(/^[\s\u0085]+|[\s\u0085]+$/g, '')
+}
+
+function localCredentials<T extends LocalProof>(input: T) {
+  return { ...input, password: trimLocalPassword(input.password) }
 }
 
 export function prepareLocalOwnerSetup(input: LocalOwnerCredentials): Promise<PreparedTotp> {

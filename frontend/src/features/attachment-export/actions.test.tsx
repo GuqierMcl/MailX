@@ -61,6 +61,36 @@ function reader(mode: 'enabled' | 'offline' | 'malformed' | 'error' | 'decrypted
 afterEach(() => { setActiveCsrfToken(null); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('server attachment exports', () => {
+  it('blocks whitespace-only proof before submission and trims both fields', async () => {
+    setActiveCsrfToken('token')
+    const send = vi.fn<typeof window.fetch>(async () => Response.json({ ok: true, data: [{ id: 1, error: null }] }))
+    vi.stubGlobal('fetch', send)
+    const session: WebSession = {
+      instanceId: 'test', sessionGeneration: 1, loginMethod: 'local',
+      owner: { email: 'user@example.test', displayName: 'Test', totpEnabled: true },
+      onLoggedOut: vi.fn(), notifyOtherTabs: vi.fn(), updateSession: vi.fn(),
+    }
+    render(<WebSessionContext.Provider value={session}>
+      <Removal path="files/1/restore" targets={[{ id: 1, label: 'A/a' }]} close={vi.fn()} />
+    </WebSessionContext.Provider>)
+    const password = screen.getByLabelText(/密码/)
+    const code = screen.getByLabelText(/动态验证码/)
+    const submit = screen.getByRole('button', { name: '还原文件' })
+    await userEvent.type(password, ' \u0085 ')
+    await userEvent.type(code, '   ')
+    await userEvent.click(submit)
+    expect(password).toHaveValue('')
+    await userEvent.type(password, ' \u0085local test\ufeff ')
+    await userEvent.click(submit)
+    expect(code).toHaveValue('')
+    expect(send).not.toHaveBeenCalled()
+    await userEvent.type(code, ' 123456 ')
+    await userEvent.click(submit)
+    expect(send).toHaveBeenCalledOnce()
+    const proof = JSON.parse(String(send.mock.calls[0][1]?.body)).proof
+    expect(proof.password).toBe('local test')
+    expect(proof.totpCode).toBe('123456')
+  })
   it('never offers a transfer for malformed settings, even with a truthy enabled flag', async () => {
     const { fetch, jobs, client } = reader('malformed')
     await waitFor(() => expect(fetch).toHaveBeenCalled())

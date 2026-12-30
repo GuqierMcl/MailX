@@ -175,46 +175,55 @@ pub(super) async fn remove(
     {
         return Err(Failure::Invalid);
     }
-    authorized(access, req.proof, move |service| {
-        // Keep the entire submitted scope eligible until the last unlink. The
-        // worker guard alone does not serialize changes by other browsers.
-        let _permit = migration_job
-            .as_ref()
-            .map(|_| {
-                service
-                    .worker
-                    .cleanup
-                    .try_write()
-                    .map_err(|_| Failure::Busy)
-            })
-            .transpose()?;
-        let mut destinations = HashMap::new();
-        if let Some(job) = migration_job {
-            for candidate in service.db(|db| migration::cleanup_candidates(db, &job))? {
-                destinations.insert(candidate.id, candidate.target);
+    let (guard, permit, destinations, ids) = access
+        .mount(move |service, _| {
+            let guard = lock(service)?;
+            // Keep the entire submitted scope eligible until the last unlink. The
+            // worker guard alone does not serialize changes by other browsers.
+            let permit = migration_job
+                .as_ref()
+                .map(|_| {
+                    service
+                        .worker
+                        .cleanup
+                        .clone()
+                        .try_write_owned()
+                        .map_err(|_| Failure::Busy)
+                })
+                .transpose()?;
+            let mut destinations = HashMap::new();
+            if let Some(job) = migration_job {
+                for candidate in service.db(|db| migration::cleanup_candidates(db, &job))? {
+                    destinations.insert(candidate.id, candidate.target);
+                }
+                if req.ids.iter().any(|id| !destinations.contains_key(id)) {
+                    return Err(Failure::Conflict);
+                }
             }
-            if req.ids.iter().any(|id| !destinations.contains_key(id)) {
-                return Err(Failure::Conflict);
+            // Another device may have removed a surviving copy after the preview.
+            // Check the entire selection under the worker lock before the first unlink.
+            if let Some(confirmed) = req.last {
+                let current = preview_locations(service, &req.ids)?;
+                if current.last.iter().any(|id| !confirmed.contains(id))
+                    || current.interrupted != req.interrupted
+                {
+                    return Err(Failure::Review);
+                }
             }
-        }
-        // Another device may have removed a surviving copy after the preview.
-        // Check the entire selection under the worker lock before the first unlink.
-        if let Some(confirmed) = req.last {
-            let current = preview_locations(service, &req.ids)?;
-            if current.last.iter().any(|id| !confirmed.contains(id))
-                || current.interrupted != req.interrupted
-            {
-                return Err(Failure::Review);
-            }
-        }
-        let results = req
-            .ids
+            Ok((guard, permit, destinations, req.ids))
+        })
+        .await?;
+    authorized(access, guard, req.proof, move |service| {
+        let _permit = permit;
+        let results = ids
             .into_iter()
             .map(|id| {
-                let outcome = service.db(|db| Location::load(db, id)).and_then(|l| {
+                let outcome = service.worker.check_stop().and_then(|_| {
+                    let l = service.db(|db| Location::load(db, id))?;
                     if let Some(target) = destinations.get(&id) {
                         service.check(&service.db(|db| Location::load(db, *target))?)?;
                     }
+                    service.worker.check_stop()?;
                     service.remove_location(&l)
                 });
                 json!({"id":id,"error":outcome.err()})
@@ -236,26 +245,30 @@ pub(super) async fn restore(
     axum::extract::Path(id): axum::extract::Path<i64>,
     Json(req): Json<Restore>,
 ) -> Result<Response> {
-    authorized(access, req.proof, move |service| {
+    let guard = lock(&access.state.exports)?;
+    authorized(access, guard, req.proof, move |service| {
         let outcome = service.restore_location(id);
         Ok(vec![json!({"id":id,"error":outcome.err()})])
     })
     .await
 }
 
-async fn authorized(
-    access: Access,
-    proof: LocalProof,
-    run: impl FnOnce(&Service) -> Result<Vec<serde_json::Value>> + Send + 'static,
-) -> Result<Response> {
-    let guard = access
-        .state
-        .exports
+fn lock(service: &Service) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+    service
         .worker
         .exclusive
         .clone()
         .try_lock_owned()
-        .map_err(|_| Failure::Busy)?;
+        .map_err(|_| Failure::Busy)
+}
+
+async fn authorized(
+    access: Access,
+    guard: tokio::sync::OwnedMutexGuard<()>,
+    proof: LocalProof,
+    run: impl FnOnce(&Service) -> Result<Vec<serde_json::Value>> + Send + 'static,
+) -> Result<Response> {
+    access.state.exports.worker.check_stop()?;
     let state = access.state;
     if let Err(error) = state
         .run_auth(move |auth| {
@@ -268,6 +281,7 @@ async fn authorized(
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
         let service = &state.exports;
+        service.worker.check_stop()?;
         let results = run(service)?;
         if let Some(runtime) = state.ready_runtime() {
             runtime.emit_sse("attachment-export", json!({"files":true}));

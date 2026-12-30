@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toast'
+import { localCredentials, trimLocalPassword } from '@/features/web-auth/auth-api'
 import { WebSessionContext } from '@/features/web-auth/web-instance-security-context'
 import { checkedRequest, useExportKey } from './api'
 import { ExportError } from './folders'
@@ -53,6 +54,18 @@ export function Removal({ targets, path, close }: {
     event.preventDefault()
     if (blocked) return
     const fields = new FormData(event.currentTarget)
+    const { password, totpCode } = localCredentials({
+      password: String(fields.get('password') ?? ''),
+      totpCode: trimLocalPassword(String(fields.get('code') ?? '')),
+    })
+    if (!password || (session?.owner.totpEnabled && !totpCode)) {
+      const field = event.currentTarget.elements.namedItem(!password ? 'password' : 'code')
+      if (field instanceof HTMLInputElement) {
+        field.value = ''
+        field.reportValidity()
+      }
+      return
+    }
     const finish = writes.begin(ids)
     if (!finish) return
     event.currentTarget.reset()
@@ -64,7 +77,7 @@ export function Removal({ targets, path, close }: {
       const labels = new Map(targets.map(item => [item.id, item.label]))
       const body = {
         ids: restore ? undefined : ids, last: direct ? last : undefined, interrupted: direct ? interrupted : undefined,
-        proof: { password: fields.get('password'), totpCode: fields.get('code') || null },
+        proof: { password, totpCode: totpCode || null },
       }
       const send = () => checkedRequest<Result[]>(path, { body }, rows => {
         const remaining = new Set(ids)

@@ -965,7 +965,8 @@ mod exports {
             call(&h, &s, Method::GET, &candidates, None).await,
             json!([])
         );
-        let payload = json!({"ids":[old],"proof":{"password":"correct horse battery"}});
+        // A stale scope must be rejected before a proof is consumed.
+        let payload = json!({"ids":[old],"proof":{"password":"unused"}});
         let stale = h
             .send(request_json(
                 Method::POST,
@@ -1048,12 +1049,14 @@ mod exports {
         assert_eq!(preview["interrupted"], json!([id]));
         proof["ids"] = json!([id]);
         proof["last"] = json!([id]);
+        let mut stale = proof.clone();
+        stale["proof"]["password"] = json!("unused");
         let r = h
             .send(request_json(
                 Method::POST,
                 "/api/v1/attachment-exports/files/delete",
                 Some(&s),
-                Some(proof.clone()),
+                Some(stale),
             ))
             .await;
         assert_eq!(r.status(), StatusCode::CONFLICT);
