@@ -58,7 +58,7 @@ import type { MailDragData } from './folder-dnd'
 import { parseMailSearchHighlights, type SearchHighlightMap } from './search-highlight'
 import type { MailSearchQuery } from './date-search'
 import { hasActiveMailSearch, mailSearchSearchesBody } from './search-operators'
-import { AccountTag } from '@/features/accounts/account-mark'
+import { AccountScopeSubtitle, type AccountScopeControl } from './account-scope-subtitle'
 import { EmailContextMenuContent } from './email-context-menu'
 import type { EmailMenuCallbacks, MoveMenu, RespondKind } from './email-menu-actions'
 import { SelectionHeader, type SelectionActions } from './selection-header'
@@ -172,6 +172,8 @@ type EmailListProps = Pick<
   account?: (Pick<Account, 'displayName' | 'color'> & { emailAddress?: string }) | null
   /** Fallback account name when only the display name is passed (e.g. legacy tests). */
   accountName?: string
+  /** Optional inline switcher on the scope subtitle when 2+ eligible accounts exist in scope. */
+  accountScopeControl?: AccountScopeControl
   /** Set in the contact view: back button and the contact's name replace the plain title. */
   contact?: ContactHeading
   /** Set in a category sub-view: back button, category title, and batch read/archive actions. */
@@ -308,7 +310,7 @@ const HEADER_COMPACT_VIEW_PILL_WIDTH = 310
 
 export function EmailList(props: EmailListProps) {
   useTranslation()
-  const { title, account, accountName, contact, categoryHeading, inboxViewControl, activeTag, filter, onFilterChange, selection, selectionActions, emptyFolderAction, sentView = false, blockedView = false, emails } = props
+  const { title, account, accountName, accountScopeControl, contact, categoryHeading, inboxViewControl, activeTag, filter, onFilterChange, selection, selectionActions, emptyFolderAction, sentView = false, blockedView = false, emails } = props
   const headerRef = useRef<HTMLDivElement>(null)
   const [headerWidth, setHeaderWidth] = useState(0)
 
@@ -365,6 +367,7 @@ export function EmailList(props: EmailListProps) {
                 heading={categoryHeading}
                 account={account}
                 accountName={accountName}
+                accountScopeControl={accountScopeControl}
                 inboxViewControl={inboxViewControl}
                 compactViewBadge={compactViewBadge}
               />
@@ -384,22 +387,11 @@ export function EmailList(props: EmailListProps) {
                 ) : (
                   <h1 className="min-w-0 truncate text-base leading-tight font-semibold" title={title}>{title}</h1>
                 )}
-                {account ? (
-                  <AccountTag
-                    name={account.displayName}
-                    color={account.color}
-                    title={account.emailAddress || account.displayName}
-                    variant="inline"
-                    showFallbackBar={false}
-                    className="max-w-full self-start text-[11px] leading-tight"
-                  />
-                ) : (
-                  accountName && (
-                    <span className="max-w-full min-w-0 self-start truncate text-[11px] leading-tight font-normal text-muted-foreground" title={accountName}>
-                      {accountName}
-                    </span>
-                  )
-                )}
+                <AccountScopeSubtitle
+                  account={account}
+                  accountName={accountName}
+                  scopeControl={accountScopeControl}
+                />
               </div>
             )}
             <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -779,12 +771,14 @@ function CategoryTitle({
   heading,
   account,
   accountName,
+  accountScopeControl,
   inboxViewControl,
   compactViewBadge = false,
 }: {
   heading: CategoryHeading
   account?: (Pick<Account, 'displayName' | 'color'> & { emailAddress?: string }) | null
   accountName?: string
+  accountScopeControl?: AccountScopeControl
   inboxViewControl?: InboxViewControl
   compactViewBadge?: boolean
 }) {
@@ -820,22 +814,11 @@ function CategoryTitle({
             <InboxViewPopover control={inboxViewControl} compact={compactViewBadge} />
           )}
         </div>
-        {account ? (
-          <AccountTag
-            name={account.displayName}
-            color={account.color}
-            title={account.emailAddress || account.displayName}
-            variant="inline"
-            showFallbackBar={false}
-            className="max-w-full self-start text-[11px] leading-tight"
-          />
-        ) : (
-          accountName && (
-            <span className="max-w-full min-w-0 self-start truncate text-[11px] leading-tight font-normal text-muted-foreground" title={accountName}>
-              {accountName}
-            </span>
-          )
-        )}
+        <AccountScopeSubtitle
+          account={account}
+          accountName={accountName}
+          scopeControl={accountScopeControl}
+        />
       </div>
     </div>
   )

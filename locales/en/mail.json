@@ -1163,6 +1163,8 @@
   "activeFilterUnread": "Filter: Unread only",
   "activeFilterPriority": "Filter: Priority senders",
   "clearFilter": "Clear filter",
+  "switchAccountScope": "Switch account scope, currently {{current}}",
+  "accountScopeAllInProfile": "{{name}} (all in profile)",
   "chooseInboxView": "Choose your inbox view",
   "openInboxViewSettings": "Open inbox view settings",
   "focusedInboxTitle": "Focused List",

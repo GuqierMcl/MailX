@@ -1095,6 +1095,8 @@
   "activeFilterUnread": "筛选：仅看未读",
   "activeFilterPriority": "筛选：仅优先发件人",
   "clearFilter": "清除筛选",
+  "switchAccountScope": "切换邮箱范围，当前为{{current}}",
+  "accountScopeAllInProfile": "{{name}}（分组内全部）",
   "chooseInboxView": "选择您的收件箱视图",
   "openInboxViewSettings": "打开收件箱视图设置",
   "focusedInboxTitle": "聚焦列表",

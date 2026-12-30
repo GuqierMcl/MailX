@@ -33,6 +33,7 @@ import { toast } from '@/components/ui/toast'
 import { cn } from '@/lib/utils'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
+import { AccountScopeSubtitle, type AccountScopeControl, type HeaderScopeAccount } from '@/features/mail/account-scope-subtitle'
 import { formatFullTime, formatListTime, formatScheduledTime } from '@/features/mail/format'
 import { escapeBelongsToSomethingElse } from '@/features/mail/use-close-on-escape'
 import { useItemSelection, type ItemSelection } from '@/features/mail/use-item-selection'
@@ -204,39 +205,24 @@ function PickedMark({ picked }: { picked: boolean }) {
   )
 }
 
-type HeaderScopeAccount = Pick<Account, 'displayName' | 'color'> & { emailAddress?: string }
-
 function ListHeader({
   title,
   scopeAccount,
   scopeName,
+  scopeControl,
   trailing,
 }: {
   title: string
   scopeAccount?: HeaderScopeAccount | null
   scopeName?: string
+  scopeControl?: AccountScopeControl
   trailing?: React.ReactNode
 }) {
   return (
     <div className="flex h-12 shrink-0 items-center gap-2 px-3">
       <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
         <h1 className="min-w-0 truncate text-base leading-tight font-semibold" title={title}>{title}</h1>
-        {scopeAccount ? (
-          <AccountTag
-            name={scopeAccount.displayName}
-            color={scopeAccount.color}
-            title={scopeAccount.emailAddress || scopeAccount.displayName}
-            variant="inline"
-            showFallbackBar={false}
-            className="max-w-full self-start text-[11px] leading-tight"
-          />
-        ) : (
-          scopeName && (
-            <span className="max-w-full min-w-0 self-start truncate text-[11px] leading-tight font-normal text-muted-foreground" title={scopeName}>
-              {scopeName}
-            </span>
-          )
-        )}
+        <AccountScopeSubtitle account={scopeAccount} accountName={scopeName} scopeControl={scopeControl} />
       </div>
       {trailing}
     </div>
@@ -244,10 +230,10 @@ function ListHeader({
 }
 
 /** The pane stays a full-height column so `Empty` (flex-1) can centre in what is left under the title. */
-function EmptyShell({ title, scopeAccount, scopeName, children }: { title: string; scopeAccount?: HeaderScopeAccount | null; scopeName?: string; children: React.ReactNode }) {
+function EmptyShell({ title, scopeAccount, scopeName, scopeControl, children }: { title: string; scopeAccount?: HeaderScopeAccount | null; scopeName?: string; scopeControl?: AccountScopeControl; children: React.ReactNode }) {
   return (
     <div data-slot="list-empty" className="flex h-full min-h-0 flex-col">
-      <ListHeader title={title} scopeAccount={scopeAccount} scopeName={scopeName} />
+      <ListHeader title={title} scopeAccount={scopeAccount} scopeName={scopeName} scopeControl={scopeControl} />
       {children}
     </div>
   )
@@ -258,6 +244,7 @@ function ListShell({
   title,
   scopeAccount,
   scopeName,
+  scopeControl,
   label,
   listDensity,
   picking = false,
@@ -269,6 +256,7 @@ function ListShell({
   title: string
   scopeAccount?: HeaderScopeAccount | null
   scopeName?: string
+  scopeControl?: AccountScopeControl
   label: string
   listDensity: ListDensity
   picking?: boolean
@@ -278,7 +266,7 @@ function ListShell({
 }) {
   return (
     <div ref={containerRef} className="flex h-full min-h-0 flex-col">
-      {header ?? <ListHeader title={title} scopeAccount={scopeAccount} scopeName={scopeName} trailing={trailing} />}
+      {header ?? <ListHeader title={title} scopeAccount={scopeAccount} scopeName={scopeName} scopeControl={scopeControl} trailing={trailing} />}
       <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]]:!overflow-x-hidden [&_[data-slot=scroll-area-viewport]>div]:!block">
         <div role={picking ? 'group' : 'list'} aria-label={label} className={cn('flex animate-in flex-col px-3 py-3 duration-150 fade-in-0', LIST_DENSITY_STYLES[listDensity].listGap)}>{children}</div>
       </ScrollArea>
@@ -350,6 +338,7 @@ type DraftListProps = {
   accounts: Account[] | null
   scopeAccount?: HeaderScopeAccount | null
   scopeName?: string
+  scopeControl?: AccountScopeControl
   selectedId: string | null
   listDensity?: ListDensity
   listDividers?: boolean
@@ -367,6 +356,7 @@ export function DraftList({
   accounts,
   scopeAccount,
   scopeName,
+  scopeControl,
   selectedId,
   listDensity = 'default',
   listDividers = false,
@@ -429,11 +419,11 @@ export function DraftList({
     })
   }
 
-  if (error) return <EmptyShell title={t('composer:list.drafts')} scopeAccount={scopeAccount} scopeName={scopeName}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.draftsFailed')}</EmptyTitle><EmptyDescription className="select-text">{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
+  if (error) return <EmptyShell title={t('composer:list.drafts')} scopeAccount={scopeAccount} scopeName={scopeName} scopeControl={scopeControl}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.draftsFailed')}</EmptyTitle><EmptyDescription className="select-text">{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
   if (loading && !drafts) return <div className="min-h-0 flex-1" />
   if (!drafts || drafts.length === 0) {
     return (
-      <EmptyShell title={t('composer:list.drafts')} scopeAccount={scopeAccount} scopeName={scopeName}>
+      <EmptyShell title={t('composer:list.drafts')} scopeAccount={scopeAccount} scopeName={scopeName} scopeControl={scopeControl}>
         <Empty>
           <EmptyHeader>
             <EmptyMedia variant="icon"><HugeiconsIcon icon={File01Icon} /></EmptyMedia>
@@ -452,6 +442,7 @@ export function DraftList({
         title={t('composer:list.drafts')}
         scopeAccount={scopeAccount}
         scopeName={scopeName}
+        scopeControl={scopeControl}
         label={t('composer:list.draftsLabel')}
         listDensity={listDensity}
         picking={picking}
@@ -555,6 +546,7 @@ type OutboxListProps = {
   accounts: Account[] | null
   scopeAccount?: HeaderScopeAccount | null
   scopeName?: string
+  scopeControl?: AccountScopeControl
   selectedId: string | null
   listDensity?: ListDensity
   listDividers?: boolean
@@ -589,6 +581,7 @@ export function OutboxList({
   accounts,
   scopeAccount,
   scopeName,
+  scopeControl,
   selectedId,
   listDensity = 'default',
   listDividers = false,
@@ -759,11 +752,11 @@ export function OutboxList({
     }
   }
 
-  if (error) return <EmptyShell title={t('composer:list.outbox')} scopeAccount={scopeAccount} scopeName={scopeName}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.outboxFailed')}</EmptyTitle><EmptyDescription className="select-text">{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
+  if (error) return <EmptyShell title={t('composer:list.outbox')} scopeAccount={scopeAccount} scopeName={scopeName} scopeControl={scopeControl}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.outboxFailed')}</EmptyTitle><EmptyDescription className="select-text">{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
   if (loading && !items) return <div className="min-h-0 flex-1" />
   if (!items || items.length === 0) {
     return (
-      <EmptyShell title={t('composer:list.outbox')} scopeAccount={scopeAccount} scopeName={scopeName}>
+      <EmptyShell title={t('composer:list.outbox')} scopeAccount={scopeAccount} scopeName={scopeName} scopeControl={scopeControl}>
         <Empty>
           <EmptyHeader>
             <EmptyMedia variant="icon"><HugeiconsIcon icon={MailUpload01Icon} /></EmptyMedia>
@@ -782,6 +775,7 @@ export function OutboxList({
         title={t('composer:list.outbox')}
         scopeAccount={scopeAccount}
         scopeName={scopeName}
+        scopeControl={scopeControl}
         label={t('composer:list.outboxLabel')}
         listDensity={listDensity}
         picking={picking}
