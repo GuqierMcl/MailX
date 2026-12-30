@@ -54,6 +54,7 @@ jobs:
     name: Plan server image action
     if: >-
       github.repository == 'GuqierMcl/MailX' &&
+      startsWith(github.event.release.tag_name || inputs.tag, 'v') &&
       (
         github.event_name == 'workflow_dispatch' ||
         github.event.action == 'published' ||

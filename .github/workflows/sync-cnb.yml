@@ -3,14 +3,14 @@
 # users in mainland China. GitHub stays the source of record, so every ref is
 # force-pushed and the mirror is never ahead.
 #
-# Needs CNB_TOKEN in the `cnb-mirror` environment (scoped to `main` and `v*`
-# tags) with write access to NIEEX/MailX. The destination is fixed to the
-# upstream repository so forks never publish there.
+# Needs CNB_TOKEN in the `cnb-mirror` environment (scoped to `main`, `v*`, and
+# `mobile-v*` tags) with write access to NIEEX/MailX. The destination is fixed
+# to the upstream repository so forks never publish there.
 name: Sync CNB
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "mobile-v*"]
   delete:
   schedule:
     # Every six hours, offset from the top of the hour to avoid runner spikes.

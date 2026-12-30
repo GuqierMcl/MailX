@@ -6,8 +6,8 @@
 # source of record and preserving MailX's "draft smoke-test -> manual publish"
 # workflow: draft releases are never mirrored.
 #
-# Needs CNB_TOKEN in the `cnb-mirror` environment (scoped to `main` and `v*`
-# tags) with write access to NIEEX/MailX plus `repo-cnb-trigger:rw`.
+# Needs CNB_TOKEN in the `cnb-mirror` environment (scoped to `main`, `v*`, and
+# `mobile-v*` tags) with write access to NIEEX/MailX plus `repo-cnb-trigger:rw`.
 name: Mirror release to CNB
 
 on:
