@@ -12,7 +12,8 @@ use super::types::{
 };
 use crate::{
     AppError, DraftOrigin, ErrorCode, MailxCore, RunMailRuleRequest,
-    tools::{Grant, rules as rule_tools},
+    mail::action_items::ActionItemStatus,
+    tools::{Grant, reminders as reminder_tools, rules as rule_tools},
 };
 
 /// Characters of the body shown on a send confirmation.
@@ -91,6 +92,10 @@ pub(crate) fn build(
         | "mail_archive"
         | "mail_set_aside"
         | "mail_tags"
+        | "mail_snooze"
+        | "mail_watch_reply"
+        | "reminders_dismiss"
+        | "action_item_set_status"
         | "accounts_refresh_sync" => (
             ConfirmAction::Organize,
             organize_details(core, grant, tool, arguments)?,
@@ -327,6 +332,75 @@ fn organize_details(
                 remove: resolve_labels("removeTags"),
             }
         }
+        "mail_snooze" => {
+            let until = match arguments.get("snoozedUntil") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(raw)) => Some(
+                    reminder_tools::validate_future_rfc3339(raw, "snoozedUntil")
+                        .map_err(|_| AppError::validation("snoozedUntil"))?,
+                ),
+                Some(_) => return Err(AppError::validation("snoozedUntil")),
+            };
+            OrganizeChange::Snooze { until }
+        }
+        "mail_watch_reply" => {
+            let due_at = match arguments.get("dueAt") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(raw)) => Some(
+                    reminder_tools::validate_future_rfc3339(raw, "dueAt")
+                        .map_err(|_| AppError::validation("dueAt"))?,
+                ),
+                Some(_) => return Err(AppError::validation("dueAt")),
+            };
+            OrganizeChange::WatchReply { due_at }
+        }
+        "reminders_dismiss" => OrganizeChange::DismissReminders,
+        "action_item_set_status" => {
+            let status = str_arg(arguments, "status")
+                .and_then(ActionItemStatus::from_db)
+                .ok_or_else(|| AppError::validation("status"))?;
+            let items = arguments
+                .get("items")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AppError::validation("items"))?;
+            if items.is_empty() || items.len() > reminder_tools::MAX_ACTION_ITEM_BATCH {
+                return Err(AppError::validation("items"));
+            }
+            let mut count = 0u32;
+            let mut item_count = 0u32;
+            let mut subjects = Vec::new();
+            let mut seen_emails = HashSet::new();
+            let mut seen_pairs = HashSet::new();
+            for entry in items {
+                let Some(email_id) = entry.get("emailId").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(item_id) = entry.get("itemId").and_then(Value::as_str) else {
+                    continue;
+                };
+                if !seen_pairs.insert((email_id, item_id)) {
+                    continue;
+                }
+                let Ok(mail) = core.email_summary(email_id) else {
+                    continue;
+                };
+                if !grant.accounts.permits(&mail.account_id) {
+                    continue;
+                }
+                item_count = item_count.saturating_add(1);
+                if seen_emails.insert(email_id) {
+                    count = count.saturating_add(1);
+                    if subjects.len() < MAX_SUBJECTS {
+                        subjects.push(clip(&mail.subject, MAX_SUBJECT_CHARS));
+                    }
+                }
+            }
+            return Ok(ConfirmationDetails::Organize {
+                change: OrganizeChange::ActionItemStatus { status, item_count },
+                count,
+                subjects,
+            });
+        }
         "accounts_refresh_sync" => OrganizeChange::Refresh,
         _ => OrganizeChange::Flags {
             is_read: arguments.get("isRead").and_then(Value::as_bool),
@@ -335,7 +409,75 @@ fn organize_details(
     };
     let mut count = 0u32;
     let mut subjects = Vec::new();
-    if tool != "accounts_refresh_sync" {
+    if tool == "reminders_dismiss" {
+        let rids = arguments.get("reminderIds").and_then(Value::as_array);
+        let eids = arguments.get("emailIds").and_then(Value::as_array);
+        let total = rids
+            .map_or(0, Vec::len)
+            .saturating_add(eids.map_or(0, Vec::len));
+        if total == 0 || total > reminder_tools::MAX_REMINDER_BATCH {
+            return Err(AppError::validation("input"));
+        }
+        let mut seen_reminders = HashSet::new();
+        if let Some(rids) = rids {
+            for id in rids.iter().filter_map(Value::as_str) {
+                if !seen_reminders.insert(id.to_owned()) {
+                    continue;
+                }
+                let Ok(Some((acct, subject))) = core.resolve_tool_reminder_subject(id) else {
+                    continue;
+                };
+                if !grant.accounts.permits(&acct) {
+                    continue;
+                }
+                count = count.saturating_add(1);
+                if subjects.len() < MAX_SUBJECTS {
+                    subjects.push(clip(&subject, MAX_SUBJECT_CHARS));
+                }
+            }
+        }
+        let mut seen_emails = HashSet::new();
+        if let Some(eids) = eids {
+            for id in eids.iter().filter_map(Value::as_str) {
+                if !seen_emails.insert(id.to_owned()) {
+                    continue;
+                }
+                let Ok((acct, subject)) = core.watchable_email_account_id(id) else {
+                    continue;
+                };
+                if !grant.accounts.permits(&acct) {
+                    continue;
+                }
+                count = count.saturating_add(1);
+                if subjects.len() < MAX_SUBJECTS {
+                    subjects.push(clip(
+                        subject.as_deref().unwrap_or_default(),
+                        MAX_SUBJECT_CHARS,
+                    ));
+                }
+            }
+        }
+    } else if tool == "mail_watch_reply" {
+        let ids = arguments
+            .get("emailIds")
+            .and_then(Value::as_array)
+            .ok_or_else(|| AppError::validation("emailIds"))?;
+        for id in ids.iter().filter_map(Value::as_str).take(50) {
+            let Ok((acct, subject)) = core.watchable_email_account_id(id) else {
+                continue;
+            };
+            if !grant.accounts.permits(&acct) {
+                continue;
+            }
+            count = count.saturating_add(1);
+            if subjects.len() < MAX_SUBJECTS {
+                subjects.push(clip(
+                    subject.as_deref().unwrap_or_default(),
+                    MAX_SUBJECT_CHARS,
+                ));
+            }
+        }
+    } else if tool != "accounts_refresh_sync" {
         let ids = arguments
             .get("emailIds")
             .and_then(Value::as_array)

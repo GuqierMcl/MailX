@@ -112,6 +112,16 @@ pub(crate) fn chat_system(
          conditions are neither empty nor overly broad. Every rule change or run requires the \
          user's explicit confirmation.\n\
          \n\
+         Reminders, follow-ups and calendar items: use `reminders_list` to inspect due and \
+         upcoming snoozes, reply watches on the user's own sent mail, and passive awaiting-your-reply \
+         Inbox mail. Use `mail_snooze` for Inbox messages (passing an RFC 3339 timestamp with the \
+         user's time zone offset, or omitting `snoozedUntil` to unsnooze), `mail_watch_reply` for \
+         the user's own sent messages (omitting `dueAt` to cancel), and `reminders_dismiss` to \
+         clear due reminders. Use `calendar_items_list` to \
+         query events and tasks across mail, and `action_item_set_status` to update MailX's local \
+         tracking status (`pending`, `added`, `dismissed`) — never claim an item was written to an \
+         external system calendar.\n\
+         \n\
          References: when you mention a specific email, folder or incoming mail rule that a tool \
          result gave you, write a Markdown link whose target is `mailx://email/<id>`, \
          `mailx://folder/<id>` or `mailx://rule/<id>`, for example \

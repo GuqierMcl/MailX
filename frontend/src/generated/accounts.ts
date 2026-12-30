@@ -2039,7 +2039,7 @@ localOnlyStars: number, };
 
 export type MailChangeSource = "user" | "mcp" | "ai";
 
-export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "setAside" | "unsetAside" | "undoSetAside" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened" | "watchReply" | "unwatchReply" | "undoWatchReply" | "reminderDue" | "reminderDismissed" | "senderRule" | "tags" | "categories" | "rules";
+export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "setAside" | "unsetAside" | "undoSetAside" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened" | "watchReply" | "unwatchReply" | "undoWatchReply" | "reminderDue" | "reminderDismissed" | "senderRule" | "tags" | "categories" | "rules" | "actionItems";
 
 export type MailStateChanged = { accountIds: Array<string>, emailIds: Array<string>, source: MailChangeSource, kind: MailStateChangeKind, changedCount: number,
 /**
@@ -3623,11 +3623,13 @@ export type FinishedReason = "stop" | "limit" | "length";
 
 export type ToolStatus = "running" | "done" | "failed" | "denied";
 
-export type ToolUndo = { "type": "archive", token: string, } | { "type": "setAside", token: string, } | { "type": "flags", restore: Array<FlagRestore>, } | { "type": "tags", restore: Array<TagRestore>, };
+export type ToolUndo = { "type": "archive", token: string, } | { "type": "setAside", token: string, } | { "type": "snooze", token: string, } | { "type": "watchReply", token: string, } | { "type": "remindersDismiss", snoozeToken: string | null, watchReplyToken: string | null, awaitingReplyEmailIds: Array<string>, } | { "type": "flags", restore: Array<FlagRestore>, } | { "type": "tags", restore: Array<TagRestore>, } | { "type": "actionItems", restore: Array<ActionItemStatusRestore>, };
 
 export type FlagRestore = { emailId: string, isRead: boolean | null, isStarred: boolean | null, };
 
 export type TagRestore = { emailId: string, addTagIds: Array<string>, removeTagIds: Array<string>, };
+
+export type ActionItemStatusRestore = { emailId: string, itemId: string, status: ActionItemStatus, };
 
 export type ConfirmAction = "send" | "cancelSend" | "organize" | "aiDraft" | "userDraft" | "rule";
 
@@ -3635,7 +3637,15 @@ export type ConfirmWarning = "newRecipient" | "notInConversation" | "hasAttachme
 
 export type ConfirmAttachment = { fileName: string, size: number, };
 
-export type OrganizeChange = { "type": "archive" } | { "type": "unarchive" } | { "type": "setAside" } | { "type": "unsetAside" } | { "type": "flags", isRead: boolean | null, isStarred: boolean | null, } | { "type": "tags", add: Array<string>, remove: Array<string>, } | { "type": "refresh" };
+export type OrganizeChange = { "type": "archive" } | { "type": "unarchive" } | { "type": "setAside" } | { "type": "unsetAside" } | { "type": "flags", isRead: boolean | null, isStarred: boolean | null, } | { "type": "tags", add: Array<string>, remove: Array<string>, } | { "type": "snooze",
+/**
+ * Normalized UTC RFC 3339 wake time, or `None` when unsnoozing.
+ */
+until: string | null, } | { "type": "watchReply",
+/**
+ * Normalized UTC RFC 3339 follow-up deadline, or `None` when canceling watch.
+ */
+dueAt: string | null, } | { "type": "dismissReminders" } | { "type": "actionItemStatus", status: ActionItemStatus, itemCount: number, } | { "type": "refresh" };
 
 export type ConfirmDraftChange = { "type": "create" } | { "type": "update", fields: Array<string>, } | { "type": "delete" } | { "type": "attachmentAdded", fileName: string, } | { "type": "attachmentRemoved", fileName: string, };
 

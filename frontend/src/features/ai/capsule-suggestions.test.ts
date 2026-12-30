@@ -20,7 +20,7 @@ describe('capsule suggestions', () => {
       expect(new Set(picks.map((pick) => pick.key)).size).toBe(picks.length)
       for (const pick of picks) seen.add(pick.key)
     }
-    expect(seen.size).toBe(8)
+    expect(seen.size).toBe(10)
   })
 
   it('names a sender only when there is one, shortened', () => {

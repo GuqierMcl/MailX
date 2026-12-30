@@ -3,12 +3,16 @@
 use std::collections::HashMap;
 
 use crate::{
-    AppError, ErrorCode, MailxCore,
+    AppError, CoreEvent, ErrorCode, MailChangeSource, MailStateChangeKind, MailStateChanged,
+    MailxCore,
     mail::{
         action_items::{
             ActionItemExportInput, ActionItemStatus, DetectedActionItem, format_task_text,
         },
         calendar,
+    },
+    storage::action_items::{
+        ActionItemStatusRestoreRow, CalendarItemsQueryOutcome, CalendarQueryParams,
     },
 };
 
@@ -76,5 +80,42 @@ impl MailxCore {
             return Err(AppError::validation("actionItem.title"));
         }
         Ok(text)
+    }
+
+    pub(crate) fn query_calendar_items(
+        &self,
+        params: &CalendarQueryParams,
+    ) -> Result<CalendarItemsQueryOutcome, AppError> {
+        self.read_accounts()?.query_calendar_items(params)
+    }
+
+    pub(crate) fn set_action_items_status_with_restores(
+        &self,
+        items: &[(String, String)],
+        status: ActionItemStatus,
+        account_ids: Vec<String>,
+        source: MailChangeSource,
+    ) -> Result<(u32, u32, Vec<ActionItemStatusRestoreRow>), AppError> {
+        let (processed_count, changed_count, restores) = self
+            .accounts()?
+            .set_action_items_status_with_restores(items, status)?;
+        if changed_count > 0 {
+            let mut email_ids: Vec<String> = Vec::new();
+            for row in &restores {
+                if !email_ids.contains(&row.email_id) {
+                    email_ids.push(row.email_id.clone());
+                }
+            }
+            self.events
+                .emit(&CoreEvent::MailStateChanged(MailStateChanged {
+                    account_ids,
+                    email_ids,
+                    source,
+                    kind: MailStateChangeKind::ActionItems,
+                    changed_count,
+                    undo_token: None,
+                }));
+        }
+        Ok((processed_count, changed_count, restores))
     }
 }

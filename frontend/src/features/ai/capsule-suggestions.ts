@@ -34,6 +34,7 @@ function pool(type: ChatContext['type'] | 'none', facts: SuggestionFacts): Candi
       { key: 'deadline', text: () => t('ai:suggest.email.deadline') },
       { key: 'keyPoints', text: () => t('ai:suggest.email.keyPoints') },
       { key: 'explain', text: () => t('ai:suggest.email.explain') },
+      { key: 'snooze', text: () => t('ai:suggest.email.snooze') },
       { key: 'createRule', text: () => t('ai:suggest.email.createRule') },
       { key: 'moreFrom', needs: 'sender', text: () => t('ai:suggest.email.moreFrom', { name: sender }) },
     ]
@@ -57,6 +58,8 @@ function pool(type: ChatContext['type'] | 'none', facts: SuggestionFacts): Candi
     default: return [
       { key: 'latestFrom', needs: 'sender', text: () => t('ai:suggest.mail.latestFrom', { name: sender }) },
       { key: 'deadlines', text: () => t('ai:suggest.mail.deadlines') },
+      { key: 'schedule', text: () => t('ai:suggest.mail.schedule') },
+      { key: 'reminders', text: () => t('ai:suggest.mail.reminders') },
       { key: 'archiveOld', text: () => t('ai:suggest.mail.archiveOld') },
       { key: 'important', text: () => t('ai:suggest.mail.important') },
       { key: 'needReply', text: () => t('ai:suggest.mail.needReply') },
