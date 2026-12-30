@@ -3506,7 +3506,7 @@ fn imap_failure(error: ImapError) -> BodyFailureCode {
         // Transient server refusal when the OAuth grant itself is still usable.
         ImapError::OAuthRejected => BodyFailureCode::Protocol,
         ImapError::ProviderPolicy => BodyFailureCode::ProviderPolicy,
-        ImapError::Net(_) | ImapError::Timeout => BodyFailureCode::Network,
+        ImapError::Net(_) | ImapError::Timeout | ImapError::ServerBusy => BodyFailureCode::Network,
         _ => BodyFailureCode::Protocol,
     }
 }

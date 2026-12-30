@@ -77,7 +77,15 @@ impl ReceiveGuard {
         result: Result<T, ImapError>,
     ) -> Result<T, ImapError> {
         match self.check(result) {
-            Err(ImapError::Protocol(_)) if self.is_clean() && self.ended() => {
+            Err(ImapError::Protocol(_) | ImapError::Net(crate::net::NetError::Connect(_)))
+                if self.is_clean() && self.ended() =>
+            {
+                Err(crate::imap::login_disconnected())
+            }
+            Err(ImapError::Net(crate::net::NetError::Connect(ref reason)))
+                if self.is_clean()
+                    && reason == crate::imap::CONNECTION_CLOSED_BEFORE_COMPLETION =>
+            {
                 Err(crate::imap::login_disconnected())
             }
             other => other,

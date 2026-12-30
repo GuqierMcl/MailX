@@ -71,7 +71,9 @@ impl Session {
                     .await
                     .map_err(|error| read_failure("IDLE", &error))?
                     .ok_or_else(|| {
-                        ImapError::Protocol("IMAP connection closed before completion".into())
+                        ImapError::Net(crate::net::NetError::Connect(
+                            "IMAP connection closed before completion".into(),
+                        ))
                     })?;
                 let parsed = response.parsed();
                 if policy::response(parsed) {
@@ -85,9 +87,9 @@ impl Session {
                         ..
                     } if done_tag == &tag => return Err(ImapError::Rejected),
                     response if is_bye(response) => {
-                        return Err(ImapError::Protocol(
+                        return Err(ImapError::Net(crate::net::NetError::Connect(
                             "IMAP connection closed before completion".into(),
-                        ));
+                        )));
                     }
                     response => pending |= is_change(response),
                 }
@@ -161,7 +163,9 @@ impl IdleSession {
                     .await
                     .map_err(|error| read_failure("DONE", &error))?
                     .ok_or_else(|| {
-                        ImapError::Protocol("IMAP connection closed before completion".into())
+                        ImapError::Net(crate::net::NetError::Connect(
+                            "IMAP connection closed before completion".into(),
+                        ))
                     })?;
                 let parsed = response.parsed();
                 if policy::response(parsed) {
@@ -175,9 +179,9 @@ impl IdleSession {
                     } if tag == &self.tag => return Ok::<_, ImapError>(changed),
                     Response::Done { .. } => return Err(ImapError::Rejected),
                     response if is_bye(response) => {
-                        return Err(ImapError::Protocol(
+                        return Err(ImapError::Net(crate::net::NetError::Connect(
                             "IMAP connection closed before completion".into(),
-                        ));
+                        )));
                     }
                     response => changed |= is_change(response),
                 }
