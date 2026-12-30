@@ -218,9 +218,9 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 | 命令与参数 | 结果 |
 | --- | --- |
-| `window_get_chrome`，无参数 | `{ platform, leading, trailing, state, translucent }`：平台、标题内容前后要绘制的按钮、`{ maximized, fullscreen, focused }`、窗口背后是否有系统材质（目前仅 macOS 为 true） |
+| `window_get_chrome`，无参数 | `{ platform, leading, trailing, state, translucent }`：平台、标题内容前后要绘制的按钮、`{ maximized, fullscreen, focused }`、窗口是否支持系统材质（目前仅 macOS 为 true） |
 | `window_perform`，`{ action }` | `action` 为 `minimize` / `toggleMaximize` / `toggleFullscreen` / `close` / `startDragging` / `titleBarDoubleClick` |
-| `window_set_theme`，`{ theme }` | `theme` 为 `system` / `light` / `dark`；只作用于调用窗口，使窗口材质与应用主题一致 |
+| `window_set_theme`，`{ theme, windowTranslucency? }` | `theme` 为 `system` / `light` / `dark`；只作用于调用窗口。macOS 上传入布尔值 `windowTranslucency` 时启用或移除系统材质，省略时保持原状 |
 
 状态变化通过 `mailx://window-state` 事件推送，定向到变化所属的窗口（main 或各写信窗口）。`titleBarDoubleClick` 由宿主按系统偏好执行：macOS 读取“连按窗口标题栏”设置，Linux 读取 GtkSettings 的 `gtk-titlebar-double-click`，Windows 切换最大化。Linux 按钮布局来自 `gtk-decoration-layout`；macOS 保留系统红绿灯。这两个命令对 main 和写信窗口都开放，且只作用于调用它的窗口；写信窗口的双击偏好与 Linux 按钮布局与 main 完全相同。
 
@@ -399,6 +399,8 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 开启[加密偏好同步](../architecture/e2ee-sync.md)后，分组定义与快捷键会跨设备同步，账号引用会映射到本机邮箱。切换分组只改变本机的 `activeProfileId`。从 `.mailxbak` 导入分组时，恢复备份中仍有效的选择，否则回到“全部账号”。
 
 `now`（`NowSettings`，设计见[「此刻」页面 4.3](../architecture/now-page.md#43-模块与排布)）记录「此刻」页的模块偏好：`arrangement`（`auto` 默认 / `fixed`，序列化为 camelCase）、`order`（固定顺序的模块 id 数组，空表示默认顺序）、`hidden`（永久隐藏的模块 id 数组）。模块 id 由界面定义，核心不认识具体模块：保存时丢弃格式不对的项（小写字母开头的 ASCII 字母串，最长 32 字符），去重并保持顺序，每个数组最多 32 项，**不认识但格式正确的 id 保留**，使降级后再升级不丢设置，不返回 `validation`。旧文件缺少该节时补默认值；手工编辑的文件里类型错误的字段单独回到默认值（与 `badge` 相同）。该节随 `settings_update` 的 `now` 整节替换，由“设置 → 外观 → 此刻”修改，页面上的“不再显示”也写入 `hidden`；“今天先不看”只存在本机 `localStorage`（`mailx.now.snoozed`），不进入设置文件。
+
+`appearance.windowTranslucency` 是布尔值，默认及旧配置缺省时为 `true`。仅 macOS 桌面端显示此开关，主窗口和独立写信窗口共用该偏好。
 
 `appearance.groupByDate` 是布尔值，默认 `true`。`appearance.weekStartsOn` 是 `WeekStartsOn`，取 `monday`（默认）、`tuesday`、`wednesday`、`thursday`、`friday`、`saturday` 或 `sunday`。`appearance.sidebarMotion` 是 `SidebarMotion`，取 `full`（全部，默认：悬停动态图标与追光 + 滑动选中）、`selection`（仅滑动选中）或 `off`（关闭，仍保留文件夹与侧边栏展开/收起过渡）；非法值提交返回 `validation`，`field` 为 `appearance.sidebarMotion`，手工编辑文件中的非法值加载时回到 `full`。`appearance.sidebarFolderStyle` 是 `SidebarFolderStyle`，取 `standard`（默认：引导线与行尾箭头）或 `compact`（无引导线、紧凑缩进、箭头在图标左侧）；非法值提交返回 `validation`，`field` 为 `appearance.sidebarFolderStyle`，手工编辑文件中的非法值加载时回到 `standard`。旧设置文件缺少这些字段时分别补默认值，外观设置提交时随 `appearance` 整节保存。日期分组字段仅用于前端展示，邮件查询及游标继续按原顺序分页。日期边界与显示规则见[界面设计](../architecture/ui-design.md#邮件列表按日期分组)。
 

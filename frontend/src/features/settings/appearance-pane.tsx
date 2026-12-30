@@ -125,6 +125,13 @@ export function AppearancePane({ client, focusRequest }: { client: MailxClient; 
         <SettingsRow label={t('settings:accent')} anchor="appearance.accent">
           <AccentChoice value={appearance.accentColor} onChange={(accentColor) => change({ accentColor })} />
         </SettingsRow>
+        {supports('windowTranslucency') && (
+          <SettingsRow label={t('settings:windowTranslucency')} description={t('settings:windowTranslucencyHint')}
+            htmlFor="appearance.windowTranslucency" anchor="appearance.windowTranslucency">
+            <Switch id="appearance.windowTranslucency" checked={appearance.windowTranslucency}
+              onCheckedChange={(windowTranslucency) => change({ windowTranslucency })} />
+          </SettingsRow>
+        )}
         <SettingsRow label={t('settings:mailDarkMode')} description={t('settings:mailDarkModeDescription')} anchor="appearance.mailTheme">
           <SettingsSegmentedControl
             ariaLabel={t('settings:mailDarkMode')}
@@ -133,7 +140,7 @@ export function AppearancePane({ client, focusRequest }: { client: MailxClient; 
             onChange={(mailTheme) => change({ mailTheme })}
           />
         </SettingsRow>
-        <SettingsSaveError update={update} fields={['theme', 'appIcon', 'mailTheme', 'accentColor']} message={t('settings:saveFailed')} />
+        <SettingsSaveError update={update} fields={['theme', 'appIcon', 'mailTheme', 'accentColor', 'windowTranslucency']} message={t('settings:saveFailed')} />
       </SettingsGroup>
 
       <SidebarCustomization

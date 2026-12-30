@@ -327,8 +327,7 @@ pub(crate) struct WindowChrome {
     /// Controls drawn by the frontend after the title content.
     trailing: Vec<WindowButton>,
     state: WindowState,
-    /// The window material shows through a transparent webview, so the frontend
-    /// may draw the canvas translucent. Only macOS applies one today.
+    /// Whether this window supports a translucent canvas, independent of user preference.
     translucent: bool,
 }
 
@@ -747,6 +746,17 @@ fn watch_page_load(app: &AppHandle, visible: bool, attempt: u32, boot: &Arc<Page
     });
 }
 
+#[cfg(target_os = "macos")]
+fn menu_material() -> WindowEffectsConfig {
+    WindowEffectsConfig {
+        effects: vec![Effect::Menu],
+        state: Some(EffectState::FollowsWindowActiveState),
+        radius: None,
+        color: None,
+        interactive: false,
+    }
+}
+
 /// The platform title bar treatment shared by every window: macOS keeps the
 /// traffic lights over a transparent title bar, other platforms drop system
 /// decorations and the frontend draws the controls.
@@ -763,13 +773,7 @@ pub(crate) fn style_builder<'a, R: tauri::Runtime, M: Manager<R>>(
         // The system menu material behind a transparent webview; the frontend
         // draws the canvas translucent and keeps the islands opaque.
         .transparent(true)
-        .effects(WindowEffectsConfig {
-            effects: vec![Effect::Menu],
-            state: Some(EffectState::FollowsWindowActiveState),
-            radius: None,
-            color: None,
-            interactive: false,
-        });
+        .effects(menu_material());
     #[cfg(not(target_os = "macos"))]
     let builder = builder.decorations(false);
     builder
@@ -796,7 +800,18 @@ pub(crate) enum WindowTheme {
     Dark,
 }
 
-pub(crate) fn set_theme(window: &WebviewWindow, theme: WindowTheme) -> tauri::Result<()> {
+pub(crate) fn set_theme(
+    window: &WebviewWindow,
+    theme: WindowTheme,
+    window_translucency: Option<bool>,
+) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    if let Some(enabled) = window_translucency {
+        window.set_effects(enabled.then(menu_material))?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window_translucency;
+
     window.set_theme(match theme {
         WindowTheme::System => None,
         WindowTheme::Light => Some(tauri::Theme::Light),

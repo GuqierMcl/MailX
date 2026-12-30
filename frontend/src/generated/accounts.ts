@@ -1464,7 +1464,7 @@ export type SidebarMotion = "full" | "selection" | "off";
 
 export type SidebarFolderStyle = "standard" | "compact";
 
-export type AppearanceSettings = { theme: ThemeMode, appIcon: AppIcon,
+export type AppearanceSettings = { theme: ThemeMode, appIcon: AppIcon, windowTranslucency: boolean,
 /**
  * `""` or a lowercase `#rrggbb` color.
  */

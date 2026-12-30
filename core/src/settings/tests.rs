@@ -827,6 +827,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "appearance": {
                     "theme": "system",
                     "appIcon": "dark",
+                    "windowTranslucency": true,
                     "accentColor": "",
                     "interfaceFont": "",
                     "mailFont": "",
@@ -5045,6 +5046,28 @@ fn network_settings_validate_repair_and_migrate_legacy_service_routes() {
         .unwrap();
     assert!(!repaired.recovered);
     assert_eq!(repaired.settings.network.route, DefaultNetworkRoute::System);
+}
+
+#[test]
+fn window_translucency_defaults_on_and_persists_when_disabled() {
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let mut appearance = store.get().unwrap().settings.appearance;
+    assert!(appearance.window_translucency);
+    appearance.window_translucency = false;
+    store
+        .patch(SettingsPatch {
+            appearance: Some(appearance.clone()),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    let reopened = SettingsStore::open(directory.path()).unwrap();
+    assert_eq!(reopened.get().unwrap().settings.appearance, appearance);
 }
 
 #[test]

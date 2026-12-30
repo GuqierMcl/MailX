@@ -96,14 +96,23 @@ describe('host capabilities', () => {
   })
 
   it('gives a development browser on synthetic data the desktop surface, so it can be previewed', async () => {
+    vi.stubGlobal('navigator', { platform: 'MacIntel' })
     // `bun run dev` in a plain browser: the mock stands in for the desktop core.
     const { supports } = await loadCapabilities('browser', { VITE_MAILX_BACKEND: '' })
     expect(supports('downloadDirectory')).toBe(true)
+    expect(supports('windowTranslucency')).toBe(false)
     expect(supports('autostart')).toBe(true)
     expect(supports('nativeMcpAgentSetup')).toBe(true)
   })
 
-  it('gives the desktop shell every capability', async () => {
+  it.each(['Linux x86_64', 'Win32'])('keeps the %s desktop canvas opaque', async (platform) => {
+    vi.stubGlobal('navigator', { platform })
+    const { supports } = await loadCapabilities('desktop')
+    expect(supports('windowTranslucency')).toBe(false)
+  })
+
+  it('gives the macOS desktop shell every capability', async () => {
+    vi.stubGlobal('navigator', { platform: 'MacIntel' })
     const { capabilities, supports } = await loadCapabilities('desktop', { VITE_MAILX_SEED: '', VITE_MAILX_BACKEND: '' })
     for (const name of Object.keys(capabilities) as Capability[]) {
       expect(supports(name), name).toBe(true)

@@ -3,6 +3,7 @@ import { act, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
+import * as host from '@/lib/host'
 import { DEFAULT_APPEARANCE } from '@/lib/appearance'
 import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
 import { SettingsDialog, type SettingsTarget } from './settings-dialog'
@@ -202,12 +203,33 @@ describe('settings dialog', () => {
     await waitFor(() => expect(undo).toHaveTextContent('关闭（立即发送）'))
   })
 
+  it('saves the macOS window material choice and rolls back a failed change', async () => {
+    const client = testClient()
+    const supports = host.supports
+    const capability = vi.spyOn(host, 'supports').mockImplementation((name) => name === 'windowTranslucency' || supports(name))
+    try {
+      renderDialog(client, { section: 'appearance' })
+      const toggle = await screen.findByRole('switch', { name: '毛玻璃效果' })
+      expect(toggle).toBeChecked()
+      await userEvent.click(toggle)
+      expect(client.updateSettings).toHaveBeenLastCalledWith({ appearance: { ...DEFAULT_APPEARANCE, windowTranslucency: false } })
+      await waitFor(() => expect(toggle).not.toBeChecked())
+      client.updateSettings.mockRejectedValue(new MailxClientError({ code: 'validation', field: 'appearance.windowTranslucency', message: '保存失败' }))
+      await userEvent.click(toggle)
+      expect(await screen.findByText('未能保存设置')).toBeInTheDocument()
+      await waitFor(() => expect(toggle).not.toBeChecked())
+    } finally {
+      capability.mockRestore()
+    }
+  })
+
   it('saves appearance choices through the client', async () => {
     const client = testClient()
     renderDialog(client, { section: 'appearance' })
     await userEvent.click(await screen.findByRole('radio', { name: '深色' }))
     expect(client.updateSettings).toHaveBeenLastCalledWith({ appearance: { ...DEFAULT_APPEARANCE, theme: 'dark' } })
     expect(await screen.findByRole('radio', { name: '深色' })).toBeChecked()
+    expect(screen.queryByRole('switch', { name: '毛玻璃效果' })).not.toBeInTheDocument()
 
     const appIconGroup = screen.getByRole('radiogroup', { name: '应用图标' })
     expect(within(appIconGroup).getByRole('radio', { name: '黑色' })).toBeChecked()

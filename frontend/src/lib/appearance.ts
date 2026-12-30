@@ -14,6 +14,7 @@ export const MAIL_FONT_SIZE_DEFAULT = 14
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   theme: 'system',
   appIcon: 'dark',
+  windowTranslucency: true,
   accentColor: '',
   interfaceFont: '',
   mailFont: '',
@@ -183,8 +184,6 @@ function applyTheme(theme: ThemeMode) {
   const query = window.matchMedia('(prefers-color-scheme: dark)')
   const update = () =>
     document.documentElement.classList.toggle('dark', theme === 'dark' || (theme === 'system' && query.matches))
-  // The window material follows the window's own appearance, which has to match the page.
-  syncWindowTheme(theme)
   update()
   if (theme !== 'system') return
   query.addEventListener('change', update)
@@ -202,6 +201,9 @@ export function appLogoUrl(appIcon: AppIcon = 'dark'): string {
 export function applyAppearance(appearance: AppearanceSettings) {
   const style = document.documentElement.style
   document.documentElement.dataset.appIcon = appearance.appIcon
+  // Keep the user's preference separate from the material reported by window_get_chrome.
+  document.documentElement.toggleAttribute('data-opaque-canvas', appearance.windowTranslucency === false)
+  syncWindowTheme(appearance.theme, appearance.windowTranslucency)
   applyTheme(appearance.theme)
   const hasAccent = /^#[0-9a-f]{6}$/i.test(appearance.accentColor)
   if (hasAccent) {
@@ -267,6 +269,7 @@ export function cachedAppearance(bootInstance?: string): AppearanceSettings {
       return {
         theme: THEMES.includes(cached.theme as string) ? (cached.theme as ThemeMode) : 'system',
         appIcon: cached.appIcon === 'light' ? 'light' : 'dark',
+        windowTranslucency: cached.windowTranslucency !== false,
         accentColor: typeof cached.accentColor === 'string' ? cached.accentColor : '',
         interfaceFont: typeof cached.interfaceFont === 'string' ? cached.interfaceFont : '',
         mailFont: typeof cached.mailFont === 'string' ? cached.mailFont : '',

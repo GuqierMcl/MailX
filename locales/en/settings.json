@@ -172,6 +172,8 @@
   "previewThree": "3 lines",
   "color": "Colors",
   "colorMode": "Color mode",
+  "windowTranslucency": "Window translucency",
+  "windowTranslucencyHint": "Let the background show through the sidebar and title bar. Turn off for a solid color.",
   "appIcon": "App icon",
   "appIconDark": "Black",
   "appIconLight": "White",

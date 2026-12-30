@@ -358,8 +358,8 @@ macOS 使用系统菜单栏，Windows 在标题栏最小化按钮左侧固定一
 第一阶段刻意不做毛玻璃，只改结构。现在的做法：
 
 - 窗口级材质只在 macOS 配置：`desktop/src/window_chrome.rs` 的 `style_builder` 让窗口透明并套用系统 `Menu` 材质（NSVisualEffectView，随窗口激活状态变化；换成 `Sidebar` 更淡，`HudWindow` 恒为深色不适用），因此需要 `macos-private-api` 特性与 `tauri.conf.json` 的 `macOSPrivateApi`（该特性不适用于 Mac App Store 分发）。Windows（Mica / Acrylic）与 Linux 没有实现，保持不透明画布。
-- `window_get_chrome` 返回 `translucent`，标题栏据此给 `<html>` 加 `data-translucent`；`index.css` 在该属性下把 `.app-canvas` 的 `--sidebar` 等变量改成半透明，所以画布色仍只在这几个变量里。浏览器预览没有窗口材质，`translucent` 恒为 false。
-- 系统材质跟随窗口自己的明暗，所以应用主题变化时前端调用 `window_set_theme`（`system` / `light` / `dark`），让窗口与页面一致；固定主题下同样半透明。
+- `window_get_chrome` 返回 `translucent`，标题栏据此给 `<html>` 加 `data-translucent`；`boot.js` 和 `applyAppearance` 在用户关闭毛玻璃效果时设置 `data-opaque-canvas`。`index.css` 仅在窗口支持材质且未设置该不透明标记时把 `.app-canvas` 的 `--sidebar` 等变量改成半透明，所以画布色仍只在这几个变量里。浏览器预览没有窗口材质，`translucent` 恒为 false。
+- 系统材质跟随窗口自己的明暗，所以应用主题变化时前端调用 `window_set_theme`（`system` / `light` / `dark`），让窗口与页面一致。macOS 的“设置 → 外观 → 毛玻璃效果”默认开启，切换时各窗口通过同一命令的 `windowTranslucency` 参数移除或恢复系统材质。进入或退出全屏不会改变偏好。
 - 没有使用 CSS `backdrop-filter`：它只能模糊页面内部，不能替代窗口级材质。
 - 岛保持不透明，以保证文字可读；描边与阴影沿用现有 token。
 
