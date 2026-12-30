@@ -183,7 +183,7 @@ GitHub 始终是发布与更新的唯一事实源，CNB（`https://cnb.cool/NIEE
 
   - **构建与产物**：
     - **Android（`ubuntu-24.04`）**：编译 `mailx-mobile-ffi`（`--release --arm64-only`），经 `expo prebuild --platform android --clean`（`MAILX_ANDROID_ARCHS=arm64-v8a`）与 `./gradlew assembleRelease` 产出单架构正式签名 APK `MailX-Mobile_<版本>_android-arm64.apk`，校验 `apksigner` 签名与 ABI 切片，并单独归档未裁剪 `.so` 与 R8 `mapping.txt` 符号表（30 天）。
-    - **iOS（`macos-26`）**：编译 `mailx-mobile-ffi`（`--release --device-only`），经 `expo prebuild --platform ios --clean`、`xcodebuild archive` 与 `xcodebuild -exportArchive` 导出签名 `.ipa`，校验 `Apple Distribution` 签名、归档 `.dSYM` 符号表（30 天），并在 `mobile-v*` 标签触发（或手动 `workflow_dispatch` 勾选 `upload_testflight`）时自动上传至 App Store Connect（默认仅进入 **Internal TestFlight**，不会自动推送给外部测试者）。
+    - **iOS（`xcode-27`）**：编译 `mailx-mobile-ffi`（`--release --device-only`），经 `expo prebuild --platform ios --clean`、`xcodebuild archive` 与 `xcodebuild -exportArchive` 导出签名 `.ipa`，校验 `Apple Distribution` 签名、归档 `.dSYM` 符号表（30 天），并在 `mobile-v*` 标签触发（或手动 `workflow_dispatch` 勾选 `upload_testflight`）时自动上传至 App Store Connect（默认仅进入 **Internal TestFlight**，不会自动推送给外部测试者）。
   - **草稿发布与 CNB 镜像**：
     - `mobile-v*` 标签在双端构建均成功后，自动创建带 **`Draft` + `Pre-release`** 标记的 GitHub Release（挂 `MailX-Mobile_<版本>_android-arm64.apk`、`SHA256SUMS.txt` 与 `.github/mobile-release-install-notes.md`）。`Pre-release` 标记确保移动端发布绝不会抢占桌面端更新器依赖的仓库 `Latest Release`。
     - 维护者在安卓真机下载草稿 APK 冒烟、在 iPhone Internal TestFlight 完成冒烟后，于 GitHub 点击 **Publish release**（保持 Pre-release 勾选；`sync-cnb-release.yml` 会自动将 APK 与 `SHA256SUMS.txt` 镜像至 CNB 国内下载源且保留桌面端 CNB `latest` 不变），并在 App Store Connect 中按需将该构建加入外部测试组（External Testing）。
