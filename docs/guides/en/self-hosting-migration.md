@@ -2,10 +2,14 @@
 title: Migrate a self-hosted instance
 description: Set up single-owner MailX Server on a fresh volume, reconnect or sync mail accounts, transfer local mail and prepare for rollback.
 sidebar:
-  label: Migrate a server
+  label: Migrate from legacy test build
 ---
 
-When moving from an earlier test deployment to single-owner MailX Server, **start with an empty volume and configure the new instance from scratch**. Older versions stored data per user. The new version binds the mail database and credentials to the instance and rejects the old volume even if it had just one user. To restore a backup of the same version, follow the [full-volume restore procedure](/en/docs/self-hosting/#back-up-and-restore).
+:::note
+This page **only applies when moving from an early multi-user test build (0.9.x test instance)** to single-owner MailX Server. For a new deployment, start with [Quick start](/en/docs/self-hosting/). For regular backups and restores, see [Backup, upgrade & recovery](/en/docs/self-hosting-maintenance/).
+:::
+
+When moving from an earlier test deployment to single-owner MailX Server, **start with an empty volume and configure the new instance from scratch**. Older versions stored data per user. The new version binds the mail database and credentials to the instance and rejects the old volume even if it had just one user. To restore a backup of the same version, follow the [full-volume restore procedure](/en/docs/self-hosting-maintenance/#back-up-and-restore-an-instance).
 
 **Give each person a separate instance.** One person can keep multiple mailboxes and Spaces in the same workspace. Use a separate persistent volume, master key and site address for each instance. Keep the old installation until everyone has checked their data.
 

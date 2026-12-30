@@ -24,8 +24,7 @@ MailX 是开源免费的邮件工作台，支持 macOS、Windows 和 Linux。你
 - [联系人与通讯录](/zh-CN/docs/contacts/)：管理本地联系人、往来联系人、分组、vCard 导入导出与自动加入收件人。
 - [翻译邮件](/zh-CN/docs/translation/)：就地翻译外文邮件，排版不变，随时切回原文。
 - [使用 AI 助手](/zh-CN/docs/ai/)：接入 AI 服务商或本机模型，帮你找邮件、总结长信、辅助写信。
-- [自托管 MailX Server](/zh-CN/docs/self-hosting/)：运行浏览器工作台，配置 HTTPS 并备份实例。
-- [迁移自托管实例](/zh-CN/docs/self-hosting-migration/)介绍如何在空卷上重新配置、从同步库取回邮箱设置、按需手动迁移和回退。
+- [自托管 MailX Server](/zh-CN/docs/self-hosting/)：用 Docker 在自己的服务器或 NAS 上部署浏览器工作台、配置 HTTPS 与备份。
 - [隐私](/zh-CN/docs/privacy/)：看看 MailX 把什么留在你的电脑上，又会在什么时候连接网络。
 
 ## 需要帮助？
