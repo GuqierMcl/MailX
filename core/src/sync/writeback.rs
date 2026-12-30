@@ -1400,7 +1400,10 @@ mod tests {
         .await;
         let queue = Recorder::default();
         let result = push_changes(&mut session, &queue, vec![change(1, Flag::Seen, true)]).await;
-        assert!(matches!(result, Err(ImapError::Protocol(_))));
+        assert!(matches!(
+            result,
+            Err(ImapError::Net(crate::net::NetError::Connect(_)))
+        ));
         assert!(queue.calls().iter().all(|call| !call.starts_with("finish")));
         let _ = server.await;
     }
@@ -1976,7 +1979,7 @@ mod tests {
             events.lock().unwrap().as_slice(),
             [DiagnosticEvent::ImapDeletionFailure {
                 command: ImapDeletionCommand::UidCopy,
-                outcome: ImapDiagnosticOutcome::Protocol,
+                outcome: ImapDiagnosticOutcome::Transport,
                 messages: 1,
                 attempt: 1,
                 ..

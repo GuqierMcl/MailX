@@ -178,7 +178,21 @@ mod tests {
             (READY, &["{tag} OK\r\n"], Stage::Capabilities),
             (
                 READY,
+                &["{tag} OK\r\n", "* BYE going down\r\n"],
+                Stage::Capabilities,
+            ),
+            (
+                READY,
                 &["{tag} OK\r\n", "* CAPABILITY IMAP4rev1 ID\r\n{tag} OK\r\n"],
+                Stage::Capabilities,
+            ),
+            (
+                READY,
+                &[
+                    "{tag} OK\r\n",
+                    "* CAPABILITY IMAP4rev1 ID\r\n{tag} OK\r\n",
+                    "* BYE going down\r\n",
+                ],
                 Stage::Capabilities,
             ),
         ] {
@@ -230,6 +244,22 @@ mod tests {
             (
                 READY,
                 &["{tag} NO [ALERT] Too many simultaneous connections. secret-marker\r\n"],
+                ImapError::ServerBusy,
+                Stage::Login,
+                Reason::BusyWording,
+            ),
+            (
+                READY,
+                &["{tag} NO [ALERT] Temporary system problem. Try again later. secret-marker\r\n"],
+                ImapError::ServerBusy,
+                Stage::Login,
+                Reason::BusyWording,
+            ),
+            (
+                READY,
+                &[
+                    "{tag} NO [ALERT] Account exceeded command or bandwidth limits. secret-marker\r\n",
+                ],
                 ImapError::ServerBusy,
                 Stage::Login,
                 Reason::BusyWording,
