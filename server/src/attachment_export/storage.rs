@@ -6,7 +6,7 @@ use super::{
 };
 use rustix::{
     fs::{self, AtFlags, Mode, OFlags, RenameFlags},
-    io::Errno,
+    io::{Errno, retry_on_intr},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -49,7 +49,7 @@ fn open(dir: &OpenDir, name: &str) -> Result<File> {
         return Err(Failure::Invalid);
     }
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
-    fs::openat(&dir.handle, name, flags, Mode::empty())
+    retry_on_intr(|| fs::openat(&dir.handle, name, flags, Mode::empty()))
         .map(File::from)
         .map_err(|e| match e {
             Errno::LOOP => Failure::Changed,
@@ -63,11 +63,24 @@ pub(super) fn temporary(name: &str) -> bool {
 pub(super) fn random() -> String {
     format!(".mailx-{}", Uuid::new_v4())
 }
-fn inspect(file: &mut File) -> Result<Stamp> {
+fn inspect(dir: &OpenDir, file: &mut File) -> Result<Stamp> {
     let identity = identity(file)?;
     file.rewind()?;
     let mut hash = Sha256::new();
-    let size = io::copy(file, &mut hash)?;
+    let mut size = 0;
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        dir.worker.check_stop()?;
+        let n = match file.read(&mut buffer) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+        size += n as u64;
+    }
     file.rewind()?;
     Ok(Stamp {
         identity,
@@ -78,18 +91,22 @@ fn inspect(file: &mut File) -> Result<Stamp> {
 pub(super) fn rename(dir: &OpenDir, from: &str, to: &str) -> Result<()> {
     // For same-directory regular files with validated names, Linux also
     // reports EINVAL when the filesystem cannot honor RENAME_NOREPLACE.
-    fs::renameat_with(&dir.handle, from, &dir.handle, to, RenameFlags::NOREPLACE).map_err(|err| {
-        match err {
+    retry_on_intr(|| fs::renameat_with(&dir.handle, from, &dir.handle, to, RenameFlags::NOREPLACE))
+        .map_err(|err| match err {
             Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP => Failure::Unsupported,
+            e if e == Errno::NOTSUP => Failure::Unsupported,
             other => other.into(),
-        }
-    })
+        })
 }
 fn fallback(e: Errno) -> bool {
-    matches!(
-        e,
-        Errno::XDEV | Errno::MLINK | Errno::OPNOTSUPP | Errno::NOSYS
-    )
+    // Darwin distinguishes ENOTSUP and EOPNOTSUPP. Linux filesystems
+    // without a link operation can return EPERM even for our own files.
+    e == Errno::NOTSUP
+        || (cfg!(target_os = "linux") && e == Errno::PERM)
+        || matches!(
+            e,
+            Errno::XDEV | Errno::MLINK | Errno::OPNOTSUPP | Errno::NOSYS
+        )
 }
 fn link_result(result: rustix::io::Result<()>) -> Result<bool> {
     match result {
@@ -99,20 +116,16 @@ fn link_result(result: rustix::io::Result<()>) -> Result<bool> {
     }
 }
 fn link(target: &OpenDir, source: &OpenDir, name: &str, temp: &str) -> Result<bool> {
-    link_result(fs::linkat(
-        &source.handle,
-        name,
-        &target.handle,
-        temp,
-        AtFlags::empty(),
-    ))
+    link_result(retry_on_intr(|| {
+        fs::linkat(&source.handle, name, &target.handle, temp, AtFlags::empty())
+    }))
 }
 impl OpenDir {
     pub fn verify(&self, name: &str, expected: &Stamp) -> Result<File> {
         let mut file = open(self, name)?;
         if identity(&file)? != expected.identity
             || file.metadata()?.len() != expected.size
-            || inspect(&mut file)? != *expected
+            || inspect(self, &mut file)? != *expected
         {
             return Err(Failure::Changed);
         }
@@ -137,7 +150,7 @@ impl OpenDir {
             }
             return Err(e);
         }
-        if let Err(e) = fs::unlinkat(&self.handle, quarantine, AtFlags::empty()) {
+        if let Err(e) = retry_on_intr(|| fs::unlinkat(&self.handle, quarantine, AtFlags::empty())) {
             if !staged {
                 let _ = rename(self, quarantine, name);
             }
@@ -148,12 +161,14 @@ impl OpenDir {
     }
     pub fn stage(&self) -> Result<Staged<'_>> {
         let temp = random();
-        let file: File = fs::openat(
-            &self.handle,
-            temp.as_str(),
-            CREATE,
-            Mode::from_raw_mode(0o660),
-        )?
+        let file: File = retry_on_intr(|| {
+            fs::openat(
+                &self.handle,
+                temp.as_str(),
+                CREATE,
+                Mode::from_raw_mode(0o660),
+            )
+        })?
         .into();
         let identity = identity(&file)?;
         Ok(Staged {
@@ -178,7 +193,7 @@ impl OpenDir {
         if identity(&file)? != record.identity {
             return Err(Failure::Changed);
         }
-        fs::unlinkat(&self.handle, record.writing.as_str(), AtFlags::empty())?;
+        retry_on_intr(|| fs::unlinkat(&self.handle, record.writing.as_str(), AtFlags::empty()))?;
         self.handle.sync_all()?;
         Ok(())
     }
@@ -311,7 +326,9 @@ impl Drop for Staged<'_> {
             && let Ok(file) = open(self.dir, &self.temp)
             && identity(&file).as_ref() == Ok(&self.identity)
         {
-            let _ = fs::unlinkat(&self.dir.handle, self.temp.as_str(), AtFlags::empty());
+            let _ = retry_on_intr(|| {
+                fs::unlinkat(&self.dir.handle, self.temp.as_str(), AtFlags::empty())
+            });
         }
     }
 }
@@ -382,6 +399,8 @@ mod tests {
     fn partial_recovery_checks_identity_before_removal() {
         let root = crate::test_support::instance_dir();
         let dir = OpenDir {
+            protected: Default::default(),
+            worker: Default::default(),
             handle: File::open(root.path()).unwrap(),
             info: Directory {
                 id: "root".into(),
@@ -407,6 +426,8 @@ mod tests {
     fn recovery_skips_a_preexisting_name() {
         let root = crate::test_support::instance_dir();
         let dir = OpenDir {
+            protected: Default::default(),
+            worker: Default::default(),
             handle: File::open(root.path()).unwrap(),
             info: Directory {
                 id: "root".into(),
@@ -420,7 +441,7 @@ mod tests {
             parent: dir.identity().unwrap(),
             name: "a.txt".into(),
             temp: stage.temp.clone(),
-            stamp: inspect(&mut stage.file).unwrap(),
+            stamp: inspect(&dir, &mut stage.file).unwrap(),
             kind: "copy".into(),
         };
         let saved = dir.resume("a.txt", &pending, |_| Ok(true)).unwrap();
@@ -436,6 +457,8 @@ mod tests {
     fn independent_copy_stops_before_the_next_chunk() -> Result<()> {
         let root = crate::test_support::instance_dir();
         let dir = OpenDir {
+            protected: Default::default(),
+            worker: Default::default(),
             handle: File::open(root.path())?,
             info: Directory {
                 id: "root".into(),
@@ -469,6 +492,8 @@ mod tests {
     fn publish_link_copy_and_recover() {
         let root = crate::test_support::instance_dir();
         let dir = OpenDir {
+            protected: Default::default(),
+            worker: Default::default(),
             handle: File::open(root.path()).unwrap(),
             info: Directory {
                 id: "root".into(),

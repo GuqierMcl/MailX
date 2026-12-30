@@ -39,6 +39,9 @@ fn probe_and_publication_classify_the_same_link_errors() {
     for e in [Errno::XDEV, Errno::NOSYS, Errno::MLINK, Errno::OPNOTSUPP] {
         assert_eq!(link_result(Err(e)), Ok(false));
     }
+    assert_eq!(link_result(Err(Errno::NOTSUP)), Ok(false));
+    #[cfg(target_os = "linux")]
+    assert_eq!(link_result(Err(Errno::PERM)), Ok(false));
     assert_eq!(link_result(Err(Errno::ACCESS)), Err(Failure::Permission));
     assert_eq!(link_result(Err(Errno::NOSPC)), Err(Failure::Full));
     assert_eq!(link_result(Err(Errno::IO)), Err(Failure::Storage));

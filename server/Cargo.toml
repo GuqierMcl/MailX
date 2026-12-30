@@ -53,11 +53,14 @@ uuid = { version = "1", features = ["v4"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
-unicode-normalization = "0.1"
+rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1.11"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+icu_properties = "2"
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 mailx-core = { workspace = true, features = ["test-support"] }
