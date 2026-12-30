@@ -38,6 +38,17 @@ pub(crate) fn selected_env(names: &[&str]) -> Result<HashMap<String, String>, St
 pub fn expand_file_vars(
     mut vars: HashMap<String, String>,
 ) -> Result<HashMap<String, String>, String> {
+    // A broken optional export mount must never select another directory or
+    // prevent the mailbox from starting. Keep padding until path validation.
+    if let Some(raw) = vars.get("MAILX_EXPORT_DIR_FILE") {
+        let value = crate::config::trim_data_path(raw, "MAILX_EXPORT_DIR_FILE")
+            .ok()
+            .filter(|path| !path.is_empty())
+            .and_then(|path| read_first_line(Path::new(path)).ok())
+            .map(|line| line.to_string())
+            .unwrap_or_default();
+        vars.insert("MAILX_EXPORT_DIR".into(), value);
+    }
     // Keep the two master key sources distinct until their exclusivity is checked.
     for name in [
         "MAILX_BIND",

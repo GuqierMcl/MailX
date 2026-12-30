@@ -1,7 +1,16 @@
 import { useId, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
+import { FailureBoundary } from '@/components/failure-boundary'
+import type { MailxClient } from '@/lib/mailx-client'
+import { reportFailureTo } from '@/lib/report-failure'
+import { ExportSettingsSummary } from '@/features/attachment-export/export-summary'
+import type { ExportNavigation } from './use-export-navigation'
+import { useExportControls } from '@/features/attachment-export/save-settings'
+import { webTransport } from '@/lib/host/env'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
+import { ExportSettingsPage } from '@/features/attachment-export/export-settings'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { leaveAccessConfirmation, parseAccessOrigin } from '@/features/web-auth/access-confirmation'
@@ -14,6 +23,42 @@ import { WebAuthApiError, type InstanceAccess, type InstanceNetwork, type Instan
 import { authErrorKey } from '@/features/web-auth/auth-errors'
 import { useInstanceSettings, useSaveInstanceSettings } from './instance-settings'
 import { SettingsGroup, SettingsPage, SettingsRow } from './settings-layout'
+
+type ServerProps = { onNavigate?: (section: 'mcp') => void; onEnter?: () => void }
+
+type ExportProps = { exportsNav: ExportNavigation; client: MailxClient } | { exportsNav?: never; client?: never }
+
+export function WebServerPane({ exportsNav, client, ...props }: ServerProps & ExportProps) {
+  if (!webTransport || !exportsNav || props.onEnter) return <ServerOverview {...props} />
+  return <ServerWithExports navigation={exportsNav} client={client} {...props} />
+}
+
+function ServerWithExports({ navigation, client, ...props }: ServerProps & { navigation: ExportNavigation; client: MailxClient }) {
+  const { t } = useTranslation('settings')
+  const [slot, setSlot] = useState<HTMLDivElement | null>(null)
+  const detail = !!navigation.page
+  return <>
+    {/* Keep the server form outside the export boundary so a retry never resets its drafts. */}
+    <div hidden={detail} className="min-h-full">
+      <ServerOverview {...props} summary={<div className="contents" ref={setSlot} />} />
+    </div>
+    <FailureBoundary key={navigation.session} area="app" onFailure={reportFailureTo(client)} resetKey={detail} fallback={retry => {
+      const notice = <ErrorNotice layout={detail ? 'centered' : 'inline'} message={t('exports.viewFailed')}
+        actionLabel={t('retry')} onAction={retry} />
+      return detail ? <div className="flex h-full min-h-0 flex-col p-6">{notice}</div> : slot && createPortal(notice, slot)
+    }}>
+      <ExportViews slot={slot} navigation={navigation} />
+    </FailureBoundary>
+  </>
+}
+
+function ExportViews({ slot, navigation }: { slot: HTMLDivElement | null; navigation: ExportNavigation }) {
+  const controls = useExportControls()
+  return <>
+    {slot && createPortal(<ExportSettingsSummary controls={controls} open={navigation.open} />, slot)}
+    {navigation.page && <ExportSettingsPage controls={controls} page={navigation.page} navigate={navigation.setPage} contentRef={navigation.contentRef} />}
+  </>
+}
 
 function ServerDetails({ settings }: { settings: InstanceSettings }) {
   const { t } = useTranslation(['settings', 'common'])
@@ -92,7 +137,7 @@ function validationMessage(field: string | null) {
   }
 }
 
-export function WebServerPane({ onNavigate, onEnter }: { onNavigate?: (section: 'mcp') => void; onEnter?: () => void }) {
+function ServerOverview({ onNavigate, onEnter, summary }: ServerProps & { summary?: ReactNode }) {
   const { t } = useTranslation(['settings', 'common'])
   const id = useId()
   const query = useInstanceSettings()
@@ -239,6 +284,7 @@ export function WebServerPane({ onNavigate, onEnter }: { onNavigate?: (section: 
     <SettingsPage footer={reloadNotice}>
       {verification}
       <ServerDetails settings={settings} />
+      {summary}
       <AccessSettings confirmed={access} draft={draft.access} pending={!!pendingAccess} disabled={disabled}
         invalidField={invalidOrigin ?? field} onChange={next => {
           setInvalidOrigin(null)

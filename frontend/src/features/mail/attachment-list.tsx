@@ -19,6 +19,7 @@ import { cn } from '@/lib/utils'
 import { useSettings } from '@/features/settings/settings-queries'
 import { formatSize } from './format'
 import { classifyAttachmentVisual, isPreviewableImageAttachment, middleTruncateFilename } from './attachment-format'
+import { ExportActions } from '@/features/attachment-export/actions'
 import { AttachmentContextMenu } from './attachment-context-menu'
 import { AttachmentOpenDialog, type PendingAttachmentOpen } from './attachment-open-dialog'
 import { ImageLightbox, type LightboxImageItem } from './image-lightbox'
@@ -294,6 +295,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
             client={client}
             emailId={emailId}
             attachment={attachment}
+            stored={!saveOne}
             directSave={directSave}
             save={saveFile}
             open={openFile}
@@ -325,6 +327,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
               : t('mail:saveZip')}
           </Button>
         )}
+        {!saveOne && <ExportActions client={client} emailId={emailId} files={listed} />}
         {!saveOne && <Popover open={selecting} onOpenChange={setSelecting}>
           <PopoverTrigger render={<Button size="xs" variant="ghost" className="h-6 px-2 text-muted-foreground hover:text-foreground" />}>{t('mail:chooseAttachments')}</PopoverTrigger>
           <PopoverContent side={popoverSide} align="end" aria-label={t('mail:chooseAttachments')}>
@@ -340,6 +343,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
                 </label>
               ))}
             </div>
+            <ExportActions client={client} emailId={emailId} selected files={listed.filter(file => selected.includes(file.id))} />
             <Button size="sm" disabled={!selected.length || save.kind === 'saving'} onClick={() => void pack(selected, () => setSelecting(false))}>{t('mail:saveZip')}</Button>
           </PopoverContent>
         </Popover>}
@@ -489,6 +493,7 @@ export function HeaderAttachmentButton({
               </Button>
             )}
           </div>
+          {!saveOne && <ExportActions client={client} emailId={emailId} files={listed} />}
           <ul className="flex max-h-72 flex-col gap-1.5 overflow-y-auto">
             {listed.map((attachment) => {
               const canPreview = previewableImages.some((item) => item.id === attachment.id)
@@ -498,6 +503,7 @@ export function HeaderAttachmentButton({
                   client={client}
                   emailId={emailId}
                   attachment={attachment}
+                  stored={!saveOne}
                   directSave={directSave}
                   save={saveFile}
                   open={openFile}
@@ -536,10 +542,11 @@ export function HeaderAttachmentButton({
   )
 }
 
-function AttachmentItem({ client, emailId, attachment, directSave, save: saveFile, open: openFile, copy: copyFile, onPreview, onSaveAllZip, savingAllZip = false, onNestedOverlayChange, fullWidth = false }: {
+function AttachmentItem({ stored, client, emailId, attachment, directSave, save: saveFile, open: openFile, copy: copyFile, onPreview, onSaveAllZip, savingAllZip = false, onNestedOverlayChange, fullWidth = false }: {
   client: MailxClient
   emailId: string
   attachment: AttachmentSummary
+  stored: boolean
   directSave: boolean
   save: SaveOneAttachment
   open?: OpenOneAttachment
@@ -730,6 +737,7 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
       <AttachmentContextMenu
         client={client}
         rawFilename={attachment.filename}
+        exportActions={stored ? <ExportActions mode="menu" client={client} emailId={emailId} files={[attachment]} /> : undefined}
         onOpenChange={onNestedOverlayChange ? (next) => onNestedOverlayChange(`menu:${itemKey}`, next) : undefined}
         onPreview={onPreview}
         onOpen={openFile ? open : undefined}
@@ -768,6 +776,7 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
             </div>
           )}
           <div className="ml-0.5 flex shrink-0 items-center gap-0.5">
+            {stored && <ExportActions mode="icon" client={client} emailId={emailId} files={[attachment]} />}
             {onPreview && (
               <button
                 type="button"

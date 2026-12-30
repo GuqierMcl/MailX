@@ -243,6 +243,12 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'webAccount.history', section: 'webAccount', labelKey: 'webHistoryTitle', keywords: 'sign-in login history IP 登录 记录 历史 失败' },
 
   // Self-hosted server instance (self-hosted Web only)
+  { id: 'server.exports', section: 'server', labelKey: 'exports.title', keywords: 'NAS attachment exports 共享目录 附件 转存' },
+  { id: 'server.exports.folder', section: 'server', labelKey: 'exports.default', keywords: 'default folder migration 默认目录 迁移' },
+  { id: 'server.exports.directories', section: 'server', labelKey: 'exports.directories', keywords: 'favorite directories 常用目录 收藏 新建目录' },
+  { id: 'server.exports.jobs', section: 'server', labelKey: 'exports.jobs', keywords: 'jobs tasks history retry 历史 任务 重试' },
+  { id: 'server.exports.files', section: 'server', labelKey: 'exports.manage', keywords: 'files storage 转存文件 保存位置' },
+  { id: 'server.exports.method', section: 'server', labelKey: 'exports.method', keywords: 'hard links independent copies storage method 硬链接 独立副本 保存方式' },
   { id: 'server.runtime', section: 'server', labelKey: 'webServer.runtime', keywords: 'instance runtime status master key body origin 实例 运行 状态 主密钥' },
   { id: 'server.publicOrigin', section: 'server', labelKey: 'webServer.publicOrigin', descriptionKey: 'webServer.publicHint', keywords: 'public origin domain url 访问 地址 域名 主站' },
   { id: 'server.trustedProxies', section: 'server', labelKey: 'webServer.trustedProxies', descriptionKey: 'webServer.proxyHint', keywords: 'trusted reverse proxy 受信任 反向 代理' },

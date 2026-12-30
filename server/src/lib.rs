@@ -14,6 +14,8 @@
 
 mod access;
 pub mod api;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod attachment_export;
 pub mod auth;
 pub mod body_server;
 pub mod config;

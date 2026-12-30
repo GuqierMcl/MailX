@@ -57,6 +57,7 @@ import {
   isPreviewableImageAttachment,
   middleTruncateFilename,
 } from '@/features/mail/attachment-format'
+import { ExportActions } from '@/features/attachment-export/actions'
 import { AttachmentContextMenu } from '@/features/mail/attachment-context-menu'
 import { AttachmentOpenDialog, type PendingAttachmentOpen } from '@/features/mail/attachment-open-dialog'
 import { emailQuery, formatListTime, formatSize } from '@/features/mail/format'
@@ -1155,6 +1156,7 @@ function CorrespondenceAndAttachmentsPanel({
                     key={`${item.emailId}:${item.attachment.id}`}
                     client={client}
                     rawFilename={item.attachment.filename}
+                    exportActions={<ExportActions mode="menu" client={client} emailId={item.emailId} files={[item.attachment]} />}
                     onPreview={imgIdx >= 0 ? () => setPreviewIndex(imgIdx) : undefined}
                     onOpen={client.openAttachment ? () => void openAttachment(item) : undefined}
                     onCopy={canCopyAttachment ? () => void copyAttachment(item) : undefined}
@@ -1202,6 +1204,7 @@ function CorrespondenceAndAttachmentsPanel({
                             {copyingKeys.has(tokenKey) ? <Spinner className="size-3.5" aria-label={t('mail:copyingAttachment')} /> : <HugeiconsIcon icon={Copy01Icon} className="size-3.5" />}
                           </IconButton>
                         )}
+                        <ExportActions mode="icon" client={client} emailId={item.emailId} files={[item.attachment]} />
                         <IconButton label={t('contacts:saveAttachment')} className="size-6" onClick={() => void saveAttachment(item)}>
                           <HugeiconsIcon icon={Download04Icon} className="size-3.5" />
                         </IconButton>

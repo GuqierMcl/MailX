@@ -11,6 +11,12 @@ services:
       # - "127.0.0.1:8081:8081"
     volumes:
       - ./mailx-data:/data
+      # Optional attachment export. Prepare a separate writable directory first.
+      # - type: bind
+      #   source: /volume1/mailx-attachments
+      #   target: /exports
+      #   bind:
+      #     create_host_path: false
       # Optional external vault key file (otherwise auto-generated at /data/auth/master.key):
       # - ./secrets/mailx-master-key:/run/secrets/mailx_master_key:ro
     # Configure sign-in, trusted proxies, outbound access and remote MCP in Settings > Server.

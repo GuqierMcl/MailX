@@ -25,9 +25,28 @@ impl From<mailx_core::AppError> for RequestError {
     }
 }
 
+/// Shared instance database for blocking export tasks. Keep the instance lock alive
+/// for detached work, without giving the worker access to authentication methods.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone)]
+pub(crate) struct InstanceDatabase(Arc<AuthStore>);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl InstanceDatabase {
+    pub(crate) fn with_connection<T>(
+        &self,
+        op: impl FnOnce(&rusqlite::Connection) -> T,
+    ) -> Result<T, AuthError> {
+        let conn = self.0.lock_conn()?;
+        Ok(op(&conn))
+    }
+}
+
 pub struct AppState {
     pub config: Arc<ServerConfig>,
     pub branding: crate::web_branding::ResolvedWebBranding,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) exports: crate::attachment_export::Service,
     auth: Arc<AuthStore>,
     pub(crate) lifecycle: Arc<Lifecycle>,
     pub(crate) mcp_sessions: McpSessionRegistry,
@@ -50,6 +69,8 @@ impl PreparedApp {
         if self.registered {
             self.state.lifecycle.owner_registered(&self.state.auth);
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.state.exports.start(Arc::downgrade(&self.state));
         self.state
     }
 }
@@ -87,6 +108,11 @@ impl AppState {
         let config = Arc::new(config);
         let lifecycle = Lifecycle::new(instance.mail_dir, instance.vault);
         let state = Arc::new(Self {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            exports: crate::attachment_export::Service::new(
+                config.clone(),
+                InstanceDatabase(auth.clone()),
+            ),
             config,
             branding,
             auth,
@@ -136,12 +162,19 @@ impl AppState {
     }
 
     pub fn begin_shutdown(&self) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.exports.stop();
         self.lifecycle.begin_shutdown();
     }
 
     /// Returns true when startup, queued work and OAuth have all settled.
     pub async fn shutdown(&self) -> bool {
-        self.lifecycle.shutdown().await
+        self.begin_shutdown();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let (drained, ()) = tokio::join!(self.lifecycle.shutdown(), self.exports.drain());
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let drained = self.lifecycle.shutdown().await;
+        drained
     }
 
     /// Schedule the mailbox before the blocking job returns. The browser may have gone

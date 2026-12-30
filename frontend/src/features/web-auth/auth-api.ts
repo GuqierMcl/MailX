@@ -313,6 +313,8 @@ async function authRequest<T>(path: string, init?: RequestInit, confirmWrite?: (
   return body.data as T
 }
 
+export { authRequest, localCredentials }
+
 export function fetchAuthSession(signal?: AbortSignal): Promise<AuthSessionResponse> {
   return authRequest<AuthSessionResponse>('/api/v1/auth/session', { cache: 'no-store', signal })
 }

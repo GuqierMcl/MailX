@@ -259,6 +259,26 @@ pub fn router(state: Arc<AppState>) -> Router {
     let mut api_router = api_router
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES))
         .with_state(Arc::clone(&state));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        api_router = api_router.nest(
+            "/api/v1/attachment-exports",
+            crate::attachment_export::router(state.clone()),
+        );
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let owner = state.clone();
+        api_router = api_router.route(
+            "/api/v1/attachment-exports/settings",
+            get(move |headers: HeaderMap| async move {
+                match require_authenticated_session_only(&owner, &Method::GET, &headers).await {
+                    Ok(_) => api_ok(json!({"supported":false})),
+                    Err(response) => *response,
+                }
+            }),
+        );
+    }
     if !state.config.separate_body_listener {
         api_router =
             api_router.merge(crate::body_server::body_routes().with_state(Arc::clone(&state)));

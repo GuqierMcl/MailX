@@ -80,6 +80,10 @@ export function dispatchWebNotificationOpen(request: NotificationOpen): void {
   webNotificationOpenListeners.forEach((listener) => listener(request))
 }
 
+export function subscribeWebExports(client: MailxClient, listener: (event: { settings?: boolean; files?: boolean }) => void) {
+  return httpClientSseHubs.get(client)?.subscribe<{ settings?: boolean; files?: boolean }>('attachment-export', listener)
+}
+
 export function subscribeWebNewMail(
   client: MailxClient,
   listener: (mail: NewMail) => void,

@@ -55,6 +55,7 @@ export type AttachmentContextMenuProps = {
   saving?: boolean
   revealToken?: string | null
   onReveal?: (token: string) => void
+  exportActions?: ReactElement
   onSaveAllZip?: () => void
   savingAllZip?: boolean
   onOpenSourceEmail?: () => void
@@ -80,6 +81,7 @@ export function AttachmentContextMenu({
   saving = false,
   revealToken = null,
   onReveal,
+  exportActions,
   onSaveAllZip,
   savingAllZip = false,
   onOpenSourceEmail,
@@ -147,6 +149,7 @@ export function AttachmentContextMenu({
             {t('mail:showInFolder')}
           </ContextMenuItem>
         )}
+        {exportActions}
         {onSaveAllZip && (
           <ContextMenuItem disabled={savingAllZip} onClick={onSaveAllZip}>
             <HugeiconsIcon icon={Attachment01Icon} />

@@ -1,3 +1,4 @@
+import exportSettingsSource from '../attachment-export/export-settings.tsx?raw'
 import { describe, expect, it } from 'vitest'
 import enSettings from '../../../../locales/en/settings.json'
 import enUpdater from '../../../../locales/en/updater.json'
@@ -45,6 +46,7 @@ const anchorSources = Object.entries(import.meta.glob(
 ) as Record<string, string>)
   .filter(([file]) => !file.includes('.test.'))
   .map(([, source]) => source)
+  .concat(exportSettingsSource)
   .join('\n')
 
 describe('settings search index', () => {

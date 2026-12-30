@@ -4,10 +4,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EmailDetail, EmailPage, EmailSummary, Folder } from '@/generated/accounts'
 import { exampleAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { withTitleBar } from '@/test/title-bar'
+import { ExportHost } from '@/features/attachment-export/actions'
 import { Workbench } from './workbench'
 
 // Each add-on hook can be made to throw while the workbench renders it.
-const broken = vi.hoisted(() => ({ translation: false, summary: false, verification: false, actionItems: false, contextInspector: false }))
+const broken = vi.hoisted(() => ({ exportSettings: false, submission: false, translation: false, summary: false, verification: false, actionItems: false, contextInspector: false }))
+vi.mock('@/features/attachment-export/api', async load => {
+  const actual = await load<typeof import('@/features/attachment-export/api')>()
+  return { ...actual, useExportSettings: () => {
+    if (broken.exportSettings) throw new Error('export settings bug')
+    return actual.useExportSettings()
+  } }
+})
+vi.mock('@/features/attachment-export/use-submission', async load => {
+  const actual = await load<typeof import('@/features/attachment-export/use-submission')>()
+  return { ...actual, useSubmission: (...args: Parameters<typeof actual.useSubmission>) => {
+    if (broken.submission) throw new Error('export submission bug')
+    return actual.useSubmission(...args)
+  } }
+})
 vi.mock('./translation/use-email-translation', async (load) => {
   const actual = await load<typeof import('./translation/use-email-translation')>()
   return { ...actual, useEmailTranslation: (...args: Parameters<typeof actual.useEmailTranslation>) => {
@@ -77,8 +92,29 @@ function setup() {
 describe('reader add-ons whose hooks fail', () => {
   beforeEach(() => { vi.spyOn(console, 'error').mockImplementation(() => undefined) })
   afterEach(() => {
-    Object.assign(broken, { translation: false, summary: false, verification: false, actionItems: false, contextInspector: false })
+    Object.assign(broken, { exportSettings: false, submission: false, translation: false, summary: false, verification: false, actionItems: false, contextInspector: false })
     vi.restoreAllMocks()
+  })
+
+  it.each(['exportSettings', 'submission'] as const)('keeps the message and download working when %s throws', async hook => {
+    broken[hook] = true
+    const client = setup()
+    const message = { ...summary, hasAttachment: true }
+    client.listEmails.mockResolvedValue({ ...page, items: [message] })
+    client.getEmail.mockResolvedValue({ ...detail, summary: message, attachments: [
+      { id: 'birthday:1', filename: 'document.pdf', size: 123, isInline: false, mimeType: 'application/pdf' },
+    ] })
+    client.saveAttachment.mockResolvedValue({ status: 'downloaded' })
+    render(withTitleBar(<ExportHost client={client}><Workbench client={client} /></ExportHost>))
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(list).getAllByRole('listitem')[0])
+    expect(await screen.findByRole('heading', { level: 2, name: '生日快乐' })).toBeVisible()
+    expect(screen.getByText('今天(11月22日)是你的生日')).toBeVisible()
+    expect(screen.getByRole('button', { name: '回复' })).toBeEnabled()
+    await userEvent.click(screen.getByRole('button', { name: '保存附件 document.pdf' }))
+    expect(client.saveAttachment).toHaveBeenCalledWith('birthday', 'birthday:1')
+    expect(client.reportUiFailure).toHaveBeenCalledWith('readingPane')
+    for (const call of client.reportUiFailure.mock.calls) expect(call).toEqual(['readingPane'])
   })
 
   it('leave the list and the opened email readable, and log which ones failed', async () => {
