@@ -22,10 +22,11 @@ impl Item {
             // Avoid a second IMAP fetch or allocating another full temporary copy.
             let prior = service.db(|db| {
                 let sql = format!(
-                    "{} JOIN attachment_export_items i ON i.location=l.id
+                    "{}{} JOIN attachment_export_items i ON i.location=l.id
                     WHERE i.job=? AND i.attachment=? AND i.status='done'
                       AND l.removed IS NULL AND l.removing IS NULL ORDER BY i.id DESC",
-                    locations::SELECT
+                    locations::SELECT,
+                    locations::JOINS
                 );
                 let mut stmt = db.prepare(&sql)?;
                 let rows = stmt.query_map(params![self.job, input.attachment], Location::row)?;

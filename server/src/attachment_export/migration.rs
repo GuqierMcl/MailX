@@ -1,7 +1,7 @@
 //! Changing the default and enqueuing verified sources is atomic. Cleanup is separate.
 use super::{
     jobs::{Input, enqueue, fingerprint, replay},
-    locations::{Location, SELECT},
+    locations::{JOINS, Location, SELECT},
     removal::Remove,
     settings::Settings,
     *,
@@ -56,7 +56,7 @@ impl Service {
         next.independent = destination.independent;
         let rows = self.db(|db| {
             require_idle(db,&old.id)?;
-            let sql=format!("{SELECT} WHERE l.folder=? AND l.follow_default=1 AND l.removed IS NULL AND l.removing IS NULL ORDER BY l.id");
+            let sql=format!("{SELECT}{JOINS} WHERE l.folder=? AND l.follow_default=1 AND l.removed IS NULL AND l.removing IS NULL ORDER BY l.id");
             let mut stmt=db.prepare(&sql)?;
             let rows=stmt.query_map([&old.id],Location::row)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

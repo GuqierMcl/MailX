@@ -227,7 +227,7 @@ impl Item {
         })
     }
     fn complete(&self, db: &Connection, result: Result<Outcome>) -> Result<()> {
-        let tx = db.unchecked_transaction()?;
+        let tx = immediate(db)?;
         let status: String = tx.query_row(
             "SELECT status FROM attachment_export_items WHERE id=?",
             [self.id],

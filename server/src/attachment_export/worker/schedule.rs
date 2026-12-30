@@ -43,7 +43,7 @@ impl Service {
             if self.worker.stop.load(Ordering::Acquire) {
                 return Ok(None);
             }
-            let tx = db.unchecked_transaction()?;
+            let tx = immediate(db)?;
             let item = next.take(&tx)?;
             if self.worker.stop.load(Ordering::Acquire) {
                 return Ok(None);
@@ -67,7 +67,7 @@ impl Service {
     }
 }
 fn defer(db: &Connection, scope: &str) -> Result<bool> {
-    let tx = db.unchecked_transaction()?;
+    let tx = immediate(db)?;
     tx.execute(
         "INSERT INTO attachment_export_pauses(folder,delay,wake) VALUES(?,15,unixepoch()+15)
         ON CONFLICT(folder) DO UPDATE SET delay=min(delay*2,300),wake=unixepoch()+min(delay*2,300)",
@@ -94,10 +94,13 @@ const CLEANING: &str = "UPDATE attachment_export_items SET error='offline'
 fn outage_updates_use_the_active_work_index_without_statistics() -> Result<()> {
     let db = Connection::open_in_memory()?;
     prepare(&db)?;
-    for sql in [WAIT, CLEANING] {
+    for sql in [WAIT, CLEANING, PAUSE_UNMOUNTED] {
         let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
         let plan = stmt
-            .query_map(["folder"], |r| r.get::<_, String>(3))?
+            .query_map(
+                rusqlite::params_from_iter(std::iter::repeat_n("folder", stmt.parameter_count())),
+                |r| r.get::<_, String>(3),
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .join(" ");
         assert!(plan.contains("export_items_work"), "{plan}");

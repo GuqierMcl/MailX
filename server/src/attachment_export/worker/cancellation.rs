@@ -46,7 +46,7 @@ impl Item {
         };
         let result = target.and_then(|dir| dir.discard_partial(writing));
         service.db(|db| {
-            let tx = db.unchecked_transaction()?;
+            let tx = immediate(db)?;
             if let Err(error) = result {
                 let code = serde_json::to_value(error).map_err(|_| Failure::Storage)?;
                 tx.execute(

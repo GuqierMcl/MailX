@@ -1,6 +1,6 @@
 //! Only recorded locations can be inspected or removed. No request contains a file path.
 use super::{
-    locations::{Location, SELECT},
+    locations::{JOINS, Location, SELECT},
     *,
 };
 
@@ -39,7 +39,14 @@ struct Entry {
 }
 impl Filter {
     fn statement(&self) -> (String, Vec<&dyn ToSql>) {
-        let mut sql = format!("{SELECT} WHERE l.removed IS NULL AND l.created>=?");
+        // Drive the page from live locations in id order even when the
+        // account filter would otherwise start at files and sort all matches.
+        let index = if self.location_id.is_none() && self.folder_id.is_empty() {
+            " INDEXED BY export_locations_live CROSS"
+        } else {
+            ""
+        };
+        let mut sql = format!("{SELECT}{index}{JOINS} WHERE l.removed IS NULL AND l.created>=?");
         let mut args: Vec<&dyn ToSql> = vec![&self.since];
         if let Some(until) = &self.until {
             sql.push_str(" AND l.created<?");
@@ -220,6 +227,15 @@ fn exact_filters_use_indexes_on_large_history() -> Result<()> {
         ..Default::default()
     };
     for (filter, index, count) in [
+        (Filter::default(), "export_locations_live", 21),
+        (
+            Filter {
+                account: "m".into(),
+                ..Default::default()
+            },
+            "export_locations_live",
+            21,
+        ),
         (exact, "INTEGER PRIMARY KEY", 1),
         (folder, "export_locations_folder", 3),
     ] {
@@ -229,7 +245,13 @@ fn exact_filters_use_indexes_on_large_history() -> Result<()> {
             .query_map(params_from_iter(args), |r| r.get::<_, String>(3))?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .join(" ");
-        assert!(plan.contains(index) && !plan.contains("SCAN l"), "{plan}");
+        assert!(
+            plan.contains(index) && !plan.contains("TEMP B-TREE"),
+            "{plan}"
+        );
+        if filter.location_id.is_some() || !filter.folder_id.is_empty() {
+            assert!(!plan.contains("SCAN l"), "{plan}");
+        }
         assert_eq!(filter.query(&db)?.len(), count);
     }
     let combined = Filter {

@@ -8,8 +8,8 @@ use rusqlite::{Row, params};
 use unicode_normalization::UnicodeNormalization;
 
 pub(super) const SELECT: &str = "SELECT l.id,l.folder,l.name,l.identity,f.digest,f.size,l.kind,l.follow_default,l.independent,
-    f.account,f.email,f.attachment,f.base,d.path,l.created,l.removing,f.original,l.parent FROM attachment_export_locations l
-    JOIN attachment_export_files f ON f.id=l.file JOIN attachment_export_directories d ON d.id=l.folder";
+    f.account,f.email,f.attachment,f.base,d.path,l.created,l.removing,f.original,l.parent FROM attachment_export_locations l";
+pub(super) const JOINS: &str = " JOIN attachment_export_files f ON f.id=l.file JOIN attachment_export_directories d ON d.id=l.folder";
 // An absent name can still belong to an unfinished publication or removal.
 // Only the item that reserved it may attempt the rename again.
 const RESERVED: &str =
@@ -55,7 +55,7 @@ impl Location {
     }
     pub fn load(db: &Connection, id: i64) -> Result<Self> {
         db.query_row(
-            &format!("{SELECT} WHERE l.id=? AND l.removed IS NULL"),
+            &format!("{SELECT}{JOINS} WHERE l.id=? AND l.removed IS NULL"),
             [id],
             Self::row,
         )
@@ -140,7 +140,7 @@ impl Location {
     }
     pub fn candidates(db: &Connection, input: &Input, digest: &str) -> Result<Vec<Self>> {
         let mut stmt = db.prepare(&format!(
-            "{SELECT} WHERE f.account=? AND f.email=? AND f.attachment=? AND f.digest=?
+            "{SELECT}{JOINS} WHERE f.account=? AND f.email=? AND f.attachment=? AND f.digest=?
             AND l.removed IS NULL AND l.removing IS NULL ORDER BY (l.folder=?) DESC,l.id DESC"
         ))?;
         let rows = stmt.query_map(

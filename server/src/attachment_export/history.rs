@@ -5,14 +5,14 @@ use axum::extract::{Path, Query};
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
-fn counts(db: &Connection) -> Result<Value> {
-    let sql = "SELECT
+const COUNTS: &str = "SELECT
         (SELECT count(*) FROM attachment_export_jobs WHERE finished IS NULL),
-        (SELECT count(DISTINCT job) FROM attachment_export_items i
+        (SELECT count(DISTINCT job) FROM attachment_export_items i INDEXED BY export_items_attention
           WHERE status IN ('waiting','failed') AND NOT EXISTS
              (SELECT 1 FROM attachment_export_hidden h WHERE h.job=i.job)),
         (SELECT id FROM attachment_export_jobs ORDER BY created DESC,rowid DESC LIMIT 1)";
-    Ok(db.query_row(sql, [], |r| {
+fn counts(db: &Connection) -> Result<Value> {
+    Ok(db.query_row(COUNTS, [], |r| {
         Ok(json!({"active": r.get::<_, u32>(0)?,
         "attention": r.get::<_, u32>(1)?, "latest": r.get::<_, Option<String>>(2)?}))
     })?)
@@ -241,6 +241,28 @@ mod tests {
         )
         .unwrap();
         db
+    }
+    #[test]
+    fn summary_and_active_page_use_ordered_indexes() -> Result<()> {
+        let db = database();
+        for (sql, index) in [
+            (COUNTS, "export_items_attention"),
+            (
+                "SELECT id FROM attachment_export_jobs WHERE finished IS NULL ORDER BY created DESC,rowid DESC LIMIT 21",
+                "export_jobs_finished_created",
+            ),
+        ] {
+            let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+            let plan = stmt
+                .query_map([], |r| r.get::<_, String>(3))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .join(" ");
+            assert!(
+                plan.contains(index) && !plan.contains("TEMP B-TREE"),
+                "{plan}"
+            );
+        }
+        Ok(())
     }
     #[test]
     fn stable_cursor_and_attention_beyond_first_page() -> Result<()> {

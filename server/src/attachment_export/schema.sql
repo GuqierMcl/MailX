@@ -52,7 +52,9 @@ CREATE TABLE IF NOT EXISTS attachment_export_favorites (
 CREATE TABLE IF NOT EXISTS attachment_export_hidden (
     job TEXT PRIMARY KEY REFERENCES attachment_export_jobs(id) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS export_jobs_finished ON attachment_export_jobs(finished);
+CREATE INDEX IF NOT EXISTS export_locations_live ON attachment_export_locations(id) WHERE removed IS NULL;
+CREATE INDEX IF NOT EXISTS export_jobs_finished_created ON attachment_export_jobs(finished,created);
+DROP INDEX IF EXISTS export_jobs_finished;
 CREATE INDEX IF NOT EXISTS export_items_job_order ON attachment_export_items(job,id);
 CREATE INDEX IF NOT EXISTS export_items_folder ON attachment_export_items(folder,job);
 CREATE INDEX IF NOT EXISTS export_items_attention ON attachment_export_items(job)

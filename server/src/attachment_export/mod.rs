@@ -26,7 +26,7 @@ use axum::{
 };
 use directory::Directory;
 use http::StatusCode;
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
@@ -92,8 +92,15 @@ impl From<rustix::io::Errno> for Failure {
     }
 }
 
+fn immediate(db: &Connection) -> rusqlite::Result<Transaction<'_>> {
+    Transaction::new_unchecked(db, TransactionBehavior::Immediate)
+}
+
+const PAUSE_UNMOUNTED: &str = "UPDATE attachment_export_items SET status='waiting',wake=0
+    WHERE status IN ('queued','running','waiting','cancelling') AND status IN ('queued','running')";
+
 fn prepare(db: &Connection) -> rusqlite::Result<()> {
-    let tx = db.unchecked_transaction()?;
+    let tx = immediate(db)?;
     tx.execute_batch(include_str!("schema.sql"))?;
     tx.commit()
 }
@@ -114,9 +121,7 @@ impl Service {
                     return false;
                 }
                 if config.export_dir.is_none() {
-                    let pause = "UPDATE attachment_export_items SET status='waiting',wake=0
-                                 WHERE status IN ('queued','running')";
-                    return conn.execute(pause, []).is_ok();
+                    return conn.execute(PAUSE_UNMOUNTED, []).is_ok();
                 }
                 true
             })
@@ -147,7 +152,7 @@ impl Service {
         op: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
         self.db(|conn| {
-            let tx = conn.unchecked_transaction()?;
+            let tx = immediate(conn)?;
             session
                 .require_current(&tx, chrono::Utc::now().timestamp())
                 .map_err(|_| Failure::Expired)?;
