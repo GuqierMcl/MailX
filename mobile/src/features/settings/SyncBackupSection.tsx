@@ -2315,15 +2315,20 @@ export function SyncBackupSection() {
             onValueChange={(v) => handleToggleCategory("accounts", v)}
           />
           <SettingsSwitchRow
-            label={t("settings:mobile.e2ee.catSecrets", {
-              defaultValue: "Passwords & API keys",
+            label={t("settings:mobile.e2ee.catContacts", {
+              defaultValue: "Contacts & address book",
             })}
-            subtitle={t("settings:mobile.e2ee.catSecretsHint", {
-              defaultValue: "Encrypted end-to-end; OAuth tokens are excluded.",
-            })}
-            value={status.categories.secrets}
+            value={status.categories.contacts}
             disabled={busyAction}
-            onValueChange={(v) => handleToggleCategory("secrets", v)}
+            onValueChange={(v) => handleToggleCategory("contacts", v)}
+          />
+          <SettingsSwitchRow
+            label={t("settings:mobile.e2ee.catOrganize", {
+              defaultValue: "Categories, tags & rules",
+            })}
+            value={status.categories.organize}
+            disabled={busyAction}
+            onValueChange={(v) => handleToggleCategory("organize", v)}
           />
           <SettingsSwitchRow
             label={t("settings:mobile.e2ee.catComposeAssets", {
@@ -2334,20 +2339,34 @@ export function SyncBackupSection() {
             onValueChange={(v) => handleToggleCategory("composeAssets", v)}
           />
           <SettingsSwitchRow
-            label={t("settings:mobile.e2ee.catOrganize", {
-              defaultValue: "Tags & sender rules",
-            })}
-            value={status.categories.organize}
-            disabled={busyAction}
-            onValueChange={(v) => handleToggleCategory("organize", v)}
-          />
-          <SettingsSwitchRow
             label={t("settings:mobile.e2ee.catPreferences", {
-              defaultValue: "App preferences",
+              defaultValue: "App preferences & views",
             })}
             value={status.categories.preferences}
             disabled={busyAction}
             onValueChange={(v) => handleToggleCategory("preferences", v)}
+          />
+          <SettingsSwitchRow
+            label={t("settings:mobile.e2ee.catOpenpgp", {
+              defaultValue: "OpenPGP public keys & defaults",
+            })}
+            subtitle={t("settings:mobile.e2ee.catOpenpgpHint", {
+              defaultValue: "Private keys sync only when Passwords & API keys is enabled.",
+            })}
+            value={status.categories.openpgp}
+            disabled={busyAction}
+            onValueChange={(v) => handleToggleCategory("openpgp", v)}
+          />
+          <SettingsSwitchRow
+            label={t("settings:mobile.e2ee.catSecrets", {
+              defaultValue: "Passwords & API keys",
+            })}
+            subtitle={t("settings:mobile.e2ee.catSecretsHint", {
+              defaultValue: "Includes OpenPGP private keys; OAuth tokens are excluded.",
+            })}
+            value={status.categories.secrets}
+            disabled={busyAction}
+            onValueChange={(v) => handleToggleCategory("secrets", v)}
           />
           <SettingsSwitchRow
             label={t("settings:mobile.e2ee.catNetworkRoutes", {

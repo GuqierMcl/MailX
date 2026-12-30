@@ -1734,6 +1734,8 @@ excludedAccounts: Array<string>,
  */
 includeReminders?: boolean, };
 
+export type NowAmbientMode = "full" | "static" | "off";
+
 export type NowArrangement = "auto" | "fixed";
 
 export type NowSettings = { arrangement: NowArrangement,
@@ -1744,7 +1746,15 @@ order: Array<string>,
 /**
  * Module ids that are never shown.
  */
-hidden: Array<string>, };
+hidden: Array<string>,
+/**
+ * Backdrop animation mode (`full`, `static`, or `off`).
+ */
+ambientMode?: NowAmbientMode,
+/**
+ * Registered ambient scene id; empty string means the default (`auto`).
+ */
+ambientScene?: string, };
 
 export type ComposeOpenMode = "window" | "floating" | "inline";
 
@@ -3837,9 +3847,19 @@ export type ConversationsChanged = { conversationId: string | null, change: Conv
 
 export type E2eeSyncCategories = { accounts: boolean,
 /**
- * Explicitly opt-in: syncs non-OAuth passwords and API keys as separate records.
+ * Saved contacts, contact groups, sender grouping rules, and suggestion suppressions.
+ */
+contacts: boolean,
+/**
+ * Explicitly opt-in: syncs non-OAuth passwords, API keys, and OpenPGP secret keys
+ * as separate encrypted records.
  */
 secrets: boolean, composeAssets: boolean, organize: boolean, preferences: boolean,
+/**
+ * OpenPGP public keys and per-sender encryption/signing defaults (secret keys
+ * sync only when `secrets` is also enabled).
+ */
+openpgp: boolean,
 /**
  * Explicitly opt-in: syncs global default network route and per-feature/account
  * proxy routes. Never syncs Sync & Backup's own transport route.
@@ -3870,7 +3890,7 @@ export type E2eeMergeStrategy = "merge" | "preferRemote" | "preferLocal";
 
 export type E2eeSetupOrUnlockRequest = { passphrase: string, recoveryKey?: string, confirmMerge: E2eeMergeStrategy | null, };
 
-export type E2eeMergePreview = { vaultId: string, formatVersion: number, appVersion: string | null, sourceKind: E2eeDocumentSource | null, createdAtMs?: number, updatedAtMs: number, updatedByDevice: string, remoteAccountCount: number, remoteSignatureCount: number, remoteTemplateCount: number, remoteTagCount: number, remoteRuleCount: number, hasRemotePreferences: boolean, hasRemoteSecrets: boolean, passthroughRecordCount: number, duplicateAccountEmails: Array<string>, staleDeviceWarning: boolean, };
+export type E2eeMergePreview = { vaultId: string, formatVersion: number, appVersion: string | null, sourceKind: E2eeDocumentSource | null, createdAtMs?: number, updatedAtMs: number, updatedByDevice: string, remoteAccountCount: number, remoteSignatureCount: number, remoteTemplateCount: number, remoteTagCount: number, remoteRuleCount: number, remoteContactCount: number, remoteOpenpgpKeyCount: number, hasRemotePreferences: boolean, hasRemoteSecrets: boolean, passthroughRecordCount: number, duplicateAccountEmails: Array<string>, staleDeviceWarning: boolean, };
 
 export type E2eeSetupOrUnlockOutcome = { "state": "ready", status: E2eeSyncStatus, createdNewVault: boolean, recoveryKey?: E2eeRecoveryKey, } | { "state": "needsMergeConfirmation", preview: E2eeMergePreview, };
 

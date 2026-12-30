@@ -40,28 +40,30 @@
 
 下列数据**永远不进入**同步载荷与 `.mailxbak`：
 
-1. **邮件协议缓存与派生数据**：`messages`、`message_bodies`、`message_parts`、`folders`、`folder_sync_cursors`、`ews_items`、`ews_folder_state`、`pop3_uidl_state`、`search_docs`、`search_index_state`、`contact_aggregations`、`message_translations`、`message_summaries`、`message_action_extractions`、`import_batches`、`blob_retirements`。
+1. **邮件协议缓存与派生数据**：`messages`、`message_bodies`、`message_parts`、`folders`、`folder_sync_cursors`、`ews_items`、`ews_folder_state`、`pop3_uidl_state`、`search_docs`、`search_index_state`、`message_translations`、`message_summaries`、`message_action_extractions`、`import_batches`、`blob_retirements`。
 2. **未完成副作用队列**：`outbox`（**严禁跨机同步，防止重复发信或破坏 `unknown` 状态**）、`flag_changes`、`message_deletions`、`message_moves`、`create_requests`、`account_removals`、`credential_journal`、`secret_gc`。
 3. **本机宿主与机器绑定状态**：
-   - `settings.layout`（侧栏/列表/助手宽度）、窗口位置与尺寸、开机自启动、托盘/关闭行为、本地通知与角标开关；
+   - 窗口尺寸与分栏像素宽度（`layout.{nav_width, nav_collapsed, list_width, reader_collapsed, reading_mode, assistant_width, contacts_list_width, context_inspector_open}`、`sidebar.collapsed_sections`）、桌面生命周期偏好（`general.{auto_update, update_source, close_behavior, release_ui_in_background, show_menu_bar_icon, show_menu_bar_unread_count, hide_dock_in_background, silent_start}`）、宿主通知与角标投放方式（`notifications.{enabled, show_preview, when_focused, sound, tray_flash, actions, reminders_*}`、`badge.enabled`）、开机自启动；
    - `settings.mcp`（MCP 总开关、`allowTrash` 与发现路径——遵循本机显式授权边界）；
    - 云同步后端自身配置、云端 Token/密码、同步口令/DEK、同步专用网络路由；
-   - 本机文件路径（导出目录、附件保存目录等）。
+   - 本机文件路径（导出目录、附件保存目录等）与 AI 助手历史对话（`assistant_conversations`）。
 4. **邮件账号的明文连接生效态**：按[网络与安全](network-security.md#用户自定义服务器的危险选项)，IMAP / SMTP / POP3 / 自建 Exchange 的 `none` / `http://`（不加密明文传输）**不能通过同步或导入静默生效**；用户在任一设备亲手确认的加密连接单张证书指纹（`trustedCertificate`）则在端到端加密认证信封内按精确端点同步。详见第 2.3 节。
 
-### 2.2 可同步范围（7 组显式分类开关）
+### 2.2 可同步范围（9 组显式分类开关）
 
-Layer 1 所有核心表均已使用稳定 `TEXT` UUID 或自然键（`address`）为主键，天然适配跨设备记录级同步。用户在「设置 → 同步与备份」中可独立开关以下 7 个分类：
+Layer 1 所有核心表均已使用稳定 `TEXT` UUID 或自然键（`address` / `(account_id, remote_name)` / `fingerprint`）为主键，天然适配跨设备记录级同步。用户在「设置 → 同步与备份」中可独立开关以下 9 个分类（界面分为“常规配置与个人数据”与“按需跨设备共享”两组）：
 
 | 分类开关 | 默认值 | 涵盖的 RecordKind 与底层实体 | 说明 |
 | --- | --- | --- | --- |
-| **账号配置**（`accounts`） | 开启 | `account`（`accounts` + `mail_connections` / `ews_connections` / `pop3_connections` + `auth_profiles` 元数据 + `network_routes`）、`sender_identity`（`sender_identities` + `identity_smtp` 元数据）、`identity_suggestion_dismissal` | 仅含脱敏元数据与端点配置，不含任何密码或 Token；OAuth 账号同步到新设备后标为“需重新登录” |
-| **凭据与 API 密钥**（`secrets`） | **关闭**（需用户显式开启） | `secret_account`（密码/授权码、账号自定义代理密码）、`secret_identity_smtp`（别名独立 SMTP 密码）、`secret_ai`（AI 服务商 API Key）、`secret_translation`（翻译服务 API Key 与翻译代理密码）、`secret_network`（默认代理密码，需同时开启网络代理分类） | **独立于业务记录存储**；不含 OAuth `refresh_token`；关闭该开关的设备既不读取也不写入/删除远端 `secret_*` 记录 |
-| **签名与模板**（`composeAssets`） | 开启 | `signature`（`signatures` + `signature_images` 元数据）、`signature_binding`（`account_signatures`、`identity_signatures`）、`signature_reply_binding`（`signature_reply_default`、`account_reply_signatures`、`identity_reply_signatures`）、`template`（`templates` + `template_files` 元数据）、`template_binding`（`template_defaults`、`account_templates`、`identity_templates`） | 内嵌图片与模板附件按内容哈希引用（WebDAV/S3 走独立加密 Blob；Gist/Gitee/Git 后端受体积上限约束） |
-| **标签与发件人规则**（`organize`） | 开启 | `mail_tag`（`mail_tags` 定义）、`sender_rule`（`sender_rules` 优先/屏蔽规则） | 仅同步标签定义与发件人规则，本期不同步 `message_tags` 绑定 |
-| **应用偏好**（`preferences`） | 开启 | 拆分为独立偏好组记录：`pref_general`、`pref_appearance`、`pref_mail`、`pref_security`、`pref_compose`、`pref_profiles`、`pref_translation`、`pref_assistant`、`pref_now`、`pref_ai` | 仅同步跨设备有意义的字段，剔除本机布局、MCP、自启与“首次发送数据同意”以外的机器绑定项 |
+| **邮箱账号与文件夹结构**（`accounts`） | 开启 | `account`、`pref_account_order`（`layout.account_order`）、`sender_identity`、`identity_dismissal`、`sent_folder_target`（账号与别名指定已发送目录）、`folder_role_override`（特殊文件夹角色覆盖）、`folder_pref`（`folder_preferences` 置顶/别名/隐藏/排序/暂停同步，**不含 `keep_offline`**） | 仅含脱敏元数据与端点配置，不含任何密码或 Token；OAuth 账号同步到新设备后标为“需重新登录”；文件夹引用按 `remote_name` 同步，远端目录尚未拉取前暂存 `e2ee_sync_pending` |
+| **联系人与通讯录**（`contacts`） | 开启（老配置缺省继承 `organize`） | `contact_group`、`contact`（`local-default` 本地通讯录）、`contact_aggregation`（`contact_aggregations` 发件人聚合规则与自动聚合豁免）、`contact_suppression`（`contact_suggestion_suppressions` 补全隐藏地址） | 聚合规则与补全隐藏地址均按小写地址 HMAC 做外层 `recordId` 保护隐私 |
+| **分类、标签与自动化规则**（`organize`） | 开启 | `mail_category`（自定义/内置邮件分类与自动规则）、`mail_tag`（标签定义）、`message_tag`（按 `account_id + Message-ID` HMAC 的单封邮件标签绑定）、`sender_rule`（优先/屏蔽/分类覆盖）、`mail_rule`（收件自动化规则） | 邮件级暂存/提醒/待办勾选与本机归档暂不纳入 |
+| **签名与模板**（`composeAssets`） | 开启 | `signature`（`signatures` + `signature_images` 元数据）、`signature_binding`（`account_signatures`、`identity_signatures`）、`signature_reply_binding`、`template`（`templates` + `template_files` 元数据）、`template_binding` | 内嵌图片与模板附件按内容哈希引用（WebDAV/S3 走独立加密 Blob；Gist/Gitee/Git 后端受体积上限约束） |
+| **应用偏好与工作台视图**（`preferences`） | 开启 | `pref_general`（剔除桌面生命周期与路径）、`pref_appearance`、`pref_mail`（剔除离线窗口）、`pref_security`、`pref_compose`、`pref_profiles`、`pref_sidebar`（侧栏导航编排与可移植置顶顺序，剔除折叠态）、`pref_alert_rules`（通知静音发件人/账号、通知范围与角标排除账号）、`pref_translation`、`pref_assistant`、`pref_now`（含氛围背景模式与场景）、`pref_ai` | 仅同步跨设备有意义的字段，剔除本机窗口像素宽度、宿主通知/更新开关、MCP 与本地路径 |
+| **OpenPGP 公钥与加密偏好**（`openpgp`） | 开启 | `openpgp_key`（`openpgp_keys.public_key` 按指纹无损合并）、`openpgp_sender_key`（`openpgp_sender_keys` 个人密钥绑定与默认加密/签名开关） | 仅含公钥与绑定偏好；若目标设备尚未持有对应私钥，`openpgp_sender_key` 暂存 `e2ee_sync_pending` 不误删远端绑定 |
+| **敏感凭据与服务密钥**（`secrets`） | **关闭**（需用户显式开启） | `secret_account`、`secret_identity_smtp`、`secret_ai`、`secret_translation`、`secret_network`（需同时开启网络代理分类）、`secret_openpgp`（OpenPGP 个人私钥，接收设备以新生成的随机 256 位口令重新加密存入本机 `SecretStore`） | **独立于业务记录存储**；不含 OAuth `refresh_token`；关闭该开关的设备既不读取也不写入/删除远端 `secret_*` 记录；「清除云端凭据」发出的 `secret_openpgp` 墓碑不会删除本机已保存的 OpenPGP 私钥 |
 | **网络代理配置**（`networkRoutes`） | **关闭**（需用户显式开启） | `pref_network`（默认网络代理路由设置）及账号/翻译/AI 路由字段 | 始终不同步“同步与备份”自身的专用网络路由 |
-| **离线缓存范围**（`offlineCache`） | **关闭**（需用户显式开启） | `pref_offline`（全局 `mail.offlineWindow`）、`account_offline`（单账号 `accounts.offline_window` 覆盖） | 默认关闭以免大容量主机配置撑满小容量设备；单文件夹 `keep_offline` 与已缓存正文始终仅保存在本机；`.mailxbak` 本地加密备份默认保留以便换机恢复 |
+| **离线下载时间范围**（`offlineCache`） | **关闭**（需用户显式开启） | `pref_offline`（全局 `mail.offlineWindow`）、`account_offline`（单账号 `accounts.offline_window` 覆盖） | 默认关闭以免大容量主机配置撑满小容量设备；单文件夹 `keep_offline` 与已缓存正文始终仅保存在本机；`.mailxbak` 本地加密备份默认保留以便换机恢复 |
 
 `pref_profiles` 保存分组定义和固定快捷键 `shortcutSlots`。分组 ID 跨设备不变；邮箱成员和默认发件账号通过账号别名映射到本机账号。已删除或本机尚不存在的邮箱不会出现在本机分组中；默认发件账号不可用时回退到自动选择。云同步保留本机的 `activeProfileId`，仅在所选分组已删除时回到“全部账号”。离线 `.mailxbak` 则会保存选中的分组，恢复时选中仍然存在的分组，否则回到“全部账号”。
 

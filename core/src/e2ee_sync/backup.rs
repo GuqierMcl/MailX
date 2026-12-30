@@ -89,10 +89,12 @@ fn export_backup_bytes_with_vault(
 ) -> Result<Vec<u8>, AppError> {
     let categories = E2eeSyncCategories {
         accounts: true,
+        contacts: true,
         secrets: include_secrets,
         compose_assets: true,
         organize: true,
         preferences: true,
+        openpgp: true,
         network_routes: false,
         offline_cache: true,
     };
@@ -314,10 +316,12 @@ pub fn import_backup_bytes(
 
     let categories = E2eeSyncCategories {
         accounts: true,
+        contacts: true,
         secrets: true,
         compose_assets: true,
         organize: true,
         preferences: true,
+        openpgp: true,
         network_routes: false,
         offline_cache: true,
     };
@@ -430,6 +434,52 @@ pub fn import_backup_bytes(
                         b.kind
                     )
                 })
+                .collect();
+            let local_sent_folder_targets: std::collections::HashSet<(String, String)> = service
+                .storage()
+                .export_synced_sent_folder_targets()?
+                .into_iter()
+                .map(|t| (t.scope, t.target_id))
+                .collect();
+            let local_folder_role_overrides: std::collections::HashSet<(String, String)> = service
+                .storage()
+                .export_synced_folder_role_overrides()?
+                .into_iter()
+                .map(|o| (o.account_id, o.role))
+                .collect();
+            let local_folder_prefs: std::collections::HashSet<(String, String)> = service
+                .storage()
+                .export_synced_folder_prefs()?
+                .into_iter()
+                .map(|p| (p.account_id, p.remote_name))
+                .collect();
+            let local_contact_aggregations: std::collections::HashSet<(String, String)> = service
+                .storage()
+                .export_synced_contact_aggregations()?
+                .into_iter()
+                .map(|a| (a.address.to_ascii_lowercase(), a.sender_name_key))
+                .collect();
+            let local_contact_suppressions: std::collections::HashSet<String> = service
+                .storage()
+                .export_synced_contact_suppressions()?
+                .into_iter()
+                .map(|addr| addr.to_ascii_lowercase())
+                .collect();
+            let local_openpgp_rows = service.storage().export_synced_openpgp_keys()?;
+            let local_openpgp_fps: std::collections::HashSet<String> = local_openpgp_rows
+                .iter()
+                .map(|(fp, _, _)| fp.clone())
+                .collect();
+            let local_openpgp_secret_fps: std::collections::HashSet<String> = local_openpgp_rows
+                .iter()
+                .filter(|(_, _, sec)| sec.is_some())
+                .map(|(fp, _, _)| fp.clone())
+                .collect();
+            let local_openpgp_sender_addrs: std::collections::HashSet<String> = service
+                .storage()
+                .export_synced_openpgp_sender_keys()?
+                .into_iter()
+                .map(|b| b.address.to_ascii_lowercase())
                 .collect();
             let has_local_settings = settings.get().is_ok_and(|snap| snap.stored);
 
@@ -587,6 +637,94 @@ pub fn import_backup_bytes(
                     super::model::record_kinds::TEMPLATE_BINDING => {
                         local_tmpl_bindings.contains(&env.id)
                     }
+                    super::model::record_kinds::SENT_FOLDER_TARGET => plain
+                        .as_deref()
+                        .and_then(|p| {
+                            serde_json::from_slice::<
+                                crate::storage::e2ee_sync::SyncedSentFolderTargetPayload,
+                            >(p)
+                            .ok()
+                        })
+                        .is_some_and(|t| {
+                            let target_id = if t.scope == "account" {
+                                portable_to_local_accounts
+                                    .get(&t.target_id)
+                                    .cloned()
+                                    .unwrap_or(t.target_id)
+                            } else {
+                                t.target_id
+                            };
+                            local_sent_folder_targets.contains(&(t.scope, target_id))
+                        }),
+                    super::model::record_kinds::FOLDER_ROLE_OVERRIDE => plain
+                        .as_deref()
+                        .and_then(|p| {
+                            serde_json::from_slice::<
+                                crate::storage::e2ee_sync::SyncedFolderRoleOverridePayload,
+                            >(p)
+                            .ok()
+                        })
+                        .is_some_and(|o| {
+                            let local_acct = portable_to_local_accounts
+                                .get(&o.account_id)
+                                .unwrap_or(&o.account_id);
+                            local_folder_role_overrides.contains(&(local_acct.clone(), o.role))
+                        }),
+                    super::model::record_kinds::FOLDER_PREF => plain
+                        .as_deref()
+                        .and_then(|p| {
+                            serde_json::from_slice::<
+                                crate::storage::e2ee_sync::SyncedFolderPrefPayload,
+                            >(p)
+                            .ok()
+                        })
+                        .is_some_and(|fp| {
+                            let local_acct = portable_to_local_accounts
+                                .get(&fp.account_id)
+                                .unwrap_or(&fp.account_id);
+                            local_folder_prefs.contains(&(local_acct.clone(), fp.remote_name))
+                        }),
+                    super::model::record_kinds::CONTACT_AGGREGATION => plain
+                        .as_deref()
+                        .and_then(|p| {
+                            serde_json::from_slice::<
+                                crate::storage::e2ee_sync::SyncedContactAggregationPayload,
+                            >(p)
+                            .ok()
+                        })
+                        .is_some_and(|a| {
+                            local_contact_aggregations
+                                .contains(&(a.address.to_ascii_lowercase(), a.sender_name_key))
+                        }),
+                    super::model::record_kinds::CONTACT_SUPPRESSION => plain
+                        .as_deref()
+                        .and_then(|p| {
+                            serde_json::from_slice::<
+                                crate::storage::e2ee_sync::SyncedContactSuppressionPayload,
+                            >(p)
+                            .ok()
+                        })
+                        .is_some_and(|s| {
+                            let addr = s.address.to_ascii_lowercase();
+                            local_contact_suppressions.contains(&addr)
+                                || local_contact_emails.contains(&addr)
+                        }),
+                    super::model::record_kinds::OPENPGP_KEY => local_openpgp_fps.contains(&env.id),
+                    super::model::record_kinds::SECRET_OPENPGP => {
+                        local_openpgp_secret_fps.contains(&env.id)
+                    }
+                    super::model::record_kinds::OPENPGP_SENDER_KEY => plain
+                        .as_deref()
+                        .and_then(|p| {
+                            serde_json::from_slice::<
+                                crate::storage::e2ee_sync::SyncedOpenPgpSenderKeyPayload,
+                            >(p)
+                            .ok()
+                        })
+                        .is_some_and(|b| {
+                            local_openpgp_sender_addrs.contains(&b.address.to_ascii_lowercase())
+                        }),
+                    super::model::record_kinds::ACCOUNT_ORDER => has_local_settings,
                     kind if kind.starts_with("pref_") => has_local_settings,
                     _ => false,
                 };

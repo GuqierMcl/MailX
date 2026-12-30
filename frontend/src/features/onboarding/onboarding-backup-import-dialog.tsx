@@ -266,6 +266,20 @@ export function OnboardingBackupImportDialog({
                 </li>
                 <li>{t('settings:syncBackup.previewTags', { count: preview.remoteTagCount })}</li>
                 <li>{t('settings:syncBackup.previewRules', { count: preview.remoteRuleCount })}</li>
+                {preview.remoteContactCount > 0 && (
+                  <li>
+                    {t('settings:syncBackup.previewContacts', {
+                      count: preview.remoteContactCount,
+                    })}
+                  </li>
+                )}
+                {preview.remoteOpenpgpKeyCount > 0 && (
+                  <li>
+                    {t('settings:syncBackup.previewOpenpgpKeys', {
+                      count: preview.remoteOpenpgpKeyCount,
+                    })}
+                  </li>
+                )}
                 {preview.hasRemoteSecrets && (
                   <li className="text-amber-700 dark:text-amber-300">
                     {t('settings:syncBackup.previewHasSecrets')}

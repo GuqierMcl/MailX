@@ -9,6 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -20,22 +22,38 @@ use crate::ai::AiSettings;
 use crate::error::{AppError, ErrorCode};
 use crate::secrets::{SecretStore, SecretValue};
 use crate::settings::{
-    AppearanceSettings, AssistantSettings, ComposeSettings, GeneralSettings, MailProfile,
-    MailSettings, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings, NowSettings, OfflineWindow,
-    ProfilesSettings, SecuritySettings, ServiceRoute, SettingsStore, TranslationProviderId,
-    TranslationSettings,
+    AppearanceSettings, AssistantSettings, CloseBehavior, ComposeSettings, GeneralSettings,
+    MailProfile, MailSettings, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings, NotificationScope,
+    NowSettings, OfflineWindow, ProfilesSettings, SecuritySettings, ServiceRoute, SettingsStore,
+    SidebarSettings, TranslationProviderId, TranslationSettings, UpdateSource,
 };
 use crate::storage::bodies::StoredBlob;
 use crate::storage::e2ee_sync::{
-    E2eeSyncRecordRow, SyncedAccountPayload, SyncedContactGroupPayload, SyncedContactPayload,
-    SyncedIdentityDismissalPayload, SyncedIdentityPayload, SyncedMailRulePayload,
-    SyncedMailTagPayload, SyncedMessageTagPayload, SyncedSenderRulePayload,
-    SyncedSignatureBindingPayload, SyncedSignaturePayload, SyncedTemplateBindingPayload,
-    SyncedTemplatePayload, account_dedup_key, account_secret_refs_from_snapshot,
+    E2eeSyncRecordRow, SyncedAccountPayload, SyncedContactAggregationPayload,
+    SyncedContactGroupPayload, SyncedContactPayload, SyncedContactSuppressionPayload,
+    SyncedFolderPrefPayload, SyncedFolderRoleOverridePayload, SyncedIdentityDismissalPayload,
+    SyncedIdentityPayload, SyncedMailRulePayload, SyncedMailTagPayload, SyncedMessageTagPayload,
+    SyncedOpenPgpKeyPayload, SyncedOpenPgpSecretPayload, SyncedOpenPgpSenderKeyPayload,
+    SyncedSenderRulePayload, SyncedSentFolderTargetPayload, SyncedSignatureBindingPayload,
+    SyncedSignaturePayload, SyncedTemplateBindingPayload, SyncedTemplatePayload, account_dedup_key,
+    account_secret_refs_from_snapshot,
 };
 
 fn is_valid_hmac_hex(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_hmac_record_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        record_kinds::SENDER_RULE
+            | record_kinds::IDENTITY_DISMISSAL
+            | record_kinds::MESSAGE_TAG
+            | record_kinds::FOLDER_PREF
+            | record_kinds::CONTACT_AGGREGATION
+            | record_kinds::CONTACT_SUPPRESSION
+            | record_kinds::OPENPGP_SENDER_KEY
+    )
 }
 
 fn is_legacy_placeholder_key(key: &str) -> bool {
@@ -72,6 +90,51 @@ struct SyncedPrefOfflinePayload {
 struct SyncedAccountOfflinePayload {
     #[serde(default)]
     offline_window: Option<OfflineWindow>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct SyncedAccountOrderPayload {
+    account_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum SyncedPinnedItem {
+    Tag {
+        id: String,
+    },
+    Folder {
+        account_id: String,
+        remote_name: String,
+    },
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct SyncedSidebarPayload {
+    header: Vec<String>,
+    main: Vec<String>,
+    more: Vec<String>,
+    hidden: Vec<String>,
+    sections: Vec<String>,
+    hide_tags_section: bool,
+    pinned_tag_ids: Vec<String>,
+    pinned_items: Vec<SyncedPinnedItem>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct SyncedAlertRulesPayload {
+    muted_accounts: Vec<String>,
+    muted_senders: Vec<String>,
+    notification_scope: NotificationScope,
+    badge_excluded_accounts: Vec<String>,
+    badge_include_reminders: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -325,6 +388,83 @@ fn ai_headers_secret_name(connection_id: &str) -> String {
 
 /// Collects all local Layer 1 entities matching `categories`, updates/reuses their
 /// HLCs in `e2ee_sync_records`, and encrypts each into a `SyncRecordEnvelope`.
+fn normalize_raw_hmac_dirty_rows(
+    storage: &crate::storage::Storage,
+    meta_key: &[u8; 32],
+    account_aliases: &BTreeMap<String, String>,
+    existing_rows: &mut HashMap<String, E2eeSyncRecordRow>,
+) {
+    let map_account_id = |local_id: &str| -> String {
+        account_aliases
+            .get(local_id)
+            .cloned()
+            .unwrap_or_else(|| local_id.to_owned())
+    };
+    let stale_keys: Vec<String> = existing_rows
+        .iter()
+        .filter(|(k, r)| {
+            is_legacy_placeholder_key(k)
+                || (is_hmac_record_kind(&r.kind) && !is_valid_hmac_hex(&r.record_id))
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+    for old_key in stale_keys {
+        if let Some(raw_row) = existing_rows.remove(&old_key) {
+            let _ = storage.delete_e2ee_sync_record(&old_key);
+            if is_legacy_placeholder_key(&old_key) {
+                continue;
+            }
+            let stripped = raw_row
+                .record_id
+                .strip_prefix("raw:")
+                .unwrap_or(&raw_row.record_id);
+            let natural = match raw_row.kind.as_str() {
+                record_kinds::IDENTITY_DISMISSAL => {
+                    if let Some((acct, addr)) = stripped.split_once(':') {
+                        format!("{}:{}", map_account_id(acct), addr.to_ascii_lowercase())
+                    } else {
+                        stripped.to_ascii_lowercase()
+                    }
+                }
+                record_kinds::MESSAGE_TAG | record_kinds::FOLDER_PREF => {
+                    if let Some((acct, rest)) = stripped.split_once('\n') {
+                        format!("{}\n{rest}", map_account_id(acct))
+                    } else {
+                        stripped.to_owned()
+                    }
+                }
+                record_kinds::CONTACT_AGGREGATION => {
+                    if let Some((addr, sn_key)) = stripped.split_once('\n') {
+                        format!("{}\n{sn_key}", addr.to_ascii_lowercase())
+                    } else {
+                        format!("{}\n", stripped.to_ascii_lowercase())
+                    }
+                }
+                _ => stripped.to_ascii_lowercase(),
+            };
+            let hashed_id = hmac_record_id(meta_key, &raw_row.kind, &natural);
+            let hashed_key = format!("{}:{hashed_id}", raw_row.kind);
+            let take_raw = existing_rows
+                .get(&hashed_key)
+                .is_none_or(|prev| raw_row.hlc > prev.hlc);
+            if take_raw {
+                let normalized = E2eeSyncRecordRow {
+                    record_key: hashed_key.clone(),
+                    kind: raw_row.kind,
+                    record_id: hashed_id,
+                    hlc: raw_row.hlc,
+                    deleted: raw_row.deleted,
+                    deleted_at_ms: raw_row.deleted_at_ms,
+                    dirty: true,
+                    payload_hash: None,
+                };
+                let _ = storage.upsert_e2ee_sync_record(&normalized);
+                existing_rows.insert(hashed_key, normalized);
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn collect_local_records(
     service: &AccountService,
@@ -364,67 +504,10 @@ pub(super) fn collect_local_records(
             .unwrap_or_else(|| local_id.to_owned())
     };
 
-    // Normalize any local unhashed `sender_rule` / `identity_dismissal` dirty
-    // markers (written while locked without VaultDek) into their canonical
-    // HMAC keys, and purge legacy placeholder keys so raw emails or bogus keys
-    // NEVER leave the device as tombstones.
-    let stale_keys: Vec<String> = existing_rows
-        .iter()
-        .filter(|(k, r)| {
-            is_legacy_placeholder_key(k)
-                || ((r.kind == record_kinds::SENDER_RULE
-                    || r.kind == record_kinds::IDENTITY_DISMISSAL
-                    || r.kind == record_kinds::MESSAGE_TAG)
-                    && !is_valid_hmac_hex(&r.record_id))
-        })
-        .map(|(k, _)| k.clone())
-        .collect();
-    for old_key in stale_keys {
-        if let Some(raw_row) = existing_rows.remove(&old_key) {
-            let _ = storage.delete_e2ee_sync_record(&old_key);
-            if is_legacy_placeholder_key(&old_key) {
-                continue;
-            }
-            let stripped = raw_row
-                .record_id
-                .strip_prefix("raw:")
-                .unwrap_or(&raw_row.record_id);
-            let natural = if raw_row.kind == record_kinds::IDENTITY_DISMISSAL {
-                if let Some((acct, addr)) = stripped.split_once(':') {
-                    format!("{}:{}", map_account_id(acct), addr.to_ascii_lowercase())
-                } else {
-                    stripped.to_ascii_lowercase()
-                }
-            } else if raw_row.kind == record_kinds::MESSAGE_TAG {
-                if let Some((acct, msg_id)) = stripped.split_once('\n') {
-                    format!("{}\n{msg_id}", map_account_id(acct))
-                } else {
-                    stripped.to_owned()
-                }
-            } else {
-                stripped.to_ascii_lowercase()
-            };
-            let hashed_id = hmac_record_id(&meta_key, &raw_row.kind, &natural);
-            let hashed_key = format!("{}:{hashed_id}", raw_row.kind);
-            let take_raw = existing_rows
-                .get(&hashed_key)
-                .is_none_or(|prev| raw_row.hlc > prev.hlc);
-            if take_raw {
-                let normalized = E2eeSyncRecordRow {
-                    record_key: hashed_key.clone(),
-                    kind: raw_row.kind,
-                    record_id: hashed_id,
-                    hlc: raw_row.hlc,
-                    deleted: raw_row.deleted,
-                    deleted_at_ms: raw_row.deleted_at_ms,
-                    dirty: true,
-                    payload_hash: None,
-                };
-                let _ = storage.upsert_e2ee_sync_record(&normalized);
-                existing_rows.insert(hashed_key, normalized);
-            }
-        }
-    }
+    // Normalize any local unhashed HMAC-keyed dirty markers (written while
+    // locked without VaultDek) into their canonical HMAC keys, and purge legacy
+    // placeholder keys so raw emails or bogus keys NEVER leave the device as tombstones.
+    normalize_raw_hmac_dirty_rows(storage, &meta_key, account_aliases, &mut existing_rows);
 
     // Accounts remotely tombstoned on another device are kept in local SQLite
     // for cached-mail safety, so do not re-export them as live unless the user
@@ -432,6 +515,14 @@ pub(super) fn collect_local_records(
     let remotely_tombstoned_accounts: HashSet<String> = existing_rows
         .values()
         .filter(|r| r.kind == record_kinds::ACCOUNT && r.deleted && !r.dirty)
+        .map(|r| r.record_id.clone())
+        .collect();
+    // OpenPGP keys holding a local private key are likewise preserved locally
+    // when another device deletes its copy, so do not re-export them as live
+    // unless the user explicitly mutates/re-imports them locally.
+    let remotely_tombstoned_openpgp_keys: HashSet<String> = existing_rows
+        .values()
+        .filter(|r| r.kind == record_kinds::OPENPGP_KEY && r.deleted && !r.dirty)
         .map(|r| r.record_id.clone())
         .collect();
 
@@ -443,6 +534,11 @@ pub(super) fn collect_local_records(
         .collect();
 
     let mut plain_entries: Vec<(String, String, Vec<u8>)> = Vec::new();
+    let mut prebuilt_envelopes: BTreeMap<String, (SyncRecordEnvelope, Option<String>)> =
+        BTreeMap::new();
+    // Record keys that still exist locally even if temporarily unreadable (e.g. locked OS keychain),
+    // so the tombstone loop does not falsely emit a deletion tombstone for them.
+    let mut preserved_live_keys: HashSet<String> = HashSet::new();
     let mut blobs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let remote_profiles = transfer
         .manifest()
@@ -536,11 +632,13 @@ pub(super) fn collect_local_records(
         }
 
         let exported_identities = storage.export_synced_identities()?;
+        let mut live_exported_identities = HashSet::new();
         for (mut ident, smtp_secret_ref) in exported_identities {
             ident.account_id = map_account_id(&ident.account_id);
             if remotely_tombstoned_accounts.contains(&ident.account_id) {
                 continue;
             }
+            live_exported_identities.insert(ident.id.clone());
             if categories.accounts {
                 let bytes =
                     serde_json::to_vec(&ident).map_err(|_| AppError::new(ErrorCode::Internal))?;
@@ -582,6 +680,80 @@ pub(super) fn collect_local_records(
                 let bytes = serde_json::to_vec(&dismissal)
                     .map_err(|_| AppError::new(ErrorCode::Internal))?;
                 plain_entries.push((record_kinds::IDENTITY_DISMISSAL.to_owned(), rec_id, bytes));
+            }
+            for mut target in storage.export_synced_sent_folder_targets()? {
+                if target.scope == "account" {
+                    target.target_id = map_account_id(&target.target_id);
+                    if remotely_tombstoned_accounts.contains(&target.target_id) {
+                        continue;
+                    }
+                } else if target.scope == "identity"
+                    && !live_exported_identities.contains(&target.target_id)
+                {
+                    continue;
+                }
+                let rec_id = format!("{}:{}", target.scope, target.target_id);
+                let bytes =
+                    serde_json::to_vec(&target).map_err(|_| AppError::new(ErrorCode::Internal))?;
+                plain_entries.push((record_kinds::SENT_FOLDER_TARGET.to_owned(), rec_id, bytes));
+            }
+            for mut ov in storage.export_synced_folder_role_overrides()? {
+                ov.account_id = map_account_id(&ov.account_id);
+                if remotely_tombstoned_accounts.contains(&ov.account_id) {
+                    continue;
+                }
+                let rec_id = format!("{}:{}", ov.account_id, ov.role);
+                let bytes =
+                    serde_json::to_vec(&ov).map_err(|_| AppError::new(ErrorCode::Internal))?;
+                plain_entries.push((record_kinds::FOLDER_ROLE_OVERRIDE.to_owned(), rec_id, bytes));
+            }
+            for mut fp in storage.export_synced_folder_prefs()? {
+                fp.account_id = map_account_id(&fp.account_id);
+                if remotely_tombstoned_accounts.contains(&fp.account_id) {
+                    continue;
+                }
+                let rec_id = hmac_record_id(
+                    &meta_key,
+                    record_kinds::FOLDER_PREF,
+                    &format!("{}\n{}", fp.account_id, fp.remote_name),
+                );
+                let bytes =
+                    serde_json::to_vec(&fp).map_err(|_| AppError::new(ErrorCode::Internal))?;
+                plain_entries.push((record_kinds::FOLDER_PREF.to_owned(), rec_id, bytes));
+            }
+            let snap = settings.get()?;
+            let mut mapped_order = Vec::new();
+            let mut seen_order = HashSet::new();
+            for id in &snap.settings.layout.account_order {
+                if storage
+                    .account_backend(id)
+                    .ok()
+                    .is_some_and(|b| b.backend == crate::accounts::backend::MailBackend::Local)
+                {
+                    continue;
+                }
+                let mapped = map_account_id(id);
+                if remotely_tombstoned_accounts.contains(&mapped) {
+                    continue;
+                }
+                if seen_order.insert(mapped.clone()) {
+                    mapped_order.push(mapped);
+                }
+            }
+            let order_key = format!("{}:singleton", record_kinds::ACCOUNT_ORDER);
+            if matches!(transfer, ProfileTransfer::Backup)
+                || !mapped_order.is_empty()
+                || existing_rows.get(&order_key).is_some_and(|r| !r.deleted)
+            {
+                let bytes = serde_json::to_vec(&SyncedAccountOrderPayload {
+                    account_ids: mapped_order,
+                })
+                .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                plain_entries.push((
+                    record_kinds::ACCOUNT_ORDER.to_owned(),
+                    "singleton".to_owned(),
+                    bytes,
+                ));
             }
         }
     }
@@ -753,6 +925,10 @@ pub(super) fn collect_local_records(
                 bytes,
             ));
         }
+    }
+
+    // 3b. Contacts (saved contacts, groups, sender grouping rules, autocomplete suppressions)
+    if categories.contacts {
         for group in storage.export_synced_contact_groups()? {
             let bytes =
                 serde_json::to_vec(&group).map_err(|_| AppError::new(ErrorCode::Internal))?;
@@ -766,6 +942,128 @@ pub(super) fn collect_local_records(
             let bytes =
                 serde_json::to_vec(&contact).map_err(|_| AppError::new(ErrorCode::Internal))?;
             plain_entries.push((record_kinds::CONTACT.to_owned(), contact.id.clone(), bytes));
+        }
+        for agg in storage.export_synced_contact_aggregations()? {
+            let natural = format!(
+                "{}\n{}",
+                agg.address.to_ascii_lowercase(),
+                agg.sender_name_key
+            );
+            let rec_id = hmac_record_id(&meta_key, record_kinds::CONTACT_AGGREGATION, &natural);
+            let bytes = serde_json::to_vec(&agg).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((record_kinds::CONTACT_AGGREGATION.to_owned(), rec_id, bytes));
+        }
+        for address in storage.export_synced_contact_suppressions()? {
+            let rec_id = hmac_record_id(
+                &meta_key,
+                record_kinds::CONTACT_SUPPRESSION,
+                &address.to_ascii_lowercase(),
+            );
+            let bytes = serde_json::to_vec(&SyncedContactSuppressionPayload { address })
+                .map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((record_kinds::CONTACT_SUPPRESSION.to_owned(), rec_id, bytes));
+        }
+    }
+
+    // 3c. OpenPGP public keys, per-sender defaults, and opt-in secret keys
+    if categories.openpgp {
+        for (fingerprint, public_key, secret_opt) in storage.export_synced_openpgp_keys()? {
+            if !(matches!(transfer, ProfileTransfer::Cloud(_))
+                && remotely_tombstoned_openpgp_keys.contains(&fingerprint))
+            {
+                let payload = SyncedOpenPgpKeyPayload {
+                    fingerprint: fingerprint.clone(),
+                    public_key_b64: B64.encode(&public_key),
+                };
+                let bytes =
+                    serde_json::to_vec(&payload).map_err(|_| AppError::new(ErrorCode::Internal))?;
+                plain_entries.push((
+                    record_kinds::OPENPGP_KEY.to_owned(),
+                    fingerprint.clone(),
+                    bytes,
+                ));
+            }
+            if categories.secrets
+                && let Some((sec_bytes, sec_ref)) = secret_opt
+            {
+                let record_key = format!("{}:{fingerprint}", record_kinds::SECRET_OPENPGP);
+                // If cloud sync previously received a `secret_openpgp` tombstone (e.g. from
+                // "Clear cloud secrets"), keep the local private key intact without
+                // re-uploading it unless the user explicitly mutated/re-imported it locally.
+                if matches!(transfer, ProfileTransfer::Cloud(_))
+                    && existing_rows
+                        .get(&record_key)
+                        .is_some_and(|r| r.deleted && !r.dirty)
+                {
+                    continue;
+                }
+                let reused_remote = if matches!(transfer, ProfileTransfer::Cloud(_))
+                    && let Some(remote_env) = transfer.manifest().and_then(|m| m.get(&record_key))
+                    && !remote_env.deleted
+                    && let Some(row) = existing_rows.get(&record_key)
+                    && !row.deleted
+                    && !row.dirty
+                    && row.hlc == remote_env.hlc
+                    && row.payload_hash.is_some()
+                {
+                    prebuilt_envelopes.insert(
+                        record_key.clone(),
+                        (remote_env.clone(), row.payload_hash.clone()),
+                    );
+                    true
+                } else {
+                    false
+                };
+                if !reused_remote {
+                    if let Some(protection) = secrets.get(&sec_ref).ok().flatten()
+                        && let Ok(unlocked) =
+                            crate::openpgp::unlock_secret_bytes(&sec_bytes, &protection)
+                    {
+                        let payload = SyncedOpenPgpSecretPayload {
+                            fingerprint: fingerprint.clone(),
+                            secret_key_b64: B64.encode(unlocked.as_slice()),
+                        };
+                        let bytes = serde_json::to_vec(&payload)
+                            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                        plain_entries.push((
+                            record_kinds::SECRET_OPENPGP.to_owned(),
+                            fingerprint,
+                            bytes,
+                        ));
+                    } else {
+                        // Local secret key row exists, but OS keychain/unlock transiently failed:
+                        // preserve any remote envelope and do not emit a false tombstone.
+                        preserved_live_keys.insert(record_key.clone());
+                        if let Some(remote_env) =
+                            transfer.manifest().and_then(|m| m.get(&record_key))
+                            && !remote_env.deleted
+                        {
+                            prebuilt_envelopes.insert(
+                                record_key,
+                                (
+                                    remote_env.clone(),
+                                    existing_rows
+                                        .get(&format!(
+                                            "{}:{fingerprint}",
+                                            record_kinds::SECRET_OPENPGP
+                                        ))
+                                        .and_then(|r| r.payload_hash.clone()),
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for sender_key in storage.export_synced_openpgp_sender_keys()? {
+            let rec_id = hmac_record_id(
+                &meta_key,
+                record_kinds::OPENPGP_SENDER_KEY,
+                &sender_key.address.to_ascii_lowercase(),
+            );
+            let bytes =
+                serde_json::to_vec(&sender_key).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((record_kinds::OPENPGP_SENDER_KEY.to_owned(), rec_id, bytes));
         }
     }
 
@@ -803,7 +1101,17 @@ pub(super) fn collect_local_records(
         }
         if categories.preferences {
             let mut general = s.general.clone();
+            // Normalize strictly device-local desktop lifecycle fields so local
+            // toggles never produce phantom `PREF_GENERAL` dirty diffs.
             general.download_directory = None;
+            general.auto_update = true;
+            general.update_source = UpdateSource::Github;
+            general.close_behavior = CloseBehavior::Ask;
+            general.release_ui_in_background = false;
+            general.show_menu_bar_icon = true;
+            general.show_menu_bar_unread_count = true;
+            general.hide_dock_in_background = false;
+            general.silent_start = false;
             let mut compose = s.compose.clone();
             if !compose.default_account_id.is_empty() {
                 compose.default_account_id = map_account_id(&compose.default_account_id);
@@ -946,6 +1254,107 @@ pub(super) fn collect_local_records(
             for (kind, bytes) in pref_items {
                 plain_entries.push((kind.to_owned(), "singleton".to_owned(), bytes));
             }
+
+            // Portable sidebar customization (excluding local collapsed section state
+            // and resolving `folder:<id>` tokens to `(account_id, remote_name)`).
+            let sidebar_key = format!("{}:singleton", record_kinds::PREF_SIDEBAR);
+            let mut pinned_items = Vec::new();
+            for token in &s.layout.sidebar.pinned_order {
+                if let Some(tag_id) = token.strip_prefix("tag:") {
+                    pinned_items.push(SyncedPinnedItem::Tag {
+                        id: tag_id.to_owned(),
+                    });
+                } else if let Some(folder_id) = token.strip_prefix("folder:")
+                    && let Ok(Some((acct_id, remote_name))) = storage.remote_folder_by_id(folder_id)
+                {
+                    let mapped = map_account_id(&acct_id);
+                    if !remotely_tombstoned_accounts.contains(&mapped) {
+                        pinned_items.push(SyncedPinnedItem::Folder {
+                            account_id: mapped,
+                            remote_name,
+                        });
+                    }
+                }
+            }
+            let sidebar_payload = SyncedSidebarPayload {
+                header: s.layout.sidebar.header.clone(),
+                main: s.layout.sidebar.main.clone(),
+                more: s.layout.sidebar.more.clone(),
+                hidden: s.layout.sidebar.hidden.clone(),
+                sections: s.layout.sidebar.sections.clone(),
+                hide_tags_section: s.layout.sidebar.hide_tags_section,
+                pinned_tag_ids: s.layout.sidebar.pinned_tag_ids.clone(),
+                pinned_items,
+            };
+            let sidebar_non_default = !sidebar_payload.header.is_empty()
+                || !sidebar_payload.main.is_empty()
+                || !sidebar_payload.more.is_empty()
+                || !sidebar_payload.hidden.is_empty()
+                || !sidebar_payload.sections.is_empty()
+                || sidebar_payload.hide_tags_section
+                || !sidebar_payload.pinned_tag_ids.is_empty()
+                || !sidebar_payload.pinned_items.is_empty();
+            if matches!(transfer, ProfileTransfer::Backup)
+                || (!pending_keys.contains(&sidebar_key)
+                    && (sidebar_non_default
+                        || existing_rows.get(&sidebar_key).is_some_and(|r| !r.deleted)))
+            {
+                let bytes = serde_json::to_vec(&sidebar_payload)
+                    .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                plain_entries.push((
+                    record_kinds::PREF_SIDEBAR.to_owned(),
+                    "singleton".to_owned(),
+                    bytes,
+                ));
+            } else if pending_keys.contains(&sidebar_key)
+                && let Some(remote_env) = transfer.manifest().and_then(|m| m.get(&sidebar_key))
+            {
+                // Keep canonical remote envelope untouched until pending folder tokens resolve.
+                prebuilt_envelopes.insert(sidebar_key, (remote_env.clone(), None));
+            }
+
+            // Cross-device alert/mute rules (keeps OS notification toggles/sound/tray and
+            // local-only MailBackend::Local accounts strictly device-local).
+            let is_remote_account = |id: &str| {
+                !storage
+                    .account_backend(id)
+                    .ok()
+                    .is_some_and(|b| b.backend == crate::accounts::backend::MailBackend::Local)
+            };
+            let mut muted_accounts: Vec<String> = s
+                .notifications
+                .muted_accounts
+                .iter()
+                .filter(|id| is_remote_account(id))
+                .map(|id| map_account_id(id))
+                .filter(|id| !remotely_tombstoned_accounts.contains(id))
+                .collect();
+            muted_accounts.sort();
+            muted_accounts.dedup();
+            let mut badge_excluded_accounts: Vec<String> = s
+                .badge
+                .excluded_accounts
+                .iter()
+                .filter(|id| is_remote_account(id))
+                .map(|id| map_account_id(id))
+                .filter(|id| !remotely_tombstoned_accounts.contains(id))
+                .collect();
+            badge_excluded_accounts.sort();
+            badge_excluded_accounts.dedup();
+            let alert_rules = SyncedAlertRulesPayload {
+                muted_accounts,
+                muted_senders: s.notifications.muted_senders.clone(),
+                notification_scope: s.notifications.effective_scope(),
+                badge_excluded_accounts,
+                badge_include_reminders: s.badge.include_reminders,
+            };
+            let bytes =
+                serde_json::to_vec(&alert_rules).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((
+                record_kinds::PREF_ALERT_RULES.to_owned(),
+                "singleton".to_owned(),
+                bytes,
+            ));
         }
         if categories.secrets {
             for conn in &s.ai.connections {
@@ -1015,7 +1424,15 @@ pub(super) fn collect_local_records(
     let mut records = BTreeMap::new();
     let mut payload_hashes = HashMap::new();
     let mut untracked_keys = HashSet::new();
-    let mut live_keys = HashSet::new();
+    let mut live_keys = preserved_live_keys;
+
+    for (record_key, (env, hash_opt)) in prebuilt_envelopes {
+        live_keys.insert(record_key.clone());
+        if let Some(hash) = hash_opt {
+            payload_hashes.insert(record_key.clone(), hash);
+        }
+        records.insert(record_key, env);
+    }
 
     for (kind, id, plaintext) in plain_entries {
         let plaintext = Zeroizing::new(plaintext);
@@ -1101,13 +1518,9 @@ pub(super) fn collect_local_records(
             {
                 continue;
             }
-            // Defensive metadata-privacy guard: never emit an unhashed email or
-            // Message-ID key into the remote document for HMAC-keyed kinds.
-            if (row.kind == record_kinds::SENDER_RULE
-                || row.kind == record_kinds::IDENTITY_DISMISSAL
-                || row.kind == record_kinds::MESSAGE_TAG)
-                && !is_valid_hmac_hex(&row.record_id)
-            {
+            // Defensive metadata-privacy guard: never emit an unhashed email,
+            // folder path, or Message-ID key into the remote document for HMAC-keyed kinds.
+            if is_hmac_record_kind(&row.kind) && !is_valid_hmac_hex(&row.record_id) {
                 continue;
             }
             let (hlc, deleted_at_ms) = if row.deleted && !row.hlc.is_empty() {
@@ -1172,6 +1585,8 @@ pub fn preview_remote_document(
     let mut remote_template_count = 0u32;
     let mut remote_tag_count = 0u32;
     let mut remote_rule_count = 0u32;
+    let mut remote_contact_count = 0u32;
+    let mut remote_openpgp_key_count = 0u32;
     let mut has_remote_preferences = false;
     let mut has_remote_secrets = false;
     let mut passthrough_record_count = 0u32;
@@ -1214,6 +1629,8 @@ pub fn preview_remote_document(
             record_kinds::TEMPLATE => remote_template_count += 1,
             record_kinds::MAIL_TAG => remote_tag_count += 1,
             record_kinds::SENDER_RULE | record_kinds::MAIL_RULE => remote_rule_count += 1,
+            record_kinds::CONTACT => remote_contact_count += 1,
+            record_kinds::OPENPGP_KEY => remote_openpgp_key_count += 1,
             k if k.starts_with("pref_") => has_remote_preferences = true,
             k if record_kinds::is_secret(k) => has_remote_secrets = true,
             _ => {}
@@ -1233,6 +1650,8 @@ pub fn preview_remote_document(
         remote_template_count,
         remote_tag_count,
         remote_rule_count,
+        remote_contact_count,
+        remote_openpgp_key_count,
         has_remote_preferences,
         has_remote_secrets,
         passthrough_record_count,
@@ -1278,14 +1697,43 @@ pub(super) fn apply_remote_winners(
     }
 
     // Replay any deferred child envelopes from `e2ee_sync_pending` whose parent
-    // may have just arrived, skipping keys already attempted in this batch.
+    // may have just arrived, skipping keys already attempted in this batch or
+    // superseded by a newer local dirty edit (normalizing any `raw:` HMAC dirty
+    // markers first so HMAC-keyed pending records never clobber newer local edits).
     let attempted: HashSet<&str> = winners.iter().map(|(k, _)| k.as_str()).collect();
-    let pending: Vec<(String, SyncRecordEnvelope)> = service
-        .storage()
-        .list_e2ee_pending()?
-        .into_iter()
-        .filter(|(k, _)| !attempted.contains(k.as_str()))
-        .collect();
+    let raw_pending = service.storage().list_e2ee_pending()?;
+    let pending: Vec<(String, SyncRecordEnvelope)> = if raw_pending.is_empty() {
+        Vec::new()
+    } else {
+        let meta_key =
+            derive_meta_key(dek, vault_id).map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut existing_rows: HashMap<String, E2eeSyncRecordRow> = service
+            .storage()
+            .list_e2ee_sync_records()?
+            .into_iter()
+            .map(|r| (r.record_key.clone(), r))
+            .collect();
+        normalize_raw_hmac_dirty_rows(
+            service.storage(),
+            &meta_key,
+            account_aliases,
+            &mut existing_rows,
+        );
+        let mut eligible = Vec::new();
+        for (k, env) in raw_pending {
+            if attempted.contains(k.as_str()) {
+                continue;
+            }
+            if existing_rows.get(&k).is_some_and(|row| {
+                row.dirty && super::merge::compare_hlc(&row.hlc, &env.hlc).is_ge()
+            }) {
+                service.storage().delete_e2ee_pending(&k)?;
+                continue;
+            }
+            eligible.push((k, env));
+        }
+        eligible
+    };
     if !pending.is_empty() {
         let replay = apply_remote_winners_inner(
             service,
@@ -1385,15 +1833,26 @@ fn apply_remote_winners_inner(
     fn topo_rank(kind: &str) -> u8 {
         match kind {
             record_kinds::ACCOUNT => 0,
-            record_kinds::SENDER_IDENTITY => 1,
-            record_kinds::SIGNATURE | record_kinds::TEMPLATE => 2,
+            record_kinds::SENDER_IDENTITY | record_kinds::ACCOUNT_OFFLINE => 1,
+            record_kinds::SENT_FOLDER_TARGET
+            | record_kinds::FOLDER_ROLE_OVERRIDE
+            | record_kinds::FOLDER_PREF
+            | record_kinds::SIGNATURE
+            | record_kinds::TEMPLATE => 2,
             record_kinds::SIGNATURE_BINDING
             | record_kinds::SIGNATURE_REPLY_BINDING
             | record_kinds::TEMPLATE_BINDING
             | record_kinds::IDENTITY_DISMISSAL => 3,
-            record_kinds::MAIL_CATEGORY | record_kinds::MAIL_TAG => 4,
-            record_kinds::SENDER_RULE | record_kinds::CONTACT_GROUP => 5,
-            record_kinds::CONTACT | record_kinds::MAIL_RULE | record_kinds::MESSAGE_TAG => 6,
+            record_kinds::MAIL_CATEGORY | record_kinds::MAIL_TAG | record_kinds::OPENPGP_KEY => 4,
+            record_kinds::SENDER_RULE
+            | record_kinds::CONTACT_GROUP
+            | record_kinds::SECRET_OPENPGP => 5,
+            record_kinds::CONTACT
+            | record_kinds::CONTACT_AGGREGATION
+            | record_kinds::CONTACT_SUPPRESSION
+            | record_kinds::MAIL_RULE
+            | record_kinds::MESSAGE_TAG
+            | record_kinds::OPENPGP_SENDER_KEY => 6,
             k if k.starts_with("pref_") => 7,
             k if record_kinds::is_secret(k) => 8,
             _ => 9,
@@ -1463,6 +1922,9 @@ fn apply_remote_winners_inner(
     let mut pref_ai: Option<AiSettings> = None;
     let mut pref_network: Option<NetworkSettings> = None;
     let mut pref_offline: Option<OfflineWindow> = None;
+    let mut pref_account_order: Option<SyncedAccountOrderPayload> = None;
+    let mut pref_sidebar: Option<SidebarSettings> = None;
+    let mut pref_alert_rules: Option<SyncedAlertRulesPayload> = None;
     let mut default_network_secret_changed = false;
 
     for (key, env, plain) in &decrypted {
@@ -1941,6 +2403,412 @@ fn apply_remote_winners_inner(
                     report.applied_records += 1;
                 }
             }
+            record_kinds::SENT_FOLDER_TARGET => {
+                if env.deleted {
+                    if let Some((scope, raw_id)) = env.id.split_once(':') {
+                        let target_id = if scope == "account" {
+                            account_id_remap
+                                .get(raw_id)
+                                .map(String::as_str)
+                                .unwrap_or(raw_id)
+                        } else {
+                            raw_id
+                        };
+                        service
+                            .storage()
+                            .delete_synced_sent_folder_target(scope, target_id)?;
+                    }
+                    report.applied_records += 1;
+                } else {
+                    let mut target: SyncedSentFolderTargetPayload =
+                        serde_json::from_slice(plain)
+                            .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    if target.scope == "account"
+                        && let Some(mapped) = account_id_remap.get(&target.target_id)
+                    {
+                        target.target_id = mapped.clone();
+                    }
+                    match service.storage().apply_synced_sent_folder_target(&target) {
+                        Ok(()) => report.applied_records += 1,
+                        Err(e) if e.code == ErrorCode::NotFound => {
+                            service
+                                .storage()
+                                .upsert_e2ee_pending(key, &env.kind, &env.hlc, env)?;
+                            applied_ok = false;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            record_kinds::FOLDER_ROLE_OVERRIDE => {
+                if env.deleted {
+                    if let Some((raw_acct, role)) = env.id.split_once(':') {
+                        let acct_id = account_id_remap
+                            .get(raw_acct)
+                            .map(String::as_str)
+                            .unwrap_or(raw_acct);
+                        service
+                            .storage_mut()
+                            .delete_synced_folder_role_override(acct_id, role)?;
+                        if !report.affected_account_ids.contains(&acct_id.to_owned()) {
+                            report.affected_account_ids.push(acct_id.to_owned());
+                        }
+                    }
+                    report.applied_records += 1;
+                } else {
+                    let mut ov: SyncedFolderRoleOverridePayload = serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    if let Some(mapped) = account_id_remap.get(&ov.account_id) {
+                        ov.account_id = mapped.clone();
+                    }
+                    match service.storage_mut().apply_synced_folder_role_override(&ov) {
+                        Ok(()) => {
+                            if !report.affected_account_ids.contains(&ov.account_id) {
+                                report.affected_account_ids.push(ov.account_id);
+                            }
+                            report.applied_records += 1;
+                        }
+                        Err(e) if e.code == ErrorCode::NotFound => {
+                            service
+                                .storage()
+                                .upsert_e2ee_pending(key, &env.kind, &env.hlc, env)?;
+                            applied_ok = false;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            record_kinds::FOLDER_PREF => {
+                if env.deleted {
+                    let mut local_to_portables: HashMap<&str, Vec<&str>> = HashMap::new();
+                    for (portable, local) in &account_id_remap {
+                        local_to_portables
+                            .entry(local.as_str())
+                            .or_default()
+                            .push(portable.as_str());
+                    }
+                    for pref in service.storage().export_synced_folder_prefs()? {
+                        let direct = hmac_record_id(
+                            &meta_key,
+                            record_kinds::FOLDER_PREF,
+                            &format!("{}\n{}", pref.account_id, pref.remote_name),
+                        );
+                        let matched = direct == env.id
+                            || local_to_portables
+                                .get(pref.account_id.as_str())
+                                .is_some_and(|portables| {
+                                    portables.iter().any(|p| {
+                                        hmac_record_id(
+                                            &meta_key,
+                                            record_kinds::FOLDER_PREF,
+                                            &format!("{p}\n{}", pref.remote_name),
+                                        ) == env.id
+                                    })
+                                });
+                        if matched {
+                            service.storage().delete_synced_folder_pref(
+                                &pref.account_id,
+                                &pref.remote_name,
+                                &now,
+                            )?;
+                            if !report.affected_account_ids.contains(&pref.account_id) {
+                                report.affected_account_ids.push(pref.account_id);
+                            }
+                        }
+                    }
+                    report.applied_records += 1;
+                } else {
+                    let mut pref: SyncedFolderPrefPayload = serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    if let Some(mapped) = account_id_remap.get(&pref.account_id) {
+                        pref.account_id = mapped.clone();
+                    }
+                    match service.storage().apply_synced_folder_pref(&pref, &now) {
+                        Ok(()) => {
+                            if !report.affected_account_ids.contains(&pref.account_id) {
+                                report.affected_account_ids.push(pref.account_id);
+                            }
+                            report.applied_records += 1;
+                        }
+                        Err(e) if e.code == ErrorCode::NotFound => {
+                            service
+                                .storage()
+                                .upsert_e2ee_pending(key, &env.kind, &env.hlc, env)?;
+                            applied_ok = false;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            record_kinds::CONTACT_AGGREGATION => {
+                if env.deleted {
+                    for agg in service.storage().export_synced_contact_aggregations()? {
+                        let natural = format!(
+                            "{}\n{}",
+                            agg.address.to_ascii_lowercase(),
+                            agg.sender_name_key
+                        );
+                        if hmac_record_id(&meta_key, record_kinds::CONTACT_AGGREGATION, &natural)
+                            == env.id
+                        {
+                            service.storage().delete_synced_contact_aggregation(
+                                &agg.address,
+                                &agg.sender_name_key,
+                            )?;
+                        }
+                    }
+                    report.applied_records += 1;
+                } else {
+                    let agg: SyncedContactAggregationPayload = serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    service
+                        .storage()
+                        .apply_synced_contact_aggregation(&agg, &now)?;
+                    report.applied_records += 1;
+                }
+            }
+            record_kinds::CONTACT_SUPPRESSION => {
+                if env.deleted {
+                    for addr in service.storage().export_synced_contact_suppressions()? {
+                        if hmac_record_id(
+                            &meta_key,
+                            record_kinds::CONTACT_SUPPRESSION,
+                            &addr.to_ascii_lowercase(),
+                        ) == env.id
+                        {
+                            service.storage().delete_synced_contact_suppression(&addr)?;
+                        }
+                    }
+                    report.applied_records += 1;
+                } else {
+                    let sup: SyncedContactSuppressionPayload = serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    service
+                        .storage()
+                        .apply_synced_contact_suppression(&sup.address, &now)?;
+                    report.applied_records += 1;
+                }
+            }
+            record_kinds::OPENPGP_KEY => {
+                if env.deleted {
+                    // Never silently destroy a locally held OpenPGP private key on a remote
+                    // `OPENPGP_KEY` tombstone (e.g. deleted from a public-only peer where
+                    // `confirm_secret` wasn't required). Only public-only keys are removed;
+                    // local private keys remain safe and stay suppressed from re-export via
+                    // the `deleted = true, dirty = false` tracking row.
+                    let has_local_secret = service
+                        .storage()
+                        .openpgp_key(&env.id)?
+                        .is_some_and(|row| row.secret_ref.is_some());
+                    if !has_local_secret {
+                        let _ = service.storage_mut().delete_openpgp_key(&env.id)?;
+                    }
+                    report.applied_records += 1;
+                } else {
+                    let payload: SyncedOpenPgpKeyPayload = serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    if payload.fingerprint != env.id {
+                        return Err(AppError::new(ErrorCode::SyncCorruptData));
+                    }
+                    let raw = B64
+                        .decode(&payload.public_key_b64)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    let parsed = crate::openpgp::public_from_bytes(&raw)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    let cleaned = crate::openpgp::clean(parsed)
+                        .ok_or_else(|| AppError::new(ErrorCode::SyncCorruptData))?;
+                    if crate::openpgp::fingerprint_hex(&cleaned) != payload.fingerprint {
+                        return Err(AppError::new(ErrorCode::SyncCorruptData));
+                    }
+                    service.openpgp_store_import(cleaned, None)?;
+                    report.applied_records += 1;
+                }
+            }
+            record_kinds::SECRET_OPENPGP if categories.openpgp && categories.secrets => {
+                if env.deleted {
+                    // Never delete a locally stored OpenPGP secret key on a remote secret
+                    // tombstone (e.g. from "Clear cloud secrets"): explicit key deletion
+                    // propagates via `OPENPGP_KEY` tombstones instead.
+                    report.applied_records += 1;
+                } else {
+                    let payload: SyncedOpenPgpSecretPayload = serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    if payload.fingerprint != env.id {
+                        return Err(AppError::new(ErrorCode::SyncCorruptData));
+                    }
+                    let unlocked = Zeroizing::new(
+                        B64.decode(&payload.secret_key_b64)
+                            .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?,
+                    );
+                    let protection = crate::openpgp::new_protection_passphrase();
+                    let (cleaned_public, protected_bytes) =
+                        crate::openpgp::reprotect_synced_secret(
+                            unlocked.as_slice(),
+                            &payload.fingerprint,
+                            &protection,
+                        )?;
+                    let secret_ref = format!("mailx/openpgp/{}", Uuid::new_v4());
+                    secrets.set(&secret_ref, &protection)?;
+                    let had_secret = service
+                        .storage()
+                        .openpgp_key(&payload.fingerprint)?
+                        .is_some_and(|row| row.secret_ref.is_some());
+                    if had_secret {
+                        if let Err(err) = service.openpgp_store_import(cleaned_public, None) {
+                            let _ = secrets.delete(&secret_ref);
+                            return Err(err);
+                        }
+                        match service.storage_mut().replace_synced_openpgp_secret_key(
+                            &payload.fingerprint,
+                            &protected_bytes,
+                            &secret_ref,
+                            &now,
+                        ) {
+                            Ok(prev_ref) => {
+                                if let Some(old_ref) = prev_ref {
+                                    let _ = secrets.delete(&old_ref);
+                                }
+                            }
+                            Err(err) => {
+                                let _ = secrets.delete(&secret_ref);
+                                return Err(err);
+                            }
+                        }
+                    } else {
+                        match service.openpgp_store_import(
+                            cleaned_public,
+                            Some((&protected_bytes, &secret_ref)),
+                        ) {
+                            Ok(stored) => {
+                                if !stored.secret_added {
+                                    let _ = secrets.delete(&secret_ref);
+                                }
+                            }
+                            Err(err) => {
+                                let _ = secrets.delete(&secret_ref);
+                                return Err(err);
+                            }
+                        }
+                    }
+                    report.applied_records += 1;
+                }
+            }
+            record_kinds::OPENPGP_SENDER_KEY => {
+                if env.deleted {
+                    for binding in service.storage().export_synced_openpgp_sender_keys()? {
+                        if hmac_record_id(
+                            &meta_key,
+                            record_kinds::OPENPGP_SENDER_KEY,
+                            &binding.address.to_ascii_lowercase(),
+                        ) == env.id
+                        {
+                            service
+                                .storage_mut()
+                                .delete_synced_openpgp_sender_key(&binding.address)?;
+                        }
+                    }
+                    report.applied_records += 1;
+                } else {
+                    let binding: SyncedOpenPgpSenderKeyPayload = serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    match service
+                        .storage_mut()
+                        .apply_synced_openpgp_sender_key(&binding)
+                    {
+                        Ok(()) => report.applied_records += 1,
+                        Err(e) if e.code == ErrorCode::NotFound => {
+                            service
+                                .storage()
+                                .upsert_e2ee_pending(key, &env.kind, &env.hlc, env)?;
+                            applied_ok = false;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            record_kinds::ACCOUNT_ORDER if !env.deleted => {
+                pref_account_order = Some(
+                    serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?,
+                );
+                report.applied_records += 1;
+            }
+            record_kinds::PREF_SIDEBAR if !env.deleted => {
+                let parsed: SyncedSidebarPayload = serde_json::from_slice(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                let mut pinned_order = Vec::new();
+                let mut unresolved_folder = false;
+                for item in &parsed.pinned_items {
+                    match item {
+                        SyncedPinnedItem::Tag { id } => pinned_order.push(format!("tag:{id}")),
+                        SyncedPinnedItem::Folder {
+                            account_id,
+                            remote_name,
+                        } => {
+                            let local_acct = account_id_remap
+                                .get(account_id)
+                                .map(String::as_str)
+                                .unwrap_or(account_id.as_str());
+                            if let Some(folder_id) = service
+                                .storage()
+                                .local_remote_folder_id(local_acct, remote_name)?
+                            {
+                                pinned_order.push(format!("folder:{folder_id}"));
+                            } else {
+                                unresolved_folder = true;
+                            }
+                        }
+                    }
+                }
+                // Preserve any device-local folder tokens (e.g. local-only folders) at the end,
+                // and skip rewriting `settings.json` if the resolved portable sidebar already
+                // matches the current local sidebar (avoids settings churn on pending replay).
+                let current_sidebar = settings.get().ok().map(|snap| snap.settings.layout.sidebar);
+                if let Some(existing) = current_sidebar.as_ref() {
+                    for existing_token in &existing.pinned_order {
+                        if let Some(fid) = existing_token.strip_prefix("folder:")
+                            && service.storage().remote_folder_by_id(fid)?.is_none()
+                            && !pinned_order.contains(existing_token)
+                        {
+                            pinned_order.push(existing_token.clone());
+                        }
+                    }
+                }
+                let next_sidebar = SidebarSettings {
+                    header: parsed.header,
+                    main: parsed.main,
+                    more: parsed.more,
+                    hidden: parsed.hidden,
+                    sections: parsed.sections,
+                    collapsed_sections: Vec::new(),
+                    hide_tags_section: parsed.hide_tags_section,
+                    pinned_tag_ids: parsed.pinned_tag_ids,
+                    pinned_order,
+                };
+                let portable_changed = current_sidebar.as_ref().is_none_or(|cur| {
+                    let mut cur_portable = cur.clone();
+                    cur_portable.collapsed_sections.clear();
+                    cur_portable != next_sidebar
+                });
+                if portable_changed {
+                    pref_sidebar = Some(next_sidebar);
+                }
+                if unresolved_folder {
+                    service
+                        .storage()
+                        .upsert_e2ee_pending(key, &env.kind, &env.hlc, env)?;
+                    applied_ok = false;
+                } else {
+                    report.applied_records += 1;
+                }
+            }
+            record_kinds::PREF_ALERT_RULES if !env.deleted => {
+                pref_alert_rules = Some(
+                    serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?,
+                );
+                report.applied_records += 1;
+            }
             record_kinds::PREF_GENERAL if !env.deleted => {
                 pref_general = Some(
                     serde_json::from_slice(plain)
@@ -2291,7 +3159,10 @@ fn apply_remote_winners_inner(
         || profiles_changed
         || pref_ai.is_some()
         || pref_network.is_some()
-        || pref_offline.is_some();
+        || pref_offline.is_some()
+        || pref_account_order.is_some()
+        || pref_sidebar.is_some()
+        || pref_alert_rules.is_some();
     if any_pref {
         let sync_routes = categories.network_routes;
         let mut migrated_legacy_offline = false;
@@ -2365,6 +3236,60 @@ fn apply_remote_winners_inner(
             }
             if let Some(v) = pref_network {
                 app.network = v;
+            }
+            if let Some(order) = pref_account_order {
+                let mut next_order = Vec::new();
+                let mut seen = HashSet::new();
+                for id in order.account_ids {
+                    let local_id = account_id_remap.get(&id).cloned().unwrap_or(id);
+                    if seen.insert(local_id.clone()) {
+                        next_order.push(local_id);
+                    }
+                }
+                for local_id in &app.layout.account_order {
+                    if seen.insert(local_id.clone()) {
+                        next_order.push(local_id.clone());
+                    }
+                }
+                app.layout.account_order = next_order;
+            }
+            if let Some(sidebar) = pref_sidebar {
+                app.layout.sidebar = sidebar;
+            }
+            if let Some(rules) = pref_alert_rules {
+                let is_local_only =
+                    |id: &str| {
+                        service.storage().account_backend(id).ok().is_some_and(|b| {
+                            b.backend == crate::accounts::backend::MailBackend::Local
+                        })
+                    };
+                let mut next_muted: Vec<String> = rules
+                    .muted_accounts
+                    .into_iter()
+                    .map(|id| account_id_remap.get(&id).cloned().unwrap_or(id))
+                    .collect();
+                for existing in &app.notifications.muted_accounts {
+                    if is_local_only(existing) && !next_muted.contains(existing) {
+                        next_muted.push(existing.clone());
+                    }
+                }
+                app.notifications.muted_accounts = next_muted;
+                app.notifications.muted_senders = rules.muted_senders;
+                app.notifications.scope = rules.notification_scope;
+                app.notifications.priority_only =
+                    rules.notification_scope == NotificationScope::PriorityOnly;
+                let mut next_excluded: Vec<String> = rules
+                    .badge_excluded_accounts
+                    .into_iter()
+                    .map(|id| account_id_remap.get(&id).cloned().unwrap_or(id))
+                    .collect();
+                for existing in &app.badge.excluded_accounts {
+                    if is_local_only(existing) && !next_excluded.contains(existing) {
+                        next_excluded.push(existing.clone());
+                    }
+                }
+                app.badge.excluded_accounts = next_excluded;
+                app.badge.include_reminders = rules.badge_include_reminders;
             }
         })?;
         report.settings_revision = Some(snap.revision);

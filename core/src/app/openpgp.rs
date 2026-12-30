@@ -157,10 +157,29 @@ impl MailxCore {
             }
             result.and_then(|()| service.openpgp_state())
         };
-        Ok(OpenPgpImportResult {
-            outcomes,
-            state: stored?,
-        })
+        let mut state = stored?;
+        for outcome in &outcomes {
+            if outcome.change != crate::openpgp::OpenPgpImportChange::Unchanged {
+                self.notify_e2ee_dirty(
+                    crate::e2ee_sync::model::record_kinds::OPENPGP_KEY,
+                    &outcome.fingerprint,
+                    false,
+                );
+            }
+            if outcome.secret_added {
+                self.notify_e2ee_dirty(
+                    crate::e2ee_sync::model::record_kinds::SECRET_OPENPGP,
+                    &outcome.fingerprint,
+                    false,
+                );
+            }
+        }
+        if outcomes.iter().any(|o| o.secret_added)
+            && self.e2ee_sync.replay_pending_if_unlocked() > 0
+        {
+            state = self.accounts()?.openpgp_state()?;
+        }
+        Ok(OpenPgpImportResult { outcomes, state })
     }
 
     /// Deletes a key; one with a stored secret key needs `confirm_secret`.
@@ -169,15 +188,43 @@ impl MailxCore {
         request: DeleteOpenPgpKeyRequest,
     ) -> Result<OpenPgpState, AppError> {
         let fingerprint = openpgp::normalize_fingerprint(&request.fingerprint, "fingerprint")?;
-        let (secret_ref, secrets, state) = {
+        let (secret_ref, secrets, unbound_addresses, state) = {
             let mut service = self.accounts()?;
+            let unbound = service
+                .storage()
+                .openpgp_sender_addresses_for_fingerprint(&fingerprint)?;
             let secret_ref = service.openpgp_delete(&fingerprint, request.confirm_secret)?;
-            (secret_ref, service.secret_store(), service.openpgp_state()?)
+            (
+                secret_ref,
+                service.secret_store(),
+                unbound,
+                service.openpgp_state()?,
+            )
         };
+        let had_secret = secret_ref.is_some();
         if let Some(secret_ref) = secret_ref {
             // The row is gone, so the entry is unreachable either way; a failed
             // delete only leaves an unused secret store entry behind.
             let _ = secrets.delete(&secret_ref);
+        }
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::OPENPGP_KEY,
+            &fingerprint,
+            true,
+        );
+        if had_secret {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SECRET_OPENPGP,
+                &fingerprint,
+                true,
+            );
+        }
+        for address in unbound_addresses {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::OPENPGP_SENDER_KEY,
+                &address,
+                true,
+            );
         }
         Ok(state)
     }
@@ -200,9 +247,17 @@ impl MailxCore {
             .as_deref()
             .map(|fingerprint| openpgp::normalize_fingerprint(fingerprint, "fingerprint"))
             .transpose()?;
-        let mut service = self.accounts()?;
-        service.openpgp_set_sender_key(&request.address, fingerprint.as_deref())?;
-        service.openpgp_state()
+        let state = {
+            let mut service = self.accounts()?;
+            service.openpgp_set_sender_key(&request.address, fingerprint.as_deref())?;
+            service.openpgp_state()?
+        };
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::OPENPGP_SENDER_KEY,
+            request.address.trim(),
+            fingerprint.is_none(),
+        );
+        Ok(state)
     }
 
     /// Whether new messages from an address start encrypted and / or signed.
@@ -210,13 +265,21 @@ impl MailxCore {
         &self,
         request: SetOpenPgpSenderDefaultsRequest,
     ) -> Result<OpenPgpState, AppError> {
-        let mut service = self.accounts()?;
-        service.openpgp_set_sender_defaults(
-            &request.address,
-            request.encrypt_by_default,
-            request.sign_by_default,
-        )?;
-        service.openpgp_state()
+        let state = {
+            let mut service = self.accounts()?;
+            service.openpgp_set_sender_defaults(
+                &request.address,
+                request.encrypt_by_default,
+                request.sign_by_default,
+            )?;
+            service.openpgp_state()?
+        };
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::OPENPGP_SENDER_KEY,
+            request.address.trim(),
+            false,
+        );
+        Ok(state)
     }
 
     /// For the composer: the sending address's personal key and defaults,

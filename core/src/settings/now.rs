@@ -21,6 +21,19 @@ pub enum NowArrangement {
     Fixed,
 }
 
+/// How the Now page renders its ambient backdrop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum NowAmbientMode {
+    /// Animated ambient scene.
+    #[default]
+    Full,
+    /// Static ambient scene without motion.
+    Static,
+    /// No ambient backdrop.
+    Off,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NowSettings {
@@ -29,18 +42,41 @@ pub struct NowSettings {
     pub order: Vec<String>,
     /// Module ids that are never shown.
     pub hidden: Vec<String>,
+    /// Backdrop animation mode (`full`, `static`, or `off`).
+    #[serde(default)]
+    #[ts(as = "Option<NowAmbientMode>", optional)]
+    pub ambient_mode: NowAmbientMode,
+    /// Registered ambient scene id; empty string means the default (`auto`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[ts(as = "Option<String>", optional)]
+    pub ambient_scene: String,
 }
 
 impl NowSettings {
     /// The canonical form: malformed ids dropped, duplicates removed (the
     /// first one stays), at most [`MAX_IDS`] per list, order kept.
     pub(super) fn normalized(self) -> Self {
+        let ambient_scene = if valid_scene_id(&self.ambient_scene) {
+            self.ambient_scene
+        } else {
+            String::new()
+        };
         Self {
             arrangement: self.arrangement,
             order: normalize_ids(&self.order),
             hidden: normalize_ids(&self.hidden),
+            ambient_mode: self.ambient_mode,
+            ambient_scene,
         }
     }
+}
+
+fn valid_scene_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ID_CHARS
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// A module id: ASCII letters, the first one lowercase, at most 32 characters.
@@ -74,6 +110,8 @@ pub(super) fn repair_now(value: &mut serde_json::Value) {
         "order" | "hidden" => v
             .as_array()
             .is_some_and(|a| a.iter().all(serde_json::Value::is_string)),
+        "ambientMode" => serde_json::from_value::<NowAmbientMode>(v.clone()).is_ok(),
+        "ambientScene" => v.is_string(),
         _ => true,
     });
 }
@@ -96,7 +134,7 @@ mod tests {
         assert_eq!(parsed, settings);
         assert_eq!(
             serde_json::to_value(&settings).unwrap(),
-            json!({ "arrangement": "auto", "order": [], "hidden": [] })
+            json!({ "arrangement": "auto", "order": [], "hidden": [], "ambientMode": "full" })
         );
         assert_eq!(
             serde_json::to_value(NowArrangement::Fixed).unwrap(),
@@ -120,6 +158,7 @@ mod tests {
                 "ünï",
             ]),
             hidden: ids(&["activity", " activity", "activity", "x"]),
+            ..NowSettings::default()
         }
         .normalized();
         assert_eq!(settings.arrangement, NowArrangement::Fixed);

@@ -76,22 +76,46 @@ impl MailxCore {
 
         let secret_ref = protection_secret_ref();
         secrets.set(&secret_ref, &protection)?;
-        let mut service = self.accounts()?;
-        if let Err(error) = service.openpgp_store_import(public, Some((&secret, &secret_ref))) {
-            // No row refers to the entry: it is safe to remove.
-            let _ = secrets.delete(&secret_ref);
-            return Err(error);
+        let (auto_bound, state) = {
+            let mut service = self.accounts()?;
+            if let Err(error) = service.openpgp_store_import(public, Some((&secret, &secret_ref))) {
+                // No row refers to the entry: it is safe to remove.
+                let _ = secrets.delete(&secret_ref);
+                return Err(error);
+            }
+            // From here the stored key needs its entry. Choosing it as the
+            // personal key is a convenience: if the address went away meanwhile,
+            // the key simply stays unbound.
+            let auto_bound = if service
+                .openpgp_sender_key_for(&address)
+                .is_ok_and(|bound| bound.is_none())
+            {
+                service
+                    .openpgp_set_sender_key(&address, Some(&fingerprint))
+                    .is_ok()
+            } else {
+                false
+            };
+            let state = service.openpgp_state()?;
+            (auto_bound, state)
+        };
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::OPENPGP_KEY,
+            &fingerprint,
+            false,
+        );
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SECRET_OPENPGP,
+            &fingerprint,
+            false,
+        );
+        if auto_bound {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::OPENPGP_SENDER_KEY,
+                &address,
+                false,
+            );
         }
-        // From here the stored key needs its entry. Choosing it as the
-        // personal key is a convenience: if the address went away meanwhile,
-        // the key simply stays unbound.
-        if service
-            .openpgp_sender_key_for(&address)
-            .is_ok_and(|bound| bound.is_none())
-        {
-            let _ = service.openpgp_set_sender_key(&address, Some(&fingerprint));
-        }
-        let state = service.openpgp_state()?;
         Ok(OpenPgpGenerateResult { fingerprint, state })
     }
 
@@ -127,10 +151,41 @@ impl MailxCore {
     ) -> Result<OpenPgpState, AppError> {
         let public = openpgp::clean(key.to_public_key())
             .ok_or_else(|| AppError::new(ErrorCode::Internal))?;
+        let fingerprint = openpgp::fingerprint_hex(&public);
         let secret = openpgp::secret_to_bytes(key)?;
-        let mut service = self.accounts()?;
-        service.openpgp_store_changed(public, &secret)?;
-        service.openpgp_state()
+        let (unbound_addresses, state) = {
+            let mut service = self.accounts()?;
+            let before_bound = service
+                .storage()
+                .openpgp_sender_addresses_for_fingerprint(&fingerprint)?;
+            service.openpgp_store_changed(public, &secret)?;
+            let after_bound = service
+                .storage()
+                .openpgp_sender_addresses_for_fingerprint(&fingerprint)?;
+            let unbound: Vec<String> = before_bound
+                .into_iter()
+                .filter(|addr| !after_bound.contains(addr))
+                .collect();
+            (unbound, service.openpgp_state()?)
+        };
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::OPENPGP_KEY,
+            &fingerprint,
+            false,
+        );
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SECRET_OPENPGP,
+            &fingerprint,
+            false,
+        );
+        for address in unbound_addresses {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::OPENPGP_SENDER_KEY,
+                &address,
+                true,
+            );
+        }
+        Ok(state)
     }
 
     /// Moves the expiry of a key whose secret key is stored. Correspondents

@@ -185,7 +185,7 @@ describe('offline storage settings', () => {
     unconfiguredClient.getOfflineStorage.mockResolvedValue({ totalBytes: 0, totalMessages: 0, folders: [] })
     const { unmount } = render(<OfflineStoragePane client={unconfiguredClient} />)
 
-    const disabledSwitch = await screen.findByRole('switch', { name: /离线缓存范围/ })
+    const disabledSwitch = await screen.findByRole('switch', { name: /离线下载时间范围/ })
     expect(disabledSwitch).toHaveAttribute('aria-disabled', 'true')
     expect(disabledSwitch).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByText(/配置并启用云端同步后，可选择是否跨设备同步离线缓存时间范围设置/)).toBeInTheDocument()
@@ -196,7 +196,7 @@ describe('offline storage settings', () => {
     const baseStatus = {
       phase: 'idle' as const,
       autoSync: true,
-      categories: { accounts: true, secrets: false, composeAssets: true, organize: true, preferences: true, networkRoutes: false, offlineCache: false },
+      categories: { accounts: true, contacts: true, secrets: false, composeAssets: true, organize: true, preferences: true, openpgp: true, networkRoutes: false, offlineCache: false },
       backend: { kind: 'webdav' as const, url: 'https://dav.example.com', remotePath: 'mailx/mailx-sync.v1.json', username: 'alice', credentialConfigured: true, allowInsecureHttp: false, trustedCertificate: null },
       route: { kind: 'inherit' as const },
       routePasswordConfigured: false,
@@ -219,7 +219,7 @@ describe('offline storage settings', () => {
     }))
 
     render(<OfflineStoragePane client={configuredClient} />)
-    const enabledSwitch = await screen.findByRole('switch', { name: /离线缓存范围/ })
+    const enabledSwitch = await screen.findByRole('switch', { name: /离线下载时间范围/ })
     await waitFor(() => expect(enabledSwitch).not.toHaveAttribute('aria-disabled', 'true'))
     expect(enabledSwitch).toHaveAttribute('aria-checked', 'false')
     await userEvent.click(enabledSwitch)

@@ -288,9 +288,18 @@ impl CloudSyncManager {
                 record_kinds::ACCOUNT
                 | record_kinds::SECRET_ACCOUNT
                 | record_kinds::ACCOUNT_OFFLINE => alias(record_id),
-                record_kinds::SIGNATURE_BINDING | record_kinds::SIGNATURE_REPLY_BINDING => {
+                record_kinds::SIGNATURE_BINDING
+                | record_kinds::SIGNATURE_REPLY_BINDING
+                | record_kinds::SENT_FOLDER_TARGET => {
                     if let Some(acct) = record_id.strip_prefix("account:") {
                         format!("account:{}", alias(acct))
+                    } else {
+                        record_id.to_owned()
+                    }
+                }
+                record_kinds::FOLDER_ROLE_OVERRIDE => {
+                    if let Some((acct, role)) = record_id.split_once(':') {
+                        format!("{}:{role}", alias(acct))
                     } else {
                         record_id.to_owned()
                     }
@@ -311,14 +320,24 @@ impl CloudSyncManager {
                         format!("raw:{}", stripped.to_ascii_lowercase())
                     }
                 }
-                record_kinds::SENDER_RULE => {
+                record_kinds::SENDER_RULE
+                | record_kinds::CONTACT_SUPPRESSION
+                | record_kinds::OPENPGP_SENDER_KEY => {
                     let stripped = record_id.strip_prefix("raw:").unwrap_or(record_id);
                     format!("raw:{}", stripped.to_ascii_lowercase())
                 }
-                record_kinds::MESSAGE_TAG => {
+                record_kinds::CONTACT_AGGREGATION => {
                     let stripped = record_id.strip_prefix("raw:").unwrap_or(record_id);
-                    if let Some((acct, msg_id)) = stripped.split_once('\n') {
-                        format!("raw:{}\n{msg_id}", alias(acct))
+                    if let Some((addr, sn_key)) = stripped.split_once('\n') {
+                        format!("raw:{}\n{sn_key}", addr.to_ascii_lowercase())
+                    } else {
+                        format!("raw:{}\n", stripped.to_ascii_lowercase())
+                    }
+                }
+                record_kinds::MESSAGE_TAG | record_kinds::FOLDER_PREF => {
+                    let stripped = record_id.strip_prefix("raw:").unwrap_or(record_id);
+                    if let Some((acct, rest)) = stripped.split_once('\n') {
+                        format!("raw:{}\n{rest}", alias(acct))
                     } else {
                         format!("raw:{stripped}")
                     }
@@ -328,6 +347,12 @@ impl CloudSyncManager {
             let _ = svc
                 .storage()
                 .mark_e2ee_record_dirty(kind, &effective_id, deleted, now_ms);
+            // Clear any stale deferred pending envelope for this exact record key so
+            // an explicit local edit (e.g. local sidebar tweak) takes precedence instead
+            // of being overwritten on the next pending replay.
+            let _ = svc
+                .storage()
+                .delete_e2ee_pending(&format!("{kind}:{effective_id}"));
             st.config.auto_sync && st.vault_id.is_some()
         };
         if auto_sync_ready
@@ -344,6 +369,74 @@ impl CloudSyncManager {
         {
             sched.set_activity(activity);
         }
+    }
+
+    /// Replays any deferred `e2ee_sync_pending` records locally using an
+    /// already-unlocked `dek` without touching the remote transport.
+    fn replay_pending_with_dek(&self, dek: &VaultDek, vault_id: &str) -> Result<u32, AppError> {
+        let settings = self.settings_store();
+        let report = {
+            let service = self.upgrade_service()?;
+            let mut svc = lock_service(&service);
+            let pending = svc.storage().list_e2ee_pending()?;
+            if pending.is_empty() {
+                return Ok(0);
+            }
+            let state_row = svc.storage().ensure_e2ee_sync_state()?;
+            apply_remote_winners(
+                &mut svc,
+                &settings,
+                &*self.secrets,
+                dek,
+                vault_id,
+                &[],
+                &BTreeMap::new(),
+                &state_row.config.categories,
+                &state_row.config.account_id_aliases,
+                ProfileTransfer::Cloud(None),
+                false,
+            )?
+        };
+        if report.settings_revision.is_some() {
+            (self.on_settings_reconcile)();
+            self.rethread_notify.notify_one();
+        }
+        if !report.affected_account_ids.is_empty() || !report.offline_window_account_ids.is_empty()
+        {
+            (self.on_accounts_reconcile)(
+                &report.affected_account_ids,
+                &report.offline_window_account_ids,
+            );
+        }
+        if (report.applied_records > 0 || report.settings_revision.is_some())
+            && let Ok(st) = self.status()
+        {
+            self.emit_status(st, report.applied_records, report.settings_revision);
+        }
+        Ok(report.applied_records)
+    }
+
+    /// Replays deferred `e2ee_sync_pending` records immediately if the cloud
+    /// sync vault is currently unlocked on this device (for example right after
+    /// manually importing an OpenPGP private key while `secrets` sync is off).
+    pub(crate) fn replay_pending_if_unlocked(&self) -> u32 {
+        let vault_id = {
+            let Some(service) = self.service.upgrade() else {
+                return 0;
+            };
+            let svc = lock_service(&service);
+            match svc.storage().load_e2ee_sync_state() {
+                Ok(Some(st)) if st.config.backend.is_some() => st.vault_id,
+                _ => None,
+            }
+        };
+        let Some(vault_id) = vault_id else {
+            return 0;
+        };
+        let Ok(dek) = self.load_cached_dek(&vault_id) else {
+            return 0;
+        };
+        self.replay_pending_with_dek(&dek, &vault_id).unwrap_or(0)
     }
 
     pub async fn flush_on_exit(&self, budget: Duration) {
@@ -1363,12 +1456,14 @@ impl CloudSyncManager {
                     && row.config.categories.offline_cache;
                 let category_newly_enabled = (!previous.config.categories.accounts
                     && row.config.categories.accounts)
+                    || (!previous.config.categories.contacts && row.config.categories.contacts)
                     || (!previous.config.categories.secrets && row.config.categories.secrets)
                     || (!previous.config.categories.compose_assets
                         && row.config.categories.compose_assets)
                     || (!previous.config.categories.organize && row.config.categories.organize)
                     || (!previous.config.categories.preferences
                         && row.config.categories.preferences)
+                    || (!previous.config.categories.openpgp && row.config.categories.openpgp)
                     || (!previous.config.categories.network_routes
                         && row.config.categories.network_routes)
                     || newly_enabled_offline_cache;
@@ -1383,6 +1478,26 @@ impl CloudSyncManager {
                     // as untracked so enabling the category pulls existing remote
                     // settings instead of clobbering the vault.
                     svc.storage().clear_e2ee_offline_cache_tracking()?;
+                }
+                if !previous.config.categories.secrets && row.config.categories.secrets {
+                    // Re-enabling secrets sync (e.g. after `clear_remote_secrets`) should
+                    // allow locally held OpenPGP private keys to upload again instead of
+                    // staying permanently suppressed by prior non-dirty tombstones.
+                    let local_secret_fps: std::collections::HashSet<String> = svc
+                        .storage()
+                        .export_synced_openpgp_keys()?
+                        .into_iter()
+                        .filter_map(|(fp, _, sec)| sec.map(|_| fp))
+                        .collect();
+                    for rec in svc.storage().list_e2ee_sync_records()? {
+                        if rec.kind == record_kinds::SECRET_OPENPGP
+                            && rec.deleted
+                            && !rec.dirty
+                            && local_secret_fps.contains(&rec.record_id)
+                        {
+                            svc.storage().delete_e2ee_sync_record(&rec.record_key)?;
+                        }
+                    }
                 }
                 svc.storage()
                     .clear_disabled_e2ee_dirty_records(&row.config.categories)?;
@@ -2346,6 +2461,14 @@ impl CloudSyncManager {
                 .is_some_and(|env| !env.deleted);
             let service = self.upgrade_service()?;
             let mut svc = lock_service(&service);
+            // Clear stale pending rows for enabled categories BEFORE applying remote
+            // winners so freshly deferred rows (e.g. awaiting IMAP folder discovery or
+            // OpenPGP secret key import) are preserved for future replay.
+            for (pending_key, pending_env) in svc.storage().list_e2ee_pending()? {
+                if record_kinds::enabled_by(&pending_env.kind, &categories) {
+                    svc.storage().delete_e2ee_pending(&pending_key)?;
+                }
+            }
             let report = apply_remote_winners(
                 &mut svc,
                 &settings,
@@ -2395,6 +2518,53 @@ impl CloudSyncManager {
                         svc.storage().delete_synced_identity_dismissal(
                             &dismissal.account_id,
                             &dismissal.address,
+                        )?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+                for target in svc.storage().export_synced_sent_folder_targets()? {
+                    let target_for_key = if target.scope == "account" {
+                        map_acct(&target.target_id)
+                    } else {
+                        target.target_id.clone()
+                    };
+                    let key = format!(
+                        "{}:{}:{target_for_key}",
+                        record_kinds::SENT_FOLDER_TARGET,
+                        target.scope
+                    );
+                    if !is_live_in_remote(&key) {
+                        svc.storage()
+                            .delete_synced_sent_folder_target(&target.scope, &target.target_id)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+                for ov in svc.storage().export_synced_folder_role_overrides()? {
+                    let key = format!(
+                        "{}:{}:{}",
+                        record_kinds::FOLDER_ROLE_OVERRIDE,
+                        map_acct(&ov.account_id),
+                        ov.role
+                    );
+                    if !is_live_in_remote(&key) {
+                        svc.storage_mut()
+                            .delete_synced_folder_role_override(&ov.account_id, &ov.role)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+                let now_restore = now_rfc3339();
+                for fp in svc.storage().export_synced_folder_prefs()? {
+                    let rec_id = crypto::hmac_record_id(
+                        &meta_key,
+                        record_kinds::FOLDER_PREF,
+                        &format!("{}\n{}", map_acct(&fp.account_id), fp.remote_name),
+                    );
+                    let key = format!("{}:{rec_id}", record_kinds::FOLDER_PREF);
+                    if !is_live_in_remote(&key) {
+                        svc.storage().delete_synced_folder_pref(
+                            &fp.account_id,
+                            &fp.remote_name,
+                            &now_restore,
                         )?;
                         svc.storage().delete_e2ee_sync_record(&key)?;
                     }
@@ -2514,20 +2684,6 @@ impl CloudSyncManager {
                         svc.storage().delete_e2ee_sync_record(&key)?;
                     }
                 }
-                for contact in svc.storage().export_synced_contacts()? {
-                    let key = format!("{}:{}", record_kinds::CONTACT, contact.id);
-                    if !is_live_in_remote(&key) {
-                        svc.storage().delete_synced_contact(&contact.id)?;
-                        svc.storage().delete_e2ee_sync_record(&key)?;
-                    }
-                }
-                for group in svc.storage().export_synced_contact_groups()? {
-                    let key = format!("{}:{}", record_kinds::CONTACT_GROUP, group.id);
-                    if !is_live_in_remote(&key) {
-                        svc.storage().delete_synced_contact_group(&group.id)?;
-                        svc.storage().delete_e2ee_sync_record(&key)?;
-                    }
-                }
                 for rule in svc.storage().export_synced_sender_rules()? {
                     let rec_id = crypto::hmac_record_id(
                         &meta_key,
@@ -2544,6 +2700,96 @@ impl CloudSyncManager {
                     let key = format!("{}:{}", record_kinds::MAIL_RULE, mail_rule.id);
                     if !is_live_in_remote(&key) {
                         svc.storage().delete_synced_mail_rule(&mail_rule.id)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+            }
+
+            if categories.contacts {
+                for contact in svc.storage().export_synced_contacts()? {
+                    let key = format!("{}:{}", record_kinds::CONTACT, contact.id);
+                    if !is_live_in_remote(&key) {
+                        svc.storage().delete_synced_contact(&contact.id)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+                for group in svc.storage().export_synced_contact_groups()? {
+                    let key = format!("{}:{}", record_kinds::CONTACT_GROUP, group.id);
+                    if !is_live_in_remote(&key) {
+                        svc.storage().delete_synced_contact_group(&group.id)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+                for agg in svc.storage().export_synced_contact_aggregations()? {
+                    let rec_id = crypto::hmac_record_id(
+                        &meta_key,
+                        record_kinds::CONTACT_AGGREGATION,
+                        &format!(
+                            "{}\n{}",
+                            agg.address.to_ascii_lowercase(),
+                            agg.sender_name_key
+                        ),
+                    );
+                    let key = format!("{}:{rec_id}", record_kinds::CONTACT_AGGREGATION);
+                    if !is_live_in_remote(&key) {
+                        svc.storage().delete_synced_contact_aggregation(
+                            &agg.address,
+                            &agg.sender_name_key,
+                        )?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+                for addr in svc.storage().export_synced_contact_suppressions()? {
+                    let rec_id = crypto::hmac_record_id(
+                        &meta_key,
+                        record_kinds::CONTACT_SUPPRESSION,
+                        &addr.to_ascii_lowercase(),
+                    );
+                    let key = format!("{}:{rec_id}", record_kinds::CONTACT_SUPPRESSION);
+                    if !is_live_in_remote(&key) {
+                        svc.storage().delete_synced_contact_suppression(&addr)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+            }
+
+            if categories.openpgp {
+                for binding in svc.storage().export_synced_openpgp_sender_keys()? {
+                    let rec_id = crypto::hmac_record_id(
+                        &meta_key,
+                        record_kinds::OPENPGP_SENDER_KEY,
+                        &binding.address.to_ascii_lowercase(),
+                    );
+                    let key = format!("{}:{rec_id}", record_kinds::OPENPGP_SENDER_KEY);
+                    if !is_live_in_remote(&key) {
+                        svc.storage_mut()
+                            .delete_synced_openpgp_sender_key(&binding.address)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+                for (fp, _, secret_opt) in svc.storage().export_synced_openpgp_keys()? {
+                    let key = format!("{}:{fp}", record_kinds::OPENPGP_KEY);
+                    if !is_live_in_remote(&key) {
+                        if secret_opt.is_some() {
+                            // Never destroy irreplaceable local OpenPGP private keys during
+                            // restore from remote (pre-restore safety snapshots exclude secrets).
+                            if let Some(remote_env) = doc.records.get(&key) {
+                                svc.storage().upsert_e2ee_sync_record(&E2eeSyncRecordRow {
+                                    record_key: key,
+                                    kind: record_kinds::OPENPGP_KEY.to_owned(),
+                                    record_id: fp,
+                                    hlc: remote_env.hlc.clone(),
+                                    deleted: true,
+                                    deleted_at_ms: remote_env.deleted_at_ms,
+                                    dirty: false,
+                                    payload_hash: None,
+                                })?;
+                            }
+                            continue;
+                        }
+                        if let Some(Some(secret_ref)) = svc.storage_mut().delete_openpgp_key(&fp)? {
+                            let _ = self.secrets.delete(&secret_ref);
+                        }
                         svc.storage().delete_e2ee_sync_record(&key)?;
                     }
                 }
@@ -2567,11 +2813,9 @@ impl CloudSyncManager {
                 }
             }
 
-            // Reconcile all enabled-category tracking rows and clear stale pending rows
-            // so discarded local edits are never pushed back over the restored state.
-            svc.storage()
-                .db
-                .execute("DELETE FROM e2ee_sync_pending", [])?;
+            // Reconcile all enabled-category tracking rows so discarded local edits
+            // are never pushed back over the restored state (preserving any newly
+            // deferred `e2ee_sync_pending` rows inserted during `apply_remote_winners`).
             for row in svc.storage().list_e2ee_sync_records()? {
                 if record_kinds::enabled_by(&row.kind, &categories) {
                     if doc.records.contains_key(&row.record_key) {
@@ -2864,6 +3108,10 @@ impl CloudSyncManager {
             .clone()
             .ok_or_else(|| AppError::new(ErrorCode::SyncLocked))?;
         let dek = self.load_cached_dek(&vault_id)?;
+        // Replay any deferred child records whose local parent (remote folder
+        // or OpenPGP secret key) has arrived, without forcing a full network
+        // download when the remote ETag is otherwise unchanged.
+        let _ = self.replay_pending_with_dek(&dek, &vault_id);
         let route = self.build_route(&state_row.config.route, None)?;
         let transport = self
             .build_transport(&backend, &route, CredentialSource::Stored)
@@ -3176,10 +3424,17 @@ impl CloudSyncManager {
                 return Err(AppError::new(ErrorCode::SyncLocked));
             }
 
-            // Apply winning remote records locally (`RemoteApply`, dirty = 0).
+            // Apply winning remote records locally (`RemoteApply`, dirty = 0),
+            // and replay any deferred `e2ee_sync_pending` records whose parent
+            // arrived since the last round.
             let mut applied_keys = std::collections::HashSet::new();
             let mut recollect_needed = false;
-            if !merge_out.remote_winners.is_empty() {
+            let has_pending = {
+                let service = self.upgrade_service()?;
+                let svc = lock_service(&service);
+                !svc.storage().list_e2ee_pending()?.is_empty()
+            };
+            if !merge_out.remote_winners.is_empty() || has_pending {
                 let remote_has_pref_offline = remote_doc.as_ref().is_some_and(|doc| {
                     doc.records
                         .get("pref_offline:singleton")
@@ -3385,8 +3640,14 @@ impl CloudSyncManager {
                 row.last_sync_at = Some(now_rfc3339());
                 row.last_error_code = None;
                 svc.storage().save_e2ee_sync_state(&row)?;
+                let pending_keys: std::collections::HashSet<String> = svc
+                    .storage()
+                    .list_e2ee_pending()?
+                    .into_iter()
+                    .map(|(k, _)| k)
+                    .collect();
                 for (key, env) in &collected.records {
-                    if applied_keys.contains(key) {
+                    if applied_keys.contains(key) || pending_keys.contains(key) {
                         continue;
                     }
                     svc.storage().upsert_e2ee_sync_record(&E2eeSyncRecordRow {
@@ -3879,10 +4140,12 @@ mod integration_tests {
         let no_aliases = BTreeMap::new();
         let categories = model::E2eeSyncCategories {
             accounts: false,
+            contacts: false,
             secrets: false,
             compose_assets: false,
             organize: false,
             preferences: true,
+            openpgp: false,
             network_routes: false,
             offline_cache: false,
         };
@@ -8654,6 +8917,1282 @@ mod integration_tests {
         );
 
         legacy_server.abort();
+        server_task.abort();
+    }
+
+    #[test]
+    fn legacy_categories_json_backcompat_and_defaults() {
+        let legacy_off: model::E2eeSyncCategories =
+            serde_json::from_str(r#"{"organize":false}"#).unwrap();
+        assert!(legacy_off.accounts);
+        assert!(
+            !legacy_off.contacts,
+            "missing contacts must inherit organize=false"
+        );
+        assert!(!legacy_off.organize);
+        assert!(legacy_off.compose_assets);
+        assert!(legacy_off.preferences);
+        assert!(legacy_off.openpgp, "missing openpgp defaults to true");
+        assert!(!legacy_off.secrets);
+        assert!(!legacy_off.network_routes);
+        assert!(!legacy_off.offline_cache);
+
+        let empty: model::E2eeSyncCategories = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, model::E2eeSyncCategories::default());
+        assert!(empty.accounts);
+        assert!(empty.contacts);
+        assert!(empty.compose_assets);
+        assert!(empty.organize);
+        assert!(empty.preferences);
+        assert!(empty.openpgp);
+        assert!(!empty.secrets);
+        assert!(!empty.network_routes);
+        assert!(!empty.offline_cache);
+
+        let explicit: model::E2eeSyncCategories =
+            serde_json::from_str(r#"{"organize":false,"contacts":true,"openpgp":false}"#).unwrap();
+        assert!(!explicit.organize);
+        assert!(explicit.contacts);
+        assert!(!explicit.openpgp);
+    }
+
+    fn seed_remote_folders(
+        core: &crate::MailxCore,
+        account_id: &str,
+        names: &[(&str, crate::mail::FolderRole)],
+    ) {
+        use crate::sync::folders::FolderRecord;
+        let mut accounts = core.accounts().unwrap();
+        let source_id: String = accounts
+            .storage()
+            .db
+            .query_row(
+                "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+                [account_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let records: Vec<FolderRecord> = names
+            .iter()
+            .map(|(name, role)| FolderRecord {
+                remote_name: (*name).to_owned(),
+                parent_remote_name: None,
+                name: (*name).to_owned(),
+                delimiter: Some("/".to_owned()),
+                role: *role,
+                selectable: true,
+                attributes: Vec::new(),
+                status: None,
+            })
+            .collect();
+        assert!(
+            accounts
+                .storage_mut()
+                .replace_folders(account_id, &source_id, &records, "2026-01-01T00:00:00Z")
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn account_order_folder_prefs_role_overrides_sent_folder_and_keep_offline_isolation() {
+        use crate::mail::{FolderPreferencePatch, FolderRole};
+        use crate::settings::LayoutSettingsPatch;
+
+        let (addr, server_task) = spawn_mock_webdav().await;
+        let noop_events: Events = Arc::new(|_: &CoreEvent| {});
+        let webdav_backend = || {
+            Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("dav-pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            })
+        };
+
+        let dir_a = TempDir::new().unwrap();
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop_events.clone(),
+        )
+        .unwrap();
+        let acct_a1 = core_a
+            .accounts()
+            .unwrap()
+            .create(make_imap_account_request(
+                "one@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let acct_a2 = core_a
+            .accounts()
+            .unwrap()
+            .create(make_imap_account_request(
+                "two@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+
+        seed_remote_folders(
+            &core_a,
+            &acct_a1.id,
+            &[
+                ("INBOX", FolderRole::Inbox),
+                ("CustomSent", FolderRole::Other),
+                ("Projects", FolderRole::Other),
+            ],
+        );
+        let folders_a1 = core_a.mail_folders(&acct_a1.id).unwrap();
+        let custom_sent_a = folders_a1.iter().find(|f| f.name == "CustomSent").unwrap();
+        let projects_a = folders_a1.iter().find(|f| f.name == "Projects").unwrap();
+
+        // Device A sets account_order [acct_a2, acct_a1], custom sent_folder on primary identity,
+        // folder role override (Archive -> Projects), and folder preferences including keep_offline=true.
+        let order_patch = SettingsPatch {
+            layout: Some(LayoutSettingsPatch {
+                account_order: Some(vec![acct_a2.id.clone(), acct_a1.id.clone()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        core_a
+            .e2ee_sync()
+            .settings_store()
+            .patch(order_patch.clone())
+            .unwrap();
+        core_a.notify_settings_patch_dirty(&order_patch);
+        core_a
+            .identity_save_primary(crate::SavePrimaryIdentityRequest {
+                account_id: acct_a1.id.clone(),
+                sent_folder: Some(Some(custom_sent_a.id.clone())),
+                reply_to: None,
+                bcc: None,
+            })
+            .unwrap();
+        core_a
+            .set_folder_role_override(&acct_a1.id, FolderRole::Archive, Some(&projects_a.id))
+            .unwrap();
+        core_a
+            .set_folder_preferences(&FolderPreferencePatch {
+                folder_id: projects_a.id.clone(),
+                pinned: Some(true),
+                pinned_alias: Some("Work Projects".into()),
+                hidden: Some(false),
+                sync_paused: Some(true),
+                keep_offline: Some(true),
+            })
+            .unwrap();
+        core_a
+            .set_folder_preferences(&FolderPreferencePatch {
+                folder_id: custom_sent_a.id.clone(),
+                pinned: None,
+                pinned_alias: None,
+                hidden: Some(true),
+                sync_paused: None,
+                keep_offline: None,
+            })
+            .unwrap();
+
+        core_a
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("folder-sync-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        // Device B starts with a third local-only account and joins BEFORE remote folders arrive.
+        let dir_b = TempDir::new().unwrap();
+        let core_b = crate::MailxCore::open(
+            dir_b.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop_events,
+        )
+        .unwrap();
+        let local_extra = core_b
+            .accounts()
+            .unwrap()
+            .create(make_imap_account_request(
+                "local-only@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let b_local_order_patch = SettingsPatch {
+            layout: Some(LayoutSettingsPatch {
+                account_order: Some(vec![local_extra.id.clone()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        core_b
+            .e2ee_sync()
+            .settings_store()
+            .patch(b_local_order_patch.clone())
+            .unwrap();
+        core_b.notify_settings_patch_dirty(&b_local_order_patch);
+        core_b
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("folder-sync-pass".into()),
+                recovery_key: None,
+                confirm_merge: Some(E2eeMergeStrategy::Merge),
+            })
+            .await
+            .unwrap();
+
+        // Account order converged and preserved Device B's extra local account at the tail.
+        let b_order = core_b
+            .e2ee_sync()
+            .settings_store()
+            .get()
+            .unwrap()
+            .settings
+            .layout
+            .account_order
+            .clone();
+        assert_eq!(
+            b_order,
+            vec![
+                acct_a2.id.clone(),
+                acct_a1.id.clone(),
+                local_extra.id.clone()
+            ]
+        );
+
+        // Folder-dependent records must be parked in e2ee_sync_pending (not lost/tombstoned).
+        let pending_before = core_b
+            .accounts()
+            .unwrap()
+            .storage()
+            .list_e2ee_pending()
+            .unwrap();
+        assert!(
+            pending_before.len() >= 3,
+            "expected folder_pref/role/sent_folder records parked in pending, got {}",
+            pending_before.len()
+        );
+
+        // Now remote folders arrive on Device B, and Device B sets local keep_offline=false on Projects.
+        seed_remote_folders(
+            &core_b,
+            &acct_a1.id,
+            &[
+                ("INBOX", FolderRole::Inbox),
+                ("CustomSent", FolderRole::Other),
+                ("Projects", FolderRole::Other),
+            ],
+        );
+        let folders_b1 = core_b.mail_folders(&acct_a1.id).unwrap();
+        let projects_b_id = folders_b1
+            .iter()
+            .find(|f| f.name == "Projects")
+            .unwrap()
+            .id
+            .clone();
+        let custom_sent_b_id = folders_b1
+            .iter()
+            .find(|f| f.name == "CustomSent")
+            .unwrap()
+            .id
+            .clone();
+        core_b
+            .set_folder_preferences(&FolderPreferencePatch {
+                folder_id: projects_b_id.clone(),
+                pinned: None,
+                pinned_alias: None,
+                hidden: None,
+                sync_paused: None,
+                keep_offline: Some(false),
+            })
+            .unwrap();
+
+        // Trigger local pending replay via unlocked sync manager (zero network required).
+        assert!(core_b.e2ee_sync().replay_pending_if_unlocked() >= 3);
+        assert!(
+            core_b
+                .accounts()
+                .unwrap()
+                .storage()
+                .list_e2ee_pending()
+                .unwrap()
+                .is_empty()
+        );
+
+        let b_folders_after = core_b.mail_folders(&acct_a1.id).unwrap();
+        let b_projects = b_folders_after
+            .iter()
+            .find(|f| f.id == projects_b_id)
+            .unwrap();
+        assert!(b_projects.pinned_position.is_some());
+        assert_eq!(b_projects.pinned_alias.as_deref(), Some("Work Projects"));
+        assert!(b_projects.sync_paused);
+        assert!(
+            !b_projects.keep_offline,
+            "keep_offline must stay strictly device-local"
+        );
+        let b_custom_sent = b_folders_after
+            .iter()
+            .find(|f| f.id == custom_sent_b_id)
+            .unwrap();
+        assert!(b_custom_sent.hidden);
+
+        let b_roles = core_b.folder_role_overrides(&acct_a1.id).unwrap();
+        let b_archive = b_roles
+            .roles
+            .iter()
+            .find(|r| r.role == FolderRole::Archive)
+            .unwrap();
+        assert_eq!(
+            b_archive.override_folder_id.as_deref(),
+            Some(projects_b_id.as_str())
+        );
+
+        let b_primary = core_b
+            .identities_list()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.account_id == acct_a1.id && i.is_primary)
+            .unwrap();
+        assert_eq!(
+            b_primary.sent_folder.as_deref(),
+            Some(custom_sent_b_id.as_str())
+        );
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn contacts_category_isolation_aggregations_and_suppressions_roundtrip() {
+        use crate::contacts::{ContactEmailInput, UpsertContactGroupInput, UpsertContactInput};
+        use crate::events::MailChangeSource;
+        use crate::mail::CreateMailTagRequest;
+
+        let (addr, server_task) = spawn_mock_webdav().await;
+        let noop_events: Events = Arc::new(|_: &CoreEvent| {});
+        let webdav_backend = || {
+            Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("dav-pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            })
+        };
+
+        let dir_a = TempDir::new().unwrap();
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop_events.clone(),
+        )
+        .unwrap();
+
+        let contact = core_a
+            .upsert_contact(UpsertContactInput {
+                id: None,
+                display_name: "Bob Builder".into(),
+                emails: vec![ContactEmailInput {
+                    address: "bob@example.test".into(),
+                    label: "work".into(),
+                    is_primary: true,
+                }],
+                company: "Acme".into(),
+                title: "Eng".into(),
+                phone: String::new(),
+                notes: "VIP".into(),
+                is_starred: false,
+                group_ids: Vec::new(),
+            })
+            .unwrap();
+        core_a
+            .upsert_contact_group(UpsertContactGroupInput {
+                id: None,
+                name: "Team".into(),
+                member_contact_ids: Some(vec![contact.id.clone()]),
+            })
+            .unwrap();
+        core_a
+            .set_contact_aggregation_with_options(
+                "alerts@service.test",
+                Some("Alerts Bot"),
+                true,
+                Some("Service Alerts"),
+                Some(true),
+                false,
+            )
+            .unwrap();
+        core_a
+            .set_suggestion_suppression("noreply@noisy.test", true)
+            .unwrap();
+        core_a
+            .create_mail_tag(
+                &CreateMailTagRequest {
+                    name: "Urgent".into(),
+                    color: "#ef4444".into(),
+                },
+                MailChangeSource::User,
+            )
+            .unwrap();
+
+        core_a
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("contacts-sync-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        // Device B joins with contacts=false, organize=true -> gets tag, skips contacts/aggregations/suppressions,
+        // and does NOT wipe them from the remote vault.
+        let dir_b = TempDir::new().unwrap();
+        let core_b = crate::MailxCore::open(
+            dir_b.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop_events,
+        )
+        .unwrap();
+        let cats_no_contacts = model::E2eeSyncCategories {
+            contacts: false,
+            ..model::E2eeSyncCategories::default()
+        };
+        core_b
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: cats_no_contacts,
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("contacts-sync-pass".into()),
+                recovery_key: None,
+                confirm_merge: Some(E2eeMergeStrategy::Merge),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(core_b.list_mail_tags().unwrap().len(), 1);
+        assert!(
+            core_b
+                .accounts()
+                .unwrap()
+                .storage()
+                .export_synced_contacts()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            core_b
+                .accounts()
+                .unwrap()
+                .storage()
+                .export_synced_contact_aggregations()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            core_b
+                .accounts()
+                .unwrap()
+                .storage()
+                .export_synced_contact_suppressions()
+                .unwrap()
+                .is_empty()
+        );
+
+        // Now enable contacts=true on Device B and sync -> contacts, group, aggregation, suppression all arrive.
+        core_b
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+
+        let b_contacts = core_b
+            .accounts()
+            .unwrap()
+            .storage()
+            .export_synced_contacts()
+            .unwrap();
+        assert_eq!(b_contacts.len(), 1);
+        assert_eq!(b_contacts[0].display_name, "Bob Builder");
+        let b_groups = core_b
+            .accounts()
+            .unwrap()
+            .storage()
+            .export_synced_contact_groups()
+            .unwrap();
+        assert_eq!(b_groups.len(), 1);
+        assert_eq!(b_groups[0].name, "Team");
+        let b_aggs = core_b
+            .accounts()
+            .unwrap()
+            .storage()
+            .export_synced_contact_aggregations()
+            .unwrap();
+        assert_eq!(b_aggs.len(), 1);
+        assert_eq!(b_aggs[0].address, "alerts@service.test");
+        assert_eq!(b_aggs[0].custom_name.as_deref(), Some("Service Alerts"));
+        assert!(b_aggs[0].group_by_subject);
+        let b_supps = core_b
+            .accounts()
+            .unwrap()
+            .storage()
+            .export_synced_contact_suppressions()
+            .unwrap();
+        assert_eq!(b_supps, vec!["noreply@noisy.test".to_owned()]);
+
+        // Remove aggregation and suppression on Device A -> tombstone propagates to Device B.
+        core_a
+            .set_contact_aggregation_with_options(
+                "alerts@service.test",
+                Some("Alerts Bot"),
+                false,
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+        core_a
+            .set_suggestion_suppression("noreply@noisy.test", false)
+            .unwrap();
+        core_a.e2ee_sync().run_now().await.unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+
+        assert!(
+            core_b
+                .accounts()
+                .unwrap()
+                .storage()
+                .export_synced_contact_aggregations()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            core_b
+                .accounts()
+                .unwrap()
+                .storage()
+                .export_synced_contact_suppressions()
+                .unwrap()
+                .is_empty()
+        );
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn sidebar_alert_rules_now_ambient_and_local_only_general_boundary() {
+        use crate::events::MailChangeSource;
+        use crate::mail::{CreateMailTagRequest, FolderRole};
+        use crate::settings::{
+            BadgeSettings, CloseBehavior, GeneralSettings, LayoutSettingsPatch, NotificationScope,
+            NotificationSettings, NowAmbientMode, NowSettings, SidebarSettings, UpdateSource,
+        };
+
+        let (addr, server_task) = spawn_mock_webdav().await;
+        let noop_events: Events = Arc::new(|_: &CoreEvent| {});
+        let webdav_backend = || {
+            Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("dav-pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            })
+        };
+
+        let dir_a = TempDir::new().unwrap();
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop_events.clone(),
+        )
+        .unwrap();
+        let acct_a = core_a
+            .accounts()
+            .unwrap()
+            .create(make_imap_account_request(
+                "prefs@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        seed_remote_folders(
+            &core_a,
+            &acct_a.id,
+            &[
+                ("INBOX", FolderRole::Inbox),
+                ("Receipts", FolderRole::Other),
+            ],
+        );
+        let receipts_a = core_a
+            .mail_folders(&acct_a.id)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.name == "Receipts")
+            .unwrap();
+        let tag_a = core_a
+            .create_mail_tag(
+                &CreateMailTagRequest {
+                    name: "Finance".into(),
+                    color: "#10b981".into(),
+                },
+                MailChangeSource::User,
+            )
+            .unwrap();
+
+        let patch_a = SettingsPatch {
+            general: Some(GeneralSettings {
+                auto_update: false,
+                update_source: UpdateSource::Cnb,
+                close_behavior: CloseBehavior::Quit,
+                ..GeneralSettings::default()
+            }),
+            layout: Some(LayoutSettingsPatch {
+                nav_width: Some(300),
+                sidebar: Some(SidebarSettings {
+                    header: vec!["now".into()],
+                    main: vec!["inbox".into(), "starred".into()],
+                    more: vec!["archive".into()],
+                    hidden: vec!["junk".into()],
+                    sections: vec!["pinned".into(), "accounts".into()],
+                    collapsed_sections: vec!["accounts".into()],
+                    hide_tags_section: true,
+                    pinned_tag_ids: vec![tag_a.id.clone()],
+                    pinned_order: vec![
+                        format!("tag:{}", tag_a.id),
+                        format!("folder:{}", receipts_a.id),
+                    ],
+                }),
+                ..Default::default()
+            }),
+            notifications: Some(NotificationSettings {
+                enabled: false,
+                tray_flash: true,
+                muted_accounts: vec![acct_a.id.clone()],
+                muted_senders: vec!["promo@shop.test".into()],
+                scope: NotificationScope::PriorityOnly,
+                ..NotificationSettings::default()
+            }),
+            badge: Some(BadgeSettings {
+                enabled: false,
+                excluded_accounts: vec![acct_a.id.clone()],
+                include_reminders: false,
+            }),
+            now: Some(NowSettings {
+                arrangement: crate::settings::NowArrangement::Auto,
+                order: Vec::new(),
+                hidden: vec!["cleanup".into()],
+                ambient_mode: NowAmbientMode::Static,
+                ambient_scene: "winter".into(),
+            }),
+            ..Default::default()
+        };
+        core_a
+            .e2ee_sync()
+            .settings_store()
+            .patch(patch_a.clone())
+            .unwrap();
+        core_a.notify_settings_patch_dirty(&patch_a);
+
+        core_a
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("prefs-sync-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        // Device B configures distinct device-local settings before joining.
+        let dir_b = TempDir::new().unwrap();
+        let core_b = crate::MailxCore::open(
+            dir_b.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop_events,
+        )
+        .unwrap();
+        let patch_b = SettingsPatch {
+            general: Some(GeneralSettings {
+                auto_update: true,
+                update_source: UpdateSource::Github,
+                close_behavior: CloseBehavior::Background,
+                ..GeneralSettings::default()
+            }),
+            layout: Some(LayoutSettingsPatch {
+                nav_width: Some(240),
+                sidebar: Some(SidebarSettings {
+                    collapsed_sections: vec!["tags".into()],
+                    ..SidebarSettings::default()
+                }),
+                ..Default::default()
+            }),
+            notifications: Some(NotificationSettings {
+                enabled: true,
+                tray_flash: false,
+                ..NotificationSettings::default()
+            }),
+            badge: Some(BadgeSettings {
+                enabled: true,
+                ..BadgeSettings::default()
+            }),
+            ..Default::default()
+        };
+        core_b
+            .e2ee_sync()
+            .settings_store()
+            .patch(patch_b.clone())
+            .unwrap();
+        core_b.notify_settings_patch_dirty(&patch_b);
+
+        core_b
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("prefs-sync-pass".into()),
+                recovery_key: None,
+                confirm_merge: Some(E2eeMergeStrategy::Merge),
+            })
+            .await
+            .unwrap();
+
+        // Remote folders arrive on Device B -> replay resolves sidebar folder:<local_id>.
+        seed_remote_folders(
+            &core_b,
+            &acct_a.id,
+            &[
+                ("INBOX", FolderRole::Inbox),
+                ("Receipts", FolderRole::Other),
+            ],
+        );
+        let receipts_b = core_b
+            .mail_folders(&acct_a.id)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.name == "Receipts")
+            .unwrap();
+        assert!(core_b.e2ee_sync().replay_pending_if_unlocked() >= 1);
+
+        let b_settings = core_b.e2ee_sync().settings_store().get().unwrap().settings;
+        // Synced portable settings converged:
+        assert_eq!(b_settings.layout.sidebar.header, vec!["now"]);
+        assert_eq!(b_settings.layout.sidebar.main, vec!["inbox", "starred"]);
+        assert_eq!(b_settings.layout.sidebar.more, vec!["archive"]);
+        assert_eq!(b_settings.layout.sidebar.hidden, vec!["junk"]);
+        assert!(b_settings.layout.sidebar.hide_tags_section);
+        assert_eq!(
+            b_settings.layout.sidebar.pinned_tag_ids,
+            vec![tag_a.id.clone()]
+        );
+        assert_eq!(
+            b_settings.layout.sidebar.pinned_order,
+            vec![
+                format!("tag:{}", tag_a.id),
+                format!("folder:{}", receipts_b.id)
+            ]
+        );
+        assert_eq!(
+            b_settings.notifications.muted_accounts,
+            vec![acct_a.id.clone()]
+        );
+        assert_eq!(
+            b_settings.notifications.muted_senders,
+            vec!["promo@shop.test".to_owned()]
+        );
+        assert_eq!(
+            b_settings.notifications.scope,
+            NotificationScope::PriorityOnly
+        );
+        assert_eq!(b_settings.badge.excluded_accounts, vec![acct_a.id.clone()]);
+        assert!(!b_settings.badge.include_reminders);
+        assert_eq!(b_settings.now.ambient_mode, NowAmbientMode::Static);
+        assert_eq!(b_settings.now.ambient_scene, "winter");
+        assert_eq!(b_settings.now.hidden, vec!["cleanup".to_owned()]);
+
+        // Device-local fields on Device B stayed strictly untouched:
+        assert_eq!(b_settings.layout.nav_width, 240);
+        assert_eq!(
+            b_settings.layout.sidebar.collapsed_sections,
+            vec!["tags".to_owned()]
+        );
+        assert!(b_settings.notifications.enabled);
+        assert!(!b_settings.notifications.tray_flash);
+        assert!(b_settings.badge.enabled);
+        assert!(b_settings.general.auto_update);
+        assert_eq!(b_settings.general.update_source, UpdateSource::Github);
+        assert_eq!(b_settings.general.close_behavior, CloseBehavior::Background);
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn openpgp_public_secret_sender_key_boundary_and_clear_remote_secrets_preserves_local_keys()
+     {
+        use crate::openpgp::{GenerateOpenPgpKeyRequest, OpenPgpKeyAlgorithm};
+
+        let (addr, server_task) = spawn_mock_webdav().await;
+        let noop_events: Events = Arc::new(|_: &CoreEvent| {});
+        let webdav_backend = || {
+            Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("dav-pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            })
+        };
+
+        let dir_a = TempDir::new().unwrap();
+        let secrets_a = Arc::new(MemorySecrets::default());
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            secrets_a.clone(),
+            Handle::current(),
+            noop_events.clone(),
+        )
+        .unwrap();
+        core_a
+            .accounts()
+            .unwrap()
+            .create(make_imap_account_request(
+                "alice@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let generated = core_a
+            .openpgp_generate_key(GenerateOpenPgpKeyRequest {
+                address: "alice@example.test".into(),
+                name: "Alice".into(),
+                algorithm: OpenPgpKeyAlgorithm::Curve25519,
+                expires_in_days: Some(365),
+            })
+            .unwrap();
+        let fp = generated.fingerprint.clone();
+
+        // Phase 1: openpgp=true, secrets=false -> public key & sender binding uploaded, NO private key uploaded.
+        core_a
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("pgp-sync-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        let dir_b = TempDir::new().unwrap();
+        let secrets_b = Arc::new(MemorySecrets::default());
+        let core_b = crate::MailxCore::open(
+            dir_b.path(),
+            secrets_b.clone(),
+            Handle::current(),
+            noop_events,
+        )
+        .unwrap();
+        // Seed one local account so first-join triggers the merge preview confirmation step.
+        core_b
+            .accounts()
+            .unwrap()
+            .create(make_imap_account_request(
+                "local-b@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        core_b
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        let preview_outcome = core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("pgp-sync-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+        match preview_outcome {
+            E2eeSetupOrUnlockOutcome::NeedsMergeConfirmation { preview } => {
+                assert_eq!(preview.remote_openpgp_key_count, 1);
+                assert!(!preview.has_remote_secrets);
+            }
+            other => panic!("expected merge preview, got {other:?}"),
+        }
+        core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("pgp-sync-pass".into()),
+                recovery_key: None,
+                confirm_merge: Some(E2eeMergeStrategy::Merge),
+            })
+            .await
+            .unwrap();
+
+        let b_state_phase1 = core_b.openpgp_state().unwrap();
+        assert_eq!(b_state_phase1.keys.len(), 1);
+        assert_eq!(b_state_phase1.keys[0].fingerprint, fp);
+        assert!(
+            !b_state_phase1.keys[0].has_secret,
+            "private key must NOT sync when secrets=false"
+        );
+        assert!(
+            b_state_phase1.sender_keys.is_empty(),
+            "sender key binding waits in e2ee_sync_pending until secret key exists locally"
+        );
+        assert!(
+            !core_b
+                .accounts()
+                .unwrap()
+                .storage()
+                .list_e2ee_pending()
+                .unwrap()
+                .is_empty()
+        );
+
+        // Phase 2: enable secrets=true on both devices -> secret key syncs re-protected with fresh local secret_ref
+        // and sender binding resolves automatically.
+        let cats_with_secrets = model::E2eeSyncCategories {
+            secrets: true,
+            ..model::E2eeSyncCategories::default()
+        };
+        core_a
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: cats_with_secrets.clone(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_a.e2ee_sync().run_now().await.unwrap();
+
+        core_b
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: cats_with_secrets,
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+
+        let b_state_phase2 = core_b.openpgp_state().unwrap();
+        assert_eq!(b_state_phase2.keys.len(), 1);
+        assert!(b_state_phase2.keys[0].has_secret);
+        assert_eq!(b_state_phase2.sender_keys.len(), 1);
+        assert_eq!(b_state_phase2.sender_keys[0].address, "alice@example.test");
+        assert_eq!(b_state_phase2.sender_keys[0].fingerprint, fp);
+
+        // Verify Device B's secret key is locally unlockable with its own fresh SecretStore entry.
+        let (_, _, ref_a) = core_a.accounts().unwrap().openpgp_own_key(&fp).unwrap();
+        let (_, sec_b, ref_b) = core_b.accounts().unwrap().openpgp_own_key(&fp).unwrap();
+        assert_ne!(ref_a, ref_b, "Device B must allocate its own secret_ref");
+        let pass_a = secrets_a.get(&ref_a).unwrap().unwrap();
+        let pass_b = secrets_b.get(&ref_b).unwrap().unwrap();
+        assert_ne!(
+            pass_a.expose_secret(),
+            pass_b.expose_secret(),
+            "Device B must re-protect with a fresh device-local passphrase"
+        );
+        crate::openpgp::unlock_secret_bytes(&sec_b, &pass_b)
+            .expect("Device B must unlock its re-protected secret key");
+
+        // Phase 3: clear_remote_secrets removes cloud secret_openpgp without deleting local private keys on either device,
+        // and subsequent sync rounds on Device B MUST NOT resurrect the cleared secret_openpgp back into the vault.
+        core_a.e2ee_sync().clear_remote_secrets().await.unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+        core_a.e2ee_sync().run_now().await.unwrap();
+
+        let a_after_clear = core_a.openpgp_state().unwrap();
+        assert!(a_after_clear.keys[0].has_secret);
+        assert_eq!(a_after_clear.sender_keys.len(), 1);
+        let b_after_clear = core_b.openpgp_state().unwrap();
+        assert!(
+            b_after_clear.keys[0].has_secret,
+            "secret_openpgp tombstone must NEVER delete an existing local private key"
+        );
+        assert_eq!(b_after_clear.sender_keys.len(), 1);
+
+        // Fresh Device C joining with openpgp=false, secrets=true verifies both that
+        // cloud secrets stay cleared (zero resurrection) and openpgp=false skips OpenPGP keys.
+        let dir_c = TempDir::new().unwrap();
+        let core_c = crate::MailxCore::open(
+            dir_c.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        )
+        .unwrap();
+        core_c
+            .accounts()
+            .unwrap()
+            .create(make_imap_account_request(
+                "local-c@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        core_c
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories {
+                    openpgp: false,
+                    secrets: true,
+                    ..model::E2eeSyncCategories::default()
+                },
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        match core_c
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("pgp-sync-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap()
+        {
+            E2eeSetupOrUnlockOutcome::NeedsMergeConfirmation { preview } => {
+                assert!(
+                    !preview.has_remote_secrets,
+                    "cleared secret_openpgp must not be resurrected by subsequent syncs"
+                );
+            }
+            other => panic!("expected merge preview, got {other:?}"),
+        }
+        core_c
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("pgp-sync-pass".into()),
+                recovery_key: None,
+                confirm_merge: Some(E2eeMergeStrategy::Merge),
+            })
+            .await
+            .unwrap();
+        assert!(
+            core_c.openpgp_state().unwrap().keys.is_empty(),
+            "openpgp=false must not import OpenPGP keys even when secrets=true"
+        );
+
+        // Phase 4: Re-enabling secrets=true on Device A after clear_remote_secrets MUST re-upload
+        // secret_openpgp cleanly (not remain permanently stranded as a tombstone).
+        core_a
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories {
+                    secrets: true,
+                    ..model::E2eeSyncCategories::default()
+                },
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_a.e2ee_sync().run_now().await.unwrap();
+
+        // Phase 5: A public-only peer (Device D, openpgp=true, secrets=false) deleting the public key
+        // MUST NOT destroy Device A's or Device B's irreplaceable local OpenPGP private keys!
+        let dir_d = TempDir::new().unwrap();
+        let core_d = crate::MailxCore::open(
+            dir_d.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        )
+        .unwrap();
+        core_d
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_d
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("pgp-sync-pass".into()),
+                recovery_key: None,
+                confirm_merge: Some(E2eeMergeStrategy::Merge),
+            })
+            .await
+            .unwrap();
+        let d_state = core_d.openpgp_state().unwrap();
+        assert_eq!(d_state.keys.len(), 1);
+        assert!(!d_state.keys[0].has_secret);
+        core_d
+            .openpgp_delete_key(crate::openpgp::DeleteOpenPgpKeyRequest {
+                fingerprint: fp.clone(),
+                confirm_secret: false,
+            })
+            .unwrap();
+        core_d.e2ee_sync().run_now().await.unwrap();
+
+        // Device B syncs the remote OPENPGP_KEY tombstone -> MUST keep its local private key,
+        // and a subsequent sync on Device B MUST NOT synthesize a SECRET_OPENPGP tombstone!
+        core_b.e2ee_sync().run_now().await.unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+        let b_after_peer_delete = core_b.openpgp_state().unwrap();
+        assert_eq!(b_after_peer_delete.keys.len(), 1);
+        assert!(
+            b_after_peer_delete.keys[0].has_secret,
+            "remote OPENPGP_KEY tombstone must NEVER destroy a local private key"
+        );
+        // Fresh Device E joining with openpgp=true, secrets=true still retrieves the secret key
+        // because Device D (public-only peer) did not tombstone SECRET_OPENPGP and Device B did not synthesize one.
+        let dir_e = TempDir::new().unwrap();
+        let core_e = crate::MailxCore::open(
+            dir_e.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        )
+        .unwrap();
+        core_e
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories {
+                    secrets: true,
+                    ..model::E2eeSyncCategories::default()
+                },
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_e
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("pgp-sync-pass".into()),
+                recovery_key: None,
+                confirm_merge: Some(E2eeMergeStrategy::Merge),
+            })
+            .await
+            .unwrap();
+        let e_state = core_e.openpgp_state().unwrap();
+        assert_eq!(e_state.keys.len(), 1);
+        assert!(
+            e_state.keys[0].has_secret,
+            "public-only peer delete must not cause owner device to wipe remote SECRET_OPENPGP"
+        );
+        // Running restore_from_remote on Device B also MUST preserve its local private key!
+        core_b.e2ee_sync().restore_from_remote().await.unwrap();
+        let b_after_restore = core_b.openpgp_state().unwrap();
+        assert_eq!(b_after_restore.keys.len(), 1);
+        assert!(
+            b_after_restore.keys[0].has_secret,
+            "restore_from_remote must NEVER destroy a local private key"
+        );
+
         server_task.abort();
     }
 }

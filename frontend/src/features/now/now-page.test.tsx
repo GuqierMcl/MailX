@@ -995,7 +995,7 @@ describe('Now page', () => {
           client.e2eeSyncStatus.mockResolvedValue({
             phase: 'error',
             autoSync: true,
-            categories: { accounts: true, secrets: false, composeAssets: true, organize: true, preferences: true, networkRoutes: false, offlineCache: false },
+            categories: { accounts: true, contacts: true, secrets: false, composeAssets: true, organize: true, preferences: true, openpgp: true, networkRoutes: false, offlineCache: false },
             backend: { kind: 'webdav', url: 'https://dav.example.test', remotePath: '/mailx', username: 'alice', credentialConfigured: true, allowInsecureHttp: false, trustedCertificate: null },
             route: { kind: 'inherit' },
             routePasswordConfigured: false,
@@ -1025,7 +1025,7 @@ describe('Now page', () => {
           client.e2eeSyncStatus.mockResolvedValue({
             phase: 'locked',
             autoSync: true,
-            categories: { accounts: true, secrets: false, composeAssets: true, organize: true, preferences: true, networkRoutes: false, offlineCache: false },
+            categories: { accounts: true, contacts: true, secrets: false, composeAssets: true, organize: true, preferences: true, openpgp: true, networkRoutes: false, offlineCache: false },
             backend: { kind: 'webdav', url: 'https://dav.example.test', remotePath: '/mailx', username: 'alice', credentialConfigured: true, allowInsecureHttp: false, trustedCertificate: null },
             route: { kind: 'inherit' },
             routePasswordConfigured: false,

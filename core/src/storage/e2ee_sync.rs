@@ -290,6 +290,98 @@ pub(crate) struct SyncedContactPayload {
     pub vcard_extra: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncedSentFolderTargetPayload {
+    /// `"account"` or `"identity"`.
+    pub scope: String,
+    pub target_id: String,
+    pub remote_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncedFolderRoleOverridePayload {
+    pub account_id: String,
+    /// `"sent"`, `"drafts"`, `"archive"`, `"junk"`, or `"trash"`.
+    pub role: String,
+    pub remote_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncedFolderPrefPayload {
+    pub account_id: String,
+    pub remote_name: String,
+    #[serde(default)]
+    pub pinned_position: Option<i64>,
+    #[serde(default)]
+    pub pinned_alias: Option<String>,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub sync_paused: bool,
+    #[serde(default)]
+    pub sort_order: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncedContactAggregationPayload {
+    pub address: String,
+    #[serde(default)]
+    pub sender_name_key: String,
+    #[serde(default)]
+    pub sender_name: Option<String>,
+    #[serde(default)]
+    pub custom_name: Option<String>,
+    #[serde(default)]
+    pub group_by_subject: bool,
+    #[serde(default)]
+    pub exempt: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncedContactSuppressionPayload {
+    pub address: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncedOpenPgpKeyPayload {
+    pub fingerprint: String,
+    pub public_key_b64: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncedOpenPgpSecretPayload {
+    pub fingerprint: String,
+    pub secret_key_b64: String,
+}
+
+impl Drop for SyncedOpenPgpSecretPayload {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.secret_key_b64.zeroize();
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncedOpenPgpSenderKeyPayload {
+    pub address: String,
+    pub fingerprint: String,
+    #[serde(default)]
+    pub encrypt_by_default: bool,
+    #[serde(default)]
+    pub sign_by_default: bool,
+}
+
+/// Exported OpenPGP keyring row `(fingerprint, public_key_bytes, Option<(secret_key_bytes, secret_ref)>)`.
+pub(crate) type ExportedOpenPgpKeyRow = (String, Vec<u8>, Option<(Vec<u8>, String)>);
+
 fn tls_to_db(tls: TlsMode) -> &'static str {
     match tls {
         TlsMode::Implicit => "implicit",
@@ -3457,6 +3549,664 @@ impl Storage {
             params![id, crate::contacts::LOCAL_DEFAULT_BOOK_ID],
         )?;
         Ok(())
+    }
+
+    pub(crate) fn remote_folder_by_id(
+        &self,
+        folder_id: &str,
+    ) -> Result<Option<(String, String)>, AppError> {
+        let row: Option<(String, String)> = self
+            .db
+            .query_row(
+                "SELECT f.account_id, f.remote_name
+                 FROM folders f
+                 JOIN accounts a ON a.id = f.account_id
+                   AND a.mailbox_source_id = f.mailbox_source_id
+                 WHERE f.id = ?1 AND f.origin = 'remote'",
+                [folder_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match row {
+            Some((account_id, remote_name))
+                if self
+                    .account_backend(&account_id)
+                    .ok()
+                    .is_some_and(|b| b.backend != MailBackend::Local) =>
+            {
+                Ok(Some((account_id, remote_name)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub(crate) fn local_remote_folder_id(
+        &self,
+        account_id: &str,
+        remote_name: &str,
+    ) -> Result<Option<String>, AppError> {
+        if !self
+            .account_backend(account_id)
+            .ok()
+            .is_some_and(|b| b.backend != MailBackend::Local)
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .db
+            .query_row(
+                "SELECT f.id
+                 FROM folders f
+                 JOIN accounts a ON a.id = f.account_id
+                   AND a.mailbox_source_id = f.mailbox_source_id
+                 WHERE f.account_id = ?1 AND f.remote_name = ?2
+                   AND f.origin = 'remote'",
+                params![account_id, remote_name],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn export_synced_sent_folder_targets(
+        &self,
+    ) -> Result<Vec<SyncedSentFolderTargetPayload>, AppError> {
+        let mut out = Vec::new();
+        {
+            let mut stmt = self.db.prepare(
+                "SELECT a.id, f.remote_name
+                 FROM accounts a
+                 JOIN folders f ON f.id = a.sent_folder
+                   AND f.account_id = a.id
+                   AND f.mailbox_source_id = a.mailbox_source_id
+                 WHERE a.sent_folder IS NOT NULL
+                   AND f.origin = 'remote'
+                 ORDER BY a.id ASC",
+            )?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (account_id, remote_name) in rows {
+                if self
+                    .account_backend(&account_id)
+                    .ok()
+                    .is_some_and(|b| b.backend != MailBackend::Local)
+                {
+                    out.push(SyncedSentFolderTargetPayload {
+                        scope: "account".to_owned(),
+                        target_id: account_id,
+                        remote_name,
+                    });
+                }
+            }
+        }
+        {
+            let mut stmt = self.db.prepare(
+                "SELECT s.id, s.account_id, f.remote_name
+                 FROM sender_identities s
+                 JOIN accounts a ON a.id = s.account_id
+                 JOIN folders f ON f.id = s.sent_folder
+                   AND f.account_id = s.account_id
+                   AND f.mailbox_source_id = a.mailbox_source_id
+                 WHERE s.sent_folder IS NOT NULL
+                   AND f.origin = 'remote'
+                 ORDER BY s.id ASC",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (identity_id, account_id, remote_name) in rows {
+                if self
+                    .account_backend(&account_id)
+                    .ok()
+                    .is_some_and(|b| b.backend != MailBackend::Local)
+                {
+                    out.push(SyncedSentFolderTargetPayload {
+                        scope: "identity".to_owned(),
+                        target_id: identity_id,
+                        remote_name,
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn apply_synced_sent_folder_target(
+        &self,
+        payload: &SyncedSentFolderTargetPayload,
+    ) -> Result<(), AppError> {
+        let resolve_eligible = |account_id: &str| -> Result<Option<String>, AppError> {
+            if !self
+                .account_backend(account_id)
+                .ok()
+                .is_some_and(|b| b.backend != MailBackend::Local)
+            {
+                return Ok(None);
+            }
+            Ok(self
+                .db
+                .query_row(
+                    "SELECT f.id
+                     FROM folders f
+                     JOIN accounts a ON a.id = f.account_id
+                       AND a.mailbox_source_id = f.mailbox_source_id
+                     WHERE f.account_id = ?1 AND f.remote_name = ?2
+                       AND f.origin = 'remote' AND f.selectable = 1
+                       AND f.role NOT IN ('trash', 'junk')",
+                    params![account_id, &payload.remote_name],
+                    |r| r.get(0),
+                )
+                .optional()?)
+        };
+        match payload.scope.as_str() {
+            "account" => {
+                let Some(folder_id) = resolve_eligible(&payload.target_id)? else {
+                    return Err(AppError::new(ErrorCode::NotFound));
+                };
+                self.db.execute(
+                    "UPDATE accounts SET sent_folder = ?2 WHERE id = ?1",
+                    params![&payload.target_id, &folder_id],
+                )?;
+            }
+            "identity" => {
+                let account_id: Option<String> = self
+                    .db
+                    .query_row(
+                        "SELECT account_id FROM sender_identities WHERE id = ?1",
+                        [&payload.target_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let Some(account_id) = account_id else {
+                    return Err(AppError::new(ErrorCode::NotFound));
+                };
+                let Some(folder_id) = resolve_eligible(&account_id)? else {
+                    return Err(AppError::new(ErrorCode::NotFound));
+                };
+                self.db.execute(
+                    "UPDATE sender_identities SET sent_folder = ?2 WHERE id = ?1",
+                    params![&payload.target_id, &folder_id],
+                )?;
+            }
+            _ => return Err(AppError::new(ErrorCode::SyncCorruptData)),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn delete_synced_sent_folder_target(
+        &self,
+        scope: &str,
+        target_id: &str,
+    ) -> Result<(), AppError> {
+        match scope {
+            "account" => {
+                self.db.execute(
+                    "UPDATE accounts SET sent_folder = NULL WHERE id = ?1",
+                    [target_id],
+                )?;
+            }
+            "identity" => {
+                self.db.execute(
+                    "UPDATE sender_identities SET sent_folder = NULL WHERE id = ?1",
+                    [target_id],
+                )?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(crate) fn export_synced_folder_role_overrides(
+        &self,
+    ) -> Result<Vec<SyncedFolderRoleOverridePayload>, AppError> {
+        let mut stmt = self.db.prepare(
+            "SELECT o.account_id, o.role, f.remote_name
+             FROM account_folder_role_overrides o
+             JOIN accounts a ON a.id = o.account_id
+               AND a.mailbox_source_id = o.mailbox_source_id
+             JOIN folders f ON f.id = o.folder_id
+             WHERE f.origin = 'remote'
+             ORDER BY o.account_id ASC, o.role ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(SyncedFolderRoleOverridePayload {
+                    account_id: r.get(0)?,
+                    role: r.get(1)?,
+                    remote_name: r.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| {
+                self.account_backend(&row.account_id)
+                    .ok()
+                    .is_some_and(|b| b.backend != MailBackend::Local)
+            })
+            .collect())
+    }
+
+    fn parse_overridable_folder_role(role: &str) -> Option<crate::mail::FolderRole> {
+        match role {
+            "sent" => Some(crate::mail::FolderRole::Sent),
+            "drafts" => Some(crate::mail::FolderRole::Drafts),
+            "archive" => Some(crate::mail::FolderRole::Archive),
+            "junk" => Some(crate::mail::FolderRole::Junk),
+            "trash" => Some(crate::mail::FolderRole::Trash),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn apply_synced_folder_role_override(
+        &mut self,
+        payload: &SyncedFolderRoleOverridePayload,
+    ) -> Result<(), AppError> {
+        let Some(role) = Self::parse_overridable_folder_role(&payload.role) else {
+            return Err(AppError::new(ErrorCode::SyncCorruptData));
+        };
+        let Some(folder_id) =
+            self.local_remote_folder_id(&payload.account_id, &payload.remote_name)?
+        else {
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+        match self.set_folder_role_override(&payload.account_id, role, Some(&folder_id)) {
+            Ok(_) => Ok(()),
+            Err(err) if err.code == ErrorCode::Unsupported => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
+    pub(crate) fn delete_synced_folder_role_override(
+        &mut self,
+        account_id: &str,
+        role_str: &str,
+    ) -> Result<(), AppError> {
+        let Some(role) = Self::parse_overridable_folder_role(role_str) else {
+            return Ok(());
+        };
+        match self.set_folder_role_override(account_id, role, None) {
+            Ok(_) => Ok(()),
+            Err(err) if matches!(err.code, ErrorCode::NotFound | ErrorCode::Unsupported) => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
+    pub(crate) fn export_synced_folder_prefs(
+        &self,
+    ) -> Result<Vec<SyncedFolderPrefPayload>, AppError> {
+        let mut stmt = self.db.prepare(
+            "SELECT f.account_id, f.remote_name, fp.pinned_position, fp.pinned_alias,
+                    fp.hidden, fp.sync_paused, fp.sort_order
+             FROM folder_preferences fp
+             JOIN folders f ON f.id = fp.folder_id
+             JOIN accounts a ON a.id = f.account_id
+               AND a.mailbox_source_id = f.mailbox_source_id
+             WHERE f.origin = 'remote'
+               AND (fp.pinned_position IS NOT NULL
+                    OR fp.pinned_alias IS NOT NULL
+                    OR fp.hidden = 1
+                    OR fp.sync_paused = 1
+                    OR fp.sort_order IS NOT NULL)
+             ORDER BY f.account_id ASC, f.remote_name ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(SyncedFolderPrefPayload {
+                    account_id: r.get(0)?,
+                    remote_name: r.get(1)?,
+                    pinned_position: r.get(2)?,
+                    pinned_alias: r.get(3)?,
+                    hidden: r.get::<_, i64>(4)? != 0,
+                    sync_paused: r.get::<_, i64>(5)? != 0,
+                    sort_order: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| {
+                self.account_backend(&row.account_id)
+                    .ok()
+                    .is_some_and(|b| b.backend != MailBackend::Local)
+            })
+            .collect())
+    }
+
+    pub(crate) fn apply_synced_folder_pref(
+        &self,
+        payload: &SyncedFolderPrefPayload,
+        now: &str,
+    ) -> Result<(), AppError> {
+        let Some(folder_id) =
+            self.local_remote_folder_id(&payload.account_id, &payload.remote_name)?
+        else {
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+        let pinned_position = payload.pinned_position.filter(|&v| v >= 0);
+        let sort_order = payload.sort_order.filter(|&v| v >= 0);
+        let pinned_alias = payload.pinned_alias.as_deref().and_then(|raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty() && raw.chars().count() <= 120).then(|| raw.to_owned())
+        });
+        let has_any = pinned_position.is_some()
+            || pinned_alias.is_some()
+            || payload.hidden
+            || payload.sync_paused
+            || sort_order.is_some();
+        if !has_any {
+            return self.delete_synced_folder_pref(&payload.account_id, &payload.remote_name, now);
+        }
+        // Explicitly preserve `keep_offline` on conflict: per-folder offline cache is device-local.
+        self.db.execute(
+            "INSERT INTO folder_preferences(
+                folder_id, pinned_position, pinned_alias, hidden, sync_paused, sort_order, keep_offline, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)
+             ON CONFLICT(folder_id) DO UPDATE SET
+                pinned_position = excluded.pinned_position,
+                pinned_alias = excluded.pinned_alias,
+                hidden = excluded.hidden,
+                sync_paused = excluded.sync_paused,
+                sort_order = excluded.sort_order,
+                updated_at = excluded.updated_at",
+            params![
+                folder_id,
+                pinned_position,
+                pinned_alias,
+                i64::from(payload.hidden),
+                i64::from(payload.sync_paused),
+                sort_order,
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_synced_folder_pref(
+        &self,
+        account_id: &str,
+        remote_name: &str,
+        now: &str,
+    ) -> Result<(), AppError> {
+        let Some(folder_id) = self.local_remote_folder_id(account_id, remote_name)? else {
+            return Ok(());
+        };
+        self.db.execute(
+            "UPDATE folder_preferences
+             SET pinned_position = NULL, pinned_alias = NULL, hidden = 0,
+                 sync_paused = 0, sort_order = NULL, updated_at = ?2
+             WHERE folder_id = ?1",
+            params![&folder_id, now],
+        )?;
+        self.db.execute(
+            "DELETE FROM folder_preferences WHERE folder_id = ?1 AND keep_offline = 0",
+            [&folder_id],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn export_synced_contact_aggregations(
+        &self,
+    ) -> Result<Vec<SyncedContactAggregationPayload>, AppError> {
+        let mut stmt = self.db.prepare(
+            "SELECT address, sender_name_key, sender_name, custom_name, group_by_subject, exempt
+             FROM contact_aggregations
+             ORDER BY address ASC, sender_name_key ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(SyncedContactAggregationPayload {
+                    address: r.get(0)?,
+                    sender_name_key: r.get(1)?,
+                    sender_name: r.get(2)?,
+                    custom_name: r.get(3)?,
+                    group_by_subject: r.get::<_, i64>(4)? != 0,
+                    exempt: r.get::<_, i64>(5)? != 0,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub(crate) fn apply_synced_contact_aggregation(
+        &self,
+        payload: &SyncedContactAggregationPayload,
+        now: &str,
+    ) -> Result<(), AppError> {
+        let address = payload.address.trim().to_ascii_lowercase();
+        if address.is_empty() || !address.contains('@') {
+            return Err(AppError::new(ErrorCode::SyncCorruptData));
+        }
+        let (sender_name_key, sender_name) = if payload.exempt || payload.sender_name_key.is_empty()
+        {
+            (String::new(), None)
+        } else {
+            let display = payload
+                .sender_name
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| AppError::new(ErrorCode::SyncCorruptData))?;
+            (payload.sender_name_key.clone(), Some(display))
+        };
+        let custom_name = if payload.exempt {
+            None
+        } else {
+            payload
+                .custom_name
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let group_by_subject = if payload.exempt {
+            false
+        } else {
+            payload.group_by_subject
+        };
+        self.db.execute(
+            "INSERT INTO contact_aggregations(
+                address, sender_name_key, sender_name, custom_name, created_at, group_by_subject, exempt
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(address, sender_name_key) DO UPDATE SET
+                sender_name = excluded.sender_name,
+                custom_name = excluded.custom_name,
+                group_by_subject = excluded.group_by_subject,
+                exempt = excluded.exempt",
+            params![
+                address,
+                sender_name_key,
+                sender_name,
+                custom_name,
+                now,
+                i64::from(group_by_subject),
+                i64::from(payload.exempt),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_synced_contact_aggregation(
+        &self,
+        address: &str,
+        sender_name_key: &str,
+    ) -> Result<(), AppError> {
+        self.db.execute(
+            "DELETE FROM contact_aggregations WHERE address = ?1 AND sender_name_key = ?2",
+            params![address, sender_name_key],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn export_synced_contact_suppressions(&self) -> Result<Vec<String>, AppError> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT address FROM contact_suggestion_suppressions ORDER BY address ASC")?;
+        let rows = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub(crate) fn apply_synced_contact_suppression(
+        &self,
+        address: &str,
+        now: &str,
+    ) -> Result<(), AppError> {
+        let normalized = address.trim().to_ascii_lowercase();
+        let Some((local, domain)) = normalized.split_once('@') else {
+            return Err(AppError::new(ErrorCode::SyncCorruptData));
+        };
+        if local.is_empty() || domain.is_empty() {
+            return Err(AppError::new(ErrorCode::SyncCorruptData));
+        }
+        self.db.execute(
+            "INSERT OR IGNORE INTO contact_suggestion_suppressions(address, created_at)
+             VALUES (?1, ?2)",
+            params![normalized, now],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_synced_contact_suppression(&self, address: &str) -> Result<(), AppError> {
+        self.db.execute(
+            "DELETE FROM contact_suggestion_suppressions WHERE address = ?1",
+            [address],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn export_synced_openpgp_keys(
+        &self,
+    ) -> Result<Vec<ExportedOpenPgpKeyRow>, AppError> {
+        let mut stmt = self.db.prepare(
+            "SELECT fingerprint, public_key, secret_key, secret_ref
+             FROM openpgp_keys ORDER BY fingerprint ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let fp: String = r.get(0)?;
+                let pub_key: Vec<u8> = r.get(1)?;
+                let sec_key: Option<Vec<u8>> = r.get(2)?;
+                let sec_ref: Option<String> = r.get(3)?;
+                let secret = sec_key.zip(sec_ref);
+                Ok((fp, pub_key, secret))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Replaces the stored secret key bytes AND secret_ref for an existing key
+    /// row (used when syncing updated OpenPGP secret key signatures/revocations),
+    /// returning the previous `secret_ref` so the caller can remove it from
+    /// the local `SecretStore`.
+    pub(crate) fn replace_synced_openpgp_secret_key(
+        &mut self,
+        fingerprint: &str,
+        secret_key: &[u8],
+        new_secret_ref: &str,
+        now: &str,
+    ) -> Result<Option<String>, AppError> {
+        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
+            let previous_ref: Option<String> = db
+                .query_row(
+                    "SELECT secret_ref FROM openpgp_keys WHERE fingerprint = ?1",
+                    [fingerprint],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            db.execute(
+                "UPDATE openpgp_keys SET secret_key = ?2, secret_ref = ?3, updated_at = ?4
+                 WHERE fingerprint = ?1",
+                params![fingerprint, secret_key, new_secret_ref, now],
+            )?;
+            Ok(previous_ref)
+        })
+    }
+
+    pub(crate) fn export_synced_openpgp_sender_keys(
+        &self,
+    ) -> Result<Vec<SyncedOpenPgpSenderKeyPayload>, AppError> {
+        let mut stmt = self.db.prepare(
+            "SELECT address, fingerprint, encrypt_by_default, sign_by_default
+             FROM openpgp_sender_keys ORDER BY address ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(SyncedOpenPgpSenderKeyPayload {
+                    address: r.get(0)?,
+                    fingerprint: r.get(1)?,
+                    encrypt_by_default: r.get::<_, i64>(2)? != 0,
+                    sign_by_default: r.get::<_, i64>(3)? != 0,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub(crate) fn apply_synced_openpgp_sender_key(
+        &mut self,
+        payload: &SyncedOpenPgpSenderKeyPayload,
+    ) -> Result<(), AppError> {
+        let address = payload.address.trim().to_ascii_lowercase();
+        let fingerprint =
+            crate::openpgp::normalize_fingerprint(&payload.fingerprint, "fingerprint")
+                .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+        if !self.openpgp_own_addresses()?.contains(&address) {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        let Some(key_row) = self.openpgp_key(&fingerprint)? else {
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+        if key_row.secret_ref.is_none() {
+            // Secret key has not arrived locally yet (e.g. `secrets` is off):
+            // defer via `e2ee_sync_pending` instead of failing or wiping remote.
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        let public = crate::openpgp::public_from_bytes(&key_row.public_key)?;
+        let info = crate::openpgp::summarize(&public, true, None, chrono::Utc::now().timestamp());
+        if info.status == crate::openpgp::OpenPgpKeyStatus::Revoked {
+            // A revoked key can no longer serve as a sender's personal key.
+            self.delete_synced_openpgp_sender_key(&address)?;
+            return Ok(());
+        }
+        self.set_openpgp_sender_key(&address, Some(&fingerprint))?;
+        self.set_openpgp_sender_defaults(
+            &address,
+            payload.encrypt_by_default,
+            payload.sign_by_default,
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_synced_openpgp_sender_key(
+        &mut self,
+        address: &str,
+    ) -> Result<(), AppError> {
+        self.db.execute(
+            "DELETE FROM openpgp_sender_keys WHERE address = ?1",
+            [address],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn openpgp_sender_addresses_for_fingerprint(
+        &self,
+        fingerprint: &str,
+    ) -> Result<Vec<String>, AppError> {
+        let mut stmt = self.db.prepare(
+            "SELECT address FROM openpgp_sender_keys WHERE fingerprint = ?1 ORDER BY address ASC",
+        )?;
+        let rows = stmt
+            .query_map([fingerprint], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     /// Returns `(accounts_needing_oauth, accounts_needing_security_confirmation)`

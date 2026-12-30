@@ -47,23 +47,27 @@ impl E2eeDocumentSource {
 }
 
 /// User-controlled category switches for what Layer 1 data participates in sync.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct E2eeSyncCategories {
     pub accounts: bool,
-    /// Explicitly opt-in: syncs non-OAuth passwords and API keys as separate records.
+    /// Saved contacts, contact groups, sender grouping rules, and suggestion suppressions.
+    pub contacts: bool,
+    /// Explicitly opt-in: syncs non-OAuth passwords, API keys, and OpenPGP secret keys
+    /// as separate encrypted records.
     pub secrets: bool,
     pub compose_assets: bool,
     pub organize: bool,
     pub preferences: bool,
+    /// OpenPGP public keys and per-sender encryption/signing defaults (secret keys
+    /// sync only when `secrets` is also enabled).
+    pub openpgp: bool,
     /// Explicitly opt-in: syncs global default network route and per-feature/account
     /// proxy routes. Never syncs Sync & Backup's own transport route.
-    #[serde(default)]
     pub network_routes: bool,
     /// Explicitly opt-in: syncs global default and per-account background offline
     /// download windows across devices. Defaults to off so smaller devices do not
     /// inherit large-disk offline download policies automatically.
-    #[serde(default)]
     pub offline_cache: bool,
 }
 
@@ -71,13 +75,61 @@ impl Default for E2eeSyncCategories {
     fn default() -> Self {
         Self {
             accounts: true,
+            contacts: true,
             secrets: false,
             compose_assets: true,
             organize: true,
             preferences: true,
+            openpgp: true,
             network_routes: false,
             offline_cache: false,
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for E2eeSyncCategories {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", default)]
+        struct RawCategories {
+            accounts: bool,
+            contacts: Option<bool>,
+            secrets: bool,
+            compose_assets: bool,
+            organize: bool,
+            preferences: bool,
+            openpgp: Option<bool>,
+            network_routes: bool,
+            offline_cache: bool,
+        }
+        impl Default for RawCategories {
+            fn default() -> Self {
+                Self {
+                    accounts: true,
+                    contacts: None,
+                    secrets: false,
+                    compose_assets: true,
+                    organize: true,
+                    preferences: true,
+                    openpgp: None,
+                    network_routes: false,
+                    offline_cache: false,
+                }
+            }
+        }
+        let raw = RawCategories::deserialize(deserializer)?;
+        Ok(Self {
+            accounts: raw.accounts,
+            // Legacy configs before `contacts` existed synced contacts under `organize`.
+            contacts: raw.contacts.unwrap_or(raw.organize),
+            secrets: raw.secrets,
+            compose_assets: raw.compose_assets,
+            organize: raw.organize,
+            preferences: raw.preferences,
+            openpgp: raw.openpgp.unwrap_or(true),
+            network_routes: raw.network_routes,
+            offline_cache: raw.offline_cache,
+        })
     }
 }
 
@@ -734,6 +786,10 @@ pub struct E2eeMergePreview {
     pub remote_tag_count: u32,
     #[ts(type = "number")]
     pub remote_rule_count: u32,
+    #[ts(type = "number")]
+    pub remote_contact_count: u32,
+    #[ts(type = "number")]
+    pub remote_openpgp_key_count: u32,
     pub has_remote_preferences: bool,
     pub has_remote_secrets: bool,
     #[ts(type = "number")]
@@ -941,8 +997,12 @@ pub struct SyncDocument {
 /// Canonical record kind string identifiers.
 pub mod record_kinds {
     pub const ACCOUNT: &str = "account";
+    pub const ACCOUNT_ORDER: &str = "pref_account_order";
     pub const SENDER_IDENTITY: &str = "sender_identity";
     pub const IDENTITY_DISMISSAL: &str = "identity_dismissal";
+    pub const SENT_FOLDER_TARGET: &str = "sent_folder_target";
+    pub const FOLDER_ROLE_OVERRIDE: &str = "folder_role_override";
+    pub const FOLDER_PREF: &str = "folder_pref";
     pub const SIGNATURE: &str = "signature";
     pub const SIGNATURE_BINDING: &str = "signature_binding";
     pub const SIGNATURE_REPLY_BINDING: &str = "signature_reply_binding";
@@ -955,6 +1015,10 @@ pub mod record_kinds {
     pub const MAIL_RULE: &str = "mail_rule";
     pub const CONTACT_GROUP: &str = "contact_group";
     pub const CONTACT: &str = "contact";
+    pub const CONTACT_AGGREGATION: &str = "contact_aggregation";
+    pub const CONTACT_SUPPRESSION: &str = "contact_suppression";
+    pub const OPENPGP_KEY: &str = "openpgp_key";
+    pub const OPENPGP_SENDER_KEY: &str = "openpgp_sender_key";
     pub const PREF_GENERAL: &str = "pref_general";
     pub const PREF_APPEARANCE: &str = "pref_appearance";
     pub const PREF_MAIL: &str = "pref_mail";
@@ -965,6 +1029,8 @@ pub mod record_kinds {
     pub const PREF_NOW: &str = "pref_now";
     pub const PREF_PROFILES: &str = "pref_profiles";
     pub const PROFILES_KEY: &str = "pref_profiles:singleton";
+    pub const PREF_SIDEBAR: &str = "pref_sidebar";
+    pub const PREF_ALERT_RULES: &str = "pref_alert_rules";
     pub const PREF_AI: &str = "pref_ai";
     pub const PREF_NETWORK: &str = "pref_network";
     pub const PREF_OFFLINE: &str = "pref_offline";
@@ -974,13 +1040,18 @@ pub mod record_kinds {
     pub const SECRET_AI: &str = "secret_ai";
     pub const SECRET_TRANSLATION: &str = "secret_translation";
     pub const SECRET_NETWORK: &str = "secret_network";
+    pub const SECRET_OPENPGP: &str = "secret_openpgp";
 
     pub fn is_known(kind: &str) -> bool {
         matches!(
             kind,
             ACCOUNT
+                | ACCOUNT_ORDER
                 | SENDER_IDENTITY
                 | IDENTITY_DISMISSAL
+                | SENT_FOLDER_TARGET
+                | FOLDER_ROLE_OVERRIDE
+                | FOLDER_PREF
                 | SIGNATURE
                 | SIGNATURE_BINDING
                 | SIGNATURE_REPLY_BINDING
@@ -993,6 +1064,10 @@ pub mod record_kinds {
                 | MAIL_RULE
                 | CONTACT_GROUP
                 | CONTACT
+                | CONTACT_AGGREGATION
+                | CONTACT_SUPPRESSION
+                | OPENPGP_KEY
+                | OPENPGP_SENDER_KEY
                 | PREF_GENERAL
                 | PREF_APPEARANCE
                 | PREF_MAIL
@@ -1002,6 +1077,8 @@ pub mod record_kinds {
                 | PREF_ASSISTANT
                 | PREF_NOW
                 | PREF_PROFILES
+                | PREF_SIDEBAR
+                | PREF_ALERT_RULES
                 | PREF_AI
                 | PREF_NETWORK
                 | PREF_OFFLINE
@@ -1011,34 +1088,44 @@ pub mod record_kinds {
                 | SECRET_AI
                 | SECRET_TRANSLATION
                 | SECRET_NETWORK
+                | SECRET_OPENPGP
         )
     }
 
     pub fn is_secret(kind: &str) -> bool {
         matches!(
             kind,
-            SECRET_ACCOUNT | SECRET_IDENTITY_SMTP | SECRET_AI | SECRET_TRANSLATION | SECRET_NETWORK
+            SECRET_ACCOUNT
+                | SECRET_IDENTITY_SMTP
+                | SECRET_AI
+                | SECRET_TRANSLATION
+                | SECRET_NETWORK
+                | SECRET_OPENPGP
         )
     }
 
     pub fn enabled_by(kind: &str, categories: &super::E2eeSyncCategories) -> bool {
         match kind {
-            ACCOUNT | SENDER_IDENTITY | IDENTITY_DISMISSAL => categories.accounts,
+            ACCOUNT | ACCOUNT_ORDER | SENDER_IDENTITY | IDENTITY_DISMISSAL | SENT_FOLDER_TARGET
+            | FOLDER_ROLE_OVERRIDE | FOLDER_PREF => categories.accounts,
+            CONTACT_GROUP | CONTACT | CONTACT_AGGREGATION | CONTACT_SUPPRESSION => {
+                categories.contacts
+            }
+            OPENPGP_KEY | OPENPGP_SENDER_KEY => categories.openpgp,
             SECRET_ACCOUNT | SECRET_IDENTITY_SMTP | SECRET_AI | SECRET_TRANSLATION => {
                 categories.secrets
             }
+            SECRET_OPENPGP => categories.openpgp && categories.secrets,
             SECRET_NETWORK => categories.network_routes && categories.secrets,
             SIGNATURE
             | SIGNATURE_BINDING
             | SIGNATURE_REPLY_BINDING
             | TEMPLATE
             | TEMPLATE_BINDING => categories.compose_assets,
-            MAIL_CATEGORY | MAIL_TAG | MESSAGE_TAG | SENDER_RULE | MAIL_RULE | CONTACT_GROUP
-            | CONTACT => categories.organize,
+            MAIL_CATEGORY | MAIL_TAG | MESSAGE_TAG | SENDER_RULE | MAIL_RULE => categories.organize,
             PREF_GENERAL | PREF_APPEARANCE | PREF_MAIL | PREF_SECURITY | PREF_COMPOSE
-            | PREF_TRANSLATION | PREF_ASSISTANT | PREF_NOW | PREF_PROFILES | PREF_AI => {
-                categories.preferences
-            }
+            | PREF_TRANSLATION | PREF_ASSISTANT | PREF_NOW | PREF_PROFILES | PREF_SIDEBAR
+            | PREF_ALERT_RULES | PREF_AI => categories.preferences,
             PREF_NETWORK => categories.network_routes,
             PREF_OFFLINE | ACCOUNT_OFFLINE => categories.offline_cache,
             _ => false,

@@ -5,6 +5,8 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tansta
 import type { AppSettings, AssistantSettings, EmailSummarySettings, LayoutSettings, NetworkSettings, SecuritySettings, SettingsPatch, SettingsSnapshot, TranslationSettings } from '@/generated/accounts'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
+import { DEFAULT_AMBIENT_SCENE_ID } from '@/features/now/ambient/registry'
+import { writeNowAmbient, writeNowAmbientScene } from '@/features/now/ambient/preference'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
 import { DEFAULT_APPEARANCE, applyAppearance, cacheAppearance, clearLegacyTheme, legacyTheme } from '@/lib/appearance'
 import { consumePreauthTheme } from '@/features/web-auth/preauth-preferences'
@@ -219,6 +221,8 @@ export function AppearanceSync({ client, importLegacy = true }: { client: MailxC
   const { data } = useSettings(client)
   const { mutate } = useUpdateAppearance(client)
   const appearance = data?.settings.appearance
+  const nowSettings = data?.settings.now
+  const prevNowRef = useRef(nowSettings)
 
   useEffect(() => {
     // Only the main window may write settings; a composer window just follows them.
@@ -244,6 +248,23 @@ export function AppearanceSync({ client, importLegacy = true }: { client: MailxC
     applyAppearance(appearance)
     cacheAppearance(appearance)
   }, [appearance])
+
+  useEffect(() => {
+    if (!nowSettings) return
+    const prev = prevNowRef.current
+    prevNowRef.current = nowSettings
+    const changedAfterMount =
+      prev !== undefined &&
+      (prev.ambientMode !== nowSettings.ambientMode || prev.ambientScene !== nowSettings.ambientScene)
+    const hasExplicitStoredAmbient =
+      Boolean(data?.stored) &&
+      ((nowSettings.ambientMode !== undefined && nowSettings.ambientMode !== 'full') ||
+        Boolean(nowSettings.ambientScene))
+    if (changedAfterMount || hasExplicitStoredAmbient) {
+      if (nowSettings.ambientMode) writeNowAmbient(nowSettings.ambientMode)
+      writeNowAmbientScene(nowSettings.ambientScene || DEFAULT_AMBIENT_SCENE_ID)
+    }
+  }, [data?.stored, nowSettings])
 
   return null
 }

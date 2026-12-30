@@ -16,10 +16,12 @@ function configuredSyncStatus(overrides: Partial<E2eeSyncStatus> = {}): E2eeSync
     autoSync: true,
     categories: {
       accounts: true,
+      contacts: true,
       secrets: false,
       composeAssets: true,
       organize: true,
       preferences: true,
+      openpgp: true,
       networkRoutes: false,
       offlineCache: false,
     },
@@ -154,7 +156,7 @@ describe('NetworkPane', () => {
     }))
     render(<NetworkPane client={client} />)
 
-    const toggle = await screen.findByRole('switch', { name: '网络与代理设置（默认关闭）' })
+    const toggle = await screen.findByRole('switch', { name: '网络与代理路由' })
     expect(toggle).toBeEnabled()
     expect(toggle).toHaveAttribute('aria-checked', 'false')
 

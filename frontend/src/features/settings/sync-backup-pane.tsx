@@ -340,10 +340,16 @@ function MergePreviewDetails({ preview }: { preview: E2eeMergePreview }) {
 
       <ul className="space-y-1 rounded-lg bg-muted/50 px-3 py-2.5 text-xs">
         <li>{t('syncBackup.previewAccounts', { count: preview.remoteAccountCount })}</li>
+        {preview.remoteContactCount > 0 && (
+          <li>{t('syncBackup.previewContacts', { count: preview.remoteContactCount })}</li>
+        )}
         <li>{t('syncBackup.previewSignatures', { count: preview.remoteSignatureCount })}</li>
         <li>{t('syncBackup.previewTemplates', { count: preview.remoteTemplateCount })}</li>
         <li>{t('syncBackup.previewTags', { count: preview.remoteTagCount })}</li>
         <li>{t('syncBackup.previewRules', { count: preview.remoteRuleCount })}</li>
+        {preview.remoteOpenpgpKeyCount > 0 && (
+          <li>{t('syncBackup.previewOpenpgpKeys', { count: preview.remoteOpenpgpKeyCount })}</li>
+        )}
         {preview.hasRemoteSecrets && (
           <li className="text-amber-700 dark:text-amber-300">{t('syncBackup.previewHasSecrets')}</li>
         )}
@@ -354,6 +360,85 @@ function MergePreviewDetails({ preview }: { preview: E2eeMergePreview }) {
           {t('syncBackup.previewPassthroughHint', { count: preview.passthroughRecordCount })}
         </p>
       )}
+    </div>
+  )
+}
+
+function SyncCategoryRow({
+  id,
+  anchor,
+  label,
+  checked,
+  disabled,
+  items,
+  note,
+  extraControl,
+  onCheckedChange,
+}: {
+  id: string
+  anchor: string
+  label: string
+  checked: boolean
+  disabled: boolean
+  items: string[]
+  note?: string
+  extraControl?: React.ReactNode
+  onCheckedChange: (checked: boolean) => void
+}) {
+  return (
+    <div
+      data-settings-row=""
+      data-settings-anchor={anchor}
+      data-sync-active={checked ? 'true' : 'false'}
+      className="flex items-start justify-between gap-4 py-3"
+    >
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <div className="flex items-center gap-2">
+          <span
+            aria-hidden="true"
+            className={cn(
+              'size-1.5 shrink-0 rounded-full transition-colors',
+              checked ? 'bg-primary' : 'border border-muted-foreground/45 bg-transparent',
+            )}
+          />
+          <label
+            htmlFor={id}
+            className={cn(
+              'cursor-pointer text-sm leading-snug font-medium transition-colors',
+              checked ? 'text-foreground' : 'text-muted-foreground',
+            )}
+          >
+            {label}
+          </label>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 pl-3.5">
+          {items.map((item) => (
+            <span
+              key={item}
+              className={cn(
+                'inline-flex items-center rounded-md px-2 py-0.5 text-[11px] leading-tight transition-colors',
+                checked
+                  ? 'bg-primary/8 text-foreground/85 dark:bg-primary/15'
+                  : 'bg-muted/65 text-muted-foreground/75',
+              )}
+            >
+              {item}
+            </span>
+          ))}
+        </div>
+        {note && (
+          <p className="pl-3.5 text-[11px] leading-relaxed text-muted-foreground">{note}</p>
+        )}
+      </div>
+      <div className="flex shrink-0 items-center gap-2 pt-0.5">
+        {extraControl}
+        <Switch
+          id={id}
+          checked={checked}
+          disabled={disabled}
+          onCheckedChange={onCheckedChange}
+        />
+      </div>
     </div>
   )
 }
@@ -1910,123 +1995,238 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         )}
       </SettingsGroup>
 
-      {/* Card 2: What to Sync (6 Categories) */}
-      <SettingsGroup title={t('syncBackup.categoriesSection')} anchor="syncBackup.categories">
-        <p className="py-3 text-xs leading-relaxed text-muted-foreground">
-          {t('syncBackup.categoriesBoundaryNote')}
-        </p>
-
-        <SettingsRow
-          label={t('syncBackup.catAccounts')}
-          description={t('syncBackup.catAccountsDesc')}
-          htmlFor="e2ee-cat-accounts"
-          anchor="syncBackup.catAccounts"
-        >
-          <Switch
-            id="e2ee-cat-accounts"
-            checked={status.categories.accounts}
-            disabled={busy}
-            onCheckedChange={(checked) => toggleCategory('accounts', checked)}
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          label={t('syncBackup.catSecrets')}
-          description={t('syncBackup.catSecretsDesc')}
-          htmlFor="e2ee-cat-secrets"
-          anchor="syncBackup.catSecrets"
-        >
-          <div className="flex items-center gap-2">
-            {isUnlocked && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={busy}
-                onClick={() => setClearSecretsConfirmOpen(true)}
+      {/* Card 2: What to Sync (Grouped, chip-annotated for instant ON/OFF scanning) */}
+      {(() => {
+        const categoryFlags = [
+          status.categories.accounts,
+          status.categories.contacts,
+          status.categories.organize,
+          status.categories.composeAssets,
+          status.categories.preferences,
+          status.categories.openpgp,
+          status.categories.secrets,
+          status.categories.networkRoutes,
+          status.categories.offlineCache,
+        ]
+        const enabledCount = categoryFlags.filter(Boolean).length
+        const totalCount = categoryFlags.length
+        return (
+          <SettingsGroup
+            title={t('syncBackup.categoriesSection')}
+            anchor="syncBackup.categories"
+            badge={
+              <span
+                data-testid="e2ee-categories-count-badge"
+                className={cn(
+                  'inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium',
+                  enabledCount > 0
+                    ? 'bg-primary/10 text-primary'
+                    : 'bg-muted text-muted-foreground',
+                )}
               >
-                {t('syncBackup.clearRemoteSecrets')}
-              </Button>
-            )}
-            <Switch
+                {t('syncBackup.categoriesEnabledBadge', {
+                  enabled: enabledCount,
+                  total: totalCount,
+                })}
+              </span>
+            }
+          >
+            <p className="py-3 text-xs leading-relaxed text-muted-foreground">
+              {t('syncBackup.categoriesBoundaryNote')}
+            </p>
+
+            <div
+              data-settings-notice=""
+              className="pt-2 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground"
+            >
+              {t('syncBackup.categoriesRegularGroup')}
+            </div>
+
+            <SyncCategoryRow
+              id="e2ee-cat-accounts"
+              anchor="syncBackup.catAccounts"
+              label={t('syncBackup.catAccounts')}
+              checked={status.categories.accounts}
+              disabled={busy}
+              items={[
+                t('syncBackup.chipAccountsConnections'),
+                t('syncBackup.chipSenderAliases'),
+                t('syncBackup.chipAccountOrder'),
+                t('syncBackup.chipFolderRoles'),
+                t('syncBackup.chipFolderPinsAndOrder'),
+              ]}
+              note={t('syncBackup.catAccountsNote')}
+              onCheckedChange={(checked) => toggleCategory('accounts', checked)}
+            />
+
+            <SyncCategoryRow
+              id="e2ee-cat-contacts"
+              anchor="syncBackup.catContacts"
+              label={t('syncBackup.catContacts')}
+              checked={status.categories.contacts}
+              disabled={busy}
+              items={[
+                t('syncBackup.chipSavedContacts'),
+                t('syncBackup.chipContactGroups'),
+                t('syncBackup.chipSenderAggregations'),
+                t('syncBackup.chipSuggestionSuppressions'),
+              ]}
+              onCheckedChange={(checked) => toggleCategory('contacts', checked)}
+            />
+
+            <SyncCategoryRow
+              id="e2ee-cat-organize"
+              anchor="syncBackup.catOrganize"
+              label={t('syncBackup.catOrganize')}
+              checked={status.categories.organize}
+              disabled={busy}
+              items={[
+                t('syncBackup.chipMailCategories'),
+                t('syncBackup.chipTagsAndMessageTags'),
+                t('syncBackup.chipSenderRules'),
+                t('syncBackup.chipMailRules'),
+              ]}
+              onCheckedChange={(checked) => toggleCategory('organize', checked)}
+            />
+
+            <SyncCategoryRow
+              id="e2ee-cat-compose"
+              anchor="syncBackup.catComposeAssets"
+              label={t('syncBackup.catComposeAssets')}
+              checked={status.categories.composeAssets}
+              disabled={busy}
+              items={[
+                t('syncBackup.chipSignatures'),
+                t('syncBackup.chipTemplates'),
+                t('syncBackup.chipDefaultBindings'),
+              ]}
+              onCheckedChange={(checked) => toggleCategory('composeAssets', checked)}
+            />
+
+            <SyncCategoryRow
+              id="e2ee-cat-preferences"
+              anchor="syncBackup.catPreferences"
+              label={t('syncBackup.catPreferences')}
+              checked={status.categories.preferences}
+              disabled={busy}
+              items={[
+                t('syncBackup.chipReadingComposePrefs'),
+                t('syncBackup.chipProfiles'),
+                t('syncBackup.chipSidebarLayout'),
+                t('syncBackup.chipNowAndAiModels'),
+                t('syncBackup.chipAlertMutes'),
+              ]}
+              onCheckedChange={(checked) => toggleCategory('preferences', checked)}
+            />
+
+            <SyncCategoryRow
+              id="e2ee-cat-openpgp"
+              anchor="syncBackup.catOpenpgp"
+              label={t('syncBackup.catOpenpgp')}
+              checked={status.categories.openpgp}
+              disabled={busy}
+              items={[
+                t('syncBackup.chipOpenpgpPublicKeys'),
+                t('syncBackup.chipOpenpgpSenderDefaults'),
+              ]}
+              note={t('syncBackup.catOpenpgpNote')}
+              onCheckedChange={(checked) => toggleCategory('openpgp', checked)}
+            />
+
+            <div
+              data-settings-notice=""
+              className="pt-4 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground"
+            >
+              {t('syncBackup.categoriesOptInGroup')}
+            </div>
+
+            <SyncCategoryRow
               id="e2ee-cat-secrets"
+              anchor="syncBackup.catSecrets"
+              label={t('syncBackup.catSecrets')}
               checked={status.categories.secrets}
               disabled={busy}
+              items={[
+                t('syncBackup.chipMailboxPasswords'),
+                t('syncBackup.chipApiKeys'),
+                t('syncBackup.chipOpenpgpSecretKeys'),
+                t('syncBackup.chipProxyPasswords'),
+              ]}
+              note={t('syncBackup.catSecretsNote')}
+              extraControl={
+                isUnlocked ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => setClearSecretsConfirmOpen(true)}
+                  >
+                    {t('syncBackup.clearRemoteSecrets')}
+                  </Button>
+                ) : undefined
+              }
               onCheckedChange={(checked) => toggleCategory('secrets', checked)}
             />
-          </div>
-        </SettingsRow>
 
-        <SettingsRow
-          label={t('syncBackup.catComposeAssets')}
-          description={t('syncBackup.catComposeAssetsDesc')}
-          htmlFor="e2ee-cat-compose"
-          anchor="syncBackup.catComposeAssets"
-        >
-          <Switch
-            id="e2ee-cat-compose"
-            checked={status.categories.composeAssets}
-            disabled={busy}
-            onCheckedChange={(checked) => toggleCategory('composeAssets', checked)}
-          />
-        </SettingsRow>
+            <SyncCategoryRow
+              id="e2ee-cat-network-routes"
+              anchor="syncBackup.catNetworkRoutes"
+              label={t('syncBackup.catNetworkRoutes')}
+              checked={status.categories.networkRoutes}
+              disabled={busy}
+              items={[
+                t('syncBackup.chipDefaultRoute'),
+                t('syncBackup.chipFeatureProxies'),
+              ]}
+              note={t('syncBackup.catNetworkRoutesNote')}
+              onCheckedChange={(checked) => toggleCategory('networkRoutes', checked)}
+            />
 
-        <SettingsRow
-          label={t('syncBackup.catOrganize')}
-          description={t('syncBackup.catOrganizeDesc')}
-          htmlFor="e2ee-cat-organize"
-          anchor="syncBackup.catOrganize"
-        >
-          <Switch
-            id="e2ee-cat-organize"
-            checked={status.categories.organize}
-            disabled={busy}
-            onCheckedChange={(checked) => toggleCategory('organize', checked)}
-          />
-        </SettingsRow>
+            <SyncCategoryRow
+              id="e2ee-cat-offline-cache"
+              anchor="syncBackup.catOfflineCache"
+              label={t('syncBackup.catOfflineCache')}
+              checked={status.categories.offlineCache}
+              disabled={busy}
+              items={[
+                t('syncBackup.chipGlobalOfflineWindow'),
+                t('syncBackup.chipAccountOfflineWindow'),
+              ]}
+              note={t('syncBackup.catOfflineCacheNote')}
+              onCheckedChange={(checked) => toggleCategory('offlineCache', checked)}
+            />
 
-        <SettingsRow
-          label={t('syncBackup.catPreferences')}
-          description={t('syncBackup.catPreferencesDesc')}
-          htmlFor="e2ee-cat-preferences"
-          anchor="syncBackup.catPreferences"
-        >
-          <Switch
-            id="e2ee-cat-preferences"
-            checked={status.categories.preferences}
-            disabled={busy}
-            onCheckedChange={(checked) => toggleCategory('preferences', checked)}
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          label={t('syncBackup.catNetworkRoutes')}
-          description={t('syncBackup.catNetworkRoutesDesc')}
-          htmlFor="e2ee-cat-network-routes"
-          anchor="syncBackup.catNetworkRoutes"
-        >
-          <Switch
-            id="e2ee-cat-network-routes"
-            checked={status.categories.networkRoutes}
-            disabled={busy}
-            onCheckedChange={(checked) => toggleCategory('networkRoutes', checked)}
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          label={t('syncBackup.catOfflineCache')}
-          description={t('syncBackup.catOfflineCacheDesc')}
-          htmlFor="e2ee-cat-offline-cache"
-          anchor="syncBackup.catOfflineCache"
-        >
-          <Switch
-            id="e2ee-cat-offline-cache"
-            checked={status.categories.offlineCache}
-            disabled={busy}
-            onCheckedChange={(checked) => toggleCategory('offlineCache', checked)}
-          />
-        </SettingsRow>
-      </SettingsGroup>
+            <div data-settings-notice="" className="pt-2">
+              <div
+                data-testid="e2ee-local-only-strip"
+                className="flex flex-col gap-1.5 rounded-lg bg-muted/40 px-3 py-2.5"
+              >
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  {t('syncBackup.localOnlyTitle')}
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    t('syncBackup.localOnlyMailBodies'),
+                    t('syncBackup.localOnlyArchives'),
+                    t('syncBackup.localOnlyOauthTokens'),
+                    t('syncBackup.localOnlyAiHistory'),
+                    t('syncBackup.localOnlyWindowAndPaths'),
+                    t('syncBackup.localOnlyMcpAndStartup'),
+                  ].map((item) => (
+                    <span
+                      key={item}
+                      className="inline-flex items-center rounded-md bg-background/70 px-2 py-0.5 text-[11px] leading-tight text-muted-foreground"
+                    >
+                      {item}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </SettingsGroup>
+        )
+      })()}
 
       {/* Card 3: Encrypted `.mailxbak` Backup File (Desktop native dialogs / Web browser download & upload) */}
       <SettingsGroup title={t('syncBackup.backupFileSection')}>
