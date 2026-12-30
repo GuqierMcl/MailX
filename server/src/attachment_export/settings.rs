@@ -59,7 +59,7 @@ fn snapshot(service: &Service) -> Result<Value> {
     Ok(json!({"settings":settings,"mounted":root.is_ok(),"problem":problem}))
 }
 pub(super) async fn get(Extension(access): Extension<Access>) -> Result<Response> {
-    access.run(|service, _| snapshot(service)).await
+    access.on_mount(|service, _| snapshot(service)).await
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -75,7 +75,7 @@ pub(super) async fn update(
 ) -> Result<Response> {
     let runtime = access.state.ready_runtime();
     access
-        .run(move |service, session| {
+        .on_mount(move |service, session| {
             let mut settings = service.db(Settings::load)?;
             if settings.revision != req.revision {
                 return Err(Failure::Conflict);
@@ -135,7 +135,7 @@ pub(super) async fn browse(
     Query(parent): Query<Browse>,
 ) -> Result<Response> {
     access
-        .run(move |service, session| {
+        .on_mount(move |service, session| {
             let (dir, trail) = service.resolve(&parent.id)?;
             let mut items = dir.children(&parent.name, parent.offset as usize)?;
             let more = items.len() > 20;
@@ -156,7 +156,7 @@ pub(super) async fn create(
     Json(req): Json<Create>,
 ) -> Result<Response> {
     access
-        .run(move |service, session| {
+        .on_mount(move |service, session| {
             let _guard = service
                 .worker
                 .exclusive
@@ -181,7 +181,7 @@ pub(super) async fn probe(
     Json(req): Json<Parent>,
 ) -> Result<Response> {
     access
-        .run(move |service, session| {
+        .on_mount(move |service, session| {
             let links = service.directory(&req.id)?.probe()?;
             service.write(session, |db| {
                 db.execute(
@@ -198,7 +198,7 @@ pub(super) async fn probe(
 
 pub(super) async fn favorites(Extension(access): Extension<Access>) -> Result<Response> {
     access
-        .run(|service, _| {
+        .on_mount(|service, _| {
             let dirs = service.db(|db| {
                 let mut stmt = db.prepare(
                     "SELECT d.id,d.path FROM attachment_export_favorites f
@@ -230,7 +230,7 @@ pub(super) async fn favorite(
 ) -> Result<Response> {
     let runtime = access.state.ready_runtime();
     access
-        .run(move |service, session| {
+        .on_mount(move |service, session| {
             let sql = if method == http::Method::PUT {
                 service.directory(&id)?;
                 "INSERT OR IGNORE INTO attachment_export_favorites(folder) VALUES (?)"

@@ -167,19 +167,8 @@ pub(super) async fn verify(
     Extension(access): Extension<Access>,
     Json(req): Json<Verify>,
 ) -> Result<Response> {
-    // Keep the permit in the blocking closure. Dropping a browser request cannot
-    // interrupt a filesystem read that the kernel has already started.
-    let permit = access
-        .state
-        .exports
-        .verifications
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|_| Failure::Busy)?;
     access
-        .run(move |service, _| {
-            let _permit = permit;
+        .on_mount(move |service, _| {
             let filter = Filter {
                 location_id: Some(req.id),
                 ..Default::default()

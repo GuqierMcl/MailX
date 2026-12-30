@@ -99,6 +99,15 @@ fn immediate(db: &Connection) -> rusqlite::Result<Transaction<'_>> {
 const PAUSE_UNMOUNTED: &str = "UPDATE attachment_export_items SET status='waiting',wake=0
     WHERE status IN ('queued','running','waiting','cancelling') AND status IN ('queued','running')";
 
+fn has_work(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM attachment_export_items
+        WHERE status IN ('queued','running','waiting','cancelling'))",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
 fn prepare(db: &Connection) -> rusqlite::Result<()> {
     let tx = immediate(db)?;
     tx.execute_batch(include_str!("schema.sql"))?;
@@ -111,10 +120,11 @@ pub(crate) struct Service {
     database: InstanceDatabase,
     available: bool,
     worker: Arc<worker::Worker>,
-    verifications: Arc<tokio::sync::Semaphore>,
+    mount_io: Arc<tokio::sync::Semaphore>,
 }
 impl Service {
     pub(crate) fn new(config: Arc<ServerConfig>, database: InstanceDatabase) -> Self {
+        let worker = Arc::new(worker::Worker::default());
         let available = database
             .with_connection(|conn| {
                 if prepare(conn).is_err() {
@@ -122,6 +132,11 @@ impl Service {
                 }
                 if config.export_dir.is_none() {
                     return conn.execute(PAUSE_UNMOUNTED, []).is_ok();
+                }
+                match has_work(conn) {
+                    Ok(true) => worker.wake.notify_one(),
+                    Ok(false) => (),
+                    Err(_) => return false,
                 }
                 true
             })
@@ -133,8 +148,8 @@ impl Service {
             config,
             database,
             available,
-            worker: Arc::default(),
-            verifications: Arc::new(tokio::sync::Semaphore::new(2)),
+            worker,
+            mount_io: Arc::new(tokio::sync::Semaphore::new(2)),
         }
     }
     // Call from blocking workers only. Never hold a DB guard across filesystem operations.
@@ -169,6 +184,35 @@ struct Access {
     client_ip: String,
 }
 impl Access {
+    async fn on_mount<T: Serialize + Send + 'static>(
+        self,
+        op: impl FnOnce(&Service, &ValidatedSession) -> Result<T> + Send + 'static,
+    ) -> Result<Response> {
+        Ok(api_ok(self.mount(op).await?))
+    }
+    // Keep the permit in the blocking closure even if the HTTP client leaves.
+    async fn mount<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&Service, &ValidatedSession) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let access = self.clone();
+        let permit = self
+            .state
+            .exports
+            .mount_io
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| Failure::Busy)?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let service = &access.state.exports;
+            service.worker.check_stop()?;
+            op(service, &access.session)
+        })
+        .await
+        .map_err(|_| Failure::Storage)?
+    }
     async fn run<T: Serialize + Send + 'static>(
         self,
         op: impl FnOnce(&Service, &ValidatedSession) -> Result<T> + Send + 'static,

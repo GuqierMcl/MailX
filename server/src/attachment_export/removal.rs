@@ -131,6 +131,7 @@ fn preview_locations(service: &Service, selected: &[i64]) -> Result<Preview> {
     })?;
     let mut last = vec![];
     for &id in selected {
+        service.worker.check_stop()?;
         let candidates = service.db(|db| {
             let current = Location::load(db, id)?;
             Location::candidates(db, &current.input, &current.stamp.digest)
@@ -150,7 +151,7 @@ pub(super) async fn preview(
     Json(selection): Json<Selection>,
 ) -> Result<Response> {
     access
-        .run(move |service, _| preview_locations(service, &selection.ids))
+        .on_mount(move |service, _| preview_locations(service, &selection.ids))
         .await
 }
 

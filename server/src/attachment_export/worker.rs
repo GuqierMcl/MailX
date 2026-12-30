@@ -30,10 +30,13 @@ use tokio::sync::{Mutex, Notify};
 #[derive(Default)]
 pub(super) struct Worker {
     pub wake: Notify,
+    // Wait for the batch to release its runtime and instance database, including
+    // the gaps between files when other operations may take the exclusive lock.
+    batch: Arc<Mutex<()>>,
     pub exclusive: Arc<Mutex<()>>,
     // Cleanup must keep its eligibility stable across NAS I/O. Ordinary exports
     // must still allow cancellation and unrelated settings edits.
-    pub cleanup: tokio::sync::RwLock<()>,
+    pub cleanup: Arc<tokio::sync::RwLock<()>>,
     cancellations: AtomicU64,
     stop: AtomicBool,
 }
@@ -47,38 +50,63 @@ impl Service {
         }
         let worker = self.worker.clone();
         tokio::spawn(async move {
-            while !worker.stop.load(Ordering::Acquire) {
-                let Some(app) = state.upgrade() else { break };
-                let runtime = app.ready_runtime();
-                let service = app.exports.clone();
-                drop(app);
-                let delay = if let Some(runtime) = runtime {
-                    let guard = worker.exclusive.clone().lock_owned().await;
-                    let result = tokio::task::spawn_blocking(move || {
-                        let _guard = guard;
-                        service.process(&runtime)
-                    })
-                    .await;
-                    if matches!(result, Ok(Ok(true))) {
-                        continue;
-                    }
-                    if !matches!(result, Ok(Ok(false))) {
-                        eprintln!("[mailx-server] attachment export worker paused");
-                    }
-                    15
+            let mut retry = None;
+            loop {
+                // Notify keeps a permit if a job arrived as the previous batch ended.
+                if let Some(delay) = retry {
+                    let _ = tokio::time::timeout(delay, worker.wake.notified()).await;
                 } else {
-                    1
+                    worker.wake.notified().await;
+                }
+                let batch = worker.batch.clone().lock_owned().await;
+                if worker.stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let Some(app) = state.upgrade() else { break };
+                let service = app.exports.clone();
+                let runtime = app.ready_runtime();
+                drop(app);
+                // Core awaits its own blocking work while streaming. Run the
+                // synchronous sink on a dedicated thread, never in that pool.
+                let (send, done) = tokio::sync::oneshot::channel();
+                let handle = tokio::runtime::Handle::current();
+                let _thread = std::thread::Builder::new()
+                    .name("attachment-export".into())
+                    .spawn(move || {
+                        let _context = handle.enter();
+                        let result = service.process_batch(runtime);
+                        drop(service);
+                        drop(batch);
+                        let _ = send.send(result);
+                    });
+                retry = match done.await {
+                    Ok(Ok(delay)) => delay,
+                    _ => {
+                        eprintln!("[mailx-server] attachment export worker paused");
+                        Some(Duration::from_secs(15))
+                    }
                 };
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(delay), worker.wake.notified()).await;
             }
         });
+    }
+    fn process_batch(&self, runtime: Option<Arc<InstanceRuntime>>) -> Result<Option<Duration>> {
+        if let Some(runtime) = &runtime {
+            while !self.worker.stop.load(Ordering::Acquire) {
+                let _guard = self.worker.exclusive.blocking_lock();
+                if !self.process(runtime)? {
+                    break;
+                }
+            }
+        }
+        let pending = self.db(has_work)?;
+        Ok(pending.then_some(Duration::from_secs(if runtime.is_some() { 15 } else { 1 })))
     }
     pub(crate) fn stop(&self) {
         self.worker.stop.store(true, Ordering::Release);
         self.worker.wake.notify_one();
     }
     pub(crate) async fn drain(&self) {
+        let _batch = self.worker.batch.lock().await;
         let _guard = self.worker.exclusive.lock().await;
     }
     fn process(&self, runtime: &InstanceRuntime) -> Result<bool> {
@@ -118,6 +146,11 @@ impl Service {
         let mut result = target
             .and_then(|dir| item.run(self, runtime, &mut interrupt, dir))
             .and_then(|outcome| item.confirmed(self, outcome));
+        // Leave interrupted work in its restartable state. In particular, do
+        // not turn shutdown into a failed export or discard a rename journal.
+        if result.is_err() && self.worker.stop.load(Ordering::Acquire) {
+            return Ok(false);
+        }
         if result.is_err()
             && let Err(error) = item.discard_failed_write(self)
         {
@@ -196,6 +229,7 @@ impl Item {
     // Resolve the registered path again immediately before publishing and after
     // the rename (or reuse) before recording any location as saved.
     fn try_reserve(&self, service: &Service, pending: &Pending) -> Result<bool> {
+        service.worker.check_stop()?;
         // The same file-operation lock covers reservations, deletes and restores.
         if service.db(|db| Location::reserved(db, &pending.parent, &pending.name, Some(self.id)))? {
             return Ok(false);

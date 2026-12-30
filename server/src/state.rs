@@ -179,8 +179,10 @@ impl AppState {
     pub async fn shutdown(&self) -> bool {
         self.begin_shutdown();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        self.exports.drain().await;
-        self.lifecycle.shutdown().await
+        let (drained, ()) = tokio::join!(self.lifecycle.shutdown(), self.exports.drain());
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let drained = self.lifecycle.shutdown().await;
+        drained
     }
 
     /// Schedule the mailbox before the blocking job returns. The browser may have gone

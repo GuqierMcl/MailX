@@ -58,6 +58,7 @@ impl Item {
         candidates.sort_by_key(|l| (l.input.folder != input.folder, !local(l)));
         let mut reusable = source;
         for candidate in candidates {
+            service.worker.check_stop()?;
             if candidate.input.folder == input.folder {
                 if target.identity()? == candidate.parent
                     && service.db(|db| candidate.require_settled(db)).is_ok()

@@ -65,6 +65,7 @@ impl Service {
         let mut bytes = 0u64;
         let mut skipped = vec![];
         for l in rows {
+            self.worker.check_stop()?;
             if let Err(problem) = self.check(&l) {
                 skipped.push(json!({"name":l.name,"problem":problem}));
                 continue;
@@ -94,7 +95,7 @@ pub(super) async fn preview(
     Json(req): Json<Destination>,
 ) -> Result<Response> {
     access
-        .run(move |service, _| Ok(service.plan(&req)?.summary))
+        .on_mount(move |service, _| Ok(service.plan(&req)?.summary))
         .await
 }
 pub(super) async fn apply(

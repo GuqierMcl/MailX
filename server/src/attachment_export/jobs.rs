@@ -95,7 +95,7 @@ pub(super) fn enqueue(
 fn wake_job(db: &Connection, id: &str) -> Result<()> {
     db.execute(
         "DELETE FROM attachment_export_pauses WHERE folder='' OR folder IN
-        (SELECT folder FROM attachment_export_items WHERE job=?1 AND status='queued'
+        (SELECT folder FROM attachment_export_items WHERE job=?1 AND status IN ('queued','cancelling')
          UNION SELECT l.folder FROM attachment_export_locations l JOIN attachment_export_items i
            ON i.source=l.id WHERE i.job=?1 AND i.status='queued')",
         [id],
@@ -113,18 +113,21 @@ pub(super) async fn submit(
     Json(req): Json<Submit>,
 ) -> Result<Response> {
     let runtime = state.ready_runtime().ok_or(Failure::Storage)?;
-    access
-        .run(move |service, session| {
-            let key = fingerprint(&req)?;
-            let id = &req.request_id;
-            if service.db(|db| replay(db, id, &key))? {
-                return Ok(json!({"id":id}));
+    let key = fingerprint(&req)?;
+    let id = req.request_id.clone();
+    let revision = req.revision;
+    let email = req.email_id.clone();
+    let follow = req.folders.is_none();
+    let core = runtime.core.clone();
+    let prepared = access
+        .mount(move |service, _| {
+            if service.db(|db| replay(db, &req.request_id, &key))? {
+                return Ok(None);
             }
             let settings = service.db(Settings::load)?;
             if !settings.enabled || settings.revision != req.revision {
                 return Err(Failure::Conflict);
             }
-            let follow = req.folders.is_none();
             let folders = match req.folders {
                 Some(dirs) => dirs,
                 None => vec![settings.folder.ok_or(Failure::Invalid)?.id],
@@ -136,49 +139,66 @@ pub(super) async fn submit(
             {
                 return Err(Failure::Invalid);
             }
-            for folder in &folders {
-                service.directory(folder)?;
-            }
-            let detail = runtime
-                .core
+            let dirs = folders
+                .iter()
+                .map(|id| Ok(service.directory(id)?.info))
+                .collect::<Result<Vec<_>>>()?;
+            let detail = core
                 .get_email(&req.email_id)
                 .map_err(|_| Failure::Missing)?;
-            let mut items = vec![];
-            for attachment in &req.attachment_ids {
+            let mut parts = vec![];
+            for attachment in req.attachment_ids {
                 let part = detail
                     .attachments
                     .iter()
-                    .find(|part| part.id == *attachment && !part.is_inline)
+                    .find(|part| part.id == attachment && !part.is_inline)
                     .ok_or(Failure::Invalid)?;
-                let info = tokio::runtime::Handle::current()
-                    .block_on(
-                        runtime
-                            .core
-                            .attachment_info(req.email_id.clone(), attachment.clone()),
-                    )
-                    .map_err(|_| Failure::Missing)?;
-                for folder in &folders {
-                    items.push(Input {
-                        account: detail.summary.account_id.clone(),
-                        email: req.email_id.clone(),
-                        attachment: attachment.clone(),
-                        base: info.file_name.clone(),
-                        original: (!part.filename.is_empty()).then(|| part.filename.clone()),
-                        folder: folder.clone(),
-                        follow,
-                        independent: settings.independent,
-                        source: None,
-                    });
-                }
+                let original = (!part.filename.is_empty()).then(|| part.filename.clone());
+                parts.push((attachment, original));
             }
+            Ok(Some((
+                key,
+                settings.independent,
+                dirs,
+                detail.summary.account_id,
+                parts,
+            )))
+        })
+        .await?;
+    let Some((key, independent, dirs, account, parts)) = prepared else {
+        return Ok(api_ok(json!({"id":id})));
+    };
+    let mut items = Vec::with_capacity(parts.len() * dirs.len());
+    for (attachment, original) in parts {
+        let info = runtime
+            .core
+            .attachment_info(email.clone(), attachment.clone())
+            .await
+            .map_err(|_| Failure::Missing)?;
+        for dir in &dirs {
+            items.push(Input {
+                account: account.clone(),
+                email: email.clone(),
+                attachment: attachment.clone(),
+                base: info.file_name.clone(),
+                original: original.clone(),
+                folder: dir.id.clone(),
+                follow,
+                independent,
+                source: None,
+            });
+        }
+    }
+    access
+        .run(move |service, session| {
             service.write(session, |db| {
-                if replay(db, id, &key)? {
+                if replay(db, &id, &key)? {
                     return Ok(());
                 }
-                if Settings::load(db)?.revision != req.revision {
+                if Settings::load(db)?.revision != revision {
                     return Err(Failure::Conflict);
                 }
-                enqueue(db, id, &key, &items, false)
+                enqueue(db, &id, &key, &items, false)
             })?;
             service.worker.wake.notify_one();
             runtime.emit_sse("attachment-export", json!({}));
@@ -331,53 +351,56 @@ async fn change(
         return Err(Failure::Invalid);
     }
     let runtime = access.state.ready_runtime();
-    access
-        .run(move |service, session| {
-            let retry = batch.action == Operation::Retry;
-            let response = |mut results: Vec<Value>| {
-                if single {
-                    results.remove(0)
-                } else {
-                    Value::Array(results)
-                }
-            };
-            let mount = if retry {
-                if let Some(skipped) =
-                    service.write(session, |db| skipped_retry(db, &batch.ids, &selection))?
-                {
-                    return Ok(response(skipped));
-                }
-                service.root().map(drop)
+    let retry = batch.action == Operation::Retry;
+    let op = move |service: &Service, session: &ValidatedSession| {
+        let response = |mut results: Vec<Value>| {
+            if single {
+                results.remove(0)
             } else {
-                Ok(())
-            };
-            let _permit = (batch.action != Operation::Cancel)
-                .then(|| service.worker.cleanup.try_read().map_err(|_| Failure::Busy))
-                .transpose()?;
-            let results = service.write(session, |db| {
-                if let Err(error) = mount {
-                    return skipped_retry(db, &batch.ids, &selection)?.ok_or(error);
-                }
-                if retry && !Settings::load(db)?.enabled {
-                    return Err(Failure::Conflict);
-                }
-                batch
-                    .ids
-                    .iter()
-                    .map(|id| apply(db, id, batch.action, &selection))
-                    .collect::<Result<Vec<_>>>()
-            })?;
-            if batch.action == Operation::Cancel {
-                service.worker.interrupt();
-            } else if retry {
-                service.worker.wake.notify_one();
+                Value::Array(results)
             }
-            if let Some(runtime) = runtime {
-                runtime.emit_sse("attachment-export", json!({}));
+        };
+        let mount = if retry {
+            if let Some(skipped) =
+                service.write(session, |db| skipped_retry(db, &batch.ids, &selection))?
+            {
+                return Ok(response(skipped));
             }
-            Ok(response(results))
-        })
-        .await
+            service.root().map(drop)
+        } else {
+            Ok(())
+        };
+        let _permit = (batch.action != Operation::Cancel)
+            .then(|| service.worker.cleanup.try_read().map_err(|_| Failure::Busy))
+            .transpose()?;
+        let results = service.write(session, |db| {
+            if let Err(error) = mount {
+                return skipped_retry(db, &batch.ids, &selection)?.ok_or(error);
+            }
+            if retry && !Settings::load(db)?.enabled {
+                return Err(Failure::Conflict);
+            }
+            batch
+                .ids
+                .iter()
+                .map(|id| apply(db, id, batch.action, &selection))
+                .collect::<Result<Vec<_>>>()
+        })?;
+        if batch.action == Operation::Cancel {
+            service.worker.interrupt();
+        } else if retry {
+            service.worker.wake.notify_one();
+        }
+        if let Some(runtime) = runtime {
+            runtime.emit_sse("attachment-export", json!({}));
+        }
+        Ok(response(results))
+    };
+    if retry {
+        access.on_mount(op).await
+    } else {
+        access.run(op).await
+    }
 }
 pub(super) async fn batch(
     Extension(access): Extension<Access>,

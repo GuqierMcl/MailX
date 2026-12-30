@@ -2,6 +2,12 @@
 use super::*;
 
 impl Worker {
+    pub(in super::super) fn check_stop(&self) -> Result<()> {
+        if self.stop.load(Ordering::Acquire) {
+            return Err(Failure::Busy);
+        }
+        Ok(())
+    }
     pub(in super::super) fn interrupt(&self) {
         self.cancellations.fetch_add(1, Ordering::Release);
         self.wake.notify_one();
@@ -22,6 +28,7 @@ impl<'a> Interrupt<'a> {
         }
     }
     pub(super) fn check(&mut self, id: i64) -> Result<()> {
+        self.service.worker.check_stop()?;
         let generation = self.service.worker.cancellations.load(Ordering::Acquire);
         if generation != self.generation {
             let running: bool = self.service.db(|db| {

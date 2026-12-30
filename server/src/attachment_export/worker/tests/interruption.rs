@@ -229,7 +229,9 @@ async fn shutdown_during_directory_probe_does_not_take_the_next_item() -> Result
         db.execute("INSERT INTO attachment_export_items(job,account,email,attachment,base,folder,follow_default,independent,status) VALUES('j','m','e','p','x',?,0,0,'queued')",[&dir.id])?;
         Ok(Next::select(db)?.unwrap())
     })?;
+    let mut interrupt = Interrupt::new(service);
     state.begin_shutdown();
+    assert_eq!(interrupt.check(next.id), Err(Failure::Busy));
     assert!(service.claim_after_probe(&next)?.is_none());
     assert_eq!(std::fs::read_dir(root.path().join("target"))?.count(), 0);
     drop(guard);
@@ -319,6 +321,76 @@ async fn verified_numbered_rename_retires_only_its_previous_owner() -> Result<()
     state.begin_shutdown();
     drop(guard);
     drop(runtime);
+    assert!(state.shutdown().await);
+    Ok(())
+}
+
+#[tokio::test]
+async fn slow_export_drain_does_not_delay_mailbox_shutdown() -> Result<()> {
+    let data = instance_dir();
+    let root = instance_dir();
+    let config = ServerConfig::from_lookup(|key| match key {
+        "MAILX_DATA_DIR" => Some(data.path().to_string_lossy().into_owned()),
+        "MAILX_EXPORT_DIR" => Some(root.path().to_string_lossy().into_owned()),
+        _ => None,
+    })
+    .unwrap();
+    let state = AppState::new(config).unwrap();
+    state.test_owner().await;
+    let runtime = Arc::downgrade(&state.ready_runtime().unwrap());
+    let guard = state.exports.worker.exclusive.lock().await;
+    let app = state.clone();
+    let shutdown = tokio::spawn(async move { app.shutdown().await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while runtime.upgrade().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("mailbox should shut down while the export lock is held");
+    assert!(!shutdown.is_finished());
+    drop(guard);
+    assert!(shutdown.await.unwrap());
+    Ok(())
+}
+
+#[tokio::test]
+async fn abandoned_request_keeps_mount_slot_until_io_finishes() -> Result<()> {
+    let data = instance_dir();
+    let config = ServerConfig::from_lookup(|key| {
+        (key == "MAILX_DATA_DIR").then(|| data.path().to_string_lossy().into_owned())
+    })
+    .unwrap();
+    let state = AppState::new(config).unwrap();
+    let access = Access {
+        state: state.clone(),
+        session: state.test_owner().await.validated(),
+        client_ip: "test".into(),
+    };
+    let slots = &state.exports.mount_io;
+    let _first = slots.try_acquire().unwrap();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let request = tokio::spawn(access.clone().on_mount(move |_, _| {
+        started.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        Ok(())
+    }));
+    ready.await.unwrap();
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    assert_eq!(slots.available_permits(), 0);
+    let _ = history::summary(Extension(access.clone())).await?;
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(20),
+            settings::get(Extension(access.clone()))
+        )
+        .await
+        .is_err()
+    );
+    release.send(()).unwrap();
+    let _ = settings::get(Extension(access)).await?;
     assert!(state.shutdown().await);
     Ok(())
 }
