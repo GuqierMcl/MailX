@@ -47,14 +47,12 @@ impl MasterKeySource {
             }
             (Some(value), None) => Zeroizing::new(value),
             (None, Some(path)) => {
-                let path = Path::new(path.trim());
+                let path = Path::new(trim_data_path(&path, "MAILX_MASTER_KEY_FILE")?);
                 if !path.is_file() {
                     return Err("MAILX_MASTER_KEY_FILE must name a readable key file".into());
                 }
-                Zeroizing::new(
-                    crate::secret_store::read_trimmed_first_line(path)
-                        .map_err(|e| format!("MAILX_MASTER_KEY_FILE: {e}"))?,
-                )
+                crate::secret_store::read_first_line(path)
+                    .map_err(|e| format!("MAILX_MASTER_KEY_FILE: {e}"))?
             }
         };
         parse_key_32(&raw)
@@ -105,6 +103,38 @@ pub(crate) fn normalize_origin(raw: &str, name: &str) -> Result<String, String> 
         return Err(format!("{name} must be an http:// or https:// origin"));
     }
     Ok(parsed.origin().ascii_serialization())
+}
+
+pub(crate) fn parse_data_dir(raw: &str, name: &str) -> Result<PathBuf, String> {
+    let trimmed = trim_data_path(raw, name)?;
+    if trimmed.is_empty() {
+        return Err(format!("{name} must name a directory"));
+    }
+    Ok(PathBuf::from(trimmed))
+}
+
+// A padded directory or a padded file naming that directory may select a
+// different instance. Only trim if the literal path does not exist.
+pub(crate) fn trim_data_path<'a>(raw: &'a str, name: &str) -> Result<&'a str, String> {
+    let trimmed = raw.trim();
+    if raw != trimmed {
+        match std::fs::symlink_metadata(raw) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // Whitespace before a Windows drive letter makes the literal path invalid.
+            #[cfg(windows)]
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidFilename => {}
+            Err(error) => return Err(format!("cannot inspect {name}: {error}")),
+            Ok(_) => {
+                return Err(format!(
+                    "{name} names an existing path with leading or trailing whitespace"
+                ));
+            }
+        }
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(format!("{name} must not contain control characters"));
+    }
+    Ok(trimmed)
 }
 
 impl ServerConfig {
@@ -178,8 +208,8 @@ impl ServerConfig {
             separate_body_listener,
             data_dir,
             export_dir: get("MAILX_EXPORT_DIR")
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| PathBuf::from(s.trim())),
+                .as_deref()
+                .and_then(|raw| parse_data_dir(raw, "MAILX_EXPORT_DIR").ok()),
             external_key_path: get_trimmed("MAILX_MASTER_KEY_FILE").map(Into::into),
             static_dir,
             web_branding,
@@ -202,6 +232,49 @@ fn parse_bind_addr(raw: Option<&str>, name: &str, default_port: u16) -> Result<S
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn export_and_key_paths_do_not_select_a_different_padded_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let padded = dir.path().join("export ");
+        std::fs::create_dir(&padded).unwrap();
+        let config = |key: &str, value: &str| {
+            ServerConfig::from_lookup(|name| (name == key).then(|| value.to_owned()))
+        };
+        for raw in [padded.to_str().unwrap(), "/a\tb"] {
+            assert!(
+                config("MAILX_EXPORT_DIR", raw)
+                    .unwrap()
+                    .export_dir
+                    .is_none()
+            );
+        }
+        let file = dir.path().join("path");
+        std::fs::write(&file, format!("{}\r\n", padded.display())).unwrap();
+        let expand = |path: &Path| {
+            crate::env_loader::expand_file_vars(std::collections::HashMap::from([
+                (
+                    "MAILX_EXPORT_DIR_FILE".into(),
+                    path.to_string_lossy().into_owned(),
+                ),
+                ("MAILX_EXPORT_DIR".into(), "/exports".into()),
+            ]))
+            .unwrap()
+        };
+        assert!(
+            config("MAILX_EXPORT_DIR", &expand(&file)["MAILX_EXPORT_DIR"])
+                .unwrap()
+                .export_dir
+                .is_none()
+        );
+        let ambiguous = dir.path().join("path ");
+        std::fs::write(&ambiguous, "other").unwrap();
+        std::fs::write(&file, "ab".repeat(32)).unwrap();
+        assert!(config("MAILX_MASTER_KEY_FILE", ambiguous.to_str().unwrap()).is_err());
+        for path in [ambiguous, dir.path().join("missing")] {
+            assert_eq!(expand(&path)["MAILX_EXPORT_DIR"], "");
+        }
+    }
     #[test]
     fn data_directory_defaults_only_when_omitted() {
         let config = ServerConfig::from_lookup(|_| None).unwrap();

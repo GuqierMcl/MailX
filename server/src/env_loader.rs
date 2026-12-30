@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::secret_store::read_trimmed_first_line;
+use crate::secret_store::read_first_line;
 
 pub fn collect_process_env() -> Result<HashMap<String, String>, String> {
     let raw: HashMap<String, String> = std::env::vars().collect();
@@ -38,6 +38,17 @@ pub(crate) fn selected_env(names: &[&str]) -> Result<HashMap<String, String>, St
 pub fn expand_file_vars(
     mut vars: HashMap<String, String>,
 ) -> Result<HashMap<String, String>, String> {
+    // A broken optional export mount must never select another directory or
+    // prevent the mailbox from starting. Keep padding until path validation.
+    if let Some(raw) = vars.get("MAILX_EXPORT_DIR_FILE") {
+        let value = crate::config::trim_data_path(raw, "MAILX_EXPORT_DIR_FILE")
+            .ok()
+            .filter(|path| !path.is_empty())
+            .and_then(|path| read_first_line(Path::new(path)).ok())
+            .map(|line| line.to_string())
+            .unwrap_or_default();
+        vars.insert("MAILX_EXPORT_DIR".into(), value);
+    }
     // Keep the two master key sources distinct until their exclusivity is checked.
     for name in [
         "MAILX_BIND",
@@ -45,7 +56,6 @@ pub fn expand_file_vars(
         "MAILX_BODY_ORIGIN",
         "MAILX_DATA_DIR",
         "MAILX_STATIC_DIR",
-        "MAILX_EXPORT_DIR",
         "MAILX_BRAND_NAME",
         "MAILX_APP_TITLE",
         "MAILX_APP_DESCRIPTION",
@@ -56,20 +66,28 @@ pub fn expand_file_vars(
         "MAILX_CUSTOM_OG_IMAGE_URL",
     ] {
         let key = format!("{name}_FILE");
-        if name == "MAILX_DATA_DIR" && vars.get(&key).is_some_and(|path| path.trim().is_empty()) {
-            return Err("MAILX_DATA_DIR_FILE must name a readable file".into());
-        }
-        if let Some(path) = vars.get(&key).map(|v| v.trim()).filter(|v| !v.is_empty()) {
-            if name == "MAILX_EXPORT_DIR" {
-                // A lost optional storage configuration must not take the mailbox offline.
-                let value = read_trimmed_first_line(Path::new(path)).unwrap_or_default();
-                vars.insert(name.to_owned(), value);
-                continue;
+        let Some(raw) = vars.get(&key) else {
+            continue;
+        };
+        let data_dir = name == "MAILX_DATA_DIR";
+        let path = if data_dir {
+            crate::config::trim_data_path(raw, &key)?
+        } else {
+            raw.trim()
+        };
+        if path.is_empty() {
+            if data_dir {
+                return Err("MAILX_DATA_DIR_FILE must name a readable file".into());
             }
-            let value =
-                read_trimmed_first_line(Path::new(path)).map_err(|e| format!("{key}: {e}"))?;
-            vars.insert(name.to_owned(), value);
+            continue;
         }
+        let value = read_first_line(Path::new(path)).map_err(|e| format!("{key}: {e}"))?;
+        let value = if data_dir {
+            value.as_str()
+        } else {
+            value.trim()
+        };
+        vars.insert(name.to_owned(), value.to_owned());
     }
     Ok(vars)
 }
