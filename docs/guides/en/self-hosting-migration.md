@@ -245,11 +245,11 @@ Verify accounts, folders, tags, rules, signatures, message counts, attachments, 
 
 #### Recover owner access while the new instance is stopped
 
-If a registered single-owner instance needs a local login reset, stop it and take a backup first. Run a one-off maintenance container from the same deployment directory with the same image version, volume, service user and matching master key. Use a trusted terminal and replace the example Compose file and login address with your own.
+If a registered single-owner instance needs a local login reset, stop it and take a backup first. Run a one-off maintenance container from the same deployment directory with the same image version, volume, service user and matching master key. Use a trusted terminal; the commands below assume `compose.yml` in the current directory—adjust the Compose file and login address as needed.
 
 ```sh
-docker compose -f compose.example.yaml stop mailx
-docker compose -f compose.example.yaml run --rm --no-deps mailx reset-owner --email owner@example.com
+docker compose stop mailx
+docker compose run --rm --no-deps mailx reset-owner --email owner@example.com
 ```
 
-The command revokes Web sessions, resets the local password and enables two-factor authentication. On success, store the temporary password and recovery codes securely and set up the authenticator with the new secret. Run `docker compose -f compose.example.yaml start mailx`, sign in and change the temporary password. Use this command only with a registered single-owner volume.
+The command revokes Web sessions, resets the local password and enables two-factor authentication. On success, store the temporary password and recovery codes securely and set up the authenticator with the new secret. Run `docker compose start mailx`, sign in and change the temporary password. Use this command only with a registered single-owner volume.

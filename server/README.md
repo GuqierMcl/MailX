@@ -2,7 +2,7 @@
 
 MailX 的个人自托管 Web 宿主：同一进程为浏览器工作台提供 HTTP API 与 SSE，为远程 Agent 提供可选的 Streamable HTTP MCP，并通过沙箱隔离邮件正文，可选用独立正文源。账号、同步、检索、草稿、发送与工具逻辑全部来自 `core/`，宿主无关领域命令由 `host-rpc/`（`mailx-host-rpc`）统一分发，本包只负责认证、运行时生命周期、传输与部署边界。
 
-MailX Server 是个人单用户自托管实例，当前处于测试阶段。主人通过本地密码和可选的 TOTP 登录，可在工作台内连接多个邮箱并使用空间。OIDC 仅允许与绑定的发行方和主体完全匹配的身份登录。部署与备份见[自托管指南](../docs/guides/zh-CN/self-hosting.md)，旧版测试实例推荐用空卷重新部署。复用加密同步库、手动迁移和回退见[迁移指南](../docs/guides/zh-CN/self-hosting-migration.md)，宿主设计见 [Web 服务器宿主](../docs/architecture/web-server.md)，验证方式见[验证指引](../docs/development/validation.md)。
+MailX Server 是个人单用户自托管实例。主人通过本地密码和可选的 TOTP 登录，可在工作台内连接多个邮箱并使用空间。OIDC 仅允许与绑定的发行方和主体完全匹配的身份登录。部署与备份见[自托管指南](../docs/guides/zh-CN/self-hosting.md)，旧版测试实例推荐用空卷重新部署。复用加密同步库、手动迁移和回退见[迁移指南](../docs/guides/zh-CN/self-hosting-migration.md)，宿主设计见 [Web 服务器宿主](../docs/architecture/web-server.md)，验证方式见[验证指引](../docs/development/validation.md)。
 
 ## 1. 边界
 

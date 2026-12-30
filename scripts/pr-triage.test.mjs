@@ -55,7 +55,7 @@ describe("pr-triage", () => {
       "platform:android",
     ]);
     expect(inferPrAreaLabels(["server/src/main.rs"])).toEqual(["platform:server"]);
-    expect(inferPrAreaLabels(["Dockerfile", ".dockerignore", "compose.example.yaml"])).toEqual([
+    expect(inferPrAreaLabels(["Dockerfile", ".dockerignore", "compose.yaml"])).toEqual([
       "platform:server",
     ]);
     expect(inferPrAreaLabels(["compose.yml"])).toEqual(["platform:server"]);

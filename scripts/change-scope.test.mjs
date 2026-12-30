@@ -105,8 +105,8 @@ describe("hostScopes", () => {
       { frontend: false, rust: true, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: true },
     ],
     [
-      "Dockerfile, docker/, .dockerignore and compose.example.yaml",
-      ["Dockerfile", "docker/entrypoint.sh", ".dockerignore", "compose.example.yaml", "docs/architecture/web-server.md"],
+      "Dockerfile, docker/, .dockerignore and compose.yml",
+      ["Dockerfile", "docker/entrypoint.sh", ".dockerignore", "compose.yml", "docs/architecture/web-server.md"],
       { frontend: false, rust: true, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: true },
     ],
     [
