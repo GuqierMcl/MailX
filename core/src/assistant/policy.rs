@@ -47,6 +47,8 @@ const READ_TOOLS: &[&str] = &[
     "tags_list",
     "rules_list",
     "rules_preview",
+    "reminders_list",
+    "calendar_items_list",
     "mail_conversation",
     "mail_contacts",
     "contacts_search",
@@ -63,6 +65,10 @@ const ORGANIZE_TOOLS: &[&str] = &[
     "mail_archive",
     "mail_set_aside",
     "mail_tags",
+    "mail_snooze",
+    "mail_watch_reply",
+    "reminders_dismiss",
+    "action_item_set_status",
     "accounts_refresh_sync",
 ];
 const NEW_DRAFT_TOOLS: &[&str] = &["draft_create", "draft_reply"];

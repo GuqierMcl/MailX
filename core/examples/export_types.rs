@@ -505,6 +505,7 @@ fn main() {
         ToolUndo,
         FlagRestore,
         TagRestore,
+        ActionItemStatusRestore,
         ConfirmAction,
         ConfirmWarning,
         ConfirmAttachment,

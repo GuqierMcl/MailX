@@ -1423,7 +1423,111 @@ impl Storage {
             .zip(collected.into_iter().map(|(_, item)| item))
             .collect())
     }
+}
 
+fn awaiting_reply_predicates_sql(cat_expr: &str, since_param: &str, own_param: &str) -> String {
+    let key_expr = "CASE WHEN m.message_id_header IS NOT NULL AND m.message_id_header <> '' \
+                    THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END";
+    format!(
+        "m.is_read = 1
+         AND m.is_replied = 0
+         AND m.received_at >= {since_param}
+         AND {cat_expr} = 'personal'
+         AND COALESCE(m.list_unsubscribe, '') = ''
+         AND m.is_code_candidate = 0
+         AND m.from_address <> ''
+         AND lower(m.from_address) NOT IN (SELECT value FROM json_each({own_param}))
+         AND lower(m.from_address) NOT LIKE 'noreply@%'
+         AND lower(m.from_address) NOT LIKE 'no-reply@%'
+         AND lower(m.from_address) NOT LIKE 'donotreply@%'
+         AND lower(m.from_address) NOT LIKE 'do-not-reply@%'
+         AND lower(m.from_address) NOT LIKE 'mailer-daemon@%'
+         AND lower(m.from_address) NOT LIKE 'postmaster@%'
+         AND lower(m.from_address) NOT LIKE 'bounce%@%'
+         AND lower(m.from_address) NOT LIKE 'notifications@%'
+         AND EXISTS (
+             SELECT 1 FROM json_each(m.to_addresses) j
+             WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each({own_param}))
+         )
+         AND NOT EXISTS (
+             SELECT 1 FROM message_reply_dismissals rd
+             WHERE rd.account_id = m.account_id
+               AND rd.mailbox_source_id = m.mailbox_source_id
+               AND rd.archive_key = {key_expr}
+         )
+         AND (
+             m.conversation_id IS NULL
+             OR NOT EXISTS (
+                 SELECT 1 FROM messages r INDEXED BY messages_by_conversation
+                 JOIN folders rf
+                   ON rf.id = r.folder_id
+                  AND rf.account_id = r.account_id
+                  AND rf.mailbox_source_id = r.mailbox_source_id
+                 WHERE r.account_id = m.account_id
+                   AND r.mailbox_source_id = m.mailbox_source_id
+                   AND r.conversation_id IS NOT NULL
+                   AND r.conversation_id = m.conversation_id
+                   AND r.remote_state = 'present'
+                   AND rf.selectable = 1
+                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = r.id)
+                   AND (r.received_at > m.received_at OR (r.received_at = m.received_at AND r.id > m.id))
+                   AND (
+                       rf.role IN ('inbox', 'sent')
+                       OR (
+                           COALESCE(rf.role, '') NOT IN ('drafts', 'junk', 'trash')
+                           AND lower(r.from_address) IN (SELECT value FROM json_each({own_param}))
+                       )
+                   )
+             )
+         )
+         AND NOT EXISTS (
+             SELECT 1 FROM outbox o
+             WHERE o.account_id = m.account_id
+               AND o.state IN ('queued', 'sending', 'accepted')
+               AND o.deleted_locally_at IS NULL
+               AND COALESCE(o.accepted_at, o.created_at) >= m.received_at
+               AND EXISTS (
+                   SELECT 1 FROM json_each(o.envelope, '$.recipients') j
+                   WHERE lower(j.value) = lower(m.from_address)
+               )
+         )"
+    )
+}
+
+/// Checks whether a single message currently qualifies as a passive 14-day
+/// awaiting-your-reply Inbox item (matching `Storage::overview_awaiting_replies`).
+pub(crate) fn is_awaiting_reply_email_on(
+    db: &rusqlite::Connection,
+    email_id: &str,
+    account_id: &str,
+    since_14d: &str,
+) -> Result<bool, AppError> {
+    let scope_ids = [account_id.to_owned()];
+    let own = super::super::identities::own_addresses_on(db, Some(&scope_ids))?;
+    if own.is_empty() {
+        return Ok(false);
+    }
+    let own_json =
+        serde_json::to_string(&own).map_err(|_| AppError::new(crate::ErrorCode::Internal))?;
+    let presence = super::QueryTablePresence::load(db)?;
+    let vis = presence.visible_messages("FROM messages m");
+    let inbox = inbox_pruned_guards(&presence);
+    let cat_expr = presence.cat.effective_category_sql("m");
+    let predicates = awaiting_reply_predicates_sql(&cat_expr, "?2", "?3");
+    let matched: bool = db
+        .prepare_cached(&format!(
+            "SELECT EXISTS(
+                 SELECT 1 {vis}
+                 AND m.id = ?1
+                 AND {inbox}
+                 AND {predicates}
+             )"
+        ))?
+        .query_row(params![email_id, since_14d, own_json], |r| r.get(0))?;
+    Ok(matched)
+}
+
+impl Storage {
     /// Read personal inbox messages sent directly to one of the user's own
     /// addresses in the last 14 days that have no newer thread reply, no local
     /// outbox reply, and were not dismissed via `message_reply_dismissals`.
@@ -1439,79 +1543,17 @@ impl Storage {
         }
         let own_json =
             serde_json::to_string(&own).map_err(|_| AppError::new(crate::ErrorCode::Internal))?;
-        let key_expr = "CASE WHEN m.message_id_header IS NOT NULL AND m.message_id_header <> '' \
-                        THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END";
         let presence = super::QueryTablePresence::load(&self.db)?;
         let vis_folder = presence.visible_messages("FROM messages m INDEXED BY messages_by_folder");
         let inbox = inbox_pruned_guards(&presence);
         let summary_cols = presence.summary_columns();
         let cat_expr = presence.cat.effective_category_sql("m");
         let filter = OverviewScope::clause("m", 3);
+        let predicates = awaiting_reply_predicates_sql(&cat_expr, "?1", "?4");
         let mut stmt = self.db.prepare_cached(&format!(
             "SELECT {summary_cols}
              {vis_folder} {filter} AND {inbox}
-             AND m.is_read = 1
-             AND m.is_replied = 0
-             AND m.received_at >= ?1
-             AND {cat_expr} = 'personal'
-             AND COALESCE(m.list_unsubscribe, '') = ''
-             AND m.is_code_candidate = 0
-             AND m.from_address <> ''
-             AND lower(m.from_address) NOT IN (SELECT value FROM json_each(?4))
-             AND lower(m.from_address) NOT LIKE 'noreply@%'
-             AND lower(m.from_address) NOT LIKE 'no-reply@%'
-             AND lower(m.from_address) NOT LIKE 'donotreply@%'
-             AND lower(m.from_address) NOT LIKE 'do-not-reply@%'
-             AND lower(m.from_address) NOT LIKE 'mailer-daemon@%'
-             AND lower(m.from_address) NOT LIKE 'postmaster@%'
-             AND lower(m.from_address) NOT LIKE 'bounce%@%'
-             AND lower(m.from_address) NOT LIKE 'notifications@%'
-             AND EXISTS (
-                 SELECT 1 FROM json_each(m.to_addresses) j
-                 WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?4))
-             )
-             AND NOT EXISTS (
-                 SELECT 1 FROM message_reply_dismissals rd
-                 WHERE rd.account_id = m.account_id
-                   AND rd.mailbox_source_id = m.mailbox_source_id
-                   AND rd.archive_key = {key_expr}
-             )
-             AND (
-                 m.conversation_id IS NULL
-                 OR NOT EXISTS (
-                     SELECT 1 FROM messages r INDEXED BY messages_by_conversation
-                     JOIN folders rf
-                       ON rf.id = r.folder_id
-                      AND rf.account_id = r.account_id
-                      AND rf.mailbox_source_id = r.mailbox_source_id
-                     WHERE r.account_id = m.account_id
-                       AND r.mailbox_source_id = m.mailbox_source_id
-                       AND r.conversation_id IS NOT NULL
-                       AND r.conversation_id = m.conversation_id
-                       AND r.remote_state = 'present'
-                       AND rf.selectable = 1
-                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = r.id)
-                       AND (r.received_at > m.received_at OR (r.received_at = m.received_at AND r.id > m.id))
-                       AND (
-                           rf.role IN ('inbox', 'sent')
-                           OR (
-                               COALESCE(rf.role, '') NOT IN ('drafts', 'junk', 'trash')
-                               AND lower(r.from_address) IN (SELECT value FROM json_each(?4))
-                           )
-                       )
-                 )
-             )
-             AND NOT EXISTS (
-                 SELECT 1 FROM outbox o
-                 WHERE o.account_id = m.account_id
-                   AND o.state IN ('queued', 'sending', 'accepted')
-                   AND o.deleted_locally_at IS NULL
-                   AND COALESCE(o.accepted_at, o.created_at) >= m.received_at
-                   AND EXISTS (
-                       SELECT 1 FROM json_each(o.envelope, '$.recipients') j
-                       WHERE lower(j.value) = lower(m.from_address)
-                   )
-             )
+             AND {predicates}
              ORDER BY m.received_at DESC, m.id DESC
              LIMIT ?2"
         ))?;

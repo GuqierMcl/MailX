@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { act, render, screen, waitFor, within } from '@/test/render'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import type { Draft, EmailDetail, EmailSummary, ToolActivity } from '@/generated/accounts'
 import { MailxClientError } from '@/lib/mailx-client'
+import { createQueryClient, mailKeys } from '@/lib/query-client'
 import { i18n } from '@/i18n'
 import { ChatEnvContext, type ChatEnv } from './chat-env'
 import { ChatMessages } from './chat-messages'
@@ -155,6 +157,183 @@ describe('ToolRow', () => {
     expect(await screen.findByText('赵六')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '打开草稿' }))
     expect(onOpenDraft).toHaveBeenCalledWith('d1')
+  })
+
+  it.each([
+    ['reminders_list', '正在查看提醒与待跟进…', '查看了 2 条提醒'],
+    ['calendar_items_list', '正在查看邮件日程与待办…', '找到了 2 条日程或待办'],
+  ])('describes %s with its found count', (name, running, done) => {
+    const { view } = setup()
+    const { rerender } = render(view(<ToolRow tool={tool({ name, status: 'running', summary: { type: 'pending' } })} />))
+    expect(screen.getByText(running)).toBeInTheDocument()
+    rerender(view(<ToolRow tool={tool({ name, summary: { type: 'found', count: 2 } })} />))
+    expect(screen.getByText(done)).toBeInTheDocument()
+  })
+
+  it('undoes snooze, watchReply, remindersDismiss, and actionItems tool actions', async () => {
+    const snoozeEnv = setup()
+    const { unmount: unmountSnooze } = render(snoozeEnv.view(<ToolRow tool={tool({
+      callId: 'sn1',
+      name: 'mail_snooze',
+      summary: { type: 'changed', count: 1, emailIds: ['m1'], undo: { type: 'snooze', token: 'sn-tok' } },
+    })} />))
+    expect(screen.getByText('更新了 1 封的延后提醒')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '撤销' }))
+    expect(snoozeEnv.client.undoSnooze).toHaveBeenCalledWith('sn-tok')
+    await waitFor(() => expect(snoozeEnv.markUndone).toHaveBeenCalledWith('sn1'))
+    unmountSnooze()
+
+    const watchEnv = setup()
+    const { unmount: unmountWatch } = render(watchEnv.view(<ToolRow tool={tool({
+      callId: 'wr1',
+      name: 'mail_watch_reply',
+      summary: { type: 'changed', count: 1, emailIds: ['m2'], undo: { type: 'watchReply', token: 'wr-tok' } },
+    })} />))
+    expect(screen.getByText('更新了 1 封的等待回复提醒')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '撤销' }))
+    expect(watchEnv.client.undoWatchReply).toHaveBeenCalledWith('wr-tok')
+    await waitFor(() => expect(watchEnv.markUndone).toHaveBeenCalledWith('wr1'))
+    unmountWatch()
+
+    const dismissEnv = setup()
+    const { unmount: unmountDismiss } = render(dismissEnv.view(<ToolRow tool={tool({
+      callId: 'dm1',
+      name: 'reminders_dismiss',
+      summary: {
+        type: 'changed',
+        count: 3,
+        emailIds: ['m1', 'm2', 'm3'],
+        undo: {
+          type: 'remindersDismiss',
+          snoozeToken: 'sn-2',
+          watchReplyToken: 'wr-2',
+          awaitingReplyEmailIds: ['m3'],
+        },
+      },
+    })} />))
+    expect(screen.getByText('消除了 3 条提醒')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await waitFor(() => expect(dismissEnv.markUndone).toHaveBeenCalledWith('dm1'))
+    expect(dismissEnv.client.undoSnooze).toHaveBeenCalledWith('sn-2')
+    expect(dismissEnv.client.undoWatchReply).toHaveBeenCalledWith('wr-2')
+    expect(dismissEnv.client.setReplyDismissed).toHaveBeenCalledWith(['m3'], false)
+    unmountDismiss()
+
+    const actionEnv = setup()
+    const actionQueryClient = createQueryClient()
+    const invalidateSpy = vi.spyOn(actionQueryClient, 'invalidateQueries')
+    render(
+      <QueryClientProvider client={actionQueryClient}>
+        {actionEnv.view(<ToolRow tool={tool({
+          callId: 'ai1',
+          name: 'action_item_set_status',
+          summary: {
+            type: 'changed',
+            count: 2,
+            emailIds: ['m4'],
+            undo: {
+              type: 'actionItems',
+              restore: [
+                { emailId: 'm4', itemId: 'ics:1', status: 'pending' },
+                { emailId: 'm4', itemId: 'rule:0:abc', status: 'dismissed' },
+              ],
+            },
+          },
+        })} />)}
+      </QueryClientProvider>,
+    )
+    expect(screen.getByText('更新了 2 条日程或待办的状态')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await waitFor(() => expect(actionEnv.markUndone).toHaveBeenCalledWith('ai1'))
+    expect(actionEnv.client.setActionItemStatus).toHaveBeenCalledWith('m4', 'ics:1', 'pending')
+    expect(actionEnv.client.setActionItemStatus).toHaveBeenCalledWith('m4', 'rule:0:abc', 'dismissed')
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: mailKeys.overviews() })
+  })
+
+  it('handles partial notFound, transient retry without replaying one-use tokens, and all-notFound on compound undo', async () => {
+    const notFound = new MailxClientError({ code: 'notFound', message: 'gone', field: null })
+    const transient = new MailxClientError({ code: 'internal', message: 'busy', field: null })
+
+    // 1. Mixed success + notFound marks undone instead of hiding the button.
+    const mixedEnv = setup()
+    mixedEnv.client.undoSnooze.mockRejectedValueOnce(notFound)
+    mixedEnv.client.undoWatchReply.mockResolvedValueOnce(undefined)
+    const { unmount: unmountMixed } = render(mixedEnv.view(<ToolRow tool={tool({
+      callId: 'mix1',
+      name: 'reminders_dismiss',
+      summary: {
+        type: 'changed',
+        count: 2,
+        emailIds: ['m1', 'm2'],
+        undo: { type: 'remindersDismiss', snoozeToken: 'expired-sn', watchReplyToken: 'live-wr', awaitingReplyEmailIds: [] },
+      },
+    })} />))
+    await userEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await waitFor(() => expect(mixedEnv.markUndone).toHaveBeenCalledWith('mix1'))
+    unmountMixed()
+
+    // 2. Transient error on one sub-step retries ONLY the failed sub-step, never replaying consumed snoozeToken.
+    const retryEnv = setup()
+    retryEnv.client.undoSnooze.mockResolvedValueOnce(undefined)
+    retryEnv.client.setReplyDismissed.mockRejectedValueOnce(transient).mockResolvedValueOnce(undefined)
+    const { unmount: unmountRetry } = render(retryEnv.view(<ToolRow tool={tool({
+      callId: 'ret1',
+      name: 'reminders_dismiss',
+      summary: {
+        type: 'changed',
+        count: 2,
+        emailIds: ['m1', 'm3'],
+        undo: { type: 'remindersDismiss', snoozeToken: 'once-sn', watchReplyToken: null, awaitingReplyEmailIds: ['m3'] },
+      },
+    })} />))
+    await userEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await waitFor(() => expect(retryEnv.client.undoSnooze).toHaveBeenCalledTimes(1))
+    expect(retryEnv.client.setReplyDismissed).toHaveBeenCalledTimes(1)
+    expect(retryEnv.markUndone).not.toHaveBeenCalled()
+
+    await userEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await waitFor(() => expect(retryEnv.markUndone).toHaveBeenCalledWith('ret1'))
+    expect(retryEnv.client.undoSnooze).toHaveBeenCalledTimes(1)
+    expect(retryEnv.client.setReplyDismissed).toHaveBeenCalledTimes(2)
+    unmountRetry()
+
+    // 3. All-notFound removes the Undo button without marking undone.
+    const goneEnv = setup()
+    goneEnv.client.undoSnooze.mockRejectedValueOnce(notFound)
+    goneEnv.client.undoWatchReply.mockRejectedValueOnce(notFound)
+    render(goneEnv.view(<ToolRow tool={tool({
+      callId: 'gone1',
+      name: 'reminders_dismiss',
+      summary: {
+        type: 'changed',
+        count: 2,
+        emailIds: ['m1', 'm2'],
+        undo: { type: 'remindersDismiss', snoozeToken: 'old-sn', watchReplyToken: 'old-wr', awaitingReplyEmailIds: [] },
+      },
+    })} />))
+    await userEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: '撤销' })).not.toBeInTheDocument())
+    expect(goneEnv.markUndone).not.toHaveBeenCalled()
+  })
+
+  it('uses English singular and plural counts for reminder and calendar tools', async () => {
+    await i18n.changeLanguage('en')
+    try {
+      expect(toolLabel(tool({ name: 'reminders_list', summary: { type: 'found', count: 1 } }))).toBe('Found 1 reminder')
+      expect(toolLabel(tool({ name: 'reminders_list', summary: { type: 'found', count: 2 } }))).toBe('Found 2 reminders')
+      expect(toolLabel(tool({ name: 'calendar_items_list', summary: { type: 'found', count: 1 } }))).toBe('Found 1 event or task')
+      expect(toolLabel(tool({ name: 'calendar_items_list', summary: { type: 'found', count: 2 } }))).toBe('Found 2 events or tasks')
+      expect(toolLabel(tool({ name: 'mail_snooze', summary: { type: 'changed', count: 1, emailIds: [], undo: null } }))).toBe('Updated snooze on 1 email')
+      expect(toolLabel(tool({ name: 'mail_snooze', summary: { type: 'changed', count: 2, emailIds: [], undo: null } }))).toBe('Updated snooze on 2 emails')
+      expect(toolLabel(tool({ name: 'mail_watch_reply', summary: { type: 'changed', count: 1, emailIds: [], undo: null } }))).toBe('Updated reply watch on 1 email')
+      expect(toolLabel(tool({ name: 'mail_watch_reply', summary: { type: 'changed', count: 2, emailIds: [], undo: null } }))).toBe('Updated reply watch on 2 emails')
+      expect(toolLabel(tool({ name: 'reminders_dismiss', summary: { type: 'changed', count: 1, emailIds: [], undo: null } }))).toBe('Dismissed 1 reminder')
+      expect(toolLabel(tool({ name: 'reminders_dismiss', summary: { type: 'changed', count: 2, emailIds: [], undo: null } }))).toBe('Dismissed 2 reminders')
+      expect(toolLabel(tool({ name: 'action_item_set_status', summary: { type: 'changed', count: 1, emailIds: [], undo: null } }))).toBe('Updated status on 1 item')
+      expect(toolLabel(tool({ name: 'action_item_set_status', summary: { type: 'changed', count: 2, emailIds: [], undo: null } }))).toBe('Updated status on 2 items')
+    } finally {
+      await i18n.changeLanguage('zh-CN')
+    }
   })
 })
 

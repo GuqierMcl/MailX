@@ -7,7 +7,10 @@ use super::messages::normalized_time;
 use crate::error::AppError;
 use crate::mail::RemindersSnapshot;
 use crate::storage::archives::ArchiveEffects;
-use crate::storage::reply_watches::{ReplyWatchChange, ReplyWatchEntry};
+use crate::storage::reply_watches::{
+    DismissRemindersCapture, ReplyWatchChange, ReplyWatchEntry, ToolReminderKindRow,
+    ToolRemindersResult,
+};
 use crate::storage::set_aside::{SetAsideChange, SetAsideEntry};
 use crate::storage::snoozes::{AwakenedSnooze, SnoozeChange, SnoozeEntry};
 
@@ -174,5 +177,43 @@ impl AccountService {
         now: &str,
     ) -> Result<crate::storage::reply_watches::WakeRemindersOutcome, AppError> {
         self.storage.wake_and_collect_due_reminders(now)
+    }
+
+    pub(crate) fn list_tool_reminders(
+        &self,
+        account_ids: Option<&[String]>,
+        kind: Option<ToolReminderKindRow>,
+        state_due: Option<bool>,
+        limit: usize,
+    ) -> Result<ToolRemindersResult, AppError> {
+        let now_dt = Utc::now();
+        let now = now_dt.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let since_14d = (now_dt - Duration::days(14)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        self.storage
+            .list_tool_reminders(account_ids, kind, state_due, limit, &now, &since_14d)
+    }
+
+    pub(crate) fn watchable_email_account_id(
+        &self,
+        email_id: &str,
+    ) -> Result<(String, Option<String>), AppError> {
+        self.storage.watchable_email_account_id(email_id)
+    }
+
+    pub(crate) fn resolve_tool_reminder_subject(
+        &self,
+        reminder_id: &str,
+    ) -> Result<Option<(String, String)>, AppError> {
+        self.storage.resolve_tool_reminder_subject(reminder_id)
+    }
+
+    pub(crate) fn dismiss_reminders_capturing_undo(
+        &mut self,
+        reminder_ids: &[String],
+        email_ids: &[String],
+    ) -> Result<DismissRemindersCapture, AppError> {
+        let now = now_utc();
+        self.storage
+            .dismiss_reminders_capturing_undo(reminder_ids, email_ids, &now)
     }
 }

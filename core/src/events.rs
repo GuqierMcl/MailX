@@ -137,6 +137,7 @@ pub enum MailStateChangeKind {
     Tags,
     Categories,
     Rules,
+    ActionItems,
 }
 
 /// Local change hints. Email IDs are bounded to 500; invalidate the account's

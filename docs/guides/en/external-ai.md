@@ -9,7 +9,7 @@ This feature is **off by default**.
 
 :::caution[Read before turning this on]
 Once the master switch is on, connected local AI tools can:
-- read mail and conversations across all your accounts, mark read, star, archive or set aside locally, create folders in your mail accounts, move messages between ordinary server folders, and list, preview, create, update, delete, or run incoming mail rules;
+- read mail and conversations across all your accounts, mark read, star, archive or set aside locally, snooze Inbox mail, set watch-for-reply reminders on your own sent mail, list or dismiss reminders, list mail calendar events/tasks and update their MailX local status (never writing to external calendars), create folders in your mail accounts, move messages between ordinary server folders, and list, preview, create, update, delete, or run incoming mail rules;
 - create and edit drafts, attach local files and export received attachments to your computer;
 - **send mail directly, without asking you to confirm each message**.
 

@@ -13,6 +13,8 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::Storage;
 use super::archives::{ArchiveEffects, ArchiveKey, MAX_ARCHIVE_BATCH};
+use super::messages::OverviewScope;
+use super::snoozes::SnoozeEntry;
 use crate::error::{AppError, ErrorCode};
 use crate::mail::{
     AccountReminderCounts, LOCAL_SENT_PREFIX, MailAddress, ReminderItem, ReminderKind,
@@ -72,6 +74,82 @@ pub(crate) fn parse_reminder_id(id: &str) -> Option<(ReminderKind, &str, &str)> 
         return None;
     }
     Some((kind, account_id, archive_key))
+}
+
+pub(crate) enum ParsedToolReminderId<'a> {
+    Snooze {
+        account_id: &'a str,
+        archive_key: &'a str,
+    },
+    WatchReply {
+        account_id: &'a str,
+        archive_key: &'a str,
+    },
+    AwaitingReply {
+        email_id: &'a str,
+    },
+}
+
+pub(crate) fn parse_tool_reminder_id(id: &str) -> Option<ParsedToolReminderId<'_>> {
+    if let Some(email_id) = id.strip_prefix("awaitingReply:") {
+        if email_id.is_empty() || email_id.len() > 128 {
+            return None;
+        }
+        return Some(ParsedToolReminderId::AwaitingReply { email_id });
+    }
+    let (kind, account_id, archive_key) = parse_reminder_id(id)?;
+    match kind {
+        ReminderKind::Snooze => Some(ParsedToolReminderId::Snooze {
+            account_id,
+            archive_key,
+        }),
+        ReminderKind::WatchReply => Some(ParsedToolReminderId::WatchReply {
+            account_id,
+            archive_key,
+        }),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToolReminderKindRow {
+    Snooze,
+    WatchReply,
+    AwaitingReply,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ToolReminderRow {
+    pub(crate) id: String,
+    pub(crate) kind: ToolReminderKindRow,
+    pub(crate) is_due: bool,
+    pub(crate) due_at: String,
+    pub(crate) email_id: String,
+    pub(crate) conversation_id: Option<String>,
+    pub(crate) account_id: String,
+    pub(crate) account_name: String,
+    pub(crate) counterpart: MailAddress,
+    pub(crate) additional_recipients: u32,
+    pub(crate) subject: String,
+    pub(crate) message_at: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ToolRemindersResult {
+    pub(crate) items: Vec<ToolReminderRow>,
+    pub(crate) due_count: u32,
+    pub(crate) upcoming_count: u32,
+    pub(crate) awaiting_reply_count: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DismissRemindersCapture {
+    pub(crate) changed_count: u32,
+    pub(crate) effects: ArchiveEffects,
+    pub(crate) touched_snooze_keys: BTreeSet<ArchiveKey>,
+    pub(crate) snooze_entries: Vec<SnoozeEntry>,
+    pub(crate) touched_watch_keys: BTreeSet<ArchiveKey>,
+    pub(crate) watch_entries: Vec<ReplyWatchEntry>,
+    pub(crate) awaiting_reply_email_ids: Vec<String>,
 }
 
 fn parse_primary_recipient(json: &str) -> (MailAddress, u32) {
@@ -1758,6 +1836,562 @@ impl Storage {
         }
         tx.commit()?;
         Ok(effects)
+    }
+
+    /// Unified read-only reminder list for tools (due + upcoming snoozes,
+    /// due + upcoming reply watches, and passive 14-day awaiting-your-reply mail).
+    pub(crate) fn list_tool_reminders(
+        &self,
+        account_ids: Option<&[String]>,
+        kind: Option<ToolReminderKindRow>,
+        state_due: Option<bool>,
+        limit: usize,
+        now: &str,
+        since_14d: &str,
+    ) -> Result<ToolRemindersResult, AppError> {
+        if let Some(ids) = account_ids
+            && ids.is_empty()
+        {
+            return Ok(ToolRemindersResult::default());
+        }
+        let scope_set: Option<HashSet<&str>> =
+            account_ids.map(|ids| ids.iter().map(String::as_str).collect());
+        let account_names = account_display_names(&self.db)?;
+
+        let mut all_items: Vec<ToolReminderRow> = Vec::new();
+        let mut due_count = 0u32;
+        let mut upcoming_count = 0u32;
+        let mut awaiting_reply_count = 0u32;
+
+        // 1. Snoozes (due + upcoming)
+        if self.has_any_snoozes()? {
+            let snooze_rows: Vec<SnapshotRow> = {
+                let mut stmt = self.db.prepare_cached(
+                    "SELECT s.account_id, s.mailbox_source_id, s.archive_key,
+                            s.snoozed_until, s.awakened_at, s.reminder_dismissed
+                     FROM message_snoozes s
+                     JOIN accounts a ON a.id = s.account_id AND a.mailbox_source_id = s.mailbox_source_id
+                     WHERE s.snoozed_until IS NOT NULL
+                        OR (s.snoozed_until IS NULL AND s.awakened_at IS NOT NULL AND s.reminder_dismissed = 0)",
+                )?;
+                stmt.query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get::<_, i64>(5)? != 0,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+            };
+            for (account_id, source_id, archive_key, snoozed_until, awakened_at, dismissed) in
+                snooze_rows
+            {
+                if let Some(allowed) = &scope_set
+                    && !allowed.contains(account_id.as_str())
+                {
+                    continue;
+                }
+                let (due_at, is_due) = if let Some(until) = snoozed_until {
+                    let is_due = until.as_str() <= now;
+                    (until, is_due)
+                } else if !dismissed && let Some(awakened) = awakened_at {
+                    (awakened, true)
+                } else {
+                    continue;
+                };
+                if let Some(item) = resolve_snooze_reminder_item(
+                    &self.db,
+                    &account_names,
+                    &account_id,
+                    &source_id,
+                    &archive_key,
+                    &due_at,
+                    is_due,
+                )? {
+                    if is_due {
+                        due_count = due_count.saturating_add(1);
+                    } else {
+                        upcoming_count = upcoming_count.saturating_add(1);
+                    }
+                    all_items.push(ToolReminderRow {
+                        id: item.id,
+                        kind: ToolReminderKindRow::Snooze,
+                        is_due,
+                        due_at: item.due_at,
+                        email_id: item.email_id,
+                        conversation_id: item.conversation_id,
+                        account_id: item.account_id,
+                        account_name: item.account_name,
+                        counterpart: item.counterpart,
+                        additional_recipients: item.additional_recipients,
+                        subject: item.subject,
+                        message_at: item.message_at,
+                    });
+                }
+            }
+        }
+
+        // 2. Reply watches (due + upcoming)
+        if self.has_any_reply_watches()? {
+            let watch_rows: Vec<SnapshotRow> = {
+                let mut stmt = self.db.prepare_cached(
+                    "SELECT w.account_id, w.mailbox_source_id, w.archive_key,
+                            w.due_at, w.overdue_at, w.reminder_dismissed
+                     FROM message_reply_watches w
+                     JOIN accounts a ON a.id = w.account_id AND a.mailbox_source_id = w.mailbox_source_id
+                     WHERE w.due_at IS NOT NULL
+                        OR (w.due_at IS NULL AND w.overdue_at IS NOT NULL AND w.reminder_dismissed = 0)",
+                )?;
+                stmt.query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get::<_, i64>(5)? != 0,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+            };
+            for (account_id, source_id, archive_key, watch_due, overdue_at, dismissed) in watch_rows
+            {
+                if let Some(allowed) = &scope_set
+                    && !allowed.contains(account_id.as_str())
+                {
+                    continue;
+                }
+                let (due_at, is_due) = if let Some(until) = watch_due {
+                    let is_due = until.as_str() <= now;
+                    (until, is_due)
+                } else if !dismissed && let Some(overdue) = overdue_at {
+                    (overdue, true)
+                } else {
+                    continue;
+                };
+                if let Some(item) = resolve_watch_reminder_item(
+                    &self.db,
+                    &account_names,
+                    &account_id,
+                    &source_id,
+                    &archive_key,
+                    &due_at,
+                    is_due,
+                )? {
+                    if is_due {
+                        due_count = due_count.saturating_add(1);
+                    } else {
+                        upcoming_count = upcoming_count.saturating_add(1);
+                    }
+                    all_items.push(ToolReminderRow {
+                        id: item.id,
+                        kind: ToolReminderKindRow::WatchReply,
+                        is_due,
+                        due_at: item.due_at,
+                        email_id: item.email_id,
+                        conversation_id: item.conversation_id,
+                        account_id: item.account_id,
+                        account_name: item.account_name,
+                        counterpart: item.counterpart,
+                        additional_recipients: item.additional_recipients,
+                        subject: item.subject,
+                        message_at: item.message_at,
+                    });
+                }
+            }
+        }
+
+        // 3. Passive 14-day "awaiting your reply" incoming Inbox mail
+        let scope = OverviewScope::new(account_ids)?;
+        let awaiting = self.overview_awaiting_replies(&scope, since_14d, 50)?;
+        let include_awaiting = matches!(kind, None | Some(ToolReminderKindRow::AwaitingReply))
+            && state_due != Some(false);
+        for (email, _preview) in awaiting {
+            awaiting_reply_count = awaiting_reply_count.saturating_add(1);
+            if !include_awaiting {
+                continue;
+            }
+            let account_name = account_names
+                .get(&email.account_id)
+                .cloned()
+                .unwrap_or_default();
+            let conversation_id: Option<String> = self
+                .db
+                .prepare_cached("SELECT conversation_id FROM messages WHERE id = ?1")?
+                .query_row([&email.id], |r| r.get(0))
+                .optional()?
+                .flatten();
+            all_items.push(ToolReminderRow {
+                id: format!("awaitingReply:{}", email.id),
+                kind: ToolReminderKindRow::AwaitingReply,
+                is_due: true,
+                due_at: email.received_at.clone(),
+                email_id: email.id,
+                conversation_id,
+                account_id: email.account_id,
+                account_name,
+                counterpart: email.from,
+                additional_recipients: 0,
+                subject: email.subject,
+                message_at: email.received_at,
+            });
+        }
+
+        all_items.retain(|item| {
+            if let Some(wanted_kind) = kind
+                && item.kind != wanted_kind
+            {
+                return false;
+            }
+            if let Some(wanted_due) = state_due
+                && item.is_due != wanted_due
+            {
+                return false;
+            }
+            true
+        });
+
+        all_items.sort_by(|a, b| {
+            b.is_due
+                .cmp(&a.is_due)
+                .then_with(|| {
+                    if a.is_due {
+                        b.due_at.cmp(&a.due_at)
+                    } else {
+                        a.due_at.cmp(&b.due_at)
+                    }
+                })
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        all_items.truncate(limit);
+
+        Ok(ToolRemindersResult {
+            items: all_items,
+            due_count,
+            upcoming_count,
+            awaiting_reply_count,
+        })
+    }
+
+    /// Resolves `(account_id, subject)` for either a synced visible message or a
+    /// `local-sent:<outboxId>` copy, without mutating storage.
+    pub(crate) fn watchable_email_account_id(
+        &self,
+        email_id: &str,
+    ) -> Result<(String, Option<String>), AppError> {
+        if let Some(outbox_id) = email_id.strip_prefix(LOCAL_SENT_PREFIX) {
+            let row: Option<(String, String)> = self
+                .db
+                .prepare_cached(
+                    "SELECT o.account_id, o.subject
+                     FROM outbox o
+                     WHERE o.id = ?1 AND o.state IN ('queued', 'sending', 'accepted')",
+                )?
+                .query_row([outbox_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let (account_id, subject) = row.ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+            return Ok((account_id, Some(subject)));
+        }
+        let row: Option<(String, String)> = self
+            .db
+            .prepare_cached(
+                "SELECT m.account_id, m.subject
+                 FROM messages m
+                 JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                 JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+                      AND f.mailbox_source_id = m.mailbox_source_id
+                 WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
+                   AND f.role NOT IN ('drafts', 'trash', 'junk')
+                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)",
+            )?
+            .query_row([email_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let (account_id, subject) = row.ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        Ok((account_id, Some(subject)))
+    }
+
+    /// Resolves `(account_id, subject)` for a `ToolReminderRow` id (for confirmation summaries).
+    pub(crate) fn resolve_tool_reminder_subject(
+        &self,
+        reminder_id: &str,
+    ) -> Result<Option<(String, String)>, AppError> {
+        let Some(parsed) = parse_tool_reminder_id(reminder_id) else {
+            return Ok(None);
+        };
+        match parsed {
+            ParsedToolReminderId::AwaitingReply { email_id } => {
+                match self.watchable_email_account_id(email_id) {
+                    Ok((account_id, subject)) => {
+                        Ok(Some((account_id, subject.unwrap_or_default())))
+                    }
+                    Err(err) if err.code == ErrorCode::NotFound => Ok(None),
+                    Err(err) => Err(err),
+                }
+            }
+            ParsedToolReminderId::Snooze {
+                account_id,
+                archive_key,
+            } => {
+                let Some(source_id) = self
+                    .db
+                    .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
+                    .query_row([account_id], |r| r.get::<_, String>(0))
+                    .optional()?
+                else {
+                    return Ok(None);
+                };
+                let names = account_display_names(&self.db)?;
+                Ok(resolve_snooze_reminder_item(
+                    &self.db,
+                    &names,
+                    account_id,
+                    &source_id,
+                    archive_key,
+                    "",
+                    true,
+                )?
+                .map(|item| (item.account_id, item.subject)))
+            }
+            ParsedToolReminderId::WatchReply {
+                account_id,
+                archive_key,
+            } => {
+                let Some(source_id) = self
+                    .db
+                    .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
+                    .query_row([account_id], |r| r.get::<_, String>(0))
+                    .optional()?
+                else {
+                    return Ok(None);
+                };
+                let names = account_display_names(&self.db)?;
+                Ok(resolve_watch_reminder_item(
+                    &self.db,
+                    &names,
+                    account_id,
+                    &source_id,
+                    archive_key,
+                    "",
+                    true,
+                )?
+                .map(|item| (item.account_id, item.subject)))
+            }
+        }
+    }
+
+    /// Dismisses explicit reminders (`snooze:...`, `watchReply:...`), passive
+    /// `awaitingReply:<emailId>` reminders, and/or reminders attached to `email_ids`,
+    /// capturing reversible undo entries for every mutated row.
+    pub(crate) fn dismiss_reminders_capturing_undo(
+        &mut self,
+        reminder_ids: &[String],
+        email_ids: &[String],
+        now: &str,
+    ) -> Result<DismissRemindersCapture, AppError> {
+        let tx = self.db.transaction()?;
+        let mut out = DismissRemindersCapture::default();
+        let mut seen_awaiting_keys: BTreeSet<ArchiveKey> = BTreeSet::new();
+        let since_14d = chrono::DateTime::parse_from_rfc3339(now)
+            .map(|dt| {
+                (dt.with_timezone(&chrono::Utc) - chrono::Duration::days(14))
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            })
+            .unwrap_or_else(|_| {
+                (chrono::Utc::now() - chrono::Duration::days(14))
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            });
+
+        let dismiss_snooze_key = |tx: &Transaction<'_>,
+                                  key: &ArchiveKey,
+                                  out: &mut DismissRemindersCapture|
+         -> Result<bool, AppError> {
+            if out.touched_snooze_keys.contains(key) {
+                return Ok(false);
+            }
+            let Some(before) = super::snoozes::stored(tx, key)? else {
+                return Ok(false);
+            };
+            let after = if let Some(until) = before.snoozed_until.as_deref() {
+                if until > now {
+                    return Ok(false);
+                }
+                super::snoozes::StoredSnooze {
+                    snoozed_at: before.snoozed_at.clone(),
+                    snoozed_until: None,
+                    awakened_at: Some(now.to_owned()),
+                    notified_at: Some(now.to_owned()),
+                    reminder_dismissed: true,
+                }
+            } else {
+                if before.awakened_at.is_none() || before.reminder_dismissed {
+                    return Ok(false);
+                }
+                let mut next = before.clone();
+                next.reminder_dismissed = true;
+                next
+            };
+            super::snoozes::write_snooze(tx, key, Some(&after))?;
+            super::archives::collect_effects(tx, key, &mut out.effects)?;
+            out.touched_snooze_keys.insert(key.clone());
+            out.snooze_entries
+                .push(SnoozeEntry::dismissed(key.clone(), before, after));
+            out.changed_count = out.changed_count.saturating_add(1);
+            Ok(true)
+        };
+
+        let dismiss_watch_key = |tx: &Transaction<'_>,
+                                 key: &ArchiveKey,
+                                 out: &mut DismissRemindersCapture|
+         -> Result<bool, AppError> {
+            if out.touched_watch_keys.contains(key) {
+                return Ok(false);
+            }
+            let Some(before) = stored(tx, key)? else {
+                return Ok(false);
+            };
+            write_watch(tx, key, None)?;
+            collect_watch_effects(tx, key, &mut out.effects)?;
+            out.touched_watch_keys.insert(key.clone());
+            out.watch_entries.push(ReplyWatchEntry {
+                key: key.clone(),
+                before: Some(before),
+                after: None,
+            });
+            out.changed_count = out.changed_count.saturating_add(1);
+            Ok(true)
+        };
+
+        let dismiss_awaiting_email = |tx: &Transaction<'_>,
+                                      email_id: &str,
+                                      out: &mut DismissRemindersCapture,
+                                      seen_awaiting: &mut BTreeSet<ArchiveKey>|
+         -> Result<bool, AppError> {
+            let Some((account_id, source_id, key_str)) = super::snoozes::inbox_key(tx, email_id)?
+            else {
+                return Ok(false);
+            };
+            let key = ArchiveKey {
+                account_id,
+                source_id,
+                key: key_str,
+            };
+            if seen_awaiting.contains(&key) {
+                return Ok(false);
+            }
+            if !super::messages::is_awaiting_reply_email_on(
+                tx,
+                email_id,
+                &key.account_id,
+                &since_14d,
+            )? {
+                return Ok(false);
+            }
+            let already: bool = tx
+                .prepare_cached(
+                    "SELECT EXISTS(
+                         SELECT 1 FROM message_reply_dismissals
+                         WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3
+                     )",
+                )?
+                .query_row(params![key.account_id, key.source_id, key.key], |r| {
+                    r.get(0)
+                })?;
+            if already {
+                return Ok(false);
+            }
+            tx.prepare_cached(
+                "INSERT INTO message_reply_dismissals
+                    (account_id, mailbox_source_id, archive_key, dismissed_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?
+            .execute(params![key.account_id, key.source_id, key.key, now])?;
+            super::archives::collect_effects(tx, &key, &mut out.effects)?;
+            seen_awaiting.insert(key);
+            if !out.awaiting_reply_email_ids.iter().any(|id| id == email_id) {
+                out.awaiting_reply_email_ids.push(email_id.to_owned());
+            }
+            out.changed_count = out.changed_count.saturating_add(1);
+            Ok(true)
+        };
+
+        for raw in reminder_ids {
+            let Some(parsed) = parse_tool_reminder_id(raw) else {
+                continue;
+            };
+            match parsed {
+                ParsedToolReminderId::Snooze {
+                    account_id,
+                    archive_key,
+                } => {
+                    let Some(source_id) = tx
+                        .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
+                        .query_row([account_id], |r| r.get::<_, String>(0))
+                        .optional()?
+                    else {
+                        continue;
+                    };
+                    let key = ArchiveKey {
+                        account_id: account_id.to_owned(),
+                        source_id,
+                        key: archive_key.to_owned(),
+                    };
+                    dismiss_snooze_key(&tx, &key, &mut out)?;
+                }
+                ParsedToolReminderId::WatchReply {
+                    account_id,
+                    archive_key,
+                } => {
+                    let Some(source_id) = tx
+                        .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
+                        .query_row([account_id], |r| r.get::<_, String>(0))
+                        .optional()?
+                    else {
+                        continue;
+                    };
+                    let key = ArchiveKey {
+                        account_id: account_id.to_owned(),
+                        source_id,
+                        key: archive_key.to_owned(),
+                    };
+                    dismiss_watch_key(&tx, &key, &mut out)?;
+                }
+                ParsedToolReminderId::AwaitingReply { email_id } => {
+                    dismiss_awaiting_email(&tx, email_id, &mut out, &mut seen_awaiting_keys)?;
+                }
+            }
+        }
+
+        for email_id in email_ids {
+            let mut explicit_hit = false;
+            let mut has_snooze_row = false;
+            if let Some((account_id, source_id, key_str)) =
+                super::snoozes::inbox_key(&tx, email_id)?
+            {
+                let key = ArchiveKey {
+                    account_id,
+                    source_id,
+                    key: key_str,
+                };
+                has_snooze_row = super::snoozes::stored(&tx, &key)?.is_some();
+                if dismiss_snooze_key(&tx, &key, &mut out)? {
+                    explicit_hit = true;
+                }
+            }
+            if let Some(key) = watchable_key(&tx, email_id)?
+                && dismiss_watch_key(&tx, &key, &mut out)?
+            {
+                explicit_hit = true;
+            }
+            if !explicit_hit && !has_snooze_row {
+                dismiss_awaiting_email(&tx, email_id, &mut out, &mut seen_awaiting_keys)?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(out)
     }
 }
 

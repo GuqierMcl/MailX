@@ -19,9 +19,9 @@ use super::{
     prompt,
     summary::{self, SUMMARY_OUTPUT_CAP},
     types::{
-        AssistantPurpose, ChatContext, ConfirmAction, ConfirmOutcome, ConfirmationRequest,
-        FinishedReason, FlagRestore, TagRestore, ToolActivity, ToolActivitySummary, ToolStatus,
-        ToolUndo,
+        ActionItemStatusRestore, AssistantPurpose, ChatContext, ConfirmAction, ConfirmOutcome,
+        ConfirmationRequest, FinishedReason, FlagRestore, TagRestore, ToolActivity,
+        ToolActivitySummary, ToolStatus, ToolUndo,
     },
     view,
 };
@@ -1099,6 +1099,9 @@ fn summarize(
         "draft_list" => ToolActivitySummary::Found {
             count: count(output.get("drafts")),
         },
+        "reminders_list" | "calendar_items_list" => ToolActivitySummary::Found {
+            count: count(output.get("items")),
+        },
         // A single task reads like its own result; a page counts items.
         "outbox_read" if output.get("item").is_some() => ToolActivitySummary::Outbox {
             outbox_id: text(output.get("item").unwrap_or(&Value::Null), "id", 64),
@@ -1181,6 +1184,91 @@ fn summarize(
                     .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
                 email_ids: strings(input.get("emailIds")),
                 undo: (!restore.is_empty()).then_some(ToolUndo::Tags { restore }),
+            }
+        }
+        "mail_snooze" => ToolActivitySummary::Changed {
+            count: output
+                .get("changedCount")
+                .and_then(Value::as_u64)
+                .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+            email_ids: strings(input.get("emailIds")),
+            undo: trusted
+                .snooze_undo_token
+                .clone()
+                .map(|token| ToolUndo::Snooze { token }),
+        },
+        "mail_watch_reply" => ToolActivitySummary::Changed {
+            count: output
+                .get("changedCount")
+                .and_then(Value::as_u64)
+                .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+            email_ids: strings(input.get("emailIds")),
+            undo: trusted
+                .watch_reply_undo_token
+                .clone()
+                .map(|token| ToolUndo::WatchReply { token }),
+        },
+        "reminders_dismiss" => {
+            let email_ids = trusted
+                .reminders_dismiss_undo
+                .as_ref()
+                .map(|u| {
+                    u.affected_email_ids
+                        .iter()
+                        .take(MAX_SUMMARY_ITEMS)
+                        .map(|id| id.chars().take(64).collect())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let undo =
+                trusted
+                    .reminders_dismiss_undo
+                    .as_ref()
+                    .map(|u| ToolUndo::RemindersDismiss {
+                        snooze_token: u.snooze_token.clone(),
+                        watch_reply_token: u.watch_reply_token.clone(),
+                        awaiting_reply_email_ids: u.awaiting_reply_email_ids.clone(),
+                    });
+            ToolActivitySummary::Changed {
+                count: output
+                    .get("changedCount")
+                    .and_then(Value::as_u64)
+                    .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+                email_ids,
+                undo,
+            }
+        }
+        "action_item_set_status" => {
+            let mut seen_ids = HashSet::new();
+            let email_ids: Vec<String> = input
+                .get("items")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.get("emailId").and_then(Value::as_str))
+                        .filter(|id| seen_ids.insert((*id).to_owned()))
+                        .take(MAX_SUMMARY_ITEMS)
+                        .map(|id| id.chars().take(64).collect())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let restore: Vec<ActionItemStatusRestore> = trusted
+                .action_item_restores
+                .iter()
+                .map(|entry| ActionItemStatusRestore {
+                    email_id: entry.email_id.clone(),
+                    item_id: entry.item_id.clone(),
+                    status: entry.status,
+                })
+                .collect();
+            ToolActivitySummary::Changed {
+                count: output
+                    .get("changedCount")
+                    .and_then(Value::as_u64)
+                    .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+                email_ids,
+                undo: (!restore.is_empty()).then_some(ToolUndo::ActionItems { restore }),
             }
         }
         "draft_create" | "draft_reply" => ToolActivitySummary::Draft {
@@ -1561,8 +1649,6 @@ mod tests {
                 {"emailId": "c", "isStarred": {"status": "failed", "errorCode": "notFound"}},
             ]}),
             &TrustedOutput {
-                archive_undo_token: None,
-                set_aside_undo_token: None,
                 previous_flags: vec![
                     PreviousFlags {
                         email_id: "a".into(),
@@ -1575,7 +1661,7 @@ mod tests {
                         is_starred: false,
                     },
                 ],
-                tag_restores: Vec::new(),
+                ..TrustedOutput::default()
             },
         );
         assert_eq!(

@@ -27,7 +27,7 @@ mod sent_copies;
 pub(crate) use backfill::BackfillFolderJob;
 pub(crate) use overview::{
     CodeSource, NewMailRows, OverviewScope, SenderCount, SentRecipient, SnoozeOverviewRows,
-    TopSender,
+    TopSender, is_awaiting_reply_email_on,
 };
 
 /// The folder a message shows in: where it is moving to, else where it is.

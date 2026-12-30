@@ -1810,3 +1810,56 @@ fn auto_group_senders_and_contact_conversations_stay_indexed_without_analyze() {
     assert_eq!(corr_conv.items.len(), 1);
     assert!(corr_conv.items[0].thread_group.is_some());
 }
+
+#[test]
+fn calendar_items_candidate_query_uses_messages_by_account_without_temp_btree() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::open(dir.path()).unwrap();
+    let db = &storage.db;
+    let empty_presence = QueryTablePresence::load(db).unwrap();
+    let mut full_presence = QueryTablePresence::load(db).unwrap();
+    full_presence.has_deletions = true;
+    full_presence.has_pending_flag_changes = true;
+    full_presence.has_moves = true;
+    full_presence.has_archives = true;
+    full_presence.has_active_snoozes = true;
+    full_presence.has_set_aside = true;
+    full_presence.has_priority_senders = true;
+    full_presence.has_blocked_senders = true;
+
+    for (label, presence) in [("empty", &empty_presence), ("overlays", &full_presence)] {
+        for (include_archived, has_parts) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let sql =
+                super::action_items::calendar_candidate_sql(include_archived, presence, has_parts);
+            let plan = eqp(
+                db,
+                &sql.replace("?1", "'acct-1'")
+                    .replace("?2", "'2026-01-01T00:00:00.000Z'")
+                    .replace("?3", "150"),
+            );
+            assert!(
+                plan.iter()
+                    .any(|line| line.contains("SEARCH m ") && line.contains("messages_by_account")),
+                "calendar candidate query ({label}, archived={include_archived}, parts={has_parts}) must drive from messages_by_account: {plan:?}"
+            );
+            assert!(
+                !plan.iter().any(|line| line.contains("SCAN m ")
+                    || line.contains("SCAN message_parts")
+                    || line.contains("SCAN message_bodies")
+                    || line.contains("SCAN message_archives")
+                    || line.contains("SCAN message_snoozes")
+                    || line.contains("SCAN message_set_aside")
+                    || line.contains("SCAN message_deletions")
+                    || line.contains("SCAN message_moves")
+                    || line.contains("SCAN sender_rules")),
+                "calendar candidate query ({label}, archived={include_archived}, parts={has_parts}) must not SCAN large or overlay tables: {plan:?}"
+            );
+            assert!(
+                !plan.iter().any(|line| line.contains("TEMP B-TREE")),
+                "calendar candidate query ({label}, archived={include_archived}, parts={has_parts}) must avoid TEMP B-TREE: {plan:?}"
+            );
+        }
+    }
+}
