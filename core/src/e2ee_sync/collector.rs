@@ -388,48 +388,18 @@ fn ai_headers_secret_name(connection_id: &str) -> String {
 
 /// Collects all local Layer 1 entities matching `categories`, updates/reuses their
 /// HLCs in `e2ee_sync_records`, and encrypts each into a `SyncRecordEnvelope`.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn collect_local_records(
-    service: &AccountService,
-    settings: &SettingsStore,
-    secrets: &dyn SecretStore,
-    dek: &VaultDek,
-    vault_id: &str,
-    categories: &E2eeSyncCategories,
+fn normalize_raw_hmac_dirty_rows(
+    storage: &crate::storage::Storage,
+    meta_key: &[u8; 32],
     account_aliases: &BTreeMap<String, String>,
-    now_ms: u64,
-    transfer: ProfileTransfer<'_>,
-) -> Result<CollectedLocalState, AppError> {
-    let storage = service.storage();
-    let state_row = storage.ensure_e2ee_sync_state()?;
-    let device_id = state_row.device_id.clone();
-    let mut clock = HlcTimestamp::parse(&state_row.last_hlc).unwrap_or_else(HlcTimestamp::zero);
-    let meta_key =
-        derive_meta_key(dek, vault_id).map_err(|_| AppError::new(ErrorCode::Internal))?;
-
-    let mut existing_rows: HashMap<String, E2eeSyncRecordRow> = storage
-        .list_e2ee_sync_records()?
-        .into_iter()
-        .map(|r| (r.record_key.clone(), r))
-        .collect();
-    for row in existing_rows.values() {
-        if let Some(parsed) = HlcTimestamp::parse(&row.hlc)
-            && parsed > clock
-        {
-            clock = parsed;
-        }
-    }
-
+    existing_rows: &mut HashMap<String, E2eeSyncRecordRow>,
+) {
     let map_account_id = |local_id: &str| -> String {
         account_aliases
             .get(local_id)
             .cloned()
             .unwrap_or_else(|| local_id.to_owned())
     };
-
-    // Normalize any local unhashed HMAC-keyed dirty markers (written while
-    // locked without VaultDek) into their canonical HMAC keys, and purge legacy
-    // placeholder keys so raw emails or bogus keys NEVER leave the device as tombstones.
     let stale_keys: Vec<String> = existing_rows
         .iter()
         .filter(|(k, r)| {
@@ -472,7 +442,7 @@ pub(super) fn collect_local_records(
                 }
                 _ => stripped.to_ascii_lowercase(),
             };
-            let hashed_id = hmac_record_id(&meta_key, &raw_row.kind, &natural);
+            let hashed_id = hmac_record_id(meta_key, &raw_row.kind, &natural);
             let hashed_key = format!("{}:{hashed_id}", raw_row.kind);
             let take_raw = existing_rows
                 .get(&hashed_key)
@@ -493,6 +463,51 @@ pub(super) fn collect_local_records(
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn collect_local_records(
+    service: &AccountService,
+    settings: &SettingsStore,
+    secrets: &dyn SecretStore,
+    dek: &VaultDek,
+    vault_id: &str,
+    categories: &E2eeSyncCategories,
+    account_aliases: &BTreeMap<String, String>,
+    now_ms: u64,
+    transfer: ProfileTransfer<'_>,
+) -> Result<CollectedLocalState, AppError> {
+    let storage = service.storage();
+    let state_row = storage.ensure_e2ee_sync_state()?;
+    let device_id = state_row.device_id.clone();
+    let mut clock = HlcTimestamp::parse(&state_row.last_hlc).unwrap_or_else(HlcTimestamp::zero);
+    let meta_key =
+        derive_meta_key(dek, vault_id).map_err(|_| AppError::new(ErrorCode::Internal))?;
+
+    let mut existing_rows: HashMap<String, E2eeSyncRecordRow> = storage
+        .list_e2ee_sync_records()?
+        .into_iter()
+        .map(|r| (r.record_key.clone(), r))
+        .collect();
+    for row in existing_rows.values() {
+        if let Some(parsed) = HlcTimestamp::parse(&row.hlc)
+            && parsed > clock
+        {
+            clock = parsed;
+        }
+    }
+
+    let map_account_id = |local_id: &str| -> String {
+        account_aliases
+            .get(local_id)
+            .cloned()
+            .unwrap_or_else(|| local_id.to_owned())
+    };
+
+    // Normalize any local unhashed HMAC-keyed dirty markers (written while
+    // locked without VaultDek) into their canonical HMAC keys, and purge legacy
+    // placeholder keys so raw emails or bogus keys NEVER leave the device as tombstones.
+    normalize_raw_hmac_dirty_rows(storage, &meta_key, account_aliases, &mut existing_rows);
 
     // Accounts remotely tombstoned on another device are kept in local SQLite
     // for cached-mail safety, so do not re-export them as live unless the user
@@ -500,6 +515,14 @@ pub(super) fn collect_local_records(
     let remotely_tombstoned_accounts: HashSet<String> = existing_rows
         .values()
         .filter(|r| r.kind == record_kinds::ACCOUNT && r.deleted && !r.dirty)
+        .map(|r| r.record_id.clone())
+        .collect();
+    // OpenPGP keys holding a local private key are likewise preserved locally
+    // when another device deletes its copy, so do not re-export them as live
+    // unless the user explicitly mutates/re-imports them locally.
+    let remotely_tombstoned_openpgp_keys: HashSet<String> = existing_rows
+        .values()
+        .filter(|r| r.kind == record_kinds::OPENPGP_KEY && r.deleted && !r.dirty)
         .map(|r| r.record_id.clone())
         .collect();
 
@@ -945,6 +968,11 @@ pub(super) fn collect_local_records(
     // 3c. OpenPGP public keys, per-sender defaults, and opt-in secret keys
     if categories.openpgp {
         for (fingerprint, public_key, secret_opt) in storage.export_synced_openpgp_keys()? {
+            if matches!(transfer, ProfileTransfer::Cloud(_))
+                && remotely_tombstoned_openpgp_keys.contains(&fingerprint)
+            {
+                continue;
+            }
             let payload = SyncedOpenPgpKeyPayload {
                 fingerprint: fingerprint.clone(),
                 public_key_b64: B64.encode(&public_key),
@@ -1267,10 +1295,10 @@ pub(super) fn collect_local_records(
                 || sidebar_payload.hide_tags_section
                 || !sidebar_payload.pinned_tag_ids.is_empty()
                 || !sidebar_payload.pinned_items.is_empty();
-            if !pending_keys.contains(&sidebar_key)
-                && (matches!(transfer, ProfileTransfer::Backup)
-                    || sidebar_non_default
-                    || existing_rows.get(&sidebar_key).is_some_and(|r| !r.deleted))
+            if matches!(transfer, ProfileTransfer::Backup)
+                || (!pending_keys.contains(&sidebar_key)
+                    && (sidebar_non_default
+                        || existing_rows.get(&sidebar_key).is_some_and(|r| !r.deleted)))
             {
                 let bytes = serde_json::to_vec(&sidebar_payload)
                     .map_err(|_| AppError::new(ErrorCode::Internal))?;
@@ -1286,11 +1314,19 @@ pub(super) fn collect_local_records(
                 prebuilt_envelopes.insert(sidebar_key, (remote_env.clone(), None));
             }
 
-            // Cross-device alert/mute rules (keeps OS notification toggles/sound/tray local).
+            // Cross-device alert/mute rules (keeps OS notification toggles/sound/tray and
+            // local-only MailBackend::Local accounts strictly device-local).
+            let is_remote_account = |id: &str| {
+                !storage
+                    .account_backend(id)
+                    .ok()
+                    .is_some_and(|b| b.backend == crate::accounts::backend::MailBackend::Local)
+            };
             let mut muted_accounts: Vec<String> = s
                 .notifications
                 .muted_accounts
                 .iter()
+                .filter(|id| is_remote_account(id))
                 .map(|id| map_account_id(id))
                 .filter(|id| !remotely_tombstoned_accounts.contains(id))
                 .collect();
@@ -1300,6 +1336,7 @@ pub(super) fn collect_local_records(
                 .badge
                 .excluded_accounts
                 .iter()
+                .filter(|id| is_remote_account(id))
                 .map(|id| map_account_id(id))
                 .filter(|id| !remotely_tombstoned_accounts.contains(id))
                 .collect();
@@ -1661,14 +1698,43 @@ pub(super) fn apply_remote_winners(
     }
 
     // Replay any deferred child envelopes from `e2ee_sync_pending` whose parent
-    // may have just arrived, skipping keys already attempted in this batch.
+    // may have just arrived, skipping keys already attempted in this batch or
+    // superseded by a newer local dirty edit (normalizing any `raw:` HMAC dirty
+    // markers first so HMAC-keyed pending records never clobber newer local edits).
     let attempted: HashSet<&str> = winners.iter().map(|(k, _)| k.as_str()).collect();
-    let pending: Vec<(String, SyncRecordEnvelope)> = service
-        .storage()
-        .list_e2ee_pending()?
-        .into_iter()
-        .filter(|(k, _)| !attempted.contains(k.as_str()))
-        .collect();
+    let raw_pending = service.storage().list_e2ee_pending()?;
+    let pending: Vec<(String, SyncRecordEnvelope)> = if raw_pending.is_empty() {
+        Vec::new()
+    } else {
+        let meta_key =
+            derive_meta_key(dek, vault_id).map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut existing_rows: HashMap<String, E2eeSyncRecordRow> = service
+            .storage()
+            .list_e2ee_sync_records()?
+            .into_iter()
+            .map(|r| (r.record_key.clone(), r))
+            .collect();
+        normalize_raw_hmac_dirty_rows(
+            service.storage(),
+            &meta_key,
+            account_aliases,
+            &mut existing_rows,
+        );
+        let mut eligible = Vec::new();
+        for (k, env) in raw_pending {
+            if attempted.contains(k.as_str()) {
+                continue;
+            }
+            if existing_rows.get(&k).is_some_and(|row| {
+                row.dirty && super::merge::compare_hlc(&row.hlc, &env.hlc).is_ge()
+            }) {
+                service.storage().delete_e2ee_pending(&k)?;
+                continue;
+            }
+            eligible.push((k, env));
+        }
+        eligible
+    };
     if !pending.is_empty() {
         let replay = apply_remote_winners_inner(
             service,
@@ -2526,10 +2592,17 @@ fn apply_remote_winners_inner(
             }
             record_kinds::OPENPGP_KEY => {
                 if env.deleted {
-                    if let Some(Some(secret_ref)) =
-                        service.storage_mut().delete_openpgp_key(&env.id)?
-                    {
-                        let _ = secrets.delete(&secret_ref);
+                    // Never silently destroy a locally held OpenPGP private key on a remote
+                    // `OPENPGP_KEY` tombstone (e.g. deleted from a public-only peer where
+                    // `confirm_secret` wasn't required). Only public-only keys are removed;
+                    // local private keys remain safe and stay suppressed from re-export via
+                    // the `deleted = true, dirty = false` tracking row.
+                    let has_local_secret = service
+                        .storage()
+                        .openpgp_key(&env.id)?
+                        .is_some_and(|row| row.secret_ref.is_some());
+                    if !has_local_secret {
+                        let _ = service.storage_mut().delete_openpgp_key(&env.id)?;
                     }
                     report.applied_records += 1;
                 } else {
@@ -3185,20 +3258,38 @@ fn apply_remote_winners_inner(
                 app.layout.sidebar = sidebar;
             }
             if let Some(rules) = pref_alert_rules {
-                app.notifications.muted_accounts = rules
+                let is_local_only =
+                    |id: &str| {
+                        service.storage().account_backend(id).ok().is_some_and(|b| {
+                            b.backend == crate::accounts::backend::MailBackend::Local
+                        })
+                    };
+                let mut next_muted: Vec<String> = rules
                     .muted_accounts
                     .into_iter()
                     .map(|id| account_id_remap.get(&id).cloned().unwrap_or(id))
                     .collect();
+                for existing in &app.notifications.muted_accounts {
+                    if is_local_only(existing) && !next_muted.contains(existing) {
+                        next_muted.push(existing.clone());
+                    }
+                }
+                app.notifications.muted_accounts = next_muted;
                 app.notifications.muted_senders = rules.muted_senders;
                 app.notifications.scope = rules.notification_scope;
                 app.notifications.priority_only =
                     rules.notification_scope == NotificationScope::PriorityOnly;
-                app.badge.excluded_accounts = rules
+                let mut next_excluded: Vec<String> = rules
                     .badge_excluded_accounts
                     .into_iter()
                     .map(|id| account_id_remap.get(&id).cloned().unwrap_or(id))
                     .collect();
+                for existing in &app.badge.excluded_accounts {
+                    if is_local_only(existing) && !next_excluded.contains(existing) {
+                        next_excluded.push(existing.clone());
+                    }
+                }
+                app.badge.excluded_accounts = next_excluded;
                 app.badge.include_reminders = rules.badge_include_reminders;
             }
         })?;

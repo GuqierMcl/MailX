@@ -361,6 +361,13 @@ pub(crate) struct SyncedOpenPgpSecretPayload {
     pub secret_key_b64: String,
 }
 
+impl Drop for SyncedOpenPgpSecretPayload {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.secret_key_b64.zeroize();
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SyncedOpenPgpSenderKeyPayload {

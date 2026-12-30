@@ -1984,8 +1984,23 @@ impl MailxCore {
         &self,
         vcard_text: &str,
     ) -> Result<crate::VcardImportResult, AppError> {
-        let (result, touched_contacts, created_groups) =
-            self.accounts()?.import_contacts_vcard(vcard_text)?;
+        let (result, touched_contacts, created_groups, unsuppressed) = {
+            let mut accounts = self.accounts()?;
+            let before = accounts.storage().export_synced_contact_suppressions()?;
+            let (result, touched_contacts, created_groups) =
+                accounts.import_contacts_vcard(vcard_text)?;
+            let after: std::collections::HashSet<String> = accounts
+                .storage()
+                .export_synced_contact_suppressions()?
+                .into_iter()
+                .map(|a| a.to_ascii_lowercase())
+                .collect();
+            let unsuppressed: Vec<String> = before
+                .into_iter()
+                .filter(|addr| !after.contains(&addr.to_ascii_lowercase()))
+                .collect();
+            (result, touched_contacts, created_groups, unsuppressed)
+        };
         for gid in created_groups {
             self.notify_e2ee_dirty(
                 crate::e2ee_sync::model::record_kinds::CONTACT_GROUP,
@@ -1995,6 +2010,13 @@ impl MailxCore {
         }
         for cid in touched_contacts {
             self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::CONTACT, &cid, false);
+        }
+        for addr in unsuppressed {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::CONTACT_SUPPRESSION,
+                &addr,
+                true,
+            );
         }
         Ok(result)
     }
@@ -2010,7 +2032,22 @@ impl MailxCore {
         &self,
         input: crate::MergeContactsInput,
     ) -> Result<crate::Contact, AppError> {
-        let (merged, deleted_sources) = self.accounts()?.merge_contacts(input)?;
+        let (merged, deleted_sources, unsuppressed) = {
+            let mut accounts = self.accounts()?;
+            let before = accounts.storage().export_synced_contact_suppressions()?;
+            let (merged, deleted_sources) = accounts.merge_contacts(input)?;
+            let after: std::collections::HashSet<String> = accounts
+                .storage()
+                .export_synced_contact_suppressions()?
+                .into_iter()
+                .map(|a| a.to_ascii_lowercase())
+                .collect();
+            let unsuppressed: Vec<String> = before
+                .into_iter()
+                .filter(|addr| !after.contains(&addr.to_ascii_lowercase()))
+                .collect();
+            (merged, deleted_sources, unsuppressed)
+        };
         if merged.book_id == crate::LOCAL_DEFAULT_BOOK_ID {
             self.notify_e2ee_dirty(
                 crate::e2ee_sync::model::record_kinds::CONTACT,
@@ -2025,12 +2062,34 @@ impl MailxCore {
                 );
             }
         }
+        for addr in unsuppressed {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::CONTACT_SUPPRESSION,
+                &addr,
+                true,
+            );
+        }
         Ok(merged)
     }
 
     pub fn import_contacts_csv(&self, csv_text: &str) -> Result<crate::CsvImportResult, AppError> {
-        let (result, touched_contacts, created_groups) =
-            self.accounts()?.import_contacts_csv(csv_text)?;
+        let (result, touched_contacts, created_groups, unsuppressed) = {
+            let mut accounts = self.accounts()?;
+            let before = accounts.storage().export_synced_contact_suppressions()?;
+            let (result, touched_contacts, created_groups) =
+                accounts.import_contacts_csv(csv_text)?;
+            let after: std::collections::HashSet<String> = accounts
+                .storage()
+                .export_synced_contact_suppressions()?
+                .into_iter()
+                .map(|a| a.to_ascii_lowercase())
+                .collect();
+            let unsuppressed: Vec<String> = before
+                .into_iter()
+                .filter(|addr| !after.contains(&addr.to_ascii_lowercase()))
+                .collect();
+            (result, touched_contacts, created_groups, unsuppressed)
+        };
         for gid in created_groups {
             self.notify_e2ee_dirty(
                 crate::e2ee_sync::model::record_kinds::CONTACT_GROUP,
@@ -2040,6 +2099,13 @@ impl MailxCore {
         }
         for cid in touched_contacts {
             self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::CONTACT, &cid, false);
+        }
+        for addr in unsuppressed {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::CONTACT_SUPPRESSION,
+                &addr,
+                true,
+            );
         }
         Ok(result)
     }

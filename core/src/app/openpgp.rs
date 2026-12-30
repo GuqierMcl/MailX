@@ -201,6 +201,7 @@ impl MailxCore {
                 service.openpgp_state()?,
             )
         };
+        let had_secret = secret_ref.is_some();
         if let Some(secret_ref) = secret_ref {
             // The row is gone, so the entry is unreachable either way; a failed
             // delete only leaves an unused secret store entry behind.
@@ -211,11 +212,13 @@ impl MailxCore {
             &fingerprint,
             true,
         );
-        self.notify_e2ee_dirty(
-            crate::e2ee_sync::model::record_kinds::SECRET_OPENPGP,
-            &fingerprint,
-            true,
-        );
+        if had_secret {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SECRET_OPENPGP,
+                &fingerprint,
+                true,
+            );
+        }
         for address in unbound_addresses {
             self.notify_e2ee_dirty(
                 crate::e2ee_sync::model::record_kinds::OPENPGP_SENDER_KEY,

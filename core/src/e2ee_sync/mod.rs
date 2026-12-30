@@ -1479,6 +1479,26 @@ impl CloudSyncManager {
                     // settings instead of clobbering the vault.
                     svc.storage().clear_e2ee_offline_cache_tracking()?;
                 }
+                if !previous.config.categories.secrets && row.config.categories.secrets {
+                    // Re-enabling secrets sync (e.g. after `clear_remote_secrets`) should
+                    // allow locally held OpenPGP private keys to upload again instead of
+                    // staying permanently suppressed by prior non-dirty tombstones.
+                    let local_secret_fps: std::collections::HashSet<String> = svc
+                        .storage()
+                        .export_synced_openpgp_keys()?
+                        .into_iter()
+                        .filter_map(|(fp, _, sec)| sec.map(|_| fp))
+                        .collect();
+                    for rec in svc.storage().list_e2ee_sync_records()? {
+                        if rec.kind == record_kinds::SECRET_OPENPGP
+                            && rec.deleted
+                            && !rec.dirty
+                            && local_secret_fps.contains(&rec.record_id)
+                        {
+                            svc.storage().delete_e2ee_sync_record(&rec.record_key)?;
+                        }
+                    }
+                }
                 svc.storage()
                     .clear_disabled_e2ee_dirty_records(&row.config.categories)?;
             }
@@ -2747,9 +2767,26 @@ impl CloudSyncManager {
                         svc.storage().delete_e2ee_sync_record(&key)?;
                     }
                 }
-                for (fp, _, _) in svc.storage().export_synced_openpgp_keys()? {
+                for (fp, _, secret_opt) in svc.storage().export_synced_openpgp_keys()? {
                     let key = format!("{}:{fp}", record_kinds::OPENPGP_KEY);
                     if !is_live_in_remote(&key) {
+                        if secret_opt.is_some() {
+                            // Never destroy irreplaceable local OpenPGP private keys during
+                            // restore from remote (pre-restore safety snapshots exclude secrets).
+                            if let Some(remote_env) = doc.records.get(&key) {
+                                svc.storage().upsert_e2ee_sync_record(&E2eeSyncRecordRow {
+                                    record_key: key,
+                                    kind: record_kinds::OPENPGP_KEY.to_owned(),
+                                    record_id: fp,
+                                    hlc: remote_env.hlc.clone(),
+                                    deleted: true,
+                                    deleted_at_ms: remote_env.deleted_at_ms,
+                                    dirty: false,
+                                    payload_hash: None,
+                                })?;
+                            }
+                            continue;
+                        }
                         if let Some(Some(secret_ref)) = svc.storage_mut().delete_openpgp_key(&fp)? {
                             let _ = self.secrets.delete(&secret_ref);
                         }
@@ -3603,8 +3640,14 @@ impl CloudSyncManager {
                 row.last_sync_at = Some(now_rfc3339());
                 row.last_error_code = None;
                 svc.storage().save_e2ee_sync_state(&row)?;
+                let pending_keys: std::collections::HashSet<String> = svc
+                    .storage()
+                    .list_e2ee_pending()?
+                    .into_iter()
+                    .map(|(k, _)| k)
+                    .collect();
                 for (key, env) in &collected.records {
-                    if applied_keys.contains(key) {
+                    if applied_keys.contains(key) || pending_keys.contains(key) {
                         continue;
                     }
                     svc.storage().upsert_e2ee_sync_record(&E2eeSyncRecordRow {
@@ -10034,6 +10077,80 @@ mod integration_tests {
         assert!(
             core_c.openpgp_state().unwrap().keys.is_empty(),
             "openpgp=false must not import OpenPGP keys even when secrets=true"
+        );
+
+        // Phase 4: Re-enabling secrets=true on Device A after clear_remote_secrets MUST re-upload
+        // secret_openpgp cleanly (not remain permanently stranded as a tombstone).
+        core_a
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories {
+                    secrets: true,
+                    ..model::E2eeSyncCategories::default()
+                },
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_a.e2ee_sync().run_now().await.unwrap();
+
+        // Phase 5: A public-only peer (Device D, openpgp=true, secrets=false) deleting the public key
+        // MUST NOT destroy Device A's or Device B's irreplaceable local OpenPGP private keys!
+        let dir_d = TempDir::new().unwrap();
+        let core_d = crate::MailxCore::open(
+            dir_d.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        )
+        .unwrap();
+        core_d
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_d
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("pgp-sync-pass".into()),
+                recovery_key: None,
+                confirm_merge: Some(E2eeMergeStrategy::Merge),
+            })
+            .await
+            .unwrap();
+        let d_state = core_d.openpgp_state().unwrap();
+        assert_eq!(d_state.keys.len(), 1);
+        assert!(!d_state.keys[0].has_secret);
+        core_d
+            .openpgp_delete_key(crate::openpgp::DeleteOpenPgpKeyRequest {
+                fingerprint: fp.clone(),
+                confirm_secret: false,
+            })
+            .unwrap();
+        core_d.e2ee_sync().run_now().await.unwrap();
+
+        // Device B syncs the remote OPENPGP_KEY tombstone -> MUST keep its local private key!
+        core_b.e2ee_sync().run_now().await.unwrap();
+        let b_after_peer_delete = core_b.openpgp_state().unwrap();
+        assert_eq!(b_after_peer_delete.keys.len(), 1);
+        assert!(
+            b_after_peer_delete.keys[0].has_secret,
+            "remote OPENPGP_KEY tombstone must NEVER destroy a local private key"
+        );
+        // Running restore_from_remote on Device B also MUST preserve its local private key!
+        core_b.e2ee_sync().restore_from_remote().await.unwrap();
+        let b_after_restore = core_b.openpgp_state().unwrap();
+        assert_eq!(b_after_restore.keys.len(), 1);
+        assert!(
+            b_after_restore.keys[0].has_secret,
+            "restore_from_remote must NEVER destroy a local private key"
         );
 
         server_task.abort();

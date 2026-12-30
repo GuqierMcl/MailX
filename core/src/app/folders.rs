@@ -664,22 +664,50 @@ impl MailxCore {
         role: FolderRole,
         folder_id: Option<&str>,
     ) -> Result<AccountFolderRoles, AppError> {
-        let updated = self
-            .accounts()?
-            .set_folder_role_override(account_id, role, folder_id)?;
-        let role_str = match role {
-            FolderRole::Sent => Some("sent"),
-            FolderRole::Drafts => Some("drafts"),
-            FolderRole::Archive => Some("archive"),
-            FolderRole::Junk => Some("junk"),
-            FolderRole::Trash => Some("trash"),
-            _ => None,
+        let role_key = |r: FolderRole| -> Option<&'static str> {
+            match r {
+                FolderRole::Sent => Some("sent"),
+                FolderRole::Drafts => Some("drafts"),
+                FolderRole::Archive => Some("archive"),
+                FolderRole::Junk => Some("junk"),
+                FolderRole::Trash => Some("trash"),
+                _ => None,
+            }
         };
-        if let Some(role_str) = role_str {
+        let (updated, evicted_roles) = {
+            let mut accounts = self.accounts()?;
+            let before = accounts.folder_role_overrides(account_id).ok();
+            let updated = accounts.set_folder_role_override(account_id, role, folder_id)?;
+            let mut evicted = Vec::new();
+            if let Some(prev) = before {
+                for entry in &prev.roles {
+                    if entry.role != role
+                        && entry.override_folder_id.is_some()
+                        && updated
+                            .roles
+                            .iter()
+                            .find(|next| next.role == entry.role)
+                            .is_some_and(|next| next.override_folder_id.is_none())
+                        && let Some(evicted_str) = role_key(entry.role)
+                    {
+                        evicted.push(evicted_str);
+                    }
+                }
+            }
+            (updated, evicted)
+        };
+        if let Some(role_str) = role_key(role) {
             self.notify_e2ee_dirty(
                 crate::e2ee_sync::model::record_kinds::FOLDER_ROLE_OVERRIDE,
                 &format!("{account_id}:{role_str}"),
                 folder_id.is_none(),
+            );
+        }
+        for evicted_str in evicted_roles {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::FOLDER_ROLE_OVERRIDE,
+                &format!("{account_id}:{evicted_str}"),
+                true,
             );
         }
         self.sync.notify_folders_changed(account_id, false);
