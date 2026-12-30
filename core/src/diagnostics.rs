@@ -165,6 +165,8 @@ pub enum ImapLoginReason {
     InUse,
     Limit,
     OverQuota,
+    /// Wording that says too many connections are open, with or without a code.
+    ConnectionLimit,
     /// A response code outside this list.
     OtherCode,
     /// No listed code, but wording servers are known to use for throttling.

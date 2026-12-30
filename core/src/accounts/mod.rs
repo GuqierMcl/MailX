@@ -103,6 +103,7 @@ pub struct AccountService {
     oauth_registrations: OAuthRegistrations,
     retired_oauth_managers: RetiredOAuthManagers,
     oauth_shutdown: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) sign_ins: Arc<crate::sync::sign_in::SignInGates>,
     #[cfg(test)]
     trusted_oauth_test_providers: TrustedOAuthTestProviders,
 }
@@ -139,6 +140,7 @@ impl AccountService {
             oauth_registrations: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
             retired_oauth_managers: Arc::new(std::sync::Mutex::new(Vec::new())),
             oauth_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            sign_ins: Arc::default(),
             #[cfg(test)]
             trusted_oauth_test_providers: Arc::new(std::sync::RwLock::new(
                 std::collections::HashMap::new(),
@@ -190,6 +192,7 @@ impl AccountService {
             oauth_registrations: primary.oauth_registrations.clone(),
             retired_oauth_managers: primary.retired_oauth_managers.clone(),
             oauth_shutdown: primary.oauth_shutdown.clone(),
+            sign_ins: primary.sign_ins.clone(),
             #[cfg(test)]
             trusted_oauth_test_providers: primary.trusted_oauth_test_providers.clone(),
         })

@@ -13,6 +13,9 @@ use serde_json::json;
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
+#[path = "connection_tests.rs"]
+mod connections;
+
 struct Fixture {
     _directory: TempDir,
     service: Arc<Mutex<AccountService>>,
@@ -81,6 +84,7 @@ fn fixture_with(account_config: serde_json::Value, role: FolderRole) -> Fixture 
         offline_notifier: Mutex::new(None),
         writer_wakers: Mutex::new(HashMap::new()),
         pending_single_shot_auth: Mutex::new(HashMap::new()),
+        sign_ins: crate::accounts::lock_service(&service).sign_ins.clone(),
         events: Arc::new(move |event: &CoreEvent| match event {
             CoreEvent::Sync(state) => observed.lock().unwrap().push(state.clone()),
             CoreEvent::NewMail(mail) => arrived.lock().unwrap().push(mail.clone()),
@@ -3486,7 +3490,9 @@ async fn backfill_yields_immediately_to_pending_hot_wake() {
 
     let wake = SyncWake::default();
     wake.notify();
-    let turn = super::super::backfill::run_budgeted(&fixture.shared, &fixture.token, &wake).await;
+    let turn =
+        super::super::backfill::run_budgeted(&fixture.shared, &fixture.token, &wake, &mut None)
+            .await;
     assert_eq!(turn, super::super::backfill::BackfillTurn::Interrupted);
     let tasks = fixture.service.lock().unwrap().backfill_tasks().unwrap();
     assert_eq!(tasks.len(), 1);
@@ -3623,6 +3629,7 @@ async fn ews_backfill_paginates_cursor_before_and_completes() {
         offline_notifier: Mutex::new(None),
         writer_wakers: Mutex::new(HashMap::new()),
         pending_single_shot_auth: Mutex::new(HashMap::new()),
+        sign_ins: crate::accounts::lock_service(&service).sign_ins.clone(),
         events,
     });
     let token = WorkerToken {

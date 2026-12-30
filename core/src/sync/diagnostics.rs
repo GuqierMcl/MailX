@@ -13,6 +13,7 @@ use crate::imap::{self, ImapError, LoginTrace, Session};
 use crate::sync::headers::MessageRecord;
 use crate::sync::idle::IdleHealth;
 use crate::sync::manager::{SyncFailure, SyncFailureCode, WorkerToken};
+use crate::sync::sign_in::SignInFor;
 
 pub(super) struct RoundDiagnostics {
     sink: DiagnosticSink,
@@ -61,59 +62,60 @@ pub(super) fn token_backend(token: &WorkerToken) -> DiagnosticBackend {
     }
 }
 
-/// Signs in for one of the account's connections. A failure leaves its stage
-/// and a fixed reason in the log, whichever connection it was.
+/// Signs in for one of the account's background connections, unless the server
+/// is limiting sign-ins right now. A failure leaves its stage and a fixed
+/// reason in the log, whichever connection it was.
 pub(crate) async fn open_session(
     plan: &SyncPlan,
     channel: ImapLoginChannel,
     sink: Option<DiagnosticSink>,
 ) -> Result<Session, ImapError> {
-    let trace = LoginTrace::default();
-    let result = imap::open_session_traced(&plan.route, &plan.login, &trace).await;
-    log_login_failure(
-        &plan.account_id,
-        channel,
-        sink,
-        &trace,
-        result.as_ref().err(),
-    );
-    result
+    sign_in(plan, SignInFor::Background, channel, sink, async |trace| {
+        imap::open_session_traced(&plan.route, &plan.login, trace).await
+    })
+    .await
 }
 
 /// [`open_session`] for a dedicated body connection.
 pub(crate) async fn open_body_session(
     plan: &SyncPlan,
+    who: SignInFor,
     channel: ImapLoginChannel,
     sink: Option<DiagnosticSink>,
 ) -> Result<Session, ImapError> {
-    let trace = LoginTrace::default();
-    let result = imap::open_body_session_traced(&plan.route, &plan.login, &trace).await;
-    log_login_failure(
-        &plan.account_id,
-        channel,
-        sink,
-        &trace,
-        result.as_ref().err(),
-    );
-    result
+    sign_in(plan, who, channel, sink, async |trace| {
+        imap::open_body_session_traced(&plan.route, &plan.login, trace).await
+    })
+    .await
 }
 
-fn log_login_failure(
-    account_id: &str,
+async fn sign_in(
+    plan: &SyncPlan,
+    who: SignInFor,
     channel: ImapLoginChannel,
     sink: Option<DiagnosticSink>,
-    trace: &LoginTrace,
-    error: Option<&ImapError>,
-) {
-    if let (Some(sink), Some(error)) = (sink, error) {
+    attempt: impl AsyncFnOnce(&LoginTrace) -> Result<Session, ImapError>,
+) -> Result<Session, ImapError> {
+    // Not logged: nothing was tried, and the refusal behind the pause was.
+    let Some(_turn) = plan.sign_in.enter(who).await else {
+        return Err(ImapError::ServerBusy);
+    };
+    let trace = LoginTrace::default();
+    let result = attempt(&trace).await;
+    let failure = result.as_ref().err().map(|error| {
         let (stage, reason) = trace.failure(error);
-        sink(DiagnosticEvent::ImapLoginFailure {
-            account: account_alias(account_id),
-            channel,
-            stage,
-            reason,
-        });
-    }
+        if let Some(sink) = sink {
+            sink(DiagnosticEvent::ImapLoginFailure {
+                account: account_alias(&plan.account_id),
+                channel,
+                stage,
+                reason,
+            });
+        }
+        (error, reason)
+    });
+    plan.sign_in.record(failure);
+    result
 }
 
 /// Logs how well push covers one account.

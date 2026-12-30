@@ -89,6 +89,7 @@ async fn write(
     let sink = crate::accounts::lock_service(service).diagnostics.get();
     let mut session = crate::sync::diagnostics::open_body_session(
         &plan,
+        crate::sync::sign_in::SignInFor::Background,
         crate::diagnostics::ImapLoginChannel::SentCopy,
         sink,
     )
@@ -154,6 +155,13 @@ pub(super) async fn run(shared: Arc<Shared>, account: String, wake: Arc<Notify>)
         let Some(service) = shared.service.upgrade() else {
             return;
         };
+        // Claiming a copy counts as an attempt; do not spend one on a server
+        // that is limiting sign-ins.
+        if let Some(gate) = shared.sign_ins.paused(&account) {
+            drop(service);
+            gate.opened().await;
+            continue;
+        }
         let id = account.clone();
         let now = clock.now();
         let claiming = shared.clone();

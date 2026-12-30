@@ -2,9 +2,9 @@
 //!
 //! Hot-window synchronization (the most recent 30 days plus all starred mail)
 //! always takes priority; historical backfill runs inside the account's existing
-//! sync worker between hot rounds, yielding immediately on IDLE or manual wake,
-//! without opening extra connections, emitting new-mail notifications, or
-//! turning sidebar account spinners on.
+//! sync worker between hot rounds and on its connection, yielding immediately on
+//! IDLE or manual wake, without emitting new-mail notifications or turning
+//! sidebar account spinners on.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -19,6 +19,7 @@ use ts_rs::TS;
 use super::{
     ews, graph,
     headers::parse_header,
+    held::HeldSession,
     manager::{
         self, Outcome, Shared, SyncError, SyncFailure, SyncFailureCode, SyncWake, WorkerToken,
         with_store,
@@ -195,6 +196,7 @@ pub(super) async fn run_budgeted(
     shared: &Arc<Shared>,
     token: &WorkerToken,
     wake: &SyncWake,
+    held: &mut Option<HeldSession>,
 ) -> BackfillTurn {
     let first = match next_job(shared, token).await {
         Ok(Some(job)) => job,
@@ -212,7 +214,7 @@ pub(super) async fn run_budgeted(
     } else if token.is_graph() {
         run_graph(shared, token, wake, first).await
     } else {
-        run_imap(shared, token, wake, first).await
+        run_imap(shared, token, wake, held, first).await
     }
 }
 
@@ -220,104 +222,103 @@ async fn run_imap(
     shared: &Arc<Shared>,
     token: &WorkerToken,
     wake: &SyncWake,
+    held: &mut Option<HeldSession>,
     first: BackfillFolderJob,
 ) -> BackfillTurn {
-    let id = token.account_id.clone();
-    let plan = match with_store(shared, token, move |service| Ok(service.sync_plan(&id))).await {
-        Ok(Ok(plan)) => plan,
-        Ok(Err(PlanError::CredentialMissing)) => {
-            record_failure(shared, token, &first, SyncFailureCode::CredentialMissing).await;
-            return BackfillTurn::Done;
-        }
-        Ok(Err(PlanError::CredentialUntrusted)) => {
-            record_failure(shared, token, &first, SyncFailureCode::CredentialUntrusted).await;
-            return BackfillTurn::Done;
-        }
-        Ok(Err(PlanError::Account(error))) => {
-            if let Some(code) = failure_code_from_error(error.into()) {
-                record_failure(shared, token, &first, code).await;
-            }
-            return BackfillTurn::Done;
-        }
-        Err(error) => {
-            if let Some(code) = failure_code_from_error(error) {
-                record_failure(shared, token, &first, code).await;
-            }
-            return BackfillTurn::Done;
-        }
+    let connection = match held.take() {
+        Some(connection) => Some(connection),
+        None => connect_imap(shared, token, &first).await,
     };
-    if plan.mailbox_source_id != token.source {
+    let Some(mut connection) = connection else {
         return BackfillTurn::Done;
-    }
-    let opened = super::diagnostics::open_session(
-        &plan,
-        ImapLoginChannel::Backfill,
-        shared.events.diagnostics(),
-    )
-    .await;
-    let mut session = match opened {
-        Ok(session) => session,
-        Err(error) => {
-            if let Some(code) = failure_code_from_error(error.into()) {
-                record_failure(shared, token, &first, code).await;
-            }
-            return BackfillTurn::Done;
-        }
     };
+    let (turn, usable) =
+        read_imap_history(shared, token, wake, &mut connection.session, first).await;
+    if usable {
+        *held = Some(connection);
+    }
+    turn
+}
+
+/// Signs in for the backfill when the last round left no connection. A failure
+/// is recorded on the waiting job.
+async fn connect_imap(
+    shared: &Arc<Shared>,
+    token: &WorkerToken,
+    first: &BackfillFolderJob,
+) -> Option<HeldSession> {
+    let id = token.account_id.clone();
+    let failed = match with_store(shared, token, move |service| Ok(service.sync_plan(&id))).await {
+        Ok(Ok(plan)) if plan.mailbox_source_id != token.source => return None,
+        Ok(Ok(plan)) => {
+            let proxy = plan.route.proxy_now(&plan.login.host, plan.login.port);
+            let opened = super::diagnostics::open_session(
+                &plan,
+                ImapLoginChannel::Backfill,
+                shared.events.diagnostics(),
+            )
+            .await;
+            match opened {
+                Ok(session) => return Some(HeldSession::new(session, proxy)),
+                // Says nothing about this job, which would otherwise stay
+                // failed until someone resumes it: the next round tries again.
+                Err(ImapError::ServerBusy) => return None,
+                Err(error) => failure_code_from_error(error.into()),
+            }
+        }
+        Ok(Err(PlanError::CredentialMissing)) => Some(SyncFailureCode::CredentialMissing),
+        Ok(Err(PlanError::CredentialUntrusted)) => Some(SyncFailureCode::CredentialUntrusted),
+        Ok(Err(PlanError::Account(error))) => failure_code_from_error(error.into()),
+        Err(error) => failure_code_from_error(error),
+    };
+    if let Some(code) = failed {
+        record_failure(shared, token, first, code).await;
+    }
+    None
+}
+
+/// Works through the queued folders. Also returns whether the connection can
+/// still be used afterwards.
+async fn read_imap_history(
+    shared: &Arc<Shared>,
+    token: &WorkerToken,
+    wake: &SyncWake,
+    session: &mut Session,
+    first: BackfillFolderJob,
+) -> (BackfillTurn, bool) {
     let started = Instant::now();
     let mut did_work = false;
     let mut current = Some(first);
     while let Some(job) = current.take() {
         if wake.has_pending_hot_wake() {
-            let _ = session.logout().await;
-            return BackfillTurn::Interrupted;
+            return (BackfillTurn::Interrupted, true);
         }
         if did_work && started.elapsed() >= BACKFILL_SLICE_BUDGET {
-            let _ = session.logout().await;
-            return BackfillTurn::ContinueSoon;
+            return (BackfillTurn::ContinueSoon, true);
         }
-        match backfill_imap_folder(
-            shared,
-            token,
-            wake,
-            &mut session,
-            &job,
-            started,
-            &mut did_work,
-        )
-        .await
+        match backfill_imap_folder(shared, token, wake, session, &job, started, &mut did_work).await
         {
             Ok(FolderTurn::Completed) => {}
-            Ok(FolderTurn::Stopped) => {
-                let _ = session.logout().await;
-                return BackfillTurn::Done;
-            }
-            Ok(FolderTurn::Interrupted) => {
-                let _ = session.logout().await;
-                return BackfillTurn::Interrupted;
-            }
-            Ok(FolderTurn::ContinueSoon) => {
-                let _ = session.logout().await;
-                return BackfillTurn::ContinueSoon;
-            }
+            Ok(FolderTurn::Stopped) => return (BackfillTurn::Done, true),
+            Ok(FolderTurn::Interrupted) => return (BackfillTurn::Interrupted, true),
+            Ok(FolderTurn::ContinueSoon) => return (BackfillTurn::ContinueSoon, true),
             Err(SyncError::Imap(ImapError::Rejected)) => {
                 record_failure(shared, token, &job, SyncFailureCode::FolderUnavailable).await;
-                return BackfillTurn::Done;
+                return (BackfillTurn::Done, true);
             }
             Err(error) => {
                 if let Some(code) = failure_code_from_error(error) {
                     record_failure(shared, token, &job, code).await;
                 }
-                return BackfillTurn::Done;
+                return (BackfillTurn::Done, false);
             }
         }
         current = match next_job(shared, token).await {
             Ok(job) => job,
-            Err(_) => return BackfillTurn::Done,
+            Err(_) => return (BackfillTurn::Done, false),
         };
     }
-    let _ = session.logout().await;
-    BackfillTurn::Done
+    (BackfillTurn::Done, true)
 }
 
 pub(super) async fn backfill_imap_folder(

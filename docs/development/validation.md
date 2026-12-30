@@ -252,6 +252,8 @@ Windows ARM64 安装包由 Release 工作流在 `windows-11-arm` 上原生构建
 - 下载时将邮件标为已读，在正文前后插入同一封或其他邮件的独立 FLAGS 通知。确认完整正文可缓存、已读状态保留。仅有标记通知和完成响应时，下载仍应失败且可重试。
 - `core/src/imap/preview/`、`core/src/mail/preview.rs`、`core/src/storage/previews/` 与 `core/src/sync/previews/`：验证预览请求使用 `BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.16384>`；在预览批次前后与中间插入同 UID、无 UID 及其他 UID 的独立 FLAGS 通知，以及忽略 `<0.16384>` 直接返回无 `<0>` 的 `BODY[TEXT]` 响应；确认本批与后续队列均正常落库、超限项记为 `Oversized`/`failed`、已读状态不变，同时非零偏移 `BODY[TEXT]<16>`、重复 `BODY[TEXT]` 及夹带非标志属性的异常 FETCH 仍按协议错误拒绝；验证单部件 UTF-8 / GBK Base64（含缺失或非规范 `Content-Transfer-Encoding`）、嵌套截断 `multipart/*`、截断在半条分隔行处与后序截断内嵌段均提取出可读摘要，同时普通文本、SHA-256 摘要、URL 与显式 `7bit` 正文不被误解码；验证旧库中 `preview_version = 0`、`body_state != 'ready'` 的 IMAP 行缓存原始 Base64（UTF-8 / GB18030）时按需隐藏并重抓覆盖为 `preview_version = 1`，而 `body_state = 'ready'`、已升至 `preview_version = 1` 的显式 `7bit` 字面 Base64 行及 Graph / EWS 账号行不受影响。
 - `core/src/storage/bodies/` 与 `core/src/sync/bodies/`：blob 原子保存与复用、事务失败、启动恢复与孤立文件清理、离线缓存读取与净化版本重建、同邮件单飞、每账号串行、来源 / revision / UIDVALIDITY / 删除保护。
+- 同步连接复用（`core/src/sync/held.rs`、`core/src/sync/connection_tests.rs`）：用本机 IMAP 服务连续运行多轮，声明 `UNSELECT` 时只登录一次，每轮结束即离开打开的目录，下一轮先确认连接再查询 `STATUS`；未声明时每轮登录并登出。连接在两轮之间断开、不再响应或代理改变后改用新连接，界面状态不出现失败；历史回填使用当轮连接；空闲 4 分钟、下一轮较远或服务器报告连接数过多时登出。
+- 服务器限制登录（`core/src/sync/sign_in.rs`、`core/src/sync/connection_tests.rs` 及各任务的测试）：一条连接被拒后，同账号其他后台连接、窗口聚焦、推送和网络恢复都不产生新的登录；打开正文仍登录一次，成功后其他连接随即恢复；手动刷新和修改账号立即重试。验证暂停时长递增与清零、暂停结束后只有一条连接试登录、写回和 IDLE 等待、已发送副本不消耗尝试次数。
 - 正文会话保活与预热（`core/src/sync/bodies/`）：停放的会话按周期发 `NOOP` 后仍可被下一封复用且不新建连接；`NOOP` 失败的会话在被需要前关闭，下一封新建连接且不多计尝试；空闲期满后连接关闭；长时间未应答的会话复用前先探测，探测失败直接新建连接且不计入重试；预热只建连并 EXAMINE、不改变正文状态，下一封复用且跳过 EXAMINE；预热建连期间到达的下载等待并复用同一连接；已有空闲会话、正文已缓存且邻居不缺正文时不预热；账号重置取消进行中的预热且之后不停放连接。
 - Microsoft Graph 正文连接复用（`core/src/net/http.rs`、`core/src/sync/bodies/tests/graph.rs`）：同一账号的连续下载只用一条连接，诊断为 `session_reused: true`；服务器已关闭或不再响应的连接改用新连接重发，不多计尝试；代理或服务器不同时不复用，代理失败仍报代理错误；未读完的响应不留下连接；预热只建连、不发请求，下一封复用；空闲期满、账号修改、删除与退出后关闭。
 - 重新打开已缓存正文（`frontend/src/features/mail/body-document*.test.*`、`body-height.test.ts`、`use-email-body.test.tsx`、`core/src/app/bodies/tests.rs`、`desktop/src/body_protocol/tests.rs`）：离开后 30 秒内回到同一封复用已送达的文档令牌，不再 prepare；复用的文档重新加载未送达时重新 prepare，未确认送达的令牌在离开时立即释放，重新加载正文不复用旧令牌；同一令牌重新请求失败时 `bodyDelivered` 返回 false；测得高度跨客户端（重启）保留并忽略不合理的存储值，有记忆高度时不加遮罩；读取邮件时已出现的骨架交给正文后立即显示；悬停预取的详情供打开时直接使用；持有写锁时读取链接、发件人屏蔽状态、正文文档与识别上下文都不等待。
@@ -286,7 +288,7 @@ Windows ARM64 安装包由 Release 工作流在 `windows-11-arm` 上原生构建
 - 让临时 `MAILX_DATA_DIR` 指向普通文件，启动失败后将该路径恢复为可用目录，在启动页重试，核对数据写入原指定目录。放入服务端凭据库标记时，重试应继续拒绝该目录。
 - 远程图片加载失败（在邮件里放一张 HEIC/HEIF 等不支持的图片格式，界面出现「N 张图片未能加载 · 暂不支持此图片格式」）后，日志出现 `remote_image_failure` 事件，带固定原因码（如 `unsupportedType`）、图片角色（`decorative` / `content` / `important`）与允许列表中的响应 `Content-Type`（如 `image/heic`；未知值只记 `unknown`），不含图片 URL、原始响应头、发件人或邮件文字；同一 URL 的重复位置只记第一条，切换邮件导致的取消不记录；诊断日志页的最近报错显示「图片加载失败」、原因码与白名单类型。另用返回 `200`、`Content-Type: text/html` 的空响应验证其归类为 `invalidImage` 而不是 `unsupportedType`；用 `display:none` 的 1×1 追踪像素、仅以 HTML `width` / `height` 属性声明 0×0 的统计像素，以及 `display:none` 且未声明尺寸的打开统计 `<img>`，验证都不会发起远程请求、不会显示失败，也不会产生该事件。
 - 在脚本化 IMAP 会话中分别模拟明确的空目录、省略 SEARCH 数据、FETCH 漏回标志以及文件夹操作失败（`folder_operation_failure`）。检查日志只记录命令类别、操作类别（`create` / `rename` / `delete` / `empty`）、协议状态和有限计数，能区分已确认的空目录（`empty_from_selection`）、省略 SEARCH 数据的无匹配（`empty_without_data`）、缺失数据与重试结果，并在诊断日志页的最近报错中只展示白名单内的操作名、错误码与命令动词。把合成地址、目录名、UID、凭据、邮件文本和服务器原文作为检测样本，确认它们不出现在日志中。
-- 登录失败：用脚本化 IMAP 会话分别在问候语、`LOGIN` 与登录后的 `CAPABILITY` 处断开，并返回限流文字、已知与未知的响应码、`BAD` 和 `BYE`。检查 `imap_login_failure` 的连接用途（`channel`）、阶段（`stage`）与原因（`reason`）和场景一致，未知响应码只记 `other_code`，日志与界面都不出现服务器原文；断线显示为网络问题，限流显示为服务器暂时限制登录，持续 30 秒后才提示。30 秒内重复的同一失败合并计数。
+- 登录失败：用脚本化 IMAP 会话分别在问候语、`LOGIN` 与登录后的 `CAPABILITY` 处断开，并返回限流文字、连接数过多的文字、已知与未知的响应码、`BAD` 和 `BYE`。检查 `imap_login_failure` 的连接用途（`channel`）、阶段（`stage`）与原因（`reason`）和场景一致，未知响应码只记 `other_code`，日志与界面都不出现服务器原文；断线显示为网络问题，限流显示为服务器暂时限制登录，持续 30 秒后才提示。30 秒内重复的同一失败合并计数。
 - 新邮件与通知：在收件箱分别放入新的未读邮件、已在别处读过的邮件、发送时间过早的邮件和 UID 低于已知最大值的邮件，同步后核对 `new_mail` 的各项计数相加等于新存入数（`stored`；首次同步只标 `baseline`，不细分），没有新邮件的轮次不写记录，目录只以单次启动内有效的编号出现。再依次关闭通知、静音账号、让窗口处于前台，核对 `new_mail_notice` 的结果；断开并恢复推送连接，核对 `push_state` 只在状态变化时记录。
 - 持锁 panic 后仍可使用：自动测试 `accounts::lock_tests` 覆盖持有服务锁时 panic 且事务未结束的情况，之后的调用应正常返回、事务已回滚。新增对服务锁的访问须经 `lock_service`，不直接调用 `lock()`。
 - 附加功能出错不影响阅读：在开发构建中让日期与待办识别、引用折叠或日历邀请解析抛出 panic，打开邮件后正文、信头和附件照常显示，只少了对应功能；让摘要、日程与待办条或验证码条在渲染时抛错，或让翻译、摘要、验证码的数据钩子抛错，确认只有该部分消失，邮件列表和正文不受影响。检查日志里分别有 `panic`（只有源码位置，不含消息和邮件文字）和 `ui_failure`（只有区域名）事件。
@@ -498,6 +500,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 - 合上笔记本盖子或休眠一段时间再唤醒：唤醒后不久同步一次，没有报错；Windows / Linux 的睡眠检测分别确认。
 - 最小化窗口算后台；从任务栏或 Dock 还原后立即刷新。手动刷新在任何状态下都立即开始。
 - 各服务商的 IDLE 支持与实际延迟、同时多条连接是否被限制、10 分钟重新 IDLE 能否跨过 30 分钟服务器空闲超时；经 HTTP / SOCKS 代理时的保持时间与代理静默切断空闲连接后的恢复；切换网络（Wi-Fi 到热点、VPN 开关）后的重连与退避。
+- 各服务商是否声明 `UNSELECT`，以及同步连接跨轮保留时的表现：连续运行数小时，在网页端发信、标记已读和删除，确认下一轮都能发现；用诊断日志确认 `imap_login_failure` 没有增多，服务商侧的登录记录或会话数符合预期。
 - 账号停用、删除、改密码、改代理后 IDLE 连接被关闭，服务商侧不残留空闲会话。
 
 ## 12. 服务商的验收

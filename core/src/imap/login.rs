@@ -101,6 +101,8 @@ pub(super) fn refusal_reason(
         Some("PRIVACYREQUIRED") => ImapLoginReason::PrivacyRequired,
         Some("NOPERM") => ImapLoginReason::NoPermission,
         Some("CONTACTADMIN") => ImapLoginReason::ContactAdmin,
+        // Says more than the code beside it, usually LIMIT or none.
+        _ if super::is_connection_limit_info(text) => ImapLoginReason::ConnectionLimit,
         Some("UNAVAILABLE") => ImapLoginReason::Unavailable,
         Some("SERVERBUG") => ImapLoginReason::ServerBug,
         Some("INUSE") => ImapLoginReason::InUse,
@@ -218,7 +220,7 @@ mod tests {
                 &[][..],
                 ImapError::ServerBusy,
                 Stage::Greeting,
-                Reason::BusyWording,
+                Reason::ConnectionLimit,
             ),
             (
                 "* BYE [UNAVAILABLE] secret-marker\r\n",
@@ -244,6 +246,20 @@ mod tests {
             (
                 READY,
                 &["{tag} NO [ALERT] Too many simultaneous connections. secret-marker\r\n"],
+                ImapError::ServerBusy,
+                Stage::Login,
+                Reason::ConnectionLimit,
+            ),
+            (
+                READY,
+                &["{tag} NO [LIMIT] Maximum number of connections: secret-marker\r\n"],
+                ImapError::ServerBusy,
+                Stage::Login,
+                Reason::ConnectionLimit,
+            ),
+            (
+                READY,
+                &["{tag} NO Rate limit reached, secret-marker\r\n"],
                 ImapError::ServerBusy,
                 Stage::Login,
                 Reason::BusyWording,

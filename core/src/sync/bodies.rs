@@ -33,7 +33,10 @@ use crate::{
     net::http::{HttpConnection, KeptConnection},
     settings::OfflineWindow,
     storage::bodies::{BlobStore, BodyIdentity, CachedBody},
-    sync::diagnostics::{account_alias, message_alias},
+    sync::{
+        diagnostics::{account_alias, message_alias},
+        sign_in::SignInFor,
+    },
 };
 
 mod offline;
@@ -1021,7 +1024,7 @@ impl BodyManager {
         };
         let mut attempt = 1u32;
         loop {
-            let error = match connect(&self.shared, &read.plan).await {
+            let error = match connect(&self.shared, &read.plan, SignInFor::User).await {
                 Ok(mut session) => match read_deferred_section(&mut session, &read).await {
                     Ok(section) => {
                         return render::decode_deferred_attachment(&read.deferred, &section)
@@ -1032,7 +1035,7 @@ impl BodyManager {
                 },
                 Err(error) => error,
             };
-            if attempt >= MAX_BODY_FETCH_ATTEMPTS || !retryable(&error) {
+            if attempt >= MAX_BODY_FETCH_ATTEMPTS || !retryable_imap(&error, &read.plan) {
                 return Err(body_failure_error(imap_failure(error)));
             }
             retry_pause(attempt, Uuid::new_v4()).await;
@@ -1063,7 +1066,7 @@ impl BodyManager {
         let mut attempt = 1u32;
         loop {
             let mut emitted_to_sink = false;
-            let error = match connect(&self.shared, &read.plan).await {
+            let error = match connect(&self.shared, &read.plan, SignInFor::User).await {
                 Ok(mut session) => {
                     let decoder = render::DeferredSectionDecoder::for_deferred(&read.deferred)
                         .expect("streamable deferred attachment checked above");
@@ -1092,7 +1095,10 @@ impl BodyManager {
             };
             // Never retry after any decoded bytes have reached an un-rewindable sink:
             // restarting from byte 0 would concatenate a duplicate copy and corrupt the output.
-            if emitted_to_sink || attempt >= MAX_BODY_FETCH_ATTEMPTS || !retryable(&error) {
+            if emitted_to_sink
+                || attempt >= MAX_BODY_FETCH_ATTEMPTS
+                || !retryable_imap(&error, &read.plan)
+            {
                 return Err(body_failure_error(imap_failure(error)));
             }
             retry_pause(attempt, Uuid::new_v4()).await;
@@ -2769,7 +2775,7 @@ async fn fetch_imap_body(
                 force_full = true;
             }
             Err(imap::ContentFetchError::Imap(error)) => {
-                if token.warm_only || !retryable(&error) {
+                if token.warm_only || !retryable_imap(&error, plan) {
                     return Ok(Err(error));
                 }
                 // A peer may close an idle session without notice. Try a fresh
@@ -2793,11 +2799,19 @@ async fn fetch_imap_body(
         progress.reset_attempt();
         let started = Instant::now();
         let connected = if token.prefetch {
-            tokio::time::timeout(PREFETCH_CONNECT_TIMEOUT, connect(shared, plan))
-                .await
-                .unwrap_or(Err(ImapError::Timeout))
+            tokio::time::timeout(
+                PREFETCH_CONNECT_TIMEOUT,
+                connect(shared, plan, SignInFor::Background),
+            )
+            .await
+            .unwrap_or(Err(ImapError::Timeout))
         } else {
-            connect(shared, plan).await
+            let who = if token.offline {
+                SignInFor::Background
+            } else {
+                SignInFor::User
+            };
+            connect(shared, plan, who).await
         };
         metrics.connect += started.elapsed();
         let error = match connected {
@@ -2830,7 +2844,7 @@ async fn fetch_imap_body(
             }
             Err(error) => error,
         };
-        if attempt >= max_attempts || !retryable(&error) {
+        if attempt >= max_attempts || !retryable_imap(&error, plan) {
             return Ok(Err(error));
         }
         retry_pause(attempt, token.id).await;
@@ -3265,10 +3279,13 @@ async fn open_warm_session(
 ) -> Option<IdleBodySession> {
     let session = {
         let shared = shared.upgrade()?;
-        tokio::time::timeout(PREFETCH_CONNECT_TIMEOUT, connect(&shared, plan))
-            .await
-            .ok()?
-            .ok()?
+        tokio::time::timeout(
+            PREFETCH_CONNECT_TIMEOUT,
+            connect(&shared, plan, SignInFor::Background),
+        )
+        .await
+        .ok()?
+        .ok()?
     };
     let now = Instant::now();
     let mut idle = IdleBodySession {
@@ -3331,6 +3348,13 @@ fn retryable(error: &ImapError) -> bool {
     }
 }
 
+/// [`retryable`] on a connection of its own. Pointless while the server limits
+/// sign-ins; a refusal for too many connections is worth another try, because
+/// the sync worker gives its connection up as soon as it learns of one.
+fn retryable_imap(error: &ImapError, plan: &crate::accounts::sync_plan::SyncPlan) -> bool {
+    retryable(error) && !(matches!(error, ImapError::ServerBusy) && plan.sign_in.paused())
+}
+
 async fn retry_pause(attempt: u32, token_id: Uuid) {
     let index = attempt.saturating_sub(1) as usize;
     let seed = (token_id.as_u128() as u64).wrapping_add(u64::from(attempt) * 31);
@@ -3344,6 +3368,7 @@ async fn retry_pause(attempt: u32, token_id: Uuid) {
 async fn connect(
     shared: &Shared,
     plan: &crate::accounts::sync_plan::SyncPlan,
+    who: SignInFor,
 ) -> Result<imap::Session, ImapError> {
     #[cfg(test)]
     {
@@ -3358,8 +3383,13 @@ async fn connect(
                 .map_err(|_| ImapError::Protocol("test connector stopped".into()))?;
         }
     }
-    super::diagnostics::open_body_session(plan, ImapLoginChannel::Body, shared.diagnostics.clone())
-        .await
+    super::diagnostics::open_body_session(
+        plan,
+        who,
+        ImapLoginChannel::Body,
+        shared.diagnostics.clone(),
+    )
+    .await
 }
 
 fn complete(shared: &Shared, token: &Token, result: FlightOutcome) {
@@ -3506,6 +3536,7 @@ fn imap_failure(error: ImapError) -> BodyFailureCode {
         // Transient server refusal when the OAuth grant itself is still usable.
         ImapError::OAuthRejected => BodyFailureCode::Protocol,
         ImapError::ProviderPolicy => BodyFailureCode::ProviderPolicy,
+        // The account cannot be reached for now; the message is not at fault.
         ImapError::Net(_) | ImapError::Timeout | ImapError::ServerBusy => BodyFailureCode::Network,
         _ => BodyFailureCode::Protocol,
     }

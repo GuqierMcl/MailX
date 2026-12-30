@@ -30,6 +30,7 @@ use crate::{
         preview::{PreviewText, extract},
     },
     storage::{bodies::BodyIdentity, ews::EwsItem, previews::PreviewOutcome},
+    sync::sign_in::SignInFor,
 };
 
 pub(crate) struct PreviewManager {
@@ -648,6 +649,7 @@ async fn connect(shared: &Shared, plan: &SyncPlan) -> Result<imap::Session, Imap
     }
     super::diagnostics::open_body_session(
         plan,
+        SignInFor::Background,
         ImapLoginChannel::Preview,
         shared.events.diagnostics(),
     )

@@ -16,6 +16,7 @@ use tokio::time::Instant;
 
 use super::diagnostics::PushDiagnostics;
 use super::manager::{Shared, SyncError, SyncWake, WorkerToken, with_store};
+use super::sign_in::SignInGate;
 use super::writeback::retry_delay;
 use crate::accounts::sync_plan::PlanError;
 use crate::diagnostics::ImapLoginChannel;
@@ -80,6 +81,8 @@ pub(super) struct IdleControl {
 /// Why a connection attempt did not produce a session.
 pub(super) enum ConnectFailure {
     Imap(ImapError),
+    /// The server limits sign-ins for the whole account; wait with the others.
+    Paused(Arc<SignInGate>),
     /// Worth another try after a delay (storage hiccup).
     Retry,
     /// IDLE cannot work for this account until the worker restarts.
@@ -157,7 +160,10 @@ async fn connect(shared: Arc<Shared>, token: WorkerToken) -> Result<Session, Con
     }
     super::diagnostics::open_session(&plan, ImapLoginChannel::Push, shared.events.diagnostics())
         .await
-        .map_err(ConnectFailure::Imap)
+        .map_err(|error| match error {
+            ImapError::ServerBusy if plan.sign_in.paused() => ConnectFailure::Paused(plan.sign_in),
+            error => ConnectFailure::Imap(error),
+        })
 }
 
 /// Why a single connection ended.
@@ -211,6 +217,14 @@ where
                     return;
                 }
                 continue;
+            }
+            Err(ConnectFailure::Paused(gate)) => {
+                context.set_health(IdleHealth::Reconnecting);
+                tokio::select! {
+                    biased;
+                    () = context.control.stop.notified() => return,
+                    () = gate.opened() => continue,
+                }
             }
             Err(ConnectFailure::Imap(_) | ConnectFailure::Retry) => {
                 if !backoff(&context, &mut failures).await {

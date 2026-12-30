@@ -296,6 +296,8 @@ pub(crate) struct Session {
     /// mode, so recovery after an invalid `* -<n> EXPUNGE` can refresh server
     /// sequence state without crossing a mailbox generation boundary.
     selected_mailbox: Option<(String, u32)>,
+    /// Whether a mailbox is open in either mode, as far as the server said.
+    mailbox_open: bool,
     diagnostics: Option<(DiagnosticSink, DiagnosticContext)>,
     /// Verb of the last command the server completed with NO/BAD, so a failure
     /// can be attributed without forwarding any server text.
@@ -858,6 +860,42 @@ fn is_permanent_auth_code(code: Option<&str>) -> bool {
 /// omits an RFC 5530 response code (such as Yahoo `#MBR1212` or Dovecot /
 /// Courier temporary failures). Bounded scan; server text is never retained.
 fn is_transient_login_info(text: &str) -> bool {
+    const NEEDLES: &[&[u8]] = &[
+        b"temporary error",
+        b"temporary failure",
+        b"temporary authentication failure",
+        b"temporary system error",
+        b"temporary system problem",
+        b"temporary internal error",
+        b"temporarily unavailable",
+        b"system error",
+        b"try again later",
+        b"exceeded command or bandwidth",
+        b"bandwidth limit",
+        b"quota exceeded",
+        b"rate limit",
+        b"throttled",
+        b"server unavailable",
+        b"service unavailable",
+        b"server busy",
+        b"#mbr1212",
+    ];
+    refusal_mentions(text, NEEDLES) || is_connection_limit_info(text)
+}
+
+/// Whether a refused login says that too many connections are open already.
+fn is_connection_limit_info(text: &str) -> bool {
+    const NEEDLES: &[&[u8]] = &[
+        b"too many simultaneous",
+        b"too many connections",
+        b"maximum number of connections",
+        b"connection limit",
+    ];
+    refusal_mentions(text, NEEDLES)
+}
+
+/// Bounded search for known wording, unless the text also blames the login.
+fn refusal_mentions(text: &str, needles: &[&[u8]]) -> bool {
     const MAX_SCAN_BYTES: usize = 4096;
     const DISQUALIFIERS: &[&[u8]] = &[
         b"invalid",
@@ -875,30 +913,6 @@ fn is_transient_login_info(text: &str) -> bool {
         b"disabled",
         b"expired",
     ];
-    const NEEDLES: &[&[u8]] = &[
-        b"temporary error",
-        b"temporary failure",
-        b"temporary authentication failure",
-        b"temporary system error",
-        b"temporary system problem",
-        b"temporary internal error",
-        b"temporarily unavailable",
-        b"system error",
-        b"try again later",
-        b"too many simultaneous",
-        b"too many connections",
-        b"maximum number of connections",
-        b"connection limit",
-        b"exceeded command or bandwidth",
-        b"bandwidth limit",
-        b"quota exceeded",
-        b"rate limit",
-        b"throttled",
-        b"server unavailable",
-        b"service unavailable",
-        b"server busy",
-        b"#mbr1212",
-    ];
     let bytes = text.as_bytes();
     let window = &bytes[..bytes.len().min(MAX_SCAN_BYTES)];
     let contains = |needle: &[u8]| {
@@ -909,7 +923,7 @@ fn is_transient_login_info(text: &str) -> bool {
     if DISQUALIFIERS.iter().any(|needle| contains(needle)) {
         return false;
     }
-    NEEDLES.iter().any(|needle| contains(needle))
+    needles.iter().any(|needle| contains(needle))
 }
 
 /// Whether the server refused a login only for the moment. An explicit
@@ -1055,6 +1069,7 @@ async fn authenticate(
         compound_uid_sets_broken: !compatibility.supports_compound_uid_sets(),
         condstore_status_unsupported: false,
         selected_mailbox: None,
+        mailbox_open: false,
         diagnostics: None,
         last_rejected_command: None,
         last_failed_command: None,
@@ -1490,6 +1505,30 @@ impl Session {
         Ok(())
     }
 
+    /// Leaves the open mailbox and returns whether there was one to leave.
+    /// Only for servers with `UNSELECT`.
+    pub(crate) async fn leave_mailbox(&mut self) -> Result<bool, ImapError> {
+        if !self.mailbox_open {
+            return Ok(false);
+        }
+        self.selected_mailbox = None;
+        self.checked_command::<()>("UNSELECT", |_, _| Ok(None))
+            .await?;
+        self.mailbox_open = false;
+        Ok(true)
+    }
+
+    /// Readies a connection for another round: no mailbox is open, and the
+    /// server has just answered. Only for servers with `UNSELECT`.
+    pub(crate) async fn resume(&mut self) -> Result<(), ImapError> {
+        self.last_rejected_command = None;
+        self.last_failed_command = None;
+        if !self.leave_mailbox().await? {
+            self.verify_noop().await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn mail_folders(&mut self) -> Result<Vec<RemoteFolder>, ImapError> {
         // async-imap 0.12's LIST stream drops tagged NO/BAD. Wait for an
         // explicit OK ourselves before allowing folder deletion reconciliation.
@@ -1588,7 +1627,11 @@ impl Session {
                 .checked_command::<()>("UNSELECT", |_, _| Ok(None))
                 .await
             {
-                Ok(_) | Err(ImapError::Rejected) => return Ok(()),
+                Ok(_) => {
+                    self.mailbox_open = false;
+                    return Ok(());
+                }
+                Err(ImapError::Rejected) => return Ok(()),
                 Err(error) => return Err(error),
             }
         }
@@ -1780,23 +1823,31 @@ impl Session {
             exists: None,
             highest_modseq: None,
         };
-        self.checked_command::<()>(&command, |response, _| {
-            match response {
-                Response::MailboxData(MailboxDatum::Exists(value)) => result.exists = Some(*value),
-                Response::Data {
-                    status: Status::Ok,
-                    outcome,
-                } => match outcome.code {
-                    Some(ResponseCode::UidValidity(value)) => result.uid_validity = value,
-                    Some(ResponseCode::UidNext(value)) => result.uid_next = Some(value),
-                    Some(ResponseCode::HighestModSeq(value)) => result.highest_modseq = Some(value),
+        let opened = self
+            .checked_command::<()>(&command, |response, _| {
+                match response {
+                    Response::MailboxData(MailboxDatum::Exists(value)) => {
+                        result.exists = Some(*value)
+                    }
+                    Response::Data {
+                        status: Status::Ok,
+                        outcome,
+                    } => match outcome.code {
+                        Some(ResponseCode::UidValidity(value)) => result.uid_validity = value,
+                        Some(ResponseCode::UidNext(value)) => result.uid_next = Some(value),
+                        Some(ResponseCode::HighestModSeq(value)) => {
+                            result.highest_modseq = Some(value)
+                        }
+                        _ => {}
+                    },
                     _ => {}
-                },
-                _ => {}
-            }
-            Ok(None)
-        })
-        .await?;
+                }
+                Ok(None)
+            })
+            .await;
+        // A refused command leaves no mailbox open (RFC 3501 section 6.3.1).
+        self.mailbox_open = !matches!(opened, Err(ImapError::Rejected));
+        opened?;
         if self
             .body_guard
             .as_ref()
@@ -1822,26 +1873,32 @@ impl Session {
             read_only: false,
             exists: None,
         };
-        self.checked_command::<()>(&command, |response, _| {
-            match response {
-                Response::MailboxData(MailboxDatum::Exists(value)) => mailbox.exists = Some(*value),
-                Response::Data {
-                    status: Status::Ok,
-                    outcome,
-                } => match outcome.code {
-                    Some(ResponseCode::UidValidity(value)) => mailbox.uid_validity = value,
-                    Some(ResponseCode::PermanentFlags(ref flags)) => {
-                        mailbox.permanent_flags =
-                            flags.iter().map(|flag| flag.to_string()).collect();
+        let opened = self
+            .checked_command::<()>(&command, |response, _| {
+                match response {
+                    Response::MailboxData(MailboxDatum::Exists(value)) => {
+                        mailbox.exists = Some(*value)
                     }
-                    Some(ResponseCode::ReadOnly) => mailbox.read_only = true,
+                    Response::Data {
+                        status: Status::Ok,
+                        outcome,
+                    } => match outcome.code {
+                        Some(ResponseCode::UidValidity(value)) => mailbox.uid_validity = value,
+                        Some(ResponseCode::PermanentFlags(ref flags)) => {
+                            mailbox.permanent_flags =
+                                flags.iter().map(|flag| flag.to_string()).collect();
+                        }
+                        Some(ResponseCode::ReadOnly) => mailbox.read_only = true,
+                        _ => {}
+                    },
                     _ => {}
-                },
-                _ => {}
-            }
-            Ok(None)
-        })
-        .await?;
+                }
+                Ok(None)
+            })
+            .await;
+        // A refused command leaves no mailbox open (RFC 3501 section 6.3.1).
+        self.mailbox_open = !matches!(opened, Err(ImapError::Rejected));
+        opened?;
         // The server states the mode in the tagged OK, not in an untagged line.
         mailbox.read_only |= self.completion == Some(ResponseCodeKind::ReadOnly);
         self.selected_mailbox =
@@ -4832,6 +4889,41 @@ mod tests {
         session.delete_mailbox("Work").await.unwrap();
         session.unsubscribe_mailbox("Work").await;
         let _ = session.logout().await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn resuming_leaves_an_open_mailbox_and_otherwise_only_checks_the_connection() {
+        let (mut session, server) = scripted_session("IMAP4rev1 UNSELECT", |mut peer| async move {
+            let tag = peer.expect("NOOP").await;
+            peer.send(&format!("{tag} OK\r\n")).await;
+            peer.examine().await;
+            let tag = peer.expect("UNSELECT").await;
+            peer.send(&format!("{tag} OK\r\n")).await;
+            // A refused EXAMINE leaves nothing open.
+            peer.examine().await;
+            let tag = peer.expect("EXAMINE \"Gone\"").await;
+            peer.send(&format!("{tag} NO no such mailbox\r\n")).await;
+            let tag = peer.expect("NOOP").await;
+            peer.send(&format!("{tag} OK\r\n")).await;
+            peer.examine().await;
+            let tag = peer.expect("UNSELECT").await;
+            peer.send(&format!("{tag} BAD unknown command\r\n")).await;
+        })
+        .await;
+        session.resume().await.unwrap();
+        session.examine("INBOX").await.unwrap();
+        session.resume().await.unwrap();
+        session.examine("INBOX").await.unwrap();
+        assert_eq!(
+            session.examine("Gone").await.unwrap_err(),
+            ImapError::Rejected
+        );
+        session.resume().await.unwrap();
+        assert_eq!(session.take_rejected_command(), None);
+        // Still open: the answers may be stale, so the caller must not go on.
+        session.examine("INBOX").await.unwrap();
+        assert_eq!(session.resume().await.unwrap_err(), ImapError::Rejected);
         server.await.unwrap();
     }
 

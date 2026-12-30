@@ -101,7 +101,7 @@ impl Target {
             Host::Ipv6(address) => address.to_string(),
             other => other.to_string(),
         };
-        let proxy = route.resolve_proxy_for(&host, port, &super::outbound_policy());
+        let proxy = route.proxy_now(&host, port);
         Ok(Self {
             tls,
             host,
@@ -114,11 +114,7 @@ impl Target {
         self.tls == other.tls
             && self.host == other.host
             && self.port == other.port
-            && match (&self.proxy, &other.proxy) {
-                (None, None) => true,
-                (Some(proxy), Some(other)) => proxy.same(other),
-                _ => false,
-            }
+            && super::same_proxy(self.proxy.as_ref(), other.proxy.as_ref())
     }
 }
 
