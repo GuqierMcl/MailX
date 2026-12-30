@@ -26,7 +26,7 @@ export type NavigationSnapshot = {
   mailbox: Mailbox
   categoryView: MailCategory | null
   contact: NavigationContact | null
-  opened: { id: string; accountId: string; source: string | null } | null
+  opened: { id: string; accountId: string; source: string | null; previewOnly?: boolean } | null
   thread: { sessionId: number; anchorId: string; entryId: string } | null
   draftChoice: string | null
   outboxChoice: string | null

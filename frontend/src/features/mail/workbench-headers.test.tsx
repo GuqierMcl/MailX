@@ -38,6 +38,16 @@ function detail(summary: EmailSummary): EmailDetail {
   return { summary, to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] }
 }
 
+async function selectUnreadFilter(user: Pick<typeof userEvent, 'click'> = userEvent) {
+  if (screen.queryByRole('button', { name: '筛选：仅看未读' })) return
+  await user.click(await screen.findByRole('button', { name: '筛选邮件' }))
+  await user.click(await screen.findByRole('menuitemcheckbox', { name: '仅看未读' }))
+}
+
+async function clearListFilter(user: Pick<typeof userEvent, 'click'> = userEvent) {
+  await user.click(screen.getByRole('button', { name: '清除筛选' }))
+}
+
 function page(items: EmailSummary[] = [], nextCursor: string | null = null, headersComplete = true): EmailPage {
   return {
     items, nextCursor,
@@ -378,7 +388,7 @@ describe('synced inbox headers', () => {
     const pendingAll = deferred<EmailPage>()
     client.listEmails.mockImplementation((query) => query.unread ? Promise.resolve(page([email('unread')])) : pendingAll.promise)
     render(withTitleBar(<Workbench client={client} />))
-    await userEvent.click(await screen.findByRole('tab', { name: '未读' }))
+    await selectUnreadFilter()
     await screen.findByRole('list', { name: '邮件列表' })
     await act(async () => pendingAll.resolve(page([email('old', { isRead: true })])))
     expect(rows()).toHaveLength(1)
@@ -569,7 +579,7 @@ describe('synced inbox headers', () => {
     // the empty and filtered states below still explain it.
     expect(screen.queryByRole('status', { name: '邮件同步状态' })).not.toBeInTheDocument()
     expect(screen.queryByText(/邮件同步失败/)).not.toBeInTheDocument()
-    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await selectUnreadFilter()
     client.listEmails.mockResolvedValue(page([], null, false))
     await searchFor('没有')
     expect(await screen.findByText('没有匹配的邮件')).toBeInTheDocument()
@@ -702,7 +712,7 @@ describe('synced inbox headers', () => {
     client.getEmail.mockImplementation(async (id) => ({ ...detail(unread), summary: { ...unread, id, isRead: readIds.has(id) } }))
     render(withTitleBar(<Workbench client={client} />))
     await screen.findByRole('list', { name: '邮件列表' })
-    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await selectUnreadFilter()
     await waitFor(() => expect(rows()).toHaveLength(1))
     await userEvent.click(rows()[0])
     await screen.findByRole('heading', { name: unread.subject })
@@ -739,7 +749,7 @@ describe('synced inbox headers', () => {
     })
     render(<QueryClientProvider client={cache}>{withTitleBar(<Workbench client={client} />)}</QueryClientProvider>)
     await screen.findByRole('list', { name: '邮件列表' })
-    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await selectUnreadFilter()
     const list = screen.getByRole('list', { name: '邮件列表' })
     await waitFor(() => expect(list).not.toHaveAttribute('aria-busy'))
     const [unreadQuery] = cache.getQueryCache().findAll({ queryKey: mailKeys.emailLists(), type: 'active' })
@@ -753,7 +763,7 @@ describe('synced inbox headers', () => {
     expect(list).not.toHaveAttribute('aria-busy')
 
     await act(async () => refreshed.resolve(page([{ ...unread, isRead: true }, other])))
-    await userEvent.click(screen.getByRole('tab', { name: '全部' }))
+    await clearListFilter()
     expect(cache.getQueryCache().get(unreadQuery.queryHash)).toBeUndefined()
   })
 
@@ -961,7 +971,7 @@ describe('synced inbox headers', () => {
     const cache = createQueryClient()
     render(<QueryClientProvider client={cache}>{withTitleBar(<Workbench client={client} />)}</QueryClientProvider>)
     await screen.findByRole('list', { name: '邮件列表' })
-    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await selectUnreadFilter()
     const list = screen.getByRole('list', { name: '邮件列表' })
     await waitFor(() => expect(list).not.toHaveAttribute('aria-busy'))
     const [unreadQuery] = cache.getQueryCache().findAll({ queryKey: mailKeys.emailLists(), type: 'active' })
@@ -1001,7 +1011,7 @@ describe('synced inbox headers', () => {
 
     render(<QueryClientProvider client={cache}>{withTitleBar(<Workbench client={client} />)}</QueryClientProvider>)
     await screen.findByRole('list', { name: '邮件列表' })
-    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await selectUnreadFilter()
     const list = screen.getByRole('list', { name: '邮件列表' })
     await waitFor(() => expect(list).not.toHaveAttribute('aria-busy'))
 
@@ -1032,7 +1042,7 @@ describe('synced inbox headers', () => {
       return Promise.resolve(page([unread, other]))
     })
     await userEvent.click(screen.getByRole('button', { name: '收件箱' }))
-    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await selectUnreadFilter()
     const freshUnreadList = await screen.findByRole('list', { name: '邮件列表' })
     await waitFor(() => expect(freshUnreadList).not.toHaveAttribute('aria-busy'))
     await userEvent.click(within(freshUnreadList).getByText(unread.subject))
@@ -1048,7 +1058,7 @@ describe('synced inbox headers', () => {
       return page([unread, other])
     })
     await userEvent.click(screen.getByRole('button', { name: '收件箱' }))
-    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await selectUnreadFilter()
     const reenteredList = await screen.findByRole('list', { name: '邮件列表' })
     await waitFor(() => expect(reenteredList).not.toHaveAttribute('aria-busy'))
     expect(within(reenteredList).getByText(other.subject)).toBeInTheDocument()
@@ -1088,7 +1098,7 @@ describe('synced inbox headers', () => {
     const cache = createQueryClient()
     render(<QueryClientProvider client={cache}>{withTitleBar(<Workbench client={client} />)}</QueryClientProvider>)
     await screen.findByRole('list', { name: '邮件列表' })
-    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await selectUnreadFilter()
     const list = screen.getByRole('list', { name: '邮件列表' })
     await waitFor(() => expect(within(list).getAllByRole('listitem')).toHaveLength(4))
     const [unreadQuery] = cache.getQueryCache().findAll({ queryKey: mailKeys.emailLists(), type: 'active' })
@@ -1111,7 +1121,7 @@ describe('synced inbox headers', () => {
     expect(within(u3Row).queryByLabelText('未读')).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: u3.subject })).toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('tab', { name: '全部' }))
+    await clearListFilter()
     expect(cache.getQueryCache().get(unreadQuery.queryHash)).toBeUndefined()
   })
 
@@ -1296,9 +1306,9 @@ describe('folding the reader away', () => {
     await userEvent.click(toggle())
     await waitFor(() => expect(toggle()).toHaveAttribute('aria-label', '展开邮件内容'))
     // Sync and list refreshes do not unfold it.
-    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await selectUnreadFilter()
     expect(toggle()).toHaveAttribute('aria-label', '展开邮件内容')
-    await userEvent.click(screen.getByRole('tab', { name: '全部' }))
+    await clearListFilter()
 
     await userEvent.click(rows()[0])
     await waitFor(() => expect(toggle()).toHaveAttribute('aria-label', '收起邮件内容'))
@@ -1715,7 +1725,7 @@ describe('single-pane reading', () => {
     expect(screen.queryByRole('button', { name: /^(收起|展开)邮件内容$/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '未选择邮件' })).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('tab', { name: '未读' }))
+    await selectUnreadFilter(user)
     const row = within(list).getByRole('button', { name: /邮件 one/ })
     const viewport = list.closest('[data-slot="scroll-area-viewport"]')!
     viewport.scrollTop = 80
@@ -1728,7 +1738,7 @@ describe('single-pane reading', () => {
 
     await user.click(back)
     expect(screen.getByRole('list', { name: '邮件列表' })).toBe(list)
-    expect(screen.getByRole('tab', { name: '未读' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('button', { name: '筛选：仅看未读' })).toBeInTheDocument()
     expect(viewport.scrollTop).toBe(80)
     await waitFor(() => expect(row).toHaveFocus())
 

@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
-import type { AccountSyncState, EmailPage, EmailSummary, Folder, MailStateChanged } from '@/generated/accounts'
+import type { AccountSyncState, EmailDetail, EmailPage, EmailSummary, Folder, MailStateChanged } from '@/generated/accounts'
 import { exampleAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { Toaster } from '@/components/ui/toast'
 import { withTitleBar } from '@/test/title-bar'
@@ -113,6 +113,16 @@ describe('Workbench Focused Inbox category navigation and batch actions', () => 
       from: { name: 'GitHub', address: 'notifications@github.com' },
       category: 'notifications',
     })
+    const emailById = new Map<string, EmailSummary>([
+      [personalMail.id, personalMail],
+      [notifGroup.id, { ...notifGroup, categoryGroup: undefined, senderGroup: null }],
+      [githubSingle.id, githubSingle],
+    ])
+    client.getEmail.mockImplementation(async (id): Promise<EmailDetail> => {
+      const summary = emailById.get(id)
+      if (!summary) throw new Error('not found')
+      return { summary, to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] }
+    })
 
     client.listEmails.mockImplementation(async (query) => {
       if (query.fromAddress === 'notifications@github.com' || query.correspondentAddresses?.includes('notifications@github.com')) return makePage([githubSingle])
@@ -128,18 +138,26 @@ describe('Workbench Focused Inbox category navigation and batch actions', () => 
     expect(within(list).getByText('午餐安排')).toBeInTheDocument()
     expect(within(list).getByText('通知')).toBeInTheDocument()
 
-    // Click Notifications category row -> enters Notifications sub-view.
+    // Click Notifications category row -> enters Notifications sub-view and previews newest mail without auto-marking read.
     await user.click(within(list).getByText('通知'))
     await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: '通知' })).toBeInTheDocument())
     expect(screen.getByRole('button', { name: '返回收件箱' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 2, name: 'PR #101 merged' })).toBeInTheDocument()
+    expect(client.setFlag).not.toHaveBeenCalled()
 
-    // Drill into aggregated GitHub sender inside Notifications sub-view.
+    // Drill into aggregated GitHub sender inside Notifications sub-view -> opens newest mail normally and marks it read.
     const subList = await screen.findByRole('list', { name: '邮件列表' })
     await user.click(within(subList).getByText('GitHub'))
     await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'GitHub' })).toBeInTheDocument())
     expect(screen.getByRole('button', { name: '返回通知' })).toBeInTheDocument()
+    await waitFor(() => expect(client.setFlag).toHaveBeenCalledWith('n2', 'read', true))
 
-    // First Escape returns from GitHub -> Notifications (NOT directly to Inbox).
+    // First Escape closes the auto-opened reader, keeping the GitHub sub-view open.
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('heading', { level: 2, name: 'PR #101 merged' })).not.toBeInTheDocument())
+    expect(screen.getByRole('heading', { level: 1, name: 'GitHub' })).toBeInTheDocument()
+
+    // Second Escape returns from GitHub -> Notifications (NOT directly to Inbox).
     await user.keyboard('{Escape}')
     await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: '通知' })).toBeInTheDocument())
 
@@ -156,7 +174,7 @@ describe('Workbench Focused Inbox category navigation and batch actions', () => 
     await user.click(undoBtn)
     await waitFor(() => expect(client.undoArchive).toHaveBeenCalledWith('undo-cat-1'))
 
-    // Second Escape returns from Notifications -> Inbox.
+    // Third Escape returns from Notifications -> Inbox.
     await user.keyboard('{Escape}')
     await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: '收件箱' })).toBeInTheDocument())
   })
@@ -410,5 +428,148 @@ describe('Workbench Focused Inbox category navigation and batch actions', () => 
       false,
       false,
     ))
+  })
+
+  it('switches directly to Split List on the target category from the category row context menu', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const client = testClient([account])
+    client.listFolders.mockResolvedValue([inbox])
+    client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState(inbox.id)] })])
+    client.listMailCategories.mockResolvedValue([
+      {
+        id: 'personal', isBuiltin: true, name: '', icon: 'user', color: '#2563eb',
+        sortOrder: 0, enabled: true, foldInFocused: false, muteNotifications: false,
+        inboxUnreadCount: 0, inboxTotalCount: 0, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'notifications', isBuiltin: true, name: '', icon: 'notification', color: '#d97706',
+        sortOrder: 10, enabled: true, foldInFocused: true, muteNotifications: false,
+        inboxUnreadCount: 1, inboxTotalCount: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+      },
+    ])
+    const notifGroup = makeEmail('n1', {
+      subject: 'CI Build 112',
+      from: { name: 'Xcode Cloud', address: 'noreply@apple.com' },
+      category: 'notifications',
+      categoryGroup: { category: 'notifications', total: 1, unread: 1, senders: ['Xcode Cloud'] },
+    })
+    const notifItem = makeEmail('n1', {
+      subject: 'CI Build 112',
+      from: { name: 'Xcode Cloud', address: 'noreply@apple.com' },
+      category: 'notifications',
+    })
+    client.listEmails.mockImplementation(async (query) => (
+      query.category === 'notifications' ? makePage([notifItem]) : makePage([notifGroup])
+    ))
+
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    await user.pointer({ keys: '[MouseRight]', target: within(list).getByText('通知') })
+    await user.click(await screen.findByRole('menuitem', { name: '切换为分栏列表' }))
+
+    const tablist = await screen.findByRole('tablist', { name: '收件箱分类标签栏' })
+    await waitFor(() => expect(within(tablist).getByRole('tab', { name: /通知/ })).toHaveAttribute('aria-selected', 'true'))
+    expect(screen.getByRole('button', { name: '切换收件箱视图模式' })).toHaveTextContent('分栏')
+  })
+
+  it('does not auto-open the reader on category or sender group click in single-pane reading mode', async () => {
+    const user = userEvent.setup()
+    const client = testClient([account])
+    client.listFolders.mockResolvedValue([inbox])
+    client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState(inbox.id)] })])
+    const settings = await client.getSettings()
+    client.getSettings.mockResolvedValue({
+      ...settings,
+      settings: {
+        ...settings.settings,
+        layout: { ...settings.settings.layout, readingMode: 'single' },
+      },
+    })
+    const notifGroup = makeEmail('n2', {
+      subject: 'PR #101 merged',
+      from: { name: 'GitHub', address: 'notifications@github.com' },
+      category: 'notifications',
+      categoryGroup: { category: 'notifications', total: 2, unread: 1, senders: ['GitHub'] },
+    })
+    const githubGrouped = makeEmail('n2', {
+      subject: 'PR #101 merged',
+      from: { name: 'GitHub', address: 'notifications@github.com' },
+      category: 'notifications',
+      senderGroup: { address: 'notifications@github.com', total: 2, unread: 1 },
+    })
+    const githubSingle = makeEmail('n1', {
+      subject: 'PR #100 opened',
+      from: { name: 'GitHub', address: 'notifications@github.com' },
+      category: 'notifications',
+    })
+    client.listEmails.mockImplementation(async (query) => {
+      if (query.fromAddress === 'notifications@github.com' || query.correspondentAddresses?.includes('notifications@github.com')) return makePage([githubSingle])
+      if (query.category === 'notifications') return makePage([githubGrouped])
+      return makePage([notifGroup])
+    })
+
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    await user.click(within(list).getByText('通知'))
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: '通知' })).toBeInTheDocument())
+    expect(client.getEmail).not.toHaveBeenCalled()
+
+    const subList = await screen.findByRole('list', { name: '邮件列表' })
+    await user.click(within(subList).getByText('GitHub'))
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'GitHub' })).toBeInTheDocument())
+    expect(client.getEmail).not.toHaveBeenCalled()
+  })
+
+  it('preserves previewOnly across navigation back/forward and keeps category sub-view open if view save fails', async () => {
+    const user = userEvent.setup()
+    const client = testClient([account])
+    client.listFolders.mockResolvedValue([inbox])
+    client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState(inbox.id)] })])
+    const notifGroup = makeEmail('n2', {
+      subject: 'PR #101 merged',
+      from: { name: 'GitHub', address: 'notifications@github.com' },
+      category: 'notifications',
+      categoryGroup: { category: 'notifications', total: 1, unread: 1, senders: ['GitHub'] },
+    })
+    const notifItem = makeEmail('n2', {
+      subject: 'PR #101 merged',
+      from: { name: 'GitHub', address: 'notifications@github.com' },
+      category: 'notifications',
+    })
+    client.listEmails.mockImplementation(async (query) => (
+      query.category === 'notifications' ? makePage([notifItem]) : makePage([notifGroup])
+    ))
+    client.getEmail.mockImplementation(async (id): Promise<EmailDetail> => {
+      if (id !== notifItem.id) throw new Error('not found')
+      return { summary: notifItem, to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] }
+    })
+
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    await user.click(within(list).getByText('通知'))
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: '通知' })).toBeInTheDocument())
+    expect(await screen.findByRole('heading', { level: 2, name: 'PR #101 merged' })).toBeInTheDocument()
+    expect(client.setFlag).not.toHaveBeenCalled()
+
+    // Navigate back to Inbox via mouse Back, then forward again: previewOnly must survive and NOT auto-mark read.
+    await user.pointer({ keys: '[MouseLeft]', target: document.body })
+    const backEvent = new MouseEvent('mouseup', { bubbles: true, button: 3 })
+    document.body.dispatchEvent(backEvent)
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: '收件箱' })).toBeInTheDocument())
+    const forwardEvent = new MouseEvent('mouseup', { bubbles: true, button: 4 })
+    document.body.dispatchEvent(forwardEvent)
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: '通知' })).toBeInTheDocument())
+    expect(await screen.findByRole('heading', { level: 2, name: 'PR #101 merged' })).toBeInTheDocument()
+    expect(client.setFlag).not.toHaveBeenCalled()
+
+    // Failed view switch from the category sub-view keeps the user inside Notifications instead of kicking them out.
+    client.updateSettings.mockRejectedValueOnce(new Error('disk full'))
+    await user.click(screen.getByRole('button', { name: '切换收件箱视图模式' }))
+    await user.click(within(await screen.findByRole('radiogroup', { name: '选择您的收件箱视图' })).getByRole('radio', { name: /分栏列表/ }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenCalled())
+    expect(screen.getByRole('heading', { level: 1, name: '通知' })).toBeInTheDocument()
   })
 })

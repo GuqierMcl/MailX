@@ -97,7 +97,8 @@ export type EmailMenuCallbacks = {
   /** Opens the Edit Category dialog for a folded category group row. */
   onEditCategory?: (category: MailCategoryDef) => void
   /** Category group row actions (when right-clicking a folded category row). */
-  onOpenCategory?: (category: MailCategory) => void
+  onOpenCategory?: (category: MailCategory, previewEmail?: EmailSummary) => void
+  onSwitchCategoryToSplit?: (category: MailCategory) => void
   onMarkCategoryRead?: (category: MailCategory, unreadCount: number) => void
   onArchiveCategory?: (category: MailCategory) => void
   /** The sender whose contact view is on screen, if any; "view" is not offered for it again. */

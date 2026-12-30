@@ -35,6 +35,7 @@ type ContactCallbacks =
   | 'onCreateCategory'
   | 'onEditCategory'
   | 'onOpenCategory'
+  | 'onSwitchCategoryToSplit'
   | 'onMarkCategoryRead'
   | 'onArchiveCategory'
   | 'viewingContact'

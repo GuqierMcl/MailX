@@ -425,8 +425,9 @@ describe('which mailbox a message belongs to', () => {
         onLoadMore={vi.fn()}
       />,
     )
-    const heading = screen.getByRole('heading', { level: 1 })
-    const stack = heading.parentElement!
+    const heading = screen.getByRole('heading', { level: 1, name: '收件箱' })
+    const titleRow = heading.parentElement!
+    const stack = titleRow.parentElement!
     expect(stack).toHaveClass('flex-col')
     expect(within(heading).getByText('收件箱')).toBeInTheDocument()
     const subtitle = stack.querySelector('[data-slot="account-tag"]')!
@@ -1203,9 +1204,9 @@ describe('focused inbox category rows, mode switcher, and category sub-view', ()
     expect(within(row).queryByRole('button', { name: '删除' })).not.toBeInTheDocument()
     expect(within(row).queryByRole('button', { name: '标为已读' })).not.toBeInTheDocument()
 
-    // Clicking opens the category sub-view instead of opening the representative email.
+    // Clicking opens the category sub-view with the representative newest email for split-reader preview.
     await user.click(row)
-    expect(onOpenCategory).toHaveBeenCalledWith('notifications')
+    expect(onOpenCategory).toHaveBeenCalledWith('notifications', groupRow)
     expect(onSelect).not.toHaveBeenCalled()
   })
 
@@ -1231,29 +1232,99 @@ describe('focused inbox category rows, mode switcher, and category sub-view', ()
         search=""
         selectedId={null}
         previewLines="one"
-        inboxViewControl={{ value: 'focused', onChange, onOpenSettings }}
+        inboxViewControl={{
+          value: 'focused',
+          onChange,
+          onOpenSettings,
+          groupConversations: { checked: true, onChange: vi.fn() },
+          autoGroupSenders: { checked: false, onChange: vi.fn() },
+        }}
         onFilterChange={vi.fn()}
         onSelect={vi.fn()}
         onLoadMore={vi.fn()}
       />,
     )
+    const heading = screen.getByRole('heading', { level: 1, name: '收件箱' })
     const trigger = screen.getByRole('button', { name: '切换收件箱视图模式' })
-    const heading = trigger.closest('h1')
-    expect(heading).not.toBeNull()
-    expect(heading).toHaveClass('-ml-1.5', 'flex')
-    expect(trigger).not.toHaveClass('-ml-1.5', 'max-w-full')
-    expect(trigger.querySelector('h1')).toBeNull()
+    expect(trigger.closest('h1')).toBeNull()
+    expect(heading.querySelector('button')).toBeNull()
+    expect(trigger).toHaveTextContent('聚焦')
     await user.click(trigger)
     const group = await screen.findByRole('radiogroup', { name: '选择您的收件箱视图' })
     const focusedOption = within(group).getByRole('radio', { name: /聚焦列表/ })
     const simpleOption = within(group).getByRole('radio', { name: /简洁列表/ })
     expect(focusedOption).toBeChecked()
     expect(simpleOption).not.toBeChecked()
+    expect(screen.getByText('列表聚合搭配')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '打开收件箱视图设置' }))
     expect(onOpenSettings).toHaveBeenCalledTimes(1)
     await user.click(trigger)
     await user.click(within(await screen.findByRole('radiogroup', { name: '选择您的收件箱视图' })).getByRole('radio', { name: /简洁列表/ }))
     expect(onChange).toHaveBeenCalledWith('simple')
+  })
+
+  it('uses a compact filter icon when inactive and an active pill with one-click clear when filtered', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event')
+    const user = userEvent.setup()
+    const onFilterChange = vi.fn()
+    const { rerender } = render(
+      <EmailList
+        title="收件箱"
+        emails={[email('a')]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false}
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        selectedId={null}
+        previewLines="one"
+        onFilterChange={onFilterChange}
+        onSelect={vi.fn()}
+        onLoadMore={vi.fn()}
+      />,
+    )
+    expect(screen.queryByRole('tab', { name: '全部' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '筛选邮件' }))
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: '仅看未读' }))
+    expect(onFilterChange).toHaveBeenLastCalledWith('unread')
+
+    rerender(
+      <EmailList
+        title="收件箱"
+        emails={[email('a')]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false}
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="unread"
+        search=""
+        selectedId={null}
+        previewLines="one"
+        onFilterChange={onFilterChange}
+        onSelect={vi.fn()}
+        onLoadMore={vi.fn()}
+      />,
+    )
+    const activePill = screen.getByRole('button', { name: '筛选：仅看未读' })
+    expect(activePill).toHaveTextContent('未读')
+    await user.click(activePill)
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: '仅优先发件人' }))
+    expect(onFilterChange).toHaveBeenLastCalledWith('priority')
+    await user.click(screen.getByRole('button', { name: '清除筛选' }))
+    expect(onFilterChange).toHaveBeenLastCalledWith('all')
+    // Clearing via × keeps focus on the stable filter trigger button instead of dropping to document.body.
+    expect(activePill).toHaveFocus()
   })
 
   it('shows back button, mark-all-read, and archive-all in the category sub-view header', async () => {
@@ -1447,11 +1518,10 @@ describe('focused inbox category rows, mode switcher, and category sub-view', ()
       await user.click(within(mediumMenu).getByRole('menuitem', { name: '全部已读' }))
       expect(onMarkAllRead).toHaveBeenCalledTimes(1)
 
-      // Tight header (300px): Select also folds into `···`, keeping filter tabs visible.
+      // Tight header (300px): Select also folds into `···`, keeping filter button visible.
       emitWidth(300)
       expect(screen.queryByRole('button', { name: '选择' })).not.toBeInTheDocument()
-      expect(screen.getByRole('tab', { name: '全部' })).toBeInTheDocument()
-      expect(screen.getByRole('tab', { name: '未读' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '筛选邮件' })).toBeInTheDocument()
       await user.click(screen.getByRole('button', { name: '更多操作' }))
       const tightMenu = await screen.findByRole('menu')
       await user.click(within(tightMenu).getByRole('menuitem', { name: '选择' }))

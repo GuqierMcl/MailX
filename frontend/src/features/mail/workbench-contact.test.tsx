@@ -72,7 +72,7 @@ describe('the contact view', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Alice' })).toBeInTheDocument()
     expect(screen.getByText('alice@example.com')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '返回收件箱' })).toHaveTextContent('')
-    expect(screen.getByRole('tab', { name: '未读' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '筛选邮件' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '选择' })).toBeInTheDocument()
     const query = client.listEmails.mock.calls.at(-1)![0]
     expect(query).toMatchObject({
@@ -94,7 +94,8 @@ describe('the contact view', () => {
   it('keeps the filter and search inside the contact', async () => {
     const { client } = await setup()
     await enterContact()
-    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await userEvent.click(screen.getByRole('button', { name: '筛选邮件' }))
+    await userEvent.click(await screen.findByRole('menuitemcheckbox', { name: '仅看未读' }))
     await waitFor(() => expect(client.listEmails.mock.calls.at(-1)![0]).toMatchObject({ correspondentAddresses: ['alice@example.com'], unread: true }))
     expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('Alice')
   })
@@ -119,7 +120,8 @@ describe('the contact view', () => {
 
   it('does not carry the previous Unread rows into the contact view', async () => {
     const { client } = await setup()
-    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await userEvent.click(screen.getByRole('button', { name: '筛选邮件' }))
+    await userEvent.click(await screen.findByRole('menuitemcheckbox', { name: '仅看未读' }))
     await waitFor(() => expect(client.listEmails.mock.calls.at(-1)![0]).toMatchObject({ unread: true }))
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })

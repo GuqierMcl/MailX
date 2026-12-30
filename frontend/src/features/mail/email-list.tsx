@@ -8,9 +8,16 @@ import {
   Archive03Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
+  Cancel01Icon,
   CheckmarkSquare02Icon,
   Delete02Icon,
+  FilterHorizontalIcon,
+  FilterIcon,
+  FlashIcon,
   InboxIcon,
+  Layers01Icon,
+  LeftToRightListBulletIcon,
+  Mail01Icon,
   MailOpen01Icon,
   MoreHorizontalIcon,
   Search01Icon,
@@ -21,6 +28,7 @@ import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -143,6 +151,7 @@ type EmailListProps = Pick<
   | 'onCreateCategory'
   | 'onEditCategory'
   | 'onOpenCategory'
+  | 'onSwitchCategoryToSplit'
   | 'onMarkCategoryRead'
   | 'onArchiveCategory'
   | 'tags'
@@ -295,11 +304,11 @@ export type RevealRequest = { id: string; seq: number }
 
 const HEADER_FOLD_CATEGORY_ACTIONS_WIDTH = 440
 const HEADER_FOLD_SELECT_WIDTH = 340
+const HEADER_COMPACT_VIEW_PILL_WIDTH = 310
 
 export function EmailList(props: EmailListProps) {
   useTranslation()
   const { title, account, accountName, contact, categoryHeading, inboxViewControl, activeTag, filter, onFilterChange, selection, selectionActions, emptyFolderAction, sentView = false, blockedView = false, emails } = props
-  const [viewMenuOpen, setViewMenuOpen] = useState(false)
   const headerRef = useRef<HTMLDivElement>(null)
   const [headerWidth, setHeaderWidth] = useState(0)
 
@@ -318,25 +327,29 @@ export function EmailList(props: EmailListProps) {
   }, [])
 
   const selecting = Boolean(selection?.active && selectionActions)
-  const hasAccountSubtitle = Boolean(account || accountName)
   const showPriorityFilter = !sentView && !blockedView && !props.snoozedView && !categoryHeading && !activeTag
+  const canFilterUnread = !props.unreadView
+  const canFilterPriority = showPriorityFilter
+  const showFilterControl = !props.reminderFilter && (canFilterUnread || canFilterPriority)
+  const activeFilter: ListFilter = (!canFilterUnread && filter === 'unread') || (!canFilterPriority && filter === 'priority')
+    ? 'all'
+    : filter
   const hasCategoryActions = Boolean(categoryHeading && !contact && (categoryHeading.onMarkAllRead || categoryHeading.onArchiveAll))
   const hasEmptyFolderAction = Boolean(emptyFolderAction && !contact && !categoryHeading)
   const canEnterSelection = Boolean(selection && selectionActions)
   // `headerWidth === 0` (jsdom / before layout): keep all buttons inline.
-  const foldCategoryActions = hasCategoryActions && headerWidth > 0 && headerWidth < HEADER_FOLD_CATEGORY_ACTIONS_WIDTH
-  const foldEmptyFolder = hasEmptyFolderAction && headerWidth > 0 && headerWidth < HEADER_FOLD_CATEGORY_ACTIONS_WIDTH
-  const foldSelect = canEnterSelection && headerWidth > 0 && headerWidth < HEADER_FOLD_SELECT_WIDTH
+  const filterExtraWidth = activeFilter !== 'all' ? 60 : 0
+  const categoryExtraWidth = categoryHeading ? 64 : 0
+  const foldCategoryActions = hasCategoryActions && headerWidth > 0 && headerWidth < HEADER_FOLD_CATEGORY_ACTIONS_WIDTH + filterExtraWidth
+  const foldEmptyFolder = hasEmptyFolderAction && headerWidth > 0 && headerWidth < HEADER_FOLD_CATEGORY_ACTIONS_WIDTH + filterExtraWidth
+  const foldSelect = canEnterSelection && headerWidth > 0 && headerWidth < HEADER_FOLD_SELECT_WIDTH + filterExtraWidth
+  const compactViewBadge = headerWidth > 0 && headerWidth < HEADER_COMPACT_VIEW_PILL_WIDTH + filterExtraWidth + categoryExtraWidth
   const hasHeaderOverflow = foldCategoryActions || foldEmptyFolder || foldSelect
   const markAllReadDisabled = Boolean(categoryHeading && categoryHeading.countsKnown !== false && categoryHeading.unreadCount === 0)
   const hasSelectableEmails = emails.some((email) => !email.senderGroup && !email.categoryGroup)
   useSelectionKeys(headerRef, selection, selectionActions, hasSelectableEmails)
   return (
-    <Tabs
-      value={filter}
-      onValueChange={(value) => onFilterChange(value as ListFilter)}
-      className="flex h-full min-h-0 flex-col gap-0"
-    >
+    <div className="flex h-full min-h-0 flex-col gap-0">
       <div ref={headerRef} className="flex h-12 shrink-0 items-center gap-2 px-3">
         {selecting && selection && selectionActions ? (
           <>
@@ -348,91 +361,25 @@ export function EmailList(props: EmailListProps) {
             {contact ? (
               <ContactTitle contact={contact} />
             ) : categoryHeading ? (
-              <CategoryTitle heading={categoryHeading} account={account} accountName={accountName} />
+              <CategoryTitle
+                heading={categoryHeading}
+                account={account}
+                accountName={accountName}
+                inboxViewControl={inboxViewControl}
+                compactViewBadge={compactViewBadge}
+              />
             ) : (
               <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-                {inboxViewControl ? (
-                  <h1 className="-ml-1.5 flex min-w-0 text-base leading-tight font-semibold">
-                    <Popover open={viewMenuOpen} onOpenChange={setViewMenuOpen}>
-                      <PopoverTrigger
-                        data-slot="inbox-mode-trigger"
-                        aria-label={t('mail:inboxViewModeMenu')}
-                        className={cn(
-                          'flex max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-base leading-tight font-semibold transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                          hasAccountSubtitle ? 'py-0.5' : 'py-1',
-                        )}
-                      >
-                        <span className="min-w-0 truncate" title={title}>{title}</span>
-                        <HugeiconsIcon icon={ArrowDown01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                      </PopoverTrigger>
-                      <PopoverContent align="start" sideOffset={8} className="w-[412px] gap-3.5 rounded-2xl p-4 shadow-lg">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[13px] font-semibold text-foreground">
-                            {t('mail:chooseInboxView')}
-                          </span>
-                          {inboxViewControl.onOpenSettings && (
-                            <IconButton
-                              label={t('mail:openInboxViewSettings')}
-                              className="size-6 rounded-md text-muted-foreground hover:text-foreground"
-                              onClick={() => {
-                                setViewMenuOpen(false)
-                                inboxViewControl.onOpenSettings?.()
-                              }}
-                            >
-                              <HugeiconsIcon icon={Settings01Icon} className="size-3.5" aria-hidden />
-                            </IconButton>
-                          )}
-                        </div>
-                        <InboxViewCards
-                          value={inboxViewControl.value}
-                          ariaLabel={t('mail:chooseInboxView')}
-                          onChange={(next) => {
-                            inboxViewControl.onChange(next)
-                            setViewMenuOpen(false)
-                          }}
-                        />
-                        {inboxViewControl.groupConversations && (
-                          <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/45 px-3 py-2.5">
-                            <label htmlFor="inbox-group-conversations" className="flex min-w-0 cursor-pointer flex-col gap-0.5">
-                              <span className="text-xs font-medium text-foreground">
-                                {t('mail:inboxGroupConversations')}
-                              </span>
-                              <span className="text-[11px] leading-snug text-muted-foreground">
-                                {t('mail:inboxGroupConversationsHint')}
-                              </span>
-                            </label>
-                            <Switch
-                              id="inbox-group-conversations"
-                              checked={inboxViewControl.groupConversations.checked}
-                              onCheckedChange={inboxViewControl.groupConversations.onChange}
-                            />
-                          </div>
-                        )}
-                        {inboxViewControl.autoGroupSenders && (
-                          <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/45 px-3 py-2.5">
-                            <label htmlFor="inbox-auto-group-senders" className="flex min-w-0 cursor-pointer flex-col gap-0.5">
-                              <span className="text-xs font-medium text-foreground">
-                                {t('mail:inboxAutoGroupSenders')}
-                              </span>
-                              <span className="text-[11px] leading-snug text-muted-foreground">
-                                {t('mail:inboxAutoGroupSendersHint')}
-                              </span>
-                            </label>
-                            <Switch
-                              id="inbox-auto-group-senders"
-                              checked={inboxViewControl.autoGroupSenders.checked}
-                              onCheckedChange={inboxViewControl.autoGroupSenders.onChange}
-                            />
-                          </div>
-                        )}
-                      </PopoverContent>
-                    </Popover>
-                  </h1>
-                ) : activeTag ? (
+                {activeTag ? (
                   <div className="flex min-w-0 items-center gap-2">
                     <TagDot color={activeTag.color} className="size-2.5" />
                     <h1 className="min-w-0 truncate text-base leading-tight font-semibold" title={`${activeTag.name} · ${t('mail:tagTotalCount', { count: activeTag.totalCount })}`}>{activeTag.name}</h1>
                     <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">{activeTag.totalCount}</span>
+                  </div>
+                ) : inboxViewControl ? (
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <h1 className="min-w-0 truncate text-base leading-tight font-semibold" title={title}>{title}</h1>
+                    <InboxViewPopover control={inboxViewControl} compact={compactViewBadge} />
                   </div>
                 ) : (
                   <h1 className="min-w-0 truncate text-base leading-tight font-semibold" title={title}>{title}</h1>
@@ -559,12 +506,13 @@ export function EmailList(props: EmailListProps) {
                   </DropdownMenuContent>
                 </DropdownMenu>
               )}
-              {!props.reminderFilter && (
-                <TabsList>
-                  <TabsTrigger value="all">{t('mail:all')}</TabsTrigger>
-                  {!props.unreadView && <TabsTrigger value="unread">{t('mail:unread')}</TabsTrigger>}
-                  {showPriorityFilter && <TabsTrigger value="priority">{t('mail:priorityFilter')}</TabsTrigger>}
-                </TabsList>
+              {showFilterControl && (
+                <ListFilterControl
+                  filter={activeFilter}
+                  canFilterUnread={canFilterUnread}
+                  canFilterPriority={canFilterPriority}
+                  onChange={onFilterChange}
+                />
               )}
             </div>
           </>
@@ -603,19 +551,242 @@ export function EmailList(props: EmailListProps) {
         <p className="-mt-1 shrink-0 px-4 pb-1 text-xs text-muted-foreground">{t('mail:selectionLimit')}</p>
       )}
       <EmailRows key={props.archiveScope} {...props} filter={props.unreadView && filter === 'all' ? 'unread' : filter} selection={selectionActions ? selection : undefined} />
-    </Tabs>
+    </div>
   )
 }
 
-/** Back button, then the category icon + title (+ optional single-account tag). */
+function InboxViewPopover({
+  control,
+  compact = false,
+}: {
+  control: InboxViewControl
+  compact?: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  const icon = control.value === 'split'
+    ? FilterHorizontalIcon
+    : control.value === 'simple'
+      ? LeftToRightListBulletIcon
+      : Layers01Icon
+  const shortLabel = control.value === 'split'
+    ? t('mail:inboxViewShortSplit')
+    : control.value === 'simple'
+      ? t('mail:inboxViewShortSimple')
+      : t('mail:inboxViewShortFocused')
+  const fullLabel = control.value === 'split'
+    ? t('mail:splitInboxTitle')
+    : control.value === 'simple'
+      ? t('mail:classicInboxTitle')
+      : t('mail:focusedInboxTitle')
+  const activeExtras: string[] = []
+  if (control.groupConversations?.checked) activeExtras.push(t('mail:inboxGroupConversations'))
+  if (control.autoGroupSenders?.checked) activeExtras.push(t('mail:inboxAutoGroupSenders'))
+  const tooltip = activeExtras.length > 0 ? `${fullLabel} · ${activeExtras.join(' · ')}` : fullLabel
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        data-slot="inbox-mode-trigger"
+        aria-label={t('mail:inboxViewModeMenu')}
+        aria-description={tooltip}
+        title={tooltip}
+        className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-muted/65 px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      >
+        <HugeiconsIcon icon={icon} className="size-3 shrink-0" aria-hidden />
+        {!compact && <span>{shortLabel}</span>}
+        <HugeiconsIcon icon={ArrowDown01Icon} className="size-3 shrink-0 opacity-75" aria-hidden />
+      </PopoverTrigger>
+      <PopoverContent align="start" sideOffset={8} className="w-[412px] max-w-[calc(100vw-1.5rem)] gap-3.5 rounded-2xl p-4 shadow-lg">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[13px] font-semibold text-foreground">
+            {t('mail:chooseInboxView')}
+          </span>
+          {control.onOpenSettings && (
+            <IconButton
+              label={t('mail:openInboxViewSettings')}
+              className="size-6 rounded-md text-muted-foreground hover:text-foreground"
+              onClick={() => {
+                setOpen(false)
+                control.onOpenSettings?.()
+              }}
+            >
+              <HugeiconsIcon icon={Settings01Icon} className="size-3.5" aria-hidden />
+            </IconButton>
+          )}
+        </div>
+        <InboxViewCards
+          value={control.value}
+          ariaLabel={t('mail:chooseInboxView')}
+          onChange={(next) => {
+            control.onChange(next)
+            setOpen(false)
+          }}
+        />
+        {(control.groupConversations || control.autoGroupSenders) && (
+          <div className="flex flex-col gap-2">
+            <span className="px-0.5 text-[11px] font-medium text-muted-foreground">
+              {t('mail:inboxGroupingSectionTitle')}
+            </span>
+            {control.groupConversations && (
+              <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/45 px-3 py-2.5">
+                <label htmlFor="inbox-group-conversations" className="flex min-w-0 cursor-pointer flex-col gap-0.5">
+                  <span className="text-xs font-medium text-foreground">
+                    {t('mail:inboxGroupConversations')}
+                  </span>
+                  <span className="text-[11px] leading-snug text-muted-foreground">
+                    {t('mail:inboxGroupConversationsHint')}
+                  </span>
+                </label>
+                <Switch
+                  id="inbox-group-conversations"
+                  checked={control.groupConversations.checked}
+                  onCheckedChange={control.groupConversations.onChange}
+                />
+              </div>
+            )}
+            {control.autoGroupSenders && (
+              <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/45 px-3 py-2.5">
+                <label htmlFor="inbox-auto-group-senders" className="flex min-w-0 cursor-pointer flex-col gap-0.5">
+                  <span className="text-xs font-medium text-foreground">
+                    {t('mail:inboxAutoGroupSenders')}
+                  </span>
+                  <span className="text-[11px] leading-snug text-muted-foreground">
+                    {t('mail:inboxAutoGroupSendersHint')}
+                  </span>
+                </label>
+                <Switch
+                  id="inbox-auto-group-senders"
+                  checked={control.autoGroupSenders.checked}
+                  onCheckedChange={control.autoGroupSenders.onChange}
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+function ListFilterControl({
+  filter,
+  canFilterUnread,
+  canFilterPriority,
+  onChange,
+}: {
+  filter: ListFilter
+  canFilterUnread: boolean
+  canFilterPriority: boolean
+  onChange: (next: ListFilter) => void
+}) {
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const active = filter !== 'all'
+  const activeLabel = filter === 'unread' ? t('mail:unread') : t('mail:priorityFilter')
+  const triggerAriaLabel = filter === 'unread'
+    ? t('mail:activeFilterUnread')
+    : filter === 'priority'
+      ? t('mail:activeFilterPriority')
+      : t('mail:filterMail')
+
+  return (
+    <div
+      data-slot={active ? 'list-filter-pill' : 'list-filter-control'}
+      className={cn(
+        'inline-flex h-7 shrink-0 items-center',
+        active && 'rounded-full bg-primary/12 text-xs font-medium text-primary',
+      )}
+    >
+      <DropdownMenu>
+        <Tooltip>
+          <TooltipTrigger
+            render={(
+              <DropdownMenuTrigger
+                render={(
+                  <button
+                    ref={triggerRef}
+                    type="button"
+                    data-slot="list-filter-trigger"
+                    aria-label={triggerAriaLabel}
+                    className={cn(
+                      'inline-flex h-full cursor-pointer items-center justify-center transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                      active
+                        ? 'gap-1 rounded-l-full pr-1 pl-2 hover:bg-primary/10'
+                        : 'w-7 rounded-md text-muted-foreground hover:bg-muted hover:text-foreground',
+                    )}
+                  />
+                )}
+              />
+            )}
+          >
+            {active ? (
+              <>
+                {filter === 'priority' ? (
+                  <HugeiconsIcon icon={FlashIcon} className="size-3 shrink-0" aria-hidden />
+                ) : (
+                  <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden />
+                )}
+                <span>{activeLabel}</span>
+              </>
+            ) : (
+              <HugeiconsIcon icon={FilterIcon} className="size-3.5" aria-hidden />
+            )}
+          </TooltipTrigger>
+          <TooltipContent>{triggerAriaLabel}</TooltipContent>
+        </Tooltip>
+        <DropdownMenuContent align="end" className="w-44">
+          {canFilterUnread && (
+            <DropdownMenuCheckboxItem
+              closeOnClick
+              checked={filter === 'unread'}
+              onCheckedChange={(checked) => onChange(checked ? 'unread' : 'all')}
+            >
+              <HugeiconsIcon icon={Mail01Icon} />
+              <span>{t('mail:filterUnreadOnly')}</span>
+            </DropdownMenuCheckboxItem>
+          )}
+          {canFilterPriority && (
+            <DropdownMenuCheckboxItem
+              closeOnClick
+              checked={filter === 'priority'}
+              onCheckedChange={(checked) => onChange(checked ? 'priority' : 'all')}
+            >
+              <HugeiconsIcon icon={FlashIcon} />
+              <span>{t('mail:filterPriorityOnly')}</span>
+            </DropdownMenuCheckboxItem>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {active && (
+        <button
+          type="button"
+          aria-label={t('mail:clearFilter')}
+          title={t('mail:clearFilter')}
+          onClick={() => {
+            onChange('all')
+            triggerRef.current?.focus()
+          }}
+          className="inline-flex h-full cursor-pointer items-center rounded-r-full pr-1.5 pl-0.5 transition-colors hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          <HugeiconsIcon icon={Cancel01Icon} className="size-3" aria-hidden />
+        </button>
+      )}
+    </div>
+  )
+}
+
+/** Back button, then the category icon + title (+ optional view switcher & single-account tag). */
 function CategoryTitle({
   heading,
   account,
   accountName,
+  inboxViewControl,
+  compactViewBadge = false,
 }: {
   heading: CategoryHeading
   account?: (Pick<Account, 'displayName' | 'color'> & { emailAddress?: string }) | null
   accountName?: string
+  inboxViewControl?: InboxViewControl
+  compactViewBadge?: boolean
 }) {
   const icon = categoryIconElement(
     heading.categoryDef?.icon
@@ -645,6 +816,9 @@ function CategoryTitle({
             )}
           />
           <h1 className="min-w-0 truncate text-base leading-tight font-semibold" title={heading.title}>{heading.title}</h1>
+          {inboxViewControl && (
+            <InboxViewPopover control={inboxViewControl} compact={compactViewBadge} />
+          )}
         </div>
         {account ? (
           <AccountTag
@@ -744,7 +918,7 @@ function useSelectionKeys(
   }, [enabled])
 }
 
-function EmailRows({ archiveSource, swipe, moving, contact, activeTag, categories, categoriesById, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, onPrint, initialScrollTop, scrollRestore, onScrollOffset, onOpenSenderGroup, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onCreateCategory, onEditCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, reminderFilter, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, searchQuery, hasDateFilter, hasCategoryFilter, onDateGroup, indexedBodies = 0, searchScopeSwitch, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, tagIndicator, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onSetAside, onUnsetAside, canSetAside, onWatchReply, onUnwatchReply, onOpenCustomWatchReply, canWatchReply, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, canDragEmails = false, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ archiveSource, swipe, moving, contact, activeTag, categories, categoriesById, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, onPrint, initialScrollTop, scrollRestore, onScrollOffset, onOpenSenderGroup, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onCreateCategory, onEditCategory, onOpenCategory, onSwitchCategoryToSplit, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, reminderFilter, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, searchQuery, hasDateFilter, hasCategoryFilter, onDateGroup, indexedBodies = 0, searchScopeSwitch, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, tagIndicator, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onSetAside, onUnsetAside, canSetAside, onWatchReply, onUnwatchReply, onOpenCustomWatchReply, canWatchReply, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, canDragEmails = false, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const highlightMap = useMemo(() => parseMailSearchHighlights(searchQuery ?? search), [searchQuery, search])
   const metrics = DENSITY_METRICS[listDensity]
@@ -848,7 +1022,7 @@ function EmailRows({ archiveSource, swipe, moving, contact, activeTag, categorie
       verification={verification}
       viewingContact={contact ? { address: contact.address, senderName: contact.senderName ?? null, subject: contact.subject, folderGroup: contact.folderGroup } : null} onOpenSenderGroup={onOpenSenderGroup} onViewContact={onViewContact} onAggregate={onAggregate} onRenameAggregation={onRenameAggregation} onGroupMode={onGroupMode} onSubjectAction={onSubjectAction} isAggregated={isAggregated}
       onSetPriority={onSetPriority} isPriority={isPriority} onBlockSender={onBlockSender} onUnblockSender={onUnblockSender} isBlocked={isBlocked} isOwnSender={isOwnSender}
-      categories={categories} categoriesById={categoriesById} getSenderCategory={getSenderCategory} onSetSenderCategory={onSetSenderCategory} onCreateCategory={onCreateCategory} onEditCategory={onEditCategory} onOpenCategory={onOpenCategory} onMarkCategoryRead={onMarkCategoryRead} onArchiveCategory={onArchiveCategory}
+      categories={categories} categoriesById={categoriesById} getSenderCategory={getSenderCategory} onSetSenderCategory={onSetSenderCategory} onCreateCategory={onCreateCategory} onEditCategory={onEditCategory} onOpenCategory={onOpenCategory} onSwitchCategoryToSplit={onSwitchCategoryToSplit} onMarkCategoryRead={onMarkCategoryRead} onArchiveCategory={onArchiveCategory}
       activeTagId={activeTag?.id ?? null} tags={tags} tagsById={tagsById} onToggleTag={onToggleTag} onOpenTagPicker={onOpenTagPicker} onCreateRule={onCreateRule} onPrint={onPrint}
       initialScrollTop={initialScrollTop} scrollRestore={scrollRestore} onScrollOffset={onScrollOffset} reveal={reveal}
       historyCoverage={historyCoverage}
@@ -983,6 +1157,7 @@ type VirtualRowsProps = {
   | 'onCreateCategory'
   | 'onEditCategory'
   | 'onOpenCategory'
+  | 'onSwitchCategoryToSplit'
   | 'onMarkCategoryRead'
   | 'onArchiveCategory'
   | 'tags'
@@ -997,7 +1172,7 @@ type VirtualRowsProps = {
   tagsById?: ReadonlyMap<string, MailTag>
 }
 
-function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, tagIndicator, groupByDate, weekStartsOn, onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onSetAside, onUnsetAside, canSetAside, onWatchReply, onUnwatchReply, onOpenCustomWatchReply, canWatchReply, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, searchScopeSwitch, highlightMap, onSelect, onLoadMore, canDragEmails, selection, viewingContact, onOpenSenderGroup, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, categories, categoriesById, getSenderCategory, onSetSenderCategory, onCreateCategory, onEditCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, activeTagId = null, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, onPrint, initialScrollTop, scrollRestore, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
+function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, tagIndicator, groupByDate, weekStartsOn, onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onSetAside, onUnsetAside, canSetAside, onWatchReply, onUnwatchReply, onOpenCustomWatchReply, canWatchReply, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, searchScopeSwitch, highlightMap, onSelect, onLoadMore, canDragEmails, selection, viewingContact, onOpenSenderGroup, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, categories, categoriesById, getSenderCategory, onSetSenderCategory, onCreateCategory, onEditCategory, onOpenCategory, onSwitchCategoryToSplit, onMarkCategoryRead, onArchiveCategory, activeTagId = null, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, onPrint, initialScrollTop, scrollRestore, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
@@ -1259,12 +1434,12 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
   const clickRow = (email: EmailSummary, intent: RowClick) => {
     if (email.categoryGroup) {
       if (!selection?.active && email.categoryGroup.category !== 'personal') {
-        onOpenCategory?.(email.categoryGroup.category)
+        onOpenCategory?.(email.categoryGroup.category, email)
       }
       return
     }
-    // A group row opens the sender's list; it is not a message, so it never opens in the
-    // reader nor takes part in picking (picking mode ignores it).
+    // A group row opens the sender's list (and in split view auto-opens its newest
+    // message in the reader); it never takes part in multi-select picking.
     if (email.senderGroup) {
       if (!selection?.active) (onOpenSenderGroup ?? onViewContact)?.(email)
       return
@@ -1501,6 +1676,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
             onCreateCategory={sentView || menu.email.categoryGroup ? undefined : onCreateCategory}
             onEditCategory={onEditCategory}
             onOpenCategory={onOpenCategory}
+            onSwitchCategoryToSplit={onSwitchCategoryToSplit}
             onMarkCategoryRead={onMarkCategoryRead}
             onArchiveCategory={onArchiveCategory}
             tags={menu.email.senderGroup || menu.email.categoryGroup ? undefined : tags}
