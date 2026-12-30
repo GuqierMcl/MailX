@@ -28,7 +28,7 @@ describe("release-collect helpers", () => {
         "server/src/main.rs",
         "Dockerfile",
         ".dockerignore",
-        "compose.example.yaml",
+        "compose.yml",
         "mobile-ffi/src/lib.rs",
         "mobile/App.tsx",
         "frontend/src/App.tsx",
@@ -39,17 +39,17 @@ describe("release-collect helpers", () => {
     ).toEqual(["ci/scripts", "core", "frontend", "guides", "host-rpc", "locales", "mobile", "server"]);
   });
 
-  test("isUnreleasedHostOnly detects commits restricted to unreleased hosts", () => {
+  test("isUnreleasedHostOnly detects commits restricted to mobile-only paths", () => {
     expect(isUnreleasedHostOnly([])).toBe(false);
     expect(
       isUnreleasedHostOnly([
         "server/src/main.rs",
         "Dockerfile",
         ".dockerignore",
-        "compose.example.yaml",
+        "compose.yml",
         "docs/architecture/web-server.md",
       ]),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       isUnreleasedHostOnly([
         "mobile-ffi/src/lib.rs",
@@ -57,11 +57,11 @@ describe("release-collect helpers", () => {
         "docs/architecture/mobile.md",
       ]),
     ).toBe(true);
-    expect(isUnreleasedHostOnly(["server/src/main.rs", "core/src/lib.rs"])).toBe(false);
-    expect(isUnreleasedHostOnly(["server/src/main.rs", "host-rpc/src/lib.rs"])).toBe(false);
-    expect(isUnreleasedHostOnly(["server/src/main.rs", "frontend/src/App.tsx"])).toBe(false);
+    expect(isUnreleasedHostOnly(["mobile-ffi/src/lib.rs", "core/src/lib.rs"])).toBe(false);
+    expect(isUnreleasedHostOnly(["mobile/App.tsx", "host-rpc/src/lib.rs"])).toBe(false);
+    expect(isUnreleasedHostOnly(["mobile/App.tsx", "frontend/src/App.tsx"])).toBe(false);
     expect(isUnreleasedHostOnly(["mobile-ffi/src/lib.rs", "desktop/src/main.rs"])).toBe(false);
-    expect(isUnreleasedHostOnly(["server/src/main.rs", "locales/en/mail.json"])).toBe(false);
+    expect(isUnreleasedHostOnly(["mobile/App.tsx", "locales/en/mail.json"])).toBe(false);
     expect(isUnreleasedHostOnly(["server/src/main.rs", "mcp-server/src/handler.rs"])).toBe(false);
     expect(isUnreleasedHostOnly(["server/src/main.rs", "docs/guides/en/index.md"])).toBe(false);
     expect(isUnreleasedHostOnly(["docs/architecture/overview.md"])).toBe(false);
@@ -85,14 +85,14 @@ describe("release-collect helpers", () => {
         },
         {
           shortSha: "def5678",
-          subject: "feat(server): add healthcheck (#310)",
+          subject: "feat(mobile): add offline inbox cache (#310)",
           prNumber: 310,
-          prTitle: "feat(server): add healthcheck",
+          prTitle: "feat(mobile): add offline inbox cache",
           prUrl: "https://github.com/GuqierMcl/MailX/pull/310",
-          labels: ["platform:server"],
-          areas: ["server"],
+          labels: ["platform:ios"],
+          areas: ["mobile"],
           unreleasedHostOnly: true,
-          summary: "Add Docker healthcheck subcommand.",
+          summary: "Cache inbox list on mobile.",
         },
       ],
     });
@@ -100,7 +100,7 @@ describe("release-collect helpers", () => {
     expect(md).toContain("## [#281](https://github.com/GuqierMcl/MailX/pull/281) feat(mail): swipe\n");
     expect(md).toContain("**Summary**: Swipe inbox messages.");
     expect(md).toContain(
-      "## [#310](https://github.com/GuqierMcl/MailX/pull/310) feat(server): add healthcheck [unreleased-host-only]\n",
+      "## [#310](https://github.com/GuqierMcl/MailX/pull/310) feat(mobile): add offline inbox cache [unreleased-host-only]\n",
     );
   });
 });

@@ -11,30 +11,30 @@ MailX Server 在自己的电脑或 NAS 上持续收信。你可以从多个浏�
 
 **首个完成注册的人取得实例所有权。** 先把访问范围限制在部署者本人，使用空数据目录。从旧版测试实例切换时，推荐保留旧卷和配套主密钥，在新卷上重新配置全部设置。切换前按[迁移指南](/zh-CN/docs/self-hosting-migration/)检查仅保存在旧站的数据。
 
-在本机或 NAS 上准备 Docker。请核对发行说明，选择明确支持单主人注册的预构建镜像。若该功能尚未发布，可直接从包含此功能的源码启动。
+在本机或 NAS 上准备 Docker。核对发行说明并确认镜像标签包含所需功能；如需体验尚未发版的最新提交，也可直接从仓库源码构建启动。
 
 ### 用 Compose 启动
 
-已有预构建镜像时，将 `compose.example.yaml` 放到新的部署目录。在同目录的 `.env` 中设置 `MAILX_IMAGE`，值为已核实的镜像名称及版本或摘要。例如使用本地构建的镜像时，写入 `MAILX_IMAGE=mailx-server:single-owner`。在部署目录运行下列命令。
+将仓库根目录的 `compose.yml` 下载或复制到新的部署目录，直接运行下列命令即可拉取并启动预构建镜像（默认 `ghcr.io/guqiermcl/mailx-server:latest`）。如需固定版本、摘要或本地镜像，可在同目录的 `.env` 中设置 `MAILX_IMAGE`（例如 `MAILX_IMAGE=ghcr.io/guqiermcl/mailx-server:0.10`）。
 
 ```sh
-docker compose -f compose.example.yaml up -d --no-build
+docker compose up -d
 ```
 
-从源码启动时，在仓库根目录直接执行下面的命令。首次构建需要下载依赖。两种方式都将数据保存在 Compose 文件旁的 `mailx-data/`。
+从源码启动时，在仓库根目录取消 `compose.yml` 中的 `# build: .` 注释并执行下面的命令。首次构建需要下载依赖。两种方式都将数据保存在 Compose 文件旁的 `mailx-data/`。
 
 ```sh
-docker compose -f compose.example.yaml up -d --build
+docker compose up -d --build
 ```
 
 ### 用 Docker 启动
 
-也可以直接用 Docker，数据写入名为 `mailx-data` 的卷。下面的命令使用本地镜像，先在仓库根目录运行 `docker build -t mailx-server:single-owner .`。已有预构建镜像时，直接把最后一行换成该镜像的完整名称。
+也可以直接用 Docker，数据写入名为 `mailx-data` 的卷。下面的命令直接拉取官方预构建镜像；如需从源码本地构建，可先在仓库根目录运行 `docker build -t mailx-server:local .`，再将最后一行替换为 `mailx-server:local`。
 
 ```sh
 docker run -d --name mailx --restart unless-stopped \
   -p 8080:8080 -v mailx-data:/data \
-  mailx-server:single-owner
+  ghcr.io/guqiermcl/mailx-server:latest
 ```
 
 ### 在浏览器完成初始化
@@ -50,7 +50,7 @@ docker run -d --name mailx --restart unless-stopped \
 如需在开放端口前完成注册，先准备好镜像，暂缓执行 `up`。在可信终端运行以下命令，使用与服务相同的数据卷、主密钥和用户身份。空卷和已经建库但尚未注册的实例都可以使用。
 
 ```sh
-docker compose -f compose.example.yaml run --rm --no-deps mailx \
+docker compose run --rm --no-deps mailx \
   init-owner --email owner@example.com
 ```
 
@@ -77,7 +77,7 @@ case "$rc" in
 esac
 ```
 
-使用 Compose 时，确认退出码为 `0` 或 `3` 后运行 `docker compose -f compose.example.yaml up -d`。命令行创建的主人默认未启用两步验证。首次登录后请在**设置 → 账户与安全**修改初始密码并启用两步验证。需要 OIDC 时，在网页中绑定身份。
+使用 Compose 时，确认退出码为 `0` 或 `3` 后运行 `docker compose up -d`。命令行创建的主人默认未启用两步验证。首次登录后请在**设置 → 账户与安全**修改初始密码并启用两步验证。需要 OIDC 时，在网页中绑定身份。
 
 ### 登录与账户安全
 
@@ -136,7 +136,7 @@ docker run -d --name mailx \
   -p 8080:8080 \
   -e PUID=1000 -e PGID=1000 \
   -v /vol1/docker/mailx:/data \
-  mailx-server:single-owner
+  ghcr.io/guqiermcl/mailx-server:latest
 ```
 
 若使用 `docker run --user <uid>:<gid>` 直接以非 root 用户运行容器，入口脚本会跳过权限调整并直接启动服务进程。 请预先让该用户有权读写数据目录，并能读取外置密钥。
@@ -329,26 +329,26 @@ mail-body.example.net {
 
 ### 恢复主人登录
 
-在可信终端对已注册的实例执行恢复命令。以下示例适用于正在运行的 Compose 服务，请将邮箱替换成今后的登录地址。使用 Docker 命令启动时，将 `docker compose -f compose.example.yaml exec mailx` 换成 `docker exec mailx`。
+在可信终端对已注册的实例执行恢复命令。以下示例适用于正在运行的 Compose 服务，请将邮箱替换成今后的登录地址。使用 Docker 命令启动时，将 `docker compose exec mailx` 换成 `docker exec mailx`。
 
 ```sh
-docker compose -f compose.example.yaml exec mailx /app/entrypoint.sh reset-owner --email owner@example.com
+docker compose exec mailx /app/entrypoint.sh reset-owner --email owner@example.com
 ```
 
 命令使用当前数据目录和配套主密钥，撤销全部 Web 会话，重置本地密码并启用两步验证。保存一次性显示的临时密码和恢复码，用输出的密钥配置验证器。登录后在**设置 → 账户与安全 → 修改本地密码**中更换临时密码。
 
 重置会暂停 OIDC 绑定，取消进行中的 OIDC 登录和绑定。如果远程 MCP 使用外部 OIDC，重置还会关闭该入口并清除令牌内省凭据。在**设置 → 服务端**重新验证绑定后，按需重新配置并开启远程 MCP。个人访问令牌和内置 OAuth 授权会保留，请逐项核查并撤销不再需要的访问。
 
-如果服务因主人凭据损坏无法启动，先停止服务，再用相同的配置、挂载和镜像运行 `docker compose -f compose.example.yaml run --rm --no-deps mailx reset-owner --email owner@example.com`。成功后重新启动服务。若提示邮件库迁移记录损坏，请先恢复配套的完整备份。
+如果服务因主人凭据损坏无法启动，先停止服务，再用相同的配置、挂载和镜像运行 `docker compose run --rm --no-deps mailx reset-owner --email owner@example.com`。成功后重新启动服务。若提示邮件库迁移记录损坏，请先恢复配套的完整备份。
 
 ### 恢复工作台访问地址
 
 已确认的域名失效或反代配置导致工作台无法访问时，在部署主机上停机恢复。先备份整个实例。以下示例使用浏览器所在设备的回环端口 8080。远程部署时可通过 SSH 本地端口转发连接主机上的 MailX，将示例端口改为转发的本地端口。使用原来的 Compose 项目、镜像和主密钥。
 
 ```sh
-docker compose -f compose.example.yaml stop mailx
-docker compose -f compose.example.yaml run --rm --no-deps mailx recover-access --origin http://127.0.0.1:8080
-docker compose -f compose.example.yaml start mailx
+docker compose stop mailx
+docker compose run --rm --no-deps mailx recover-access --origin http://127.0.0.1:8080
+docker compose start mailx
 ```
 
 命令只接受 HTTP 回环地址，清除额外地址和可信代理，暂停 OIDC 登录，关闭远程 MCP，并撤销内置 OAuth 授权码和令牌。请限制恢复期间的端口访问。打开指定地址，用本地账号登录，在**设置 → 服务端**中配置新主站。如果新主站通过 HTTPS 反代访问，请先让代理覆盖 `X-Forwarded-Proto`，再将代理的直连地址与新主站一起保存，在新地址登录并确认。按需重新验证 OIDC、启用远程 MCP 并为客户端重新授权。
@@ -360,10 +360,10 @@ docker compose -f compose.example.yaml start mailx
 使用 Compose 默认目录时，在部署目录中执行以下命令。每次备份使用新的文件名，检查归档可读后再妥善保存。
 
 ```sh
-docker compose -f compose.example.yaml stop mailx
+docker compose stop mailx
 umask 077
 sudo tar -czf - mailx-data > mailx-data-backup.tar.gz
-docker compose -f compose.example.yaml start mailx
+docker compose start mailx
 ```
 
 使用 Docker 命名卷时，先用 `docker stop mailx` 停机，通过卷备份工具完整归档 `mailx-data`，再用 `docker start mailx` 启动。
@@ -384,4 +384,4 @@ docker buildx imagetools inspect registry.example.com/team/mailx-server:your-tag
 docker buildx build --platform linux/arm64 --tag mailx-server:local --load .
 ```
 
-使用镜像仓库中的镜像时，在 `.env` 设置 `MAILX_IMAGE`，然后执行 `docker compose -f compose.example.yaml pull` 和 `docker compose -f compose.example.yaml up -d --no-build`。
+使用镜像仓库中的镜像时，在 `.env` 设置 `MAILX_IMAGE`，然后执行 `docker compose pull` 和 `docker compose up -d`。

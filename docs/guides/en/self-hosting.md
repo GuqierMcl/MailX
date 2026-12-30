@@ -11,30 +11,30 @@ MailX Server keeps your mail in sync on your own computer or NAS. Open the same 
 
 **The first person to register owns the instance.** Restrict access to the deployer until setup is complete and start with an empty data directory. When moving from an older test installation, keep the original volume and matching master key and configure the new instance from scratch on a fresh volume. Check the [migration guide](/en/docs/self-hosting-migration/) for data held only on the old site before switching.
 
-Install Docker on the host or NAS. Check the release notes for an image that explicitly supports single-owner registration. If that feature has yet to ship, start from a source revision containing it.
+Install Docker on the host or NAS. Check the release notes to confirm that your chosen image tag includes the features you need, or build directly from the repository source to try unreleased commits.
 
 ### Start with Compose
 
-For a prebuilt image, copy `compose.example.yaml` to a new deployment directory. Set `MAILX_IMAGE` in a `.env` file next to it to the verified image name with its tag or digest. For example, to use the local image below, write `MAILX_IMAGE=mailx-server:single-owner`. Run this command in the deployment directory.
+Download or copy `compose.yml` from the repository root into a new deployment directory and run the command below to pull and start the prebuilt image (`ghcr.io/guqiermcl/mailx-server:latest` by default). To pin a specific version, digest, or local image, set `MAILX_IMAGE` in a `.env` file next to `compose.yml` (for example `MAILX_IMAGE=ghcr.io/guqiermcl/mailx-server:0.10`).
 
 ```sh
-docker compose -f compose.example.yaml up -d --no-build
+docker compose up -d
 ```
 
-To start from source, run the following command at the repository root. The first build downloads dependencies. Both options store data in `mailx-data/` next to the Compose file.
+To start from source, uncomment `# build: .` in `compose.yml` at the repository root and run the command below. The first build downloads dependencies. Both options store data in `mailx-data/` next to the Compose file.
 
 ```sh
-docker compose -f compose.example.yaml up -d --build
+docker compose up -d --build
 ```
 
 ### Start with Docker
 
-You can also use Docker directly with a named volume called `mailx-data`. For this local image, first run `docker build -t mailx-server:single-owner .` at the repository root. If you have a prebuilt image, replace the last line with its full reference and skip the build.
+You can also use Docker directly with a named volume called `mailx-data`. The command below pulls the official prebuilt image; to build locally from source instead, run `docker build -t mailx-server:local .` at the repository root and replace the last line with `mailx-server:local`.
 
 ```sh
 docker run -d --name mailx --restart unless-stopped \
   -p 8080:8080 -v mailx-data:/data \
-  mailx-server:single-owner
+  ghcr.io/guqiermcl/mailx-server:latest
 ```
 
 ### Finish setup in the browser
@@ -50,7 +50,7 @@ Each instance has one owner. Sign in with your local password, add multiple mail
 To register before opening any ports, prepare the image and run this command in a trusted terminal before `up`. Use the same volume, master key and service identity as the server. You can use an empty volume or an instance where the database exists but registration has not finished.
 
 ```sh
-docker compose -f compose.example.yaml run --rm --no-deps mailx \
+docker compose run --rm --no-deps mailx \
   init-owner --email owner@example.com
 ```
 
@@ -77,7 +77,7 @@ case "$rc" in
 esac
 ```
 
-With Compose, run `docker compose -f compose.example.yaml up -d` after exit code `0` or `3`. Command-line provisioning leaves two-factor authentication off. After the first sign-in, change the initial password and enable two-factor authentication in **Settings → Account & Security**. Link an OIDC identity in the browser if needed.
+With Compose, run `docker compose up -d` after exit code `0` or `3`. Command-line provisioning leaves two-factor authentication off. After the first sign-in, change the initial password and enable two-factor authentication in **Settings → Account & Security**. Link an OIDC identity in the browser if needed.
 
 ### Sign-in and account security
 
@@ -136,7 +136,7 @@ docker run -d --name mailx \
   -p 8080:8080 \
   -e PUID=1000 -e PGID=1000 \
   -v /vol1/docker/mailx:/data \
-  mailx-server:single-owner
+  ghcr.io/guqiermcl/mailx-server:latest
 ```
 
 If you start the container as a non-root user via `docker run --user <uid>:<gid>`, the entrypoint skips ownership changes and executes the server directly. Give that user read/write access to the data directory and read access to any external key.
@@ -329,26 +329,26 @@ Use an ASCII owner email address. The part before `@` cannot start or end with a
 
 ### Recover owner access
 
-Use a trusted terminal and the registered instance. For a running Compose service, replace the example address with the email you want to use for sign-in. If you started MailX with Docker directly, replace `docker compose -f compose.example.yaml exec mailx` with `docker exec mailx`.
+Use a trusted terminal and the registered instance. For a running Compose service, replace the example address with the email you want to use for sign-in. If you started MailX with Docker directly, replace `docker compose exec mailx` with `docker exec mailx`.
 
 ```sh
-docker compose -f compose.example.yaml exec mailx /app/entrypoint.sh reset-owner --email owner@example.com
+docker compose exec mailx /app/entrypoint.sh reset-owner --email owner@example.com
 ```
 
 The command uses the mounted data and matching key, revokes all Web sessions, resets the local password and enables two-factor authentication. Save the temporary password and recovery codes shown once. Add the new key to your authenticator. Sign in and replace the temporary password in **Settings → Account & Security → Change local password**.
 
 The reset suspends the OIDC binding and cancels pending OIDC sign-ins and binding requests. If remote MCP uses external OIDC, the reset also disables remote MCP and clears its token introspection credentials. Verify the binding again under **Settings → Server**, then reconfigure and enable remote MCP as needed. Personal access tokens and built-in OAuth grants are retained. Review them and revoke any access you no longer need.
 
-If damaged owner credentials prevent startup, stop the service and run `docker compose -f compose.example.yaml run --rm --no-deps mailx reset-owner --email owner@example.com` with the same configuration, mounts and image. Restart the service after recovery. If the mailbox migration history is damaged, restore a complete matching backup first.
+If damaged owner credentials prevent startup, stop the service and run `docker compose run --rm --no-deps mailx reset-owner --email owner@example.com` with the same configuration, mounts and image. Restart the service after recovery. If the mailbox migration history is damaged, restore a complete matching backup first.
 
 ### Recover the workbench address
 
 If a confirmed domain expires or a proxy change blocks access, stop the service on the deployment host and back up the entire instance. The example uses loopback port 8080 on the browser device. For a remote server, forward a local port to MailX over SSH and substitute that local port below. Use the original Compose project, image and master key.
 
 ```sh
-docker compose -f compose.example.yaml stop mailx
-docker compose -f compose.example.yaml run --rm --no-deps mailx recover-access --origin http://127.0.0.1:8080
-docker compose -f compose.example.yaml start mailx
+docker compose stop mailx
+docker compose run --rm --no-deps mailx recover-access --origin http://127.0.0.1:8080
+docker compose start mailx
 ```
 
 The command accepts an HTTP loopback address, clears additional origins and trusted proxies, suspends OIDC sign-in, disables remote MCP and revokes built-in OAuth authorization codes and tokens. Restrict access to the port during recovery. Open the specified address, sign in locally and set your new primary site in **Settings → Server**. For an HTTPS reverse proxy, configure it to overwrite `X-Forwarded-Proto` and save its direct peer address as a trusted proxy together with the new primary site. Sign in at the new address and confirm the change. Verify OIDC again, enable remote MCP and reauthorize clients as needed.
@@ -360,10 +360,10 @@ Stop MailX before copying the entire `/data` volume. Preserve `auth/instance.loc
 With the default Compose directory, run the following commands in your deployment directory. Choose a fresh filename for each backup and check that you can read the archive before storing it securely.
 
 ```sh
-docker compose -f compose.example.yaml stop mailx
+docker compose stop mailx
 umask 077
 sudo tar -czf - mailx-data > mailx-data-backup.tar.gz
-docker compose -f compose.example.yaml start mailx
+docker compose start mailx
 ```
 
 For a named Docker volume, stop the service with `docker stop mailx`, use a volume backup tool to archive all of `mailx-data` and restart with `docker start mailx`.
@@ -384,4 +384,4 @@ docker buildx imagetools inspect registry.example.com/team/mailx-server:your-tag
 docker buildx build --platform linux/arm64 --tag mailx-server:local --load .
 ```
 
-For a registry image, set `MAILX_IMAGE` in `.env`, then use `docker compose -f compose.example.yaml pull` and `docker compose -f compose.example.yaml up -d --no-build`.
+For a registry image, set `MAILX_IMAGE` in `.env`, then use `docker compose pull` and `docker compose up -d`.
