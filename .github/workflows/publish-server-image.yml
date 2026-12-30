@@ -25,7 +25,12 @@ on:
         required: true
         type: string
       push:
-        description: Push images to GHCR (leave false for a dry-run build and smoke test)
+        description: Push images to GHCR and mirror to CNB (leave false for a dry-run build and smoke test)
+        required: false
+        default: false
+        type: boolean
+      cnb_only:
+        description: Mirror an already-published GHCR tag to CNB without rebuilding
         required: false
         default: false
         type: boolean
@@ -109,6 +114,7 @@ jobs:
           CHANGED_PRERELEASE: ${{ github.event.changes.prerelease != null }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
           INPUT_PUSH: ${{ inputs.push || false }}
+          INPUT_CNB_ONLY: ${{ inputs.cnb_only || false }}
         run: |
           set -euo pipefail
           if [ -z "${TAG}" ]; then
@@ -125,6 +131,48 @@ jobs:
               printf '%s' "$raw" | sha256sum | awk '{print $1}'
             fi
           }
+
+          # Manual CNB-only backfill/retry path: mirrors an already-published
+          # non-draft GHCR tag to CNB without rebuilding Rust or touching GHCR.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_CNB_ONLY" = "true" ]; then
+            if [ "$INPUT_PUSH" = "true" ]; then
+              echo "::error::Cannot combine cnb_only=true with push=true; use push=true to rebuild and mirror, or cnb_only=true to mirror an existing GHCR tag."
+              exit 1
+            fi
+            pkg_version="${TAG#v}"
+            release_json="$RUNNER_TEMP/release.json"
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --json tagName,isDraft,isPrerelease > "$release_json"
+            is_draft=$(bun -e 'console.log(Boolean(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).isDraft))' "$release_json")
+            if [ "$is_draft" = "true" ]; then
+              echo "::error::Release $TAG is still a draft; refusing to mirror to CNB."
+              exit 1
+            fi
+            is_prerelease=$(bun -e 'console.log(Boolean(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).isPrerelease))' "$release_json")
+            if [ -z "$(manifest_digest "ghcr.io/guqiermcl/mailx-server:${pkg_version}")" ]; then
+              echo "::error::ghcr.io/guqiermcl/mailx-server:${pkg_version} is not published on GHCR yet."
+              exit 1
+            fi
+            make_latest="false"
+            case "$pkg_version" in
+              *-*) ;;
+              *)
+                if [ "$is_prerelease" = "false" ] && [ "$TAG" = "$github_latest" ]; then
+                  make_latest="true"
+                fi
+                ;;
+            esac
+            {
+              echo "mode=cnb-only"
+              echo "tag=$TAG"
+              echo "version=$pkg_version"
+              echo "revision="
+              echo "push=false"
+              echo "make_latest=$make_latest"
+              echo "restore_latest_tag="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           # Withdrawal / demotion path: reverting a published release to Draft,
           # demoting a formal release to Pre-release (`prereleased` or
@@ -488,3 +536,86 @@ jobs:
           esac
           docker buildx imagetools create "${tags[@]}" "${image}:${target_ver}"
           docker buildx imagetools inspect "${image}:latest"
+
+  mirror-cnb:
+    name: Mirror server image to CNB
+    needs: [plan, manifest, update-latest-alias]
+    if: >-
+      always() &&
+      needs.plan.result == 'success' &&
+      (
+        (needs.plan.outputs.mode == 'build' && needs.plan.outputs.push == 'true' && needs.manifest.result == 'success') ||
+        (needs.plan.outputs.mode == 'promote-latest' && needs.update-latest-alias.result == 'success') ||
+        (needs.plan.outputs.mode == 'restore-latest' && needs.update-latest-alias.result == 'success') ||
+        needs.plan.outputs.mode == 'cnb-only'
+      )
+    runs-on: ubuntu-24.04
+    environment: cnb-mirror
+    continue-on-error: ${{ needs.plan.outputs.mode != 'cnb-only' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Trigger CNB Docker registry mirror
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          MAKE_LATEST: ${{ needs.plan.outputs.make_latest }}
+          RESTORE_TAG: ${{ needs.plan.outputs.restore_latest_tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CNB_TOKEN}" ]; then
+            echo "::notice::CNB_TOKEN is not set in the cnb-mirror environment; skipping CNB server image mirror."
+            exit 0
+          fi
+
+          cnb_remote="https://cnb:${CNB_TOKEN}@cnb.cool/NIEEX/MailX.git"
+          pushed=0
+          for attempt in 1 2 3; do
+            if git push "$cnb_remote" --force HEAD:refs/heads/main; then
+              pushed=1
+              break
+            fi
+            echo "git push main to CNB failed (attempt $attempt/3); retrying..." >&2
+            sleep $((attempt * 2))
+          done
+          if [ "$pushed" -ne 1 ]; then
+            echo "::error::Failed to sync main to CNB before mirroring server image."
+            exit 1
+          fi
+
+          if [ "$MODE" = "restore-latest" ]; then
+            target_ver="${RESTORE_TAG#v}"
+            tags="latest"
+            case "$target_ver" in
+              *-*) ;;
+              *) tags="${target_ver%.*},latest" ;;
+            esac
+          else
+            target_ver="$VERSION"
+            tags="${target_ver},v${target_ver}"
+            if [ "$MAKE_LATEST" = "true" ]; then
+              tags="${tags},${target_ver%.*},latest"
+            fi
+          fi
+
+          digest="$(bun scripts/sync-cnb-server-image.mjs --resolve-digest --ref "$target_ver" || true)"
+          if [ -z "$digest" ]; then
+            if [ "$MODE" = "restore-latest" ]; then
+              echo "::notice::ghcr.io/guqiermcl/mailx-server:${target_ver} is not published on GHCR; skipping CNB latest restore."
+              exit 0
+            fi
+            echo "::error::Could not resolve manifest digest for ghcr.io/guqiermcl/mailx-server:${target_ver}."
+            exit 1
+          fi
+
+          bun scripts/sync-cnb-server-image.mjs \
+            --trigger-build \
+            --source-digest "$digest" \
+            --tags "$tags"

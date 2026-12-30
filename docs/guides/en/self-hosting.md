@@ -20,11 +20,12 @@ docker compose up -d
 ```
 
 - **Pin a version**: create a `.env` file next to `compose.yml` with `MAILX_IMAGE=ghcr.io/guqiermcl/mailx-server:<version>` (for example `0.10`).
+- **Mainland China mirror (CNB)**: for faster pulls in mainland China, set `MAILX_IMAGE=docker.cnb.cool/nieex/mailx/mailx-server:latest` in `.env` (version tags work too, no login required).
 - **Build from source**: uncomment `# build: .` in `compose.yml` at the repository root and run `docker compose up -d --build`.
 
 ## Start with Docker CLI
 
-You can also run Docker directly with a named volume called `mailx-data`:
+You can also run Docker directly with a named volume called `mailx-data` (in mainland China, replace the last line with `docker.cnb.cool/nieex/mailx/mailx-server:latest`):
 
 ```sh
 docker run -d --name mailx --restart unless-stopped \

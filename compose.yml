@@ -1,5 +1,6 @@
 # Download this file into a dedicated directory and run: docker compose up -d
 # To pin a specific release tag or digest, set MAILX_IMAGE in .env (for example ghcr.io/guqiermcl/mailx-server:0.10.0).
+# In mainland China, you can set MAILX_IMAGE=docker.cnb.cool/nieex/mailx/mailx-server:latest in .env for faster pulls.
 # To build from a local source checkout instead, uncomment `build: .` and run: docker compose up -d --build
 # Limit access to the deployer until registration is complete at http://localhost:8080.
 services:

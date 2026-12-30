@@ -20,11 +20,12 @@ docker compose up -d
 ```
 
 - **固定镜像版本**：在同目录新建 `.env` 文件，写入 `MAILX_IMAGE=ghcr.io/guqiermcl/mailx-server:<版本号>`（例如 `0.10`）。
+- **中国大陆镜像源（CNB）**：如拉取 `ghcr.io` 较慢，可在同目录 `.env` 中写入 `MAILX_IMAGE=docker.cnb.cool/nieex/mailx/mailx-server:latest`（同样支持固定版本号，免登录直拉）。
 - **从源码构建**：在仓库根目录取消 `compose.yml` 中的 `# build: .` 注释，运行 `docker compose up -d --build`。
 
 ## 用 Docker 命令启动
 
-也可以直接用 `docker run` 启动，数据写入名为 `mailx-data` 的数据卷：
+也可以直接用 `docker run` 启动，数据写入名为 `mailx-data` 的数据卷（中国大陆可将最后一行替换为 `docker.cnb.cool/nieex/mailx/mailx-server:latest`）：
 
 ```sh
 docker run -d --name mailx --restart unless-stopped \

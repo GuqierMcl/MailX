@@ -104,4 +104,4 @@ git branch -d release/vX.Y.Z
 gh run list -R GuqierMcl/MailX --workflow release.yml --limit 1 --json databaseId,status,displayTitle,url
 ```
 
-**重要**：推送标签只会创建**草稿 Release**；绝不替用户点击正式发布（不勾 Pre-release 发布即向所有带更新器的用户推送更新），提醒用户在构建完成后核对草稿安装包与 `SHA256SUMS.txt` 再决定发布。正式发布后，`.github/workflows/publish-server-image.yml` 会自动为该 `v*` 标签构建并推送 `ghcr.io/guqiermcl/mailx-server` 多架构镜像（非预发布且为 Latest Release 时同步更新 `:X.Y` 与 `:latest`），发布完成后提醒用户确认镜像工作流通过。
+**重要**：推送标签只会创建**草稿 Release**；绝不替用户点击正式发布（不勾 Pre-release 发布即向所有带更新器的用户推送更新），提醒用户在构建完成后核对草稿安装包与 `SHA256SUMS.txt` 再决定发布。正式发布后，`.github/workflows/publish-server-image.yml` 会自动为该 `v*` 标签构建并推送 `ghcr.io/guqiermcl/mailx-server` 多架构镜像（非预发布且为 Latest Release 时同步更新 `:X.Y` 与 `:latest`），随后自动按相同摘要同步至 CNB 国内镜像 `docker.cnb.cool/nieex/mailx/mailx-server`，发布完成后提醒用户确认该工作流通过。
