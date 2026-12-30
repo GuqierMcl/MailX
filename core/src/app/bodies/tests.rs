@@ -1433,3 +1433,112 @@ async fn body_remote_image_url_reads_cached_slot_without_network_and_checks_boun
     .unwrap();
     assert_missing(core.body_remote_image_url(document.binding, 0).await);
 }
+
+#[tokio::test]
+async fn get_email_async_and_attachment_info_self_heal_outdated_cached_binary_pdf_metadata() {
+    let mut pdf_bytes = b"%PDF-1.7\n1 0 obj\n<< /Length 256 >>\nstream\n".to_vec();
+    for i in 0..256u32 {
+        pdf_bytes.push(((i.wrapping_mul(197).wrapping_add(13)) & 0xFF) as u8);
+    }
+    pdf_bytes.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
+    let encoded = STANDARD.encode(&pdf_bytes);
+    // Attachment-only message (no HTML body) with missing Content-Type on the PDF part.
+    let raw = format!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=outer\r\n\r\n\
+         --outer\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\r\n\
+         --outer\r\nContent-Disposition: attachment; filename=\"invoice.pdf\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{encoded}\r\n\
+         --outer--\r\n"
+    );
+    let (_directory, core, ids, db) = fixture(&[raw.as_bytes()]);
+    let initial = core.get_email(&ids[0]).unwrap();
+    assert!(
+        !initial.body.as_ref().unwrap().has_html,
+        "test requires a message without HTML so body_document is not involved"
+    );
+    assert_eq!(initial.attachments.len(), 1);
+    let attachment_id = initial.attachments[0].id.clone();
+
+    // Simulate a pre-fix SQLite cache (sanitizer_version = 10, inflated 416 KB size & text/plain mime).
+    db.execute(
+        "UPDATE message_bodies SET sanitizer_version = 10 WHERE message_id = ?1",
+        [&ids[0]],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE message_parts SET size = 416000, mime_type = 'text/plain' WHERE message_id = ?1",
+        [&ids[0]],
+    )
+    .unwrap();
+
+    // 1. get_email_async immediately rebuilds from the intact local MIME blob and returns healed metadata.
+    let healed = core.get_email_async(ids[0].clone()).await.unwrap();
+    assert_eq!(healed.attachments.len(), 1);
+    assert_eq!(healed.attachments[0].size, pdf_bytes.len() as u64);
+    assert_eq!(healed.attachments[0].mime_type, "application/octet-stream");
+    assert_eq!(
+        db.query_row(
+            "SELECT sanitizer_version FROM message_bodies WHERE message_id = ?1",
+            [&ids[0]],
+            |row| row.get::<_, u32>(0),
+        )
+        .unwrap(),
+        SANITIZER_VERSION
+    );
+
+    // 2. attachment_info also self-heals independently if called first on an outdated cache.
+    db.execute(
+        "UPDATE message_bodies SET sanitizer_version = 10 WHERE message_id = ?1",
+        [&ids[0]],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE message_parts SET size = 416000, mime_type = 'text/plain' WHERE message_id = ?1",
+        [&ids[0]],
+    )
+    .unwrap();
+    let info = core
+        .attachment_info(ids[0].clone(), attachment_id.clone())
+        .await
+        .unwrap();
+    assert_eq!(info.size, pdf_bytes.len() as u64);
+    assert_eq!(info.mime_type, "application/octet-stream");
+    assert_eq!(info.file_name, "invoice.pdf");
+
+    // 3. attachment_content returns exact byte-for-byte PDF content.
+    let saved = core
+        .attachment_content(ids[0].clone(), attachment_id)
+        .await
+        .unwrap();
+    assert_eq!(saved.bytes, pdf_bytes);
+    assert_eq!(saved.info.size, pdf_bytes.len() as u64);
+
+    // 4. Synchronous attachment_content_blocking on an unhealed v10 unnamed untyped binary
+    //    attachment heals mime_type, file_name, and size directly from the raw MIME blob.
+    let unnamed_raw = format!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=outer\r\n\r\n\
+         --outer\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nplain\r\n\
+         --outer\r\nContent-Disposition: attachment\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{encoded}\r\n\
+         --outer--\r\n"
+    );
+    let (_dir2, core2, ids2, db2) = fixture(&[unnamed_raw.as_bytes()]);
+    let unnamed_att_id = core2.get_email(&ids2[0]).unwrap().attachments[0].id.clone();
+    db2.execute(
+        "UPDATE message_bodies SET sanitizer_version = 10 WHERE message_id = ?1",
+        [&ids2[0]],
+    )
+    .unwrap();
+    db2.execute(
+        "UPDATE message_parts SET size = 416000, mime_type = 'text/plain', filename = NULL WHERE message_id = ?1",
+        [&ids2[0]],
+    )
+    .unwrap();
+    let sync_file = core2
+        .attachment_content_blocking(&ids2[0], &unnamed_att_id)
+        .unwrap();
+    assert_eq!(sync_file.bytes, pdf_bytes);
+    assert_eq!(sync_file.info.size, pdf_bytes.len() as u64);
+    assert_eq!(sync_file.info.mime_type, "application/octet-stream");
+    assert_eq!(sync_file.info.file_name, "attachment");
+}

@@ -70,6 +70,33 @@ fn info(part: &render::RenderedPart) -> AttachmentInfo {
 }
 
 impl MailxCore {
+    /// Ensures a cached body whose `sanitizer_version` is outdated (or whose
+    /// local sanitizer rebuild is currently in flight) is rebuilt from the
+    /// local MIME blob before reading `message_parts` or attachment bytes.
+    async fn ensure_cached_body_fresh(&self, email_id: &str) -> Result<(), AppError> {
+        let core = self.clone();
+        let id = email_id.to_owned();
+        let needs_refresh = tokio::task::spawn_blocking(move || -> Result<bool, AppError> {
+            let stamp = {
+                let service = core.read_accounts()?;
+                let Ok(identity) = service.body_identity(&id) else {
+                    return Ok(false);
+                };
+                service.body_stamp(&identity)?
+            };
+            Ok(match stamp {
+                Some((_, version)) => version != render::SANITIZER_VERSION,
+                None => core.bodies.has_cached_rebuild_in_flight(&id),
+            })
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        if needs_refresh {
+            let _ = self.bodies.refresh(email_id.to_owned()).await;
+        }
+        Ok(())
+    }
+
     /// Metadata of a listed attachment of a downloaded message. Fails with
     /// `NotFound` for a message that is gone, whose body is not available, or an
     /// id that is not one of its listed attachments.
@@ -79,6 +106,7 @@ impl MailxCore {
         attachment_id: String,
     ) -> Result<AttachmentInfo, AppError> {
         let index = part_index(&email_id, &attachment_id)?;
+        self.ensure_cached_body_fresh(&email_id).await?;
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
             let service = core.read_accounts()?;
@@ -103,6 +131,8 @@ impl MailxCore {
         email_id: String,
         attachment_id: String,
     ) -> Result<AttachmentFile, AppError> {
+        let _ = part_index(&email_id, &attachment_id)?;
+        self.ensure_cached_body_fresh(&email_id).await?;
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
             core.attachment_content_blocking(&email_id, &attachment_id)
@@ -120,6 +150,8 @@ impl MailxCore {
         email_id: String,
         attachment_id: String,
     ) -> Result<render::InlineImage, AppError> {
+        let _ = part_index(&email_id, &attachment_id)?;
+        self.ensure_cached_body_fresh(&email_id).await?;
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
             let file = core.attachment_content_blocking(&email_id, &attachment_id)?;
@@ -135,15 +167,16 @@ impl MailxCore {
         email_id: String,
         ids: Vec<String>,
     ) -> Result<Vec<u8>, AppError> {
+        let selected = ids
+            .iter()
+            .map(|id| part_index(&email_id, id))
+            .collect::<Result<HashSet<_>, _>>()?;
+        if selected.is_empty() || selected.len() != ids.len() {
+            return Err(AppError::validation("attachmentIds"));
+        }
+        self.ensure_cached_body_fresh(&email_id).await?;
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
-            let selected = ids
-                .iter()
-                .map(|id| part_index(&email_id, id))
-                .collect::<Result<HashSet<_>, _>>()?;
-            if selected.is_empty() || selected.len() != ids.len() {
-                return Err(AppError::validation("attachmentIds"));
-            }
             let (identity, partial_has_selected_regular_attachment) = {
                 let accounts = core.read_accounts()?;
                 let identity = accounts.body_identity(&email_id)?;
@@ -190,6 +223,7 @@ impl MailxCore {
         sink: &mut dyn AttachmentSink,
     ) -> Result<AttachmentInfo, AppError> {
         let index = part_index(&email_id, &attachment_id)?;
+        self.ensure_cached_body_fresh(&email_id).await?;
         let (identity, partial, blob, part) = {
             let service = self.read_accounts()?;
             let identity = service.body_identity(&email_id)?;
@@ -267,8 +301,10 @@ impl MailxCore {
                     if !unchanged {
                         return Err(missing());
                     }
+                    let mut file_info = info(&part);
+                    file_info.size = bytes.len() as u64;
                     return Ok(AttachmentFile {
-                        info: info(&part),
+                        info: file_info,
                         bytes,
                     });
                 }
@@ -287,9 +323,18 @@ impl MailxCore {
             (raw, service.body_blobs(), part)
         };
         let message = self.read_attachment_snapshot(&identity, &raw, &blobs)?;
-        let content = render::attachment_content(&message, index).map_err(|_| missing())?;
+        let content =
+            render::attachment_content_with_meta(&message, index).map_err(|_| missing())?;
+        let file_info = AttachmentInfo {
+            file_name: safe_file_name(
+                content.file_name.as_deref().or(part.filename.as_deref()),
+                &content.mime_type,
+            ),
+            mime_type: content.mime_type,
+            size: content.bytes.len() as u64,
+        };
         Ok(AttachmentFile {
-            info: info(&part),
+            info: file_info,
             bytes: content.bytes,
         })
     }

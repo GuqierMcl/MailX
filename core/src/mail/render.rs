@@ -4,9 +4,9 @@
 //! decoded parts before we retain 20 MiB of each body representation. The latter
 //! is a retained-content limit, not a process-memory limit. HTML parsing likewise
 //! has an input-byte budget rather than a claimed parser node-allocation limit.
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
-use mail_parser::{Message, MessageParser, MessagePart, MimeHeaders, PartType};
+use mail_parser::{Encoding, Message, MessageParser, MessagePart, MimeHeaders, PartType};
 
 mod blocked_image;
 mod css;
@@ -54,7 +54,7 @@ pub(crate) use oversized_image::{
     explain_oversized_images, has_embedded_images, oversized_original,
 };
 
-pub const SANITIZER_VERSION: u32 = 10;
+pub const SANITIZER_VERSION: u32 = 11;
 pub const MAX_MESSAGE_BYTES: usize = 100 * 1024 * 1024;
 pub const MAX_BODY_BYTES: usize = 20 * 1024 * 1024;
 pub const MAX_MIME_DEPTH: usize = 30;
@@ -184,7 +184,8 @@ pub(crate) fn render_stored(
             continue;
         }
         let content_id = entity.part.content_id().map(normalize_cid);
-        let mime_type = mime_type(entity.part);
+        let bytes = entity_bytes(&entity);
+        let mime_type = entity_mime_type(&entity, &bytes);
         let filename = part_filename(entity.part, &mime_type);
         references.push(html::PartReference {
             part_index: entity.index,
@@ -192,7 +193,6 @@ pub(crate) fn render_stored(
             filename: filename.clone(),
             content_location: entity.part.content_location().map(str::to_owned),
         });
-        let bytes = part_bytes(entity.part);
         let mut size = bytes.len() as u64;
         if allow_deferred_stubs
             && bytes.is_empty()
@@ -472,18 +472,20 @@ pub fn is_deferred_attachment_stub(raw: &[u8], part_index: usize) -> bool {
         .is_some_and(|entity| listed_attachment(&entity) && entity_has_deferred_stub(&entity))
 }
 
+fn has_deferred_attachment_header(part: &MessagePart<'_>) -> bool {
+    part.headers()
+        .iter()
+        .rfind(|header| {
+            header
+                .name()
+                .eq_ignore_ascii_case("X-MailX-Deferred-Attachment")
+        })
+        .is_some()
+}
+
 fn entity_has_deferred_stub(entity: &Entity<'_>) -> bool {
-    part_bytes(entity.part).is_empty()
-        && entity
-            .part
-            .headers()
-            .iter()
-            .rfind(|header| {
-                header
-                    .name()
-                    .eq_ignore_ascii_case("X-MailX-Deferred-Attachment")
-            })
-            .is_some()
+    has_deferred_attachment_header(entity.part)
+        && (entity.part.offset_body == entity.part.offset_end || entity_bytes(entity).is_empty())
 }
 
 /// Reads the deferred stub of one listed attachment, when the cached body is a
@@ -527,7 +529,7 @@ fn deferred_attachment_of(entity: &Entity<'_>) -> Option<DeferredAttachment> {
         .part
         .content_transfer_encoding()
         .map(|value| value.trim().to_ascii_lowercase());
-    let is_text = mime_type(entity.part).starts_with("text/");
+    let is_text = needs_charset_conversion_hint(entity.part);
     // The section fetch returns only the part's body, so the MIME headers that
     // describe its encoding travel with the stub. mail-parser keeps Content-Type
     // structured, so it is written back out here.
@@ -539,6 +541,21 @@ fn deferred_attachment_of(entity: &Entity<'_>) -> Option<DeferredAttachment> {
             content_type.subtype().unwrap_or("octet-stream")
         );
         if let Some(attributes) = content_type.attributes() {
+            for attribute in attributes {
+                let value = attribute
+                    .value
+                    .replace(['\r', '\n'], " ")
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"");
+                line.push_str(&format!("; {}=\"{value}\"", attribute.name));
+            }
+        }
+        line.push_str("\r\n");
+        headers.extend_from_slice(line.as_bytes());
+    }
+    if let Some(disposition) = entity.part.content_disposition() {
+        let mut line = format!("Content-Disposition: {}", disposition.ctype());
+        if let Some(attributes) = disposition.attributes() {
             for attribute in attributes {
                 let value = attribute
                     .value
@@ -585,7 +602,12 @@ pub fn decode_deferred_attachment(
         .into_iter()
         .next()
         .ok_or(RenderError::MissingPart)?;
-    Ok(part_bytes(entity.part).to_vec())
+    if !deferred.is_text {
+        return Ok(raw_transfer_decoded_bytes(&entity)
+            .unwrap_or_else(|| entity_bytes(&entity))
+            .into_owned());
+    }
+    Ok(entity_bytes(&entity).into_owned())
 }
 
 /// A single-line list excerpt, counted in Unicode scalar values rather than
@@ -634,7 +656,8 @@ pub fn inline_image(
         })
         .filter(|entity| entity.index == part_index)
         .ok_or(RenderError::InvalidImage)?;
-    images::validate(part_bytes(entity.part), &mime_type(entity.part))
+    let bytes = entity_bytes(&entity);
+    images::validate(&bytes, &entity_mime_type(&entity, &bytes))
 }
 
 /// Re-read one referenced part by its stable index. Used when a message points
@@ -648,7 +671,8 @@ pub(crate) fn inline_image_at(raw: &[u8], part_index: usize) -> Result<InlineIma
         .filter(is_referable)
         .find(|entity| entity.index == part_index)
         .ok_or(RenderError::InvalidImage)?;
-    images::validate(part_bytes(entity.part), &mime_type(entity.part))
+    let bytes = entity_bytes(&entity);
+    images::validate(&bytes, &entity_mime_type(&entity, &bytes))
 }
 
 /// The decoded bytes of one listed attachment (see `RenderedPart::is_inline`).
@@ -656,11 +680,29 @@ pub struct AttachmentContent {
     pub bytes: Vec<u8>,
 }
 
+/// Decoded bytes and freshly derived metadata of one listed attachment.
+pub(crate) struct AttachmentContentWithMeta {
+    pub bytes: Vec<u8>,
+    pub file_name: Option<String>,
+    pub mime_type: String,
+}
+
 /// Re-reads one attachment from its raw message. The index must name a part the
-/// message lists as an attachment: not a body, container or inline resource. A
-/// text attachment comes back as UTF-8, converted from its declared charset by
-/// the MIME parser; every other type is the exact transfer-decoded content.
+/// message lists as an attachment: not a body, container or inline resource.
+/// Explicit `text/*` parts with a declared non-UTF-8 charset and non-binary
+/// payload come back as UTF-8 when conversion is lossless; every other part
+/// (including untyped parts, binary payloads, and UTF-8/unlabelled text parts)
+/// returns its exact transfer-decoded bytes.
 pub fn attachment_content(raw: &[u8], part_index: usize) -> Result<AttachmentContent, RenderError> {
+    attachment_content_with_meta(raw, part_index).map(|content| AttachmentContent {
+        bytes: content.bytes,
+    })
+}
+
+pub(crate) fn attachment_content_with_meta(
+    raw: &[u8],
+    part_index: usize,
+) -> Result<AttachmentContentWithMeta, RenderError> {
     let message = parse(raw)?;
     let entities = entities(&message)?;
     let entity = entities
@@ -670,8 +712,13 @@ pub fn attachment_content(raw: &[u8], part_index: usize) -> Result<AttachmentCon
         // message's parts can save it like any other file.
         .filter(|entity| listed_attachment(entity) || (!entity.is_body && is_inline(entity.part)))
         .ok_or(RenderError::MissingPart)?;
-    Ok(AttachmentContent {
-        bytes: part_bytes(entity.part).to_vec(),
+    let bytes = entity_bytes(&entity).into_owned();
+    let mime_type = entity_mime_type(&entity, &bytes);
+    let file_name = part_filename(entity.part, &mime_type);
+    Ok(AttachmentContentWithMeta {
+        bytes,
+        file_name,
+        mime_type,
     })
 }
 
@@ -692,10 +739,14 @@ pub fn inline_contents(raw: &[u8]) -> Result<Vec<DecodedInline>, RenderError> {
         .filter(|entity| !entity.is_body && is_inline(entity.part))
         .filter_map(|entity| {
             let content_id = entity.part.content_id().map(normalize_cid)?;
-            (!content_id.is_empty()).then(|| DecodedInline {
-                content_id,
-                mime_type: mime_type(entity.part),
-                bytes: part_bytes(entity.part).to_vec(),
+            (!content_id.is_empty()).then(|| {
+                let bytes = entity_bytes(&entity).into_owned();
+                let mime_type = entity_mime_type(&entity, &bytes);
+                DecodedInline {
+                    content_id,
+                    mime_type,
+                    bytes,
+                }
             })
         })
         .collect())
@@ -745,14 +796,18 @@ pub fn listed_attachments(raw: &[u8]) -> Result<Vec<ListedAttachment>, RenderErr
         .into_iter()
         .filter(listed_attachment)
         .map(|entity| {
-            let mime_type = mime_type(entity.part);
+            let bytes = entity_bytes(&entity).into_owned();
+            let mime_type = entity_mime_type(&entity, &bytes);
+            let is_deferred_stub = bytes.is_empty() && has_deferred_attachment_header(entity.part);
             ListedAttachment {
                 part_index: entity.index,
                 file_name: part_filename(entity.part, &mime_type),
                 mime_type,
-                bytes: part_bytes(entity.part).to_vec(),
-                deferred: deferred_attachment_of(&entity),
-                is_deferred_stub: entity_has_deferred_stub(&entity),
+                bytes,
+                deferred: is_deferred_stub
+                    .then(|| deferred_attachment_of(&entity))
+                    .flatten(),
+                is_deferred_stub,
             }
         })
         .collect())
@@ -910,10 +965,11 @@ fn parse_with_repair(raw: &[u8], allow_unclosed_repair: bool) -> Result<Message<
     Ok(message)
 }
 
-struct Entity<'a> {
-    index: usize,
-    part: &'a MessagePart<'a>,
-    is_body: bool,
+pub(super) struct Entity<'a> {
+    pub(super) index: usize,
+    pub(super) part: &'a MessagePart<'a>,
+    pub(super) raw_message: &'a [u8],
+    pub(super) is_body: bool,
 }
 
 fn entities<'a>(message: &'a Message<'a>) -> Result<Vec<Entity<'a>>, RenderError> {
@@ -949,6 +1005,7 @@ fn visit<'a>(
     out.push(Entity {
         index: out.len(),
         part,
+        raw_message: message.raw_message.as_ref(),
         is_body: root_message
             && ((message.text_body.contains(&id) && matches!(part.body, PartType::Text(_)))
                 || (message.html_body.contains(&id) && matches!(part.body, PartType::Html(_)))),
@@ -1070,13 +1127,279 @@ fn is_inline(part: &MessagePart<'_>) -> bool {
             .is_some_and(|location| !location.trim().is_empty())
 }
 
-fn part_bytes<'a>(part: &'a MessagePart<'a>) -> &'a [u8] {
-    match &part.body {
-        PartType::Text(value) | PartType::Html(value) => value.as_bytes(),
-        PartType::Binary(value) | PartType::InlineBinary(value) => value.as_ref(),
-        PartType::Message(message) => message.raw_message.as_ref(),
-        PartType::Multipart(_) => &[],
+fn explicit_non_utf8_text_charset<'a>(part: &'a MessagePart<'a>) -> Option<&'a str> {
+    let content_type = part.content_type()?;
+    if !content_type.ctype().eq_ignore_ascii_case("text") {
+        return None;
     }
+    let charset = content_type.attribute("charset")?.trim();
+    if charset.is_empty()
+        || charset.eq_ignore_ascii_case("utf-8")
+        || charset.eq_ignore_ascii_case("utf8")
+        || charset.eq_ignore_ascii_case("utf_8")
+    {
+        return None;
+    }
+    Some(charset)
+}
+
+fn needs_charset_conversion_hint(part: &MessagePart<'_>) -> bool {
+    explicit_non_utf8_text_charset(part).is_some()
+        && !part
+            .attachment_name()
+            .is_some_and(has_known_binary_extension)
+}
+
+fn normalized_charset(charset: &str) -> String {
+    charset
+        .trim()
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' => (b + 32) as char,
+            b'-' => '_',
+            _ => b as char,
+        })
+        .collect()
+}
+
+fn is_wide_unicode_charset(charset: &str) -> bool {
+    let normalized = normalized_charset(charset);
+    normalized.starts_with("utf_16")
+        || normalized.starts_with("utf16")
+        || normalized.starts_with("csutf16")
+        || normalized.starts_with("utf_32")
+        || normalized.starts_with("utf32")
+        || normalized.starts_with("ucs_2")
+        || normalized.starts_with("ucs2")
+        || normalized.starts_with("ucs_4")
+        || normalized.starts_with("ucs4")
+        || normalized.starts_with("csunicode")
+        || normalized.starts_with("iso_10646_ucs")
+        || matches!(normalized.as_str(), "unicodefffe" | "unicodefeff")
+}
+
+fn is_iso2022_charset(charset: &str) -> bool {
+    let normalized = normalized_charset(charset);
+    normalized.starts_with("iso_2022") || normalized.starts_with("csiso2022")
+}
+
+fn has_known_binary_extension(name: &str) -> bool {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let repaired = crate::mail::filename::repair_folded_extension(last, "application/octet-stream");
+    let trimmed = repaired.trim_end_matches([' ', '\t', '.']);
+    let Some(dot) = trimmed.rfind('.') else {
+        return false;
+    };
+    if dot == 0 || dot + 1 >= trimmed.len() {
+        return false;
+    }
+    let ext = trimmed[dot + 1..].to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "pdf"
+            | "ofd"
+            | "doc"
+            | "docx"
+            | "xls"
+            | "xlsx"
+            | "ppt"
+            | "pptx"
+            | "wps"
+            | "et"
+            | "dps"
+            | "odt"
+            | "ods"
+            | "odp"
+            | "pages"
+            | "numbers"
+            | "key"
+            | "zip"
+            | "rar"
+            | "7z"
+            | "gz"
+            | "tgz"
+            | "bz2"
+            | "xz"
+            | "tar"
+            | "epub"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "avif"
+            | "heic"
+            | "heif"
+            | "bmp"
+            | "tif"
+            | "tiff"
+            | "ico"
+            | "mp3"
+            | "wav"
+            | "m4a"
+            | "flac"
+            | "ogg"
+            | "opus"
+            | "aac"
+            | "mp4"
+            | "mov"
+            | "avi"
+            | "mkv"
+            | "webm"
+            | "exe"
+            | "msi"
+            | "dmg"
+            | "pkg"
+            | "deb"
+            | "rpm"
+            | "apk"
+            | "bin"
+            | "dat"
+            | "iso"
+            | "so"
+            | "dll"
+            | "dylib"
+            | "wasm"
+            | "db"
+            | "sqlite"
+            | "ttf"
+            | "otf"
+            | "woff"
+            | "woff2"
+            | "psd"
+            | "ai"
+    )
+}
+
+fn has_binary_magic(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"%PDF-")
+        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(b"\xFF\xD8\xFF")
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || bytes.starts_with(b"PK\x03\x04")
+        || bytes.starts_with(b"PK\x05\x06")
+        || bytes.starts_with(b"PK\x07\x08")
+        || bytes.starts_with(b"Rar!\x1A\x07")
+        || bytes.starts_with(b"7z\xBC\xAF\x27\x1C")
+        || bytes.starts_with(b"\x1F\x8B")
+        || bytes.starts_with(b"\xFD7zXZ\x00")
+        || (bytes.len() >= 10
+            && bytes.starts_with(b"BZh")
+            && matches!(bytes[3], b'1'..=b'9')
+            && &bytes[4..10] == b"\x31\x41\x59\x26\x53\x59")
+        || bytes.starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1")
+        || (bytes.len() >= 12
+            && bytes.starts_with(b"RIFF")
+            && matches!(&bytes[8..12], b"WEBP" | b"WAVE" | b"AVI "))
+        || (bytes.len() >= 12 && &bytes[4..8] == b"ftyp")
+        || bytes.starts_with(b"\x7FELF")
+        || bytes.starts_with(b"\xCA\xFE\xBA\xBE")
+        || bytes.starts_with(b"\xCF\xFA\xED\xFE")
+        || bytes.starts_with(b"\xFE\xED\xFA\xCE")
+        || bytes.starts_with(b"\xFE\xED\xFA\xCF")
+        || bytes.starts_with(b"\xCE\xFA\xED\xFE")
+        || bytes.starts_with(b"\x00asm")
+        || bytes.starts_with(b"SQLite format 3\x00")
+        || bytes.starts_with(b"OggS")
+        || bytes.starts_with(b"fLaC")
+        || bytes.starts_with(b"wOFF")
+        || bytes.starts_with(b"wOF2")
+}
+
+fn has_disallowed_control_bytes(bytes: &[u8], allow_iso2022_shifts: bool) -> bool {
+    let body = bytes.strip_suffix(b"\x1A").unwrap_or(bytes);
+    body.iter().any(|&b| {
+        if allow_iso2022_shifts && matches!(b, 0x0E | 0x0F) {
+            return false;
+        }
+        matches!(b, 0x00..=0x08 | 0x0E..=0x1A | 0x1C..=0x1F)
+    })
+}
+
+fn raw_transfer_decoded_bytes<'a>(entity: &Entity<'a>) -> Option<Cow<'a, [u8]>> {
+    let start = entity.part.offset_body as usize;
+    let end = entity.part.offset_end as usize;
+    let raw_slice = entity.raw_message.get(start..end)?;
+    match entity.part.encoding {
+        Encoding::None => Some(Cow::Borrowed(raw_slice)),
+        Encoding::Base64 => mail_parser::decoders::base64::base64_decode(raw_slice).map(Cow::Owned),
+        Encoding::QuotedPrintable => {
+            let adjusted = if matches!(entity.raw_message.get(end), Some(b'\r' | b'\n')) {
+                let line_start = raw_slice
+                    .iter()
+                    .rposition(|&b| b == b'\n')
+                    .map_or(0, |pos| pos + 1);
+                let mut trim_end = raw_slice.len();
+                while trim_end > line_start && matches!(raw_slice[trim_end - 1], b' ' | b'\t') {
+                    trim_end -= 1;
+                }
+                if trim_end > line_start && raw_slice[trim_end - 1] == b'=' {
+                    trim_end -= 1;
+                }
+                &raw_slice[..trim_end]
+            } else {
+                raw_slice
+            };
+            let (offset, decoded) = mail_parser::parsers::MessageStream::new(adjusted)
+                .decode_quoted_printable_mime(b"");
+            (offset != usize::MAX).then(|| Cow::Owned(decoded.into_owned()))
+        }
+    }
+}
+
+pub(super) fn entity_bytes<'a>(entity: &Entity<'a>) -> Cow<'a, [u8]> {
+    match &entity.part.body {
+        PartType::Text(value) | PartType::Html(value) => {
+            let Some(raw) = raw_transfer_decoded_bytes(entity) else {
+                return Cow::Borrowed(value.as_bytes());
+            };
+            let keep_utf8 = explicit_non_utf8_text_charset(entity.part).is_some_and(|charset| {
+                !entity
+                    .part
+                    .attachment_name()
+                    .is_some_and(has_known_binary_extension)
+                    && !has_binary_magic(&raw)
+                    && (is_wide_unicode_charset(charset)
+                        || !has_disallowed_control_bytes(&raw, is_iso2022_charset(charset)))
+                    && (!value.contains('\u{FFFD}') || raw.windows(3).any(|w| w == b"\xEF\xBF\xBD"))
+            });
+            if keep_utf8 {
+                Cow::Borrowed(value.as_bytes())
+            } else {
+                raw
+            }
+        }
+        PartType::Binary(value) | PartType::InlineBinary(value) => Cow::Borrowed(value.as_ref()),
+        PartType::Message(message) => {
+            if entity.part.encoding == Encoding::None
+                && let Some(slice) = entity
+                    .raw_message
+                    .get(entity.part.offset_body as usize..entity.part.offset_end as usize)
+            {
+                return Cow::Borrowed(slice);
+            }
+            Cow::Borrowed(message.raw_message.as_ref())
+        }
+        PartType::Multipart(_) => Cow::Borrowed(&[]),
+    }
+}
+
+pub(super) fn entity_mime_type(entity: &Entity<'_>, bytes: &[u8]) -> String {
+    if entity.part.content_type().is_some() {
+        return mime_type(entity.part);
+    }
+    if entity
+        .part
+        .attachment_name()
+        .is_some_and(has_known_binary_extension)
+        || has_binary_magic(bytes)
+        || has_disallowed_control_bytes(bytes, false)
+        || std::str::from_utf8(bytes).is_err()
+    {
+        return "application/octet-stream".to_owned();
+    }
+    mime_type(entity.part)
 }
 
 mod archive;
