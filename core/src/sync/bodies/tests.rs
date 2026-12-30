@@ -4098,3 +4098,26 @@ async fn reused_selected_session_reexamine_disconnect_falls_back_to_fresh_connec
         ]
     );
 }
+
+#[tokio::test]
+async fn opening_a_message_is_not_repeated_while_the_server_limits_sign_ins() {
+    for (limited, attempts) in [(true, 1), (false, MAX_BODY_FETCH_ATTEMPTS)] {
+        let mut fixture = fixture(&[Some(100)]);
+        if limited {
+            let service = fixture.service.lock().unwrap();
+            let plan = service.sync_plan(&fixture.account.id).ok().unwrap();
+            plan.sign_in.refuse();
+        }
+        let opening = fetch(&fixture, 0);
+        for _ in 0..attempts {
+            let connection = timeout(Duration::from_secs(5), fixture.connections.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let _ = connection.send(Err(ImapError::ServerBusy));
+        }
+        let detail = opening.await.unwrap().unwrap();
+        assert_eq!(detail.body_failure, Some(BodyFailureCode::Network));
+        assert!(fixture.connections.try_recv().is_err());
+    }
+}

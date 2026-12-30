@@ -25,6 +25,7 @@ use crate::ews::{EwsClient, EwsError};
 use crate::send::types::OutboxState;
 use crate::smtp::{self, DataStarted, SmtpOutcome, Timeouts, TlsSource, plan_failure};
 use crate::storage::outbox::{Changed, ClaimedJob};
+use crate::sync::sign_in::SignInGates;
 
 /// What tests replace: the clock, the SMTP time budgets and the trust store.
 #[derive(Clone)]
@@ -49,6 +50,7 @@ pub(crate) struct Shared {
     events: Events,
     pub(crate) config: SendConfig,
     paused: AtomicBool,
+    pub(crate) sign_ins: Arc<SignInGates>,
     /// Covers admission through the database commit and active send registration.
     gate: Mutex<()>,
     active: Arc<AtomicUsize>,
@@ -157,6 +159,7 @@ impl OutboxManager {
                 service: Arc::downgrade(service),
                 events,
                 config,
+                sign_ins: crate::accounts::lock_service(service).sign_ins.clone(),
                 paused: AtomicBool::new(false),
                 gate: Mutex::new(()),
                 active: Arc::default(),

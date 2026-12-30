@@ -245,6 +245,42 @@ async fn lost_append_response_restarts_with_search_after_alias_deletion() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_copy_uses_no_attempt_while_the_server_limits_sign_ins() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let listener = loopback_listener().await;
+    let clock = Clock::manual(Utc::now());
+    let mut service = AccountService::open(dir.path(), Arc::new(MemorySecrets::default())).unwrap();
+    let (id, account, _) = accepted(
+        &mut service,
+        listener.local_addr().unwrap().port(),
+        json!({"kind":"direct"}),
+        None,
+        clock.now(),
+    );
+    let gate = service.sync_plan(&account).ok().unwrap().sign_in;
+    gate.refuse();
+    let service = Arc::new(Mutex::new(service));
+    let manager = start(&service, &account, clock);
+    let attempts = || {
+        let service = service.lock().unwrap();
+        let sql = "SELECT copy_attempts FROM outbox WHERE id=?1";
+        let count = |row: &rusqlite::Row<'_>| row.get::<_, u32>(0);
+        service.storage.db.query_row(sql, [&id], count).unwrap()
+    };
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), listener.accept())
+            .await
+            .is_err()
+    );
+    assert_eq!(attempts(), 0);
+    gate.allow_now();
+    let connection = tokio::time::timeout(Duration::from_secs(15), listener.accept()).await;
+    assert_eq!(attempts(), 1);
+    drop(connection.unwrap());
+    stop(manager, &service).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn inbox_delivery_cannot_skip_append_and_same_named_replacement_cannot_receive_it() {
     for live_validity in [7, 8] {
         let dir = tempfile::TempDir::new().unwrap();

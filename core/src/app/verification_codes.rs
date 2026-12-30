@@ -701,6 +701,7 @@ impl MailxCore {
             .get();
         crate::sync::diagnostics::open_body_session(
             plan,
+            crate::sync::sign_in::SignInFor::Background,
             crate::diagnostics::ImapLoginChannel::VerificationCode,
             sink,
         )

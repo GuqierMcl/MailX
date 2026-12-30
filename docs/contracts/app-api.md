@@ -352,7 +352,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 - IMAP 的 FLAGS 抓取成功却漏回部分邮件时，核心在同一目录重新核对漏回的 UID，确认已消失才将它从本地目录移除。这项定向核对要求显式的 SEARCH 结果。仍存在的 UID 在较小批次内有限重试。若仍有邮件缺少 FLAGS，保留这些邮件上次已知的状态并继续同步其他邮件；该目录照常视为同步完成，下一轮再核对，同时在 `failure` 中带可重试的 `failure.code = "flagsIncomplete"` 与“部分邮件状态暂未更新”，不因此整轮失败或重连（2925 对只含 UID 与 FLAGS 的 `UID FETCH` 可能整条不回）。
 - 账号 `lastSyncedAt` 在整轮同步成功时推进；当收件箱或其他目录成功完成、仅个别非 `INBOX` 目录被服务器以完整 `NO`/`BAD` 拒绝时，该目录在 `FolderSyncState` 中记为 `failed`（`failure.code = "folderUnavailable"`）并在当前目录刷新周期内冷却跳过（`EXAMINE` 被拒时，直到下次 `LIST` 刷新或手动刷新重探），账号整体仍保持 `idle` 并推进 `lastSyncedAt`；`INBOX` 失败、整轮无任何目录成功或其他传输 / 协议错误仍使账号保持 `failed`，不得宣称账号整轮成功。目录状态为运行态，重启后重建；窗口、邮件和最后已知计数仍持久化。
 
-`failure.code = "serverBusy"` 表示服务器在登录时限流或暂时不可用（`willRetry=true`，按普通失败退避）；登录途中断线为 `network`，两者都不代表凭证有误。
+`failure.code = "serverBusy"` 表示服务器在登录时限流或暂时不可用（`willRetry=true`）。同一账号的后台连接共用一段冷却时间，冷却结束后自动重试，`sync_refresh` 会立即解除；AI / MCP 的刷新请求不会。细则见[邮件同步](../architecture/mail-sync.md)。登录途中断线为 `network`，两者都不代表凭证有误。
 
 `failure.willRetry=false`（登录被拒、凭证需重新确认或缺失、服务器不支持所需连接能力）停止账号自动重试，直到配置修改；其中曾成功同步过的账号遇到 `authentication` 时先执行最多 2 次保守间隔重试（30 秒、2 分钟）后才停为 `willRetry=false`，且停后允许用户显式手动同步以单次尝试重启恢复（前后台切换、网络恢复、新增标记与 MCP / AI `accounts_refresh_sync` 均不自动解除停止状态）。`providerPolicy` 同样停止自动同步与标记写回，但在用户处理服务商安全策略后，允许显式手动同步重启对应账号任务；修改连接也可恢复。缓存及待写标记保留，普通单目录的完整命令拒绝仍会在后续轮次重试，不使其他目录停摆。账号修改后启动新 generation，旧来源、旧配置 revision 或旧 generation 的排队写操作和状态通知会被拒绝。事件和查询继续遵循 main 窗口来源与启动 Ready 准入，没有新增写操作或读取凭证接口。
 

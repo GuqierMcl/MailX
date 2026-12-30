@@ -87,6 +87,16 @@ impl ProxyRoute {
     }
 }
 
+/// Whether a connection opened over one of these could have been opened over
+/// the other.
+pub(crate) fn same_proxy(one: Option<&ProxyRoute>, other: Option<&ProxyRoute>) -> bool {
+    match (one, other) {
+        (None, None) => true,
+        (Some(one), Some(other)) => one.same(other),
+        _ => false,
+    }
+}
+
 /// How to reach a server. `Default` connects directly.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct NetRoute {
@@ -133,6 +143,11 @@ impl NetRoute {
             return override_cfg.resolve_for_target(host, port);
         }
         system_proxy::resolve_for_target(host, port)
+    }
+
+    /// The proxy a connection opened right now would use.
+    pub(crate) fn proxy_now(&self, host: &str, port: u16) -> Option<ProxyRoute> {
+        self.resolve_proxy_for(host, port, &outbound_policy())
     }
 }
 
