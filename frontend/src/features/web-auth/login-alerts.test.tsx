@@ -140,7 +140,9 @@ it('continues trying the local server when the browser reports no internet conne
   vi.stubGlobal('fetch', fetch)
   render(<WebSessionContext.Provider value={session}><WebLoginAlerts client={testClient()} /></WebSessionContext.Provider>)
   expect(await screen.findByText(/192.0.2.5/)).toBeVisible()
-  expect(fetch.mock.calls[1][0]).toMatch(/ack$/)
+  await waitFor(() => {
+    expect(fetch.mock.calls[1]?.[0]).toMatch(/ack$/)
+  })
 })
 
 it('waits for an unrelated dialog to close before claiming and keeps session events active', async () => {
@@ -165,11 +167,17 @@ it('waits for an unrelated dialog to close before claiming and keeps session eve
     view.rerender(ui(false))
     expect(await screen.findByText(/192.0.2.5/)).toBeVisible()
     expect(client.onResync).toHaveBeenCalledOnce()
-    expect(fetch.mock.calls[1][0]).toMatch(/ack$/)
+    await waitFor(() => {
+      expect(fetch.mock.calls[1]?.[0]).toMatch(/ack$/)
+      expect(fetch.mock.calls[2]?.[0]).toMatch(/claim$/)
+    })
     view.rerender(ui(true))
     await waitFor(() => expect(screen.queryByText(/192.0.2.5/)).toBeNull())
     view.rerender(ui(false))
     expect(await screen.findByText(/192.0.2.5/)).toBeVisible()
+    await waitFor(() => {
+      expect(fetch.mock.calls[3]?.[0]).toMatch(/claim$/)
+    })
     expect(fetch.mock.calls.filter(([url]) => url.endsWith('/ack'))).toHaveLength(1)
   } finally {
     window.removeEventListener('mailx:web-sessions-changed', changed)
@@ -195,7 +203,10 @@ it('does not acknowledge a claim that resolves after an inaccessible dialog open
   expect(fetch).toHaveBeenCalledOnce()
   view.rerender(ui(false))
   expect(await screen.findByText(/192.0.2.5/)).toBeVisible()
-  expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({ claimId: 'new' })
+  await waitFor(() => {
+    expect(fetch.mock.calls[2]?.[0]).toMatch(/ack$/)
+    expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({ claimId: 'new' })
+  })
 })
 
 function renderSettingsAlerts(section: 'webAccount' | 'general' = 'webAccount') {
@@ -247,7 +258,9 @@ it('keeps a settings alert reachable by keyboard without stealing focus, then op
   expect(input).toHaveFocus()
   expect(settings.querySelector('main > header')!).toAppearBefore(review)
   expect(review).toAppearBefore(within(settings).getByText('Safari · macOS'))
-  expect(fetch.mock.calls.filter(([url]) => url.endsWith('/ack'))).toHaveLength(1)
+  await waitFor(() => {
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith('/ack'))).toHaveLength(1)
+  })
   const user = userEvent.setup()
   review.focus()
   await user.tab()
@@ -310,10 +323,17 @@ it('defers claiming during password entry, then moves an undismissed alert back 
   expect(screen.queryByText(/3 次新登录/)).toBeNull()
   fireEvent.keyDown(form, { key: 'Escape' })
   expect(await within(settings).findByRole('button', { name: '查看记录' })).toBeVisible()
+  await waitFor(() => {
+    const ackIndex = fetch.mock.calls.findIndex(([url]) => url.endsWith('/ack'))
+    expect(ackIndex).toBeGreaterThanOrEqual(0)
+    expect(fetch.mock.calls.slice(ackIndex + 1).some(([url]) => url.endsWith('/claim'))).toBe(true)
+  })
   close()
   expect(await screen.findByRole('button', { name: '查看登录记录' })).toBeVisible()
   expect(screen.queryByText('查看记录')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '关闭登录提醒' }))
   expect(screen.queryByText(/3 次新登录/)).toBeNull()
-  expect(fetch.mock.calls.filter(([url]) => url.endsWith('/ack'))).toHaveLength(1)
+  await waitFor(() => {
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith('/ack'))).toHaveLength(1)
+  })
 })
