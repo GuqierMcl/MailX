@@ -45,9 +45,50 @@ function renderTab(options: {
   rules?: MailRule[]
   tags?: MailTag[]
   pendingDraft?: { draft: MailRulePrefill; nonce: number } | null
+  aiConfigured?: boolean
+  excludedAiAccounts?: string[]
 } = {}) {
   const account = exampleAccount({ id: 'acc-1', displayName: '工作邮箱', emailAddress: 'me@example.com' })
   const client = testClient([account])
+  if (options.excludedAiAccounts?.length) {
+    const baseGetSettings = client.getSettings.getMockImplementation()
+    client.getSettings.mockImplementation(async () => {
+      const snap = await baseGetSettings!()
+      return {
+        ...snap,
+        settings: {
+          ...snap.settings,
+          assistant: {
+            ...snap.settings.assistant,
+            excludedAccounts: options.excludedAiAccounts!,
+          },
+        },
+      }
+    })
+  }
+  if (options.aiConfigured) {
+    client.aiState.mockResolvedValue({
+      connections: [{
+        id: 'conn-1',
+        providerId: 'openai',
+        name: 'OpenAI',
+        protocol: 'openaiCompatible',
+        baseUrl: 'https://api.openai.com/v1',
+        useProxy: false,
+        hasKey: true,
+      }],
+      defaultModel: {
+        connectionId: 'conn-1',
+        modelId: 'gpt-4.1',
+        name: 'GPT-4.1',
+        contextLength: 128000,
+        outputLength: 4096,
+      },
+      translationModel: null,
+      route: { kind: 'direct' },
+      proxyPasswordSet: false,
+    })
+  }
   let currentRules = [...(options.rules ?? [])]
   const tags: MailTag[] = options.tags ?? [{
     id: 'tag-finance',
@@ -241,6 +282,135 @@ describe('incoming mail rules tab', () => {
       actions: expect.objectContaining({
         tagIds: ['tag-finance'],
         skipInbox: true,
+      }),
+    })))
+  })
+
+  it('hides the AI natural-language bar in MailRuleDialog when AI is not configured', async () => {
+    renderTab({
+      aiConfigured: false,
+      pendingDraft: { nonce: 1, draft: { accountId: 'acc-1', senderAddress: 'a@b.com' } },
+    })
+    await screen.findByLabelText('规则名称')
+    expect(screen.queryByPlaceholderText('用一句话描述你想自动处理的邮件，或继续微调当前表单…')).not.toBeInTheDocument()
+  })
+
+  it('hides the AI natural-language bar in MailRuleDialog when the rule account is excluded from AI', async () => {
+    renderTab({
+      aiConfigured: true,
+      excludedAiAccounts: ['acc-1'],
+      pendingDraft: { nonce: 2, draft: { accountId: 'acc-1', senderAddress: 'secret@b.com' } },
+    })
+    await screen.findByLabelText('规则名称')
+    expect(screen.queryByPlaceholderText('用一句话描述你想自动处理的邮件，或继续微调当前表单…')).not.toBeInTheDocument()
+  })
+
+  it('fills rule form via AI with consent retry, inline dry-run preview, and creates pending new tags only on Save', async () => {
+    const { client } = renderTab({
+      aiConfigured: true,
+      pendingDraft: { nonce: 1, draft: { accountId: 'acc-1', senderAddress: 'billing@aws.com' } },
+    })
+    client.generateMailRuleDraft
+      .mockResolvedValueOnce({ needsConsent: true, draft: null })
+      .mockResolvedValueOnce({
+        needsConsent: false,
+        draft: {
+          name: 'AWS 账单归档',
+          accountId: 'acc-1',
+          matchMode: 'all',
+          conditions: [{ field: 'from', op: 'domainEquals', values: ['aws.com'] }],
+          tagIds: ['tag-finance'],
+          newTagNames: ['云账单'],
+          skipInbox: true,
+          moveToFolderId: null,
+          markRead: true,
+          markStarred: false,
+          muteNotification: true,
+          moveToTrash: false,
+          setCategory: null,
+          stopProcessing: true,
+        },
+      })
+    client.previewMailRule.mockResolvedValue({
+      totalMatched: 4,
+      actionableCount: 4,
+      capped: false,
+      samples: [],
+    })
+    client.createMailTag.mockResolvedValue({
+      id: 'tag-cloud-new',
+      name: '云账单',
+      color: '#10b981',
+      sortOrder: 1,
+      unreadCount: 0,
+      totalCount: 0,
+      createdAt: '2026-10-18T10:00:00.000Z',
+      updatedAt: '2026-10-18T10:00:00.000Z',
+    })
+
+    const aiInput = await screen.findByPlaceholderText('用一句话描述你想自动处理的邮件，或继续微调当前表单…')
+    await userEvent.type(aiInput, '把 AWS 账单打上财务和云账单标签并跳过收件箱')
+    await userEvent.click(screen.getByRole('button', { name: '生成表单' }))
+
+    // First attempt requires consent -> grant consent for 'summary' -> retries generateMailRuleDraft.
+    const agreeButton = await screen.findByRole('button', { name: '同意' })
+    await userEvent.click(agreeButton)
+
+    await waitFor(() => expect(client.assistantGrantConsent).toHaveBeenCalledWith('summary'))
+    await waitFor(() => expect(client.generateMailRuleDraft).toHaveBeenCalledTimes(2))
+    expect(await screen.findByLabelText('规则名称')).toHaveValue('AWS 账单归档')
+    expect(await screen.findByText('待新建：#云账单')).toBeInTheDocument()
+    expect(await screen.findByText('试运行预览：当前收件箱将匹配 4 封邮件')).toBeInTheDocument()
+
+    // Pending tag has NOT been created yet!
+    expect(client.createMailTag).not.toHaveBeenCalled()
+
+    // Opening the preview dialog while pendingNewTags exist disables Run Now so no partial/fabricated mutation runs.
+    await userEvent.click(screen.getByRole('button', { name: '查看样本并执行' }))
+    expect(await screen.findByText('请先保存规则以创建待新建的标签，再对现有收件箱执行。')).toBeInTheDocument()
+    const runBtn = screen.getByRole('button', { name: /立即应用/ })
+    expect(runBtn).toBeDisabled()
+    expect(client.runMailRule).not.toHaveBeenCalled()
+    // Close preview dialog, then Cancel the rule dialog -> still zero tags created.
+    const cancelBtns = screen.getAllByRole('button', { name: '取消' })
+    await userEvent.click(cancelBtns[cancelBtns.length - 1]!)
+    await userEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(client.createMailTag).not.toHaveBeenCalled()
+    expect(client.upsertMailRule).not.toHaveBeenCalled()
+
+    // Reopen via New Rule button, generate again, and click Save -> pending tag is created and included in upsertMailRule.
+    client.generateMailRuleDraft.mockResolvedValueOnce({
+      needsConsent: false,
+      draft: {
+        name: 'AWS 账单归档',
+        accountId: 'acc-1',
+        matchMode: 'all',
+        conditions: [{ field: 'from', op: 'domainEquals', values: ['aws.com'] }],
+        tagIds: ['tag-finance'],
+        newTagNames: ['云账单'],
+        skipInbox: true,
+        moveToFolderId: null,
+        markRead: true,
+        markStarred: false,
+        muteNotification: true,
+        moveToTrash: false,
+        setCategory: null,
+        stopProcessing: true,
+      },
+    })
+    await userEvent.click(screen.getByRole('button', { name: '新建规则' }))
+    const aiInput2 = await screen.findByPlaceholderText('用一句话描述你想自动处理的邮件，或继续微调当前表单…')
+    await userEvent.type(aiInput2, 'AWS 账单')
+    await userEvent.click(screen.getByRole('button', { name: '生成表单' }))
+    await screen.findByText('待新建：#云账单')
+    expect(client.createMailTag).not.toHaveBeenCalled()
+
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(client.createMailTag).toHaveBeenCalledWith(expect.objectContaining({ name: '云账单' })))
+    await waitFor(() => expect(client.upsertMailRule).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'AWS 账单归档',
+      actions: expect.objectContaining({
+        tagIds: ['tag-finance', 'tag-cloud-new'],
       }),
     })))
   })

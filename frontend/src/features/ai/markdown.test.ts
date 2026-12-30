@@ -388,6 +388,17 @@ describe('mailx references', () => {
     expect(parseInline('[x](mailx://folder/acc:projects/mailx)')).toEqual([{ type: 'ref', kind: 'folder', id: 'acc:projects/mailx', label: 'x' }])
   })
 
+  it('parses mailx://rule/<id> references as standalone cards or inline chips', () => {
+    expect(parseMarkdown(`[发票分流](mailx://rule/${UUID})`)).toEqual([{ type: 'ref', kind: 'rule', id: UUID, label: '发票分流' }])
+    expect(parseMarkdown(`规则[发票分流](mailx://rule/${UUID})已生效。`)).toEqual([{
+      type: 'paragraph',
+      children: [{ type: 'text', text: '规则' }, { type: 'ref', kind: 'rule', id: UUID, label: '发票分流' }, { type: 'text', text: '已生效。' }],
+    }])
+    for (const bad of ['mailx://rule/', 'mailx://rule/../x', 'mailx://rule/a/b']) {
+      expect(parseInline(`[label](${bad})`), bad).toEqual([{ type: 'text', text: 'label' }])
+    }
+  })
+
   it('keeps any other mailx address, or a malformed id, as plain text', () => {
     for (const bad of ['mailx://email/', 'mailx://email/../x', 'mailx://email/a/b', 'mailx://folder/', 'mailx://folder/-x', 'mailx://folder/a?b=1', 'mailx://other/1', 'mailx://draft/abc', 'mailx:email/abc', `mailx://email/${'a'.repeat(129)}`]) {
       expect(parseInline(`[label](${bad})`), bad).toEqual([{ type: 'text', text: 'label' }])

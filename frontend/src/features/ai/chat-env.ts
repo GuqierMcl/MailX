@@ -14,8 +14,10 @@ export type ChatEnv = {
   folders: Folder[]
   /** Shows a folder's mail, as a click on it in the sidebar does. */
   onOpenFolder: (folder: Folder) => void
+  /** Opens a saved incoming mail rule in Settings (defaults to `requestSettings`). */
+  onOpenRule?: (ruleId: string) => void
   /** Answers the pending confirmation. */
-  respond: (approved: boolean) => void
+  respond: (approved: boolean, options?: { runRuleNow?: boolean }) => void
   /** Asks again after a failure. */
   retry: () => void
   /** Starts a fresh conversation (e.g. when the current chat hit the context limit). */

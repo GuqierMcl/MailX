@@ -34,6 +34,7 @@ function pool(type: ChatContext['type'] | 'none', facts: SuggestionFacts): Candi
       { key: 'deadline', text: () => t('ai:suggest.email.deadline') },
       { key: 'keyPoints', text: () => t('ai:suggest.email.keyPoints') },
       { key: 'explain', text: () => t('ai:suggest.email.explain') },
+      { key: 'createRule', text: () => t('ai:suggest.email.createRule') },
       { key: 'moreFrom', needs: 'sender', text: () => t('ai:suggest.email.moreFrom', { name: sender }) },
     ]
     case 'emails': return [
@@ -41,6 +42,7 @@ function pool(type: ChatContext['type'] | 'none', facts: SuggestionFacts): Candi
       { key: 'needReply', text: () => t('ai:suggest.emails.needReply') },
       { key: 'todos', text: () => t('ai:suggest.emails.todos') },
       { key: 'common', text: () => t('ai:suggest.emails.common') },
+      { key: 'createRule', text: () => t('ai:suggest.emails.createRule') },
       { key: 'archive', text: () => t('ai:suggest.emails.archive') },
       { key: 'markRead', text: () => t('ai:suggest.emails.markRead') },
     ]

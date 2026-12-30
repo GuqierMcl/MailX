@@ -45,6 +45,8 @@ const READ_TOOLS: &[&str] = &[
     "mail_folders",
     "categories_list",
     "tags_list",
+    "rules_list",
+    "rules_preview",
     "mail_conversation",
     "mail_contacts",
     "contacts_search",
@@ -66,6 +68,9 @@ const ORGANIZE_TOOLS: &[&str] = &[
 const NEW_DRAFT_TOOLS: &[&str] = &["draft_create", "draft_reply"];
 const DRAFT_CHANGE_TOOLS: &[&str] = &["draft_update", "draft_delete", "draft_attachments"];
 const SEND_TOOLS: &[&str] = &["outbox_send", "outbox_cancel"];
+/// Rule mutations always pause on a confirmation card regardless of organize
+/// settings to prevent prompt-injection persistence attacks.
+const RULE_TOOLS: &[&str] = &["rules_upsert", "rules_delete", "rules_run"];
 
 /// Whether the tool only reads: running it again changes nothing.
 pub(crate) fn is_read(tool: &str) -> bool {
@@ -87,6 +92,7 @@ pub(crate) fn is_known(tool: &str) -> bool {
         NEW_DRAFT_TOOLS,
         DRAFT_CHANGE_TOOLS,
         SEND_TOOLS,
+        RULE_TOOLS,
     ]
     .iter()
     .any(|list| list.contains(&tool))
@@ -113,6 +119,8 @@ pub(crate) fn classify(tool: &str, settings: &AssistantSettings, source: DraftSo
             DraftSource::Missing => Decision::Run,
             DraftSource::Other | DraftSource::Unknown => Decision::Ask,
         }
+    } else if RULE_TOOLS.contains(&tool) {
+        Decision::Ask
     } else if SEND_TOOLS.contains(&tool) {
         match settings.send {
             AssistantSendMode::Direct => Decision::Run,
@@ -263,6 +271,22 @@ mod tests {
     }
 
     #[test]
+    fn rule_tools_always_ask_even_when_everything_is_direct() {
+        let s = settings(
+            AssistantMode::Direct,
+            AssistantMode::Direct,
+            AssistantSendMode::Direct,
+        );
+        all(Decision::Ask, &s, RULE_TOOLS, DraftSource::Missing);
+        all(
+            Decision::Run,
+            &s,
+            &["rules_list", "rules_preview"],
+            DraftSource::Missing,
+        );
+    }
+
+    #[test]
     fn unknown_tools_are_asked() {
         let s = settings(
             AssistantMode::Direct,
@@ -285,6 +309,7 @@ mod tests {
             NEW_DRAFT_TOOLS,
             DRAFT_CHANGE_TOOLS,
             SEND_TOOLS,
+            RULE_TOOLS,
         ]
         .concat();
         // Mirrors the registry: the agent's tool set is exactly these.

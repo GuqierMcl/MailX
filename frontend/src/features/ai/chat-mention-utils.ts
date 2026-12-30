@@ -1,7 +1,7 @@
-import type { Account, Contact, EmailSummary, Folder, MailTag } from '@/generated/accounts'
+import type { Account, Contact, EmailSummary, Folder, MailRule, MailTag } from '@/generated/accounts'
 import { folderLabel } from '@/features/mail/mailbox'
 
-export type MentionKind = 'contact' | 'email' | 'folder' | 'tag'
+export type MentionKind = 'contact' | 'email' | 'folder' | 'tag' | 'rule'
 
 export type ActiveMention = {
   /** Index of the leading `@` character in the input string. */
@@ -27,6 +27,7 @@ export type ChatMentionSources = {
   emails?: readonly EmailSummary[]
   folders?: readonly Folder[]
   tags?: readonly MailTag[]
+  rules?: readonly MailRule[]
   /** Optional account map for disambiguating same-named folders across accounts. */
   accountsById?: ReadonlyMap<string, Account>
   /** Account IDs excluded from AI in settings; their emails and folders are never suggested. */
@@ -89,8 +90,8 @@ export function buildMentionCandidates(query: string, sources: ChatMentionSource
   const excluded = sources.excludedAccountIds
   const results: MentionCandidate[] = []
 
-  // 1. Contacts (up to 3 when query is empty, up to 4 when searching)
-  const contactCap = needle ? 4 : 3
+  // 1. Contacts (up to 2 when query is empty, up to 4 when searching)
+  const contactCap = needle ? 4 : 2
   let contactCount = 0
   for (const contact of sources.contacts ?? []) {
     if (contactCount >= contactCap || results.length >= MAX_MENTION_RESULTS) break
@@ -113,7 +114,7 @@ export function buildMentionCandidates(query: string, sources: ChatMentionSource
 
   // 2. Emails (deduplicated by id, strictly excluding AI-excluded accounts)
   const seenEmails = new Set<string>()
-  const emailCap = needle ? 4 : 3
+  const emailCap = needle ? 4 : 2
   let emailCount = 0
   for (const email of sources.emails ?? []) {
     if (emailCount >= emailCap || results.length >= MAX_MENTION_RESULTS) break
@@ -158,8 +159,10 @@ export function buildMentionCandidates(query: string, sources: ChatMentionSource
   }
 
   // 4. Local Mail Tags
+  const tagCap = needle ? 3 : 1
+  let tagCount = 0
   for (const tag of sources.tags ?? []) {
-    if (results.length >= MAX_MENTION_RESULTS) break
+    if (tagCount >= tagCap || results.length >= MAX_MENTION_RESULTS) break
     if (!matches(needle, tag.name)) continue
     results.push({
       id: `tag:${tag.id}`,
@@ -168,6 +171,28 @@ export function buildMentionCandidates(query: string, sources: ChatMentionSource
       color: tag.color,
       insertText: `#${tag.name} `,
     })
+    tagCount += 1
+  }
+
+  // 5. Incoming Mail Rules (strictly excluding rules tied to AI-excluded accounts)
+  const ruleCap = needle ? 3 : 1
+  let ruleCount = 0
+  for (const rule of sources.rules ?? []) {
+    if (ruleCount >= ruleCap || results.length >= MAX_MENTION_RESULTS) break
+    if (rule.accountId && excluded?.has(rule.accountId)) continue
+    const label = sanitizeBracketLabel(rule.name)
+    if (!label) continue
+    const owner = rule.accountId ? sources.accountsById?.get(rule.accountId) : undefined
+    const detail = owner ? (owner.displayName || owner.emailAddress) : undefined
+    if (!matches(needle, label, detail)) continue
+    results.push({
+      id: `rule:${rule.id}`,
+      kind: 'rule',
+      label,
+      detail,
+      insertText: `[${label}](mailx://rule/${rule.id}) `,
+    })
+    ruleCount += 1
   }
 
   return results.slice(0, MAX_MENTION_RESULTS)

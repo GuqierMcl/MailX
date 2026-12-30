@@ -26,15 +26,15 @@ Connect a local model service such as **Ollama** or **LM Studio**. No key is req
 With the assistant turned on, you can chat with it to find, organize or draft replies:
 
 - **Where to open it**: type directly in the box at the bottom of **Now**, or click the assistant button at the bottom right of any mail page (`Cmd/Ctrl + J`) to open the side panel.
-- **Dynamic suggested questions & `@` mentions**: on **Now** or when hovering the bottom-right assistant button, MailX locally suggests questions tailored to your awaiting replies, upcoming events, unread mail, attachments, or current selection (nothing is sent until you click). Type `@` in the chat box to search and reference local contacts, cached emails, folders or tags inline (accounts excluded from AI are never suggested).
+- **Dynamic suggested questions & `@` mentions**: on **Now** or when hovering the bottom-right assistant button, MailX locally suggests questions tailored to your awaiting replies, upcoming events, unread mail, attachments, or current selection (nothing is sent until you click). Type `@` in the chat box to search and reference local contacts, cached emails, folders, tags, or saved incoming rules inline (accounts excluded from AI are never suggested).
 - **On-demand daily briefing**: click **Expand daily briefing** under the summary line on **Now** to generate a 3–5 bullet briefing with clickable email references on demand (never runs until you click).
-- **What you can ask**: try "Which emails need a reply today?", "Turn these meeting emails into a to-do list", or "Draft a polite decline to Alex". Emails and drafts the assistant mentions appear as cards you can click to open.
+- **What you can ask**: try "Which emails need a reply today?", "Turn these meeting emails into a to-do list", or "Draft a polite decline to Alex". You can also choose **Ask AI to create a rule for similar mail** from an email's right-click menu or the reader's `···` menu—or describe a rule in one sentence at the top of the incoming mail rule editor—to draft, dry-run, and manage incoming rules. Emails, folders, drafts, and rules the assistant mentions appear as cards you can click to jump right to them.
 - **Edit and retry**: hover over any chat message to copy it, edit your own message in place, regenerate the last reply, or continue a reply that was stopped.
 - **History**: chats stay on your computer. Click the clock icon to revisit or continue past conversations, or turn off saving and clear history in Settings. When a chat grows long or searches many emails, the assistant automatically condenses earlier context so you can keep going smoothly.
 
 :::note[Safety boundaries]
 - Under **Settings → Integrations → AI → Assistant**, choose which mailboxes the assistant is allowed to read, and add custom instructions (such as how to address you) under **Chat & permissions**.
-- The assistant **cannot delete mail**. When it wants to send an email, it shows a confirmation card with the recipients, subject, text and attachments by default — nothing goes out until you click **Send**.
+- The assistant **cannot delete mail directly**. Whenever it wants to send an email—or create, update, delete, or run an incoming mail rule—it shows a confirmation card first (rule cards include a live dry-run preview of your Inbox, risk notices, and an optional unchecked checkbox to apply the rule to matching Inbox mail immediately). Nothing takes effect until you confirm.
 :::
 
 ## Summarize an email

@@ -145,6 +145,7 @@ desktop_rpc_commands!(
     rules_reorder,
     rules_preview,
     rules_run,
+    rules_ai_draft,
     avatars_get,
     image_cache_clear,
     // sync

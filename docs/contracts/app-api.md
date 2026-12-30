@@ -892,15 +892,16 @@ SSE 的 `attachment-export` 事件仅触发重查，`settings: true` 提示更�
 
 ### 收信自动化规则（主窗口 / 共享 RPC）
 
-用户可在「设置 → 规则 → 收信规则」或邮件右键 / 阅读区 `···` 菜单中创建按优先级顺序执行的收信自动化规则，保存在 `mail_rules` / `mail_rule_tags` / `mail_rule_applied` 表（迁移 0081）。规则仅在主窗口、`server` 与 `mobile-ffi` 通过 `host-rpc` 共享命令管理；写信窗口拒绝调用，MCP 与内置 AI 助手在第一期不暴露任何读写规则的工具。
+用户可在「设置 → 规则 → 收信规则」或邮件右键 / 阅读区 `···` 菜单中创建按优先级顺序执行的收信自动化规则，保存在 `mail_rules` / `mail_rule_tags` / `mail_rule_applied` 表（迁移 0081）。规则通过 `host-rpc` 共享命令管理（写信窗口拒绝调用）；同时通过共享工具层向内置 AI 助手与 MCP 开放 `rules_list`、`rules_preview`、`rules_upsert`、`rules_delete`、`rules_run`（不开放 `rules_reorder`），其中内置助手对写操作与立即执行始终强制经确认卡审批，MCP 涉及 `moveToTrash` 须已开启 `mcp.allowTrash`（`mail:trash`）。
 
 - **命令。**
   - `listMailRules()` 对应 `rules_list`（无参数），按 `sortOrder ASC` 返回 `MailRule[]`（含 `id, name, enabled, sortOrder, accountId, matchMode, conditions, actions, stopProcessing, hitCount, lastHitAt, unresolvedFolderName, createdAt, updatedAt`）。
-  - `upsertMailRule(request)` 对应 `rules_upsert { request: UpsertMailRuleRequest }`，创建或更新规则；校验非空名称、1–10 条条件（每条文本条件至少 1 个关键词，最多 20 个）、至少 1 项动作、单账号目录归属（IMAP / Graph / EWS 仅允许同账号可选自定义远端目录，POP3 仅允许用户创建的本机目录，跨账号规则不允许移入文件夹，`moveToTrash` 与 `moveToFolderId` 互斥）。
-  - `deleteMailRule(id)` 对应 `rules_delete { id }`，删除规则并返回 `boolean`（不撤回已处理邮件）。
-  - `reorderMailRules(ruleIds)` 对应 `rules_reorder { request: { ruleIds } }`，更新规则执行优先级并返回排序后的 `MailRule[]`。
+  - `upsertMailRule(request)` 对应 `rules_upsert { request: UpsertMailRuleRequest }`，创建或更新规则；校验非空名称、1–10 条条件（每条文本条件至少 1 个关键词，最多 20 个）、至少 1 项动作、单账号目录归属（IMAP / Graph / EWS 仅允许同账号可选自定义远端目录，POP3 仅允许用户创建的本机目录，跨账号规则不允许移入文件夹，`moveToTrash` 与 `moveToFolderId` 互斥）。变更后广播 `MailStateChangeKind::Rules` 以便主窗口实时刷新。
+  - `deleteMailRule(id)` 对应 `rules_delete { id }`，删除规则并返回 `boolean`（不撤回已处理邮件），广播 `MailStateChangeKind::Rules`。
+  - `reorderMailRules(ruleIds)` 对应 `rules_reorder { request: { ruleIds } }`，更新规则执行优先级并返回排序后的 `MailRule[]`，广播 `MailStateChangeKind::Rules`。
   - `previewMailRule(request)` 对应 `rules_preview { request: RunMailRuleRequest }`，对已保存规则（`ruleId`）或未保存草稿（`draft`）在收件箱（默认排除已归档，可设 `includeArchived: true`）执行只读试运行，返回 `MailRulePreview { totalMatched, actionableCount, capped, samples }`（最多 5 条示例，单次执行上限 500 封）。
   - `runMailRule(request)` 对应 `rules_run { request: RunMailRuleRequest }`，对最新的至多 500 封匹配收件箱邮件执行规则，返回 `MailRuleRunOutcome { matchedCount, appliedCount, capped }` 并广播 `mailx://mail-state-changed` 与唤醒写回。
+  - `generateMailRuleDraft(request)` 对应 `rules_ai_draft { request: AiMailRuleDraftRequest }`，供新建 / 编辑规则弹窗的一句话自然语言生成与增量微调表单使用：复用 `AssistantPurpose::Summary` 模型与内容外发同意门禁（未同意时返回 `{ needsConsent: true, draft: null }`），仅向模型发送当前表单草稿与允许访问的账号 / 文件夹 / 标签 / 分类元数据（不发送收件箱正文），返回结构化 `AiMailRuleGeneratedDraft`（含待新建标签名 `newTagNames`，仅在用户点击保存时真正创建）。
 - **匹配与级联语义。** 仅基于信头匹配（`from`、`recipient` 覆盖 `To/Cc`、`subject`、`attachment`），不触发后台正文下载，不支持正则；文本条件支持多关键词数组（正向算子命中任一即成立，`notContains` 要求全部均未出现）。增量收信（IMAP / Graph / EWS / POP3 首轮同步完成后）中，已屏蔽发件人（`sender_rules.is_blocked = 1`）优先短路跳过全部收信规则；多条规则连续命中且未启用 `stopProcessing` 时，排他动作（目录移动 / 移入废纸篓、`setCategory`）以先命中者为准，叠加动作（标签、已读、标星、静音、跳过收件箱）累积生效；执行异常隔离并写入 `mail_rule_execution_failure` 诊断事件，不阻断收信与阅读。
 - **同步与备份。** `MAIL_RULE` 归属端到端加密同步与 `.mailxbak` 备份的 `organize` 分类：同步规则主体、标签关联与远端目录名（另一台设备在目录同步后惰性解析），排除本机统计字段（`hitCount`、`lastHitAt`）与不可移植的 POP3 本机目录 ID。
 
@@ -1252,7 +1253,7 @@ type ConversationsChanged = { conversationId: string | null; change: "saved" | "
 ```
 
 - `textOffset` 是该调用开始时回复文字已有的长度，按 UTF-16 码元计（与 `String.length` 一致），界面据此把工具行、思考行和确认行放回与实时相同的位置；思考段同一位置上的先后由 `toolsBefore` 决定（它之前已经开始的 `tools` 项数）；同一调用的确认与工具共用 `callId`，实时界面里带确认卡的工具不单独成行，读回来的做法相同。
-- 保存的内容见 AI Runtime 第 4 节：不含撤销数据与待确认的请求；撤销令牌与旧标志在重启后失效，读回来的整理活动没有撤销按钮。回复里的邮件与文件夹引用（`mailx://email/<id>`、`mailx://folder/<id>`）就在 `text` 里，邮件或文件夹之后被删除时界面按普通文字处理。
+- 保存的内容见 AI Runtime 第 4 节：不含撤销数据与待确认的请求；撤销令牌与旧标志在重启后失效，读回来的整理活动没有撤销按钮。回复里的邮件、文件夹与规则引用（`mailx://email/<id>`、`mailx://folder/<id>`、`mailx://rule/<id>`）就在 `text` 里，对应对象之后被删除时界面按普通文字处理。`assistant_respond` 另支持可选 `runRuleNow?: boolean`（仅在批准 `rules_upsert` 确认卡且用户显式勾选时立即对当前允许账号的收件箱执行一次规则）。
 - 保存发生在一轮完整的工具往返之后和回复结束时；运行报告 `completed` / `failed` / `canceled`（被取消的在保存完成后释放对话）之前，正常结束的回复已经写入，所以界面收到结束事件后立刻查询列表就能看到它。
 - `AssistantConversationsChanged` 是与 `AssistantEvent` 无关的核心事件，只表示“列表可能变了，请重新查询”：保存一轮（`saved`，带对话 id）、删除（`deleted`）、清除全部（`cleared`，`conversationId` 为 `null`）；移除账号后也发一条 `cleared`（涉及该账号的对话已在同一事务里删除）。事件可以丢，列表以查询为准。
 - 涉及的账号取自工具调用的参数与结果里的 `accountId` / `accountIds`；只列出账号不算。

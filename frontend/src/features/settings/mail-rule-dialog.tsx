@@ -1,4 +1,4 @@
-import { useMemo, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -11,11 +11,14 @@ import {
 } from '@hugeicons/core-free-icons'
 import type {
   Account,
+  AiMailRuleCurrentForm,
+  AiMailRuleGeneratedDraft,
   Folder,
   MailCategory,
   MailRule,
   MailRuleCondition,
   MailRuleMatchMode,
+  MailRulePreview,
   MailRuleTextOp,
   MailTag,
   RunMailRuleRequest,
@@ -34,12 +37,16 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { ErrorNotice } from '@/components/error-notice'
+import { FailureBoundary } from '@/components/failure-boundary'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
+import { AiConsentDialog } from '@/features/ai/ai-consent-dialog'
+import { AiMark } from '@/features/ai/ai-mark'
+import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
 import { categoryDisplayName } from '@/features/mail/category-utils'
 import { formatListTime } from '@/features/mail/format'
 import { removeAsUser } from '@/features/mail/own-removals'
@@ -49,8 +56,11 @@ import { useMailCategories } from '@/features/mail/use-mail-categories'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
-import { mailKeys, ruleKeys, tagKeys } from '@/lib/query-client'
+import { mailKeys, ruleKeys, settingsKeys, tagKeys } from '@/lib/query-client'
+import { reportFailureTo } from '@/lib/report-failure'
+import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { cn } from '@/lib/utils'
+import { useSettings } from './settings-queries'
 import {
   isLocalContainerAccount,
   isPop3Account,
@@ -241,6 +251,7 @@ export function MailRulePreviewDialog({
   ruleName,
   ruleId,
   draft,
+  runDisabledReason,
   onApplied,
 }: {
   open: boolean
@@ -249,6 +260,8 @@ export function MailRulePreviewDialog({
   ruleName: string
   ruleId: string | null
   draft: UpsertMailRuleRequest | null
+  /** When set, disables executing the rule from this preview dialog and explains why. */
+  runDisabledReason?: string | null
   onApplied?: () => void
 }) {
   useTranslation(['settings', 'mail'])
@@ -270,7 +283,7 @@ export function MailRulePreviewDialog({
   })
 
   const handleRun = async () => {
-    if (running) return
+    if (running || runDisabledReason) return
     setRunning(true)
     setRunError(null)
     try {
@@ -377,6 +390,12 @@ export function MailRulePreviewDialog({
             </div>
           ) : null}
 
+          {runDisabledReason && (
+            <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+              {runDisabledReason}
+            </p>
+          )}
+
           {runError != null && (
             <ErrorNotice message={t('settings:mailRulesRunFailed')} detail={errorText(runError)} />
           )}
@@ -388,7 +407,7 @@ export function MailRulePreviewDialog({
           </Button>
           <Button
             type="button"
-            disabled={running || preview.isPending || !preview.data || preview.data.actionableCount === 0}
+            disabled={Boolean(runDisabledReason) || running || preview.isPending || !preview.data || preview.data.actionableCount === 0}
             onClick={() => void handleRun()}
           >
             <HugeiconsIcon icon={PlayIcon} className="size-3.5" />
@@ -422,8 +441,14 @@ export function MailRuleDialog({
   tags: MailTag[]
   onSaved?: (saved: MailRule) => void
 }) {
-  useTranslation(['settings', 'mail'])
+  useTranslation(['settings', 'mail', 'ai'])
   const queryClient = useQueryClient()
+  const assistant = useAssistantUsable(client, 'summary')
+  const settings = useSettings(client)
+  const excludedAiAccounts = useMemo(
+    () => new Set(settings.data?.settings.assistant.excludedAccounts ?? []),
+    [settings.data?.settings.assistant.excludedAccounts],
+  )
   const { categories, enabledCategories, categoriesById } = useMailCategories(client, open)
 
   const selectableAccounts = useMemo(
@@ -491,12 +516,107 @@ export function MailRuleDialog({
   const [stopProcessing, setStopProcessing] = useState<boolean>(() => rule?.stopProcessing ?? false)
   const [stopProcessingTouched, setStopProcessingTouched] = useState<boolean>(() => Boolean(rule))
 
+  const [pendingNewTags, setPendingNewTags] = useState<string[]>([])
+  const [aiInstruction, setAiInstruction] = useState('')
+  const [aiBusy, setAiBusy] = useState(false)
+  const [aiError, setAiError] = useState<unknown>(null)
+  const [aiConsentOpen, setAiConsentOpen] = useState(false)
+  const [aiPreview, setAiPreview] = useState<{ loading: boolean; data: MailRulePreview | null; error: unknown } | null>(null)
+  const aiPreviewSeq = useRef(0)
+  const showAiPreviewSpinner = useDelayedFlag(Boolean(aiPreview?.loading), 150, 0)
+
+  const clearAiPreview = () => {
+    aiPreviewSeq.current += 1
+    setAiPreview(null)
+  }
+
+  const aiBarAllowed = assistant.usable
+    && !(effectiveAccountId !== null && excludedAiAccounts.has(effectiveAccountId))
+    && !(rule?.accountId && excludedAiAccounts.has(rule.accountId))
+    && !(prefill?.accountId && excludedAiAccounts.has(prefill.accountId))
+
   const [quickTagName, setQuickTagName] = useState('')
   const [creatingTag, setCreatingTag] = useState(false)
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<unknown>(null)
   const [previewDraft, setPreviewDraft] = useState<UpsertMailRuleRequest | null>(null)
+
+  const [prevDialogCtx, setPrevDialogCtx] = useState<{ open: boolean; ruleId: string | null; prefill: MailRulePrefill | null | undefined }>(() => ({
+    open,
+    ruleId: rule?.id ?? null,
+    prefill,
+  }))
+  const currentRuleId = rule?.id ?? null
+  if (prevDialogCtx.open !== open || prevDialogCtx.ruleId !== currentRuleId || prevDialogCtx.prefill !== prefill) {
+    const reopened = !prevDialogCtx.open && open
+    const targetChanged = prevDialogCtx.ruleId !== currentRuleId || prevDialogCtx.prefill !== prefill
+    setPrevDialogCtx({ open, ruleId: currentRuleId, prefill })
+    if (open && (reopened || targetChanged)) {
+      const nextDisposition: DispositionMode = rule?.actions.moveToTrash
+        ? 'moveToTrash'
+        : rule?.actions.moveToFolderId
+          ? 'moveToFolder'
+          : 'none'
+      setName(
+        rule?.name
+          ?? (prefill ? (prefill.nameSuggestion?.trim() || prefill.senderName?.trim() || prefill.senderAddress || '') : ''),
+      )
+      setEnabled(rule?.enabled ?? true)
+      setAccountId(() => {
+        if (rule) return rule.accountId
+        if (!prefill?.accountId) return null
+        const matched = accounts.find((a) => a.id === prefill.accountId)
+        if (matched && isLocalContainerAccount(matched)) return null
+        return prefill.accountId
+      })
+      setMatchMode(rule?.matchMode ?? 'all')
+      setConditions(() => {
+        if (rule && rule.conditions.length > 0) return rule.conditions.map(conditionToDraft)
+        if (prefill?.senderAddress) {
+          return [{
+            uid: makeUid(),
+            field: 'from',
+            op: 'equals',
+            values: [prefill.senderAddress.trim().toLowerCase()],
+            pendingText: '',
+            hasAttachment: true,
+          }]
+        }
+        return [{
+          uid: makeUid(),
+          field: 'from',
+          op: 'contains',
+          values: [],
+          pendingText: '',
+          hasAttachment: true,
+        }]
+      })
+      setSelectedTagIds(rule?.actions.tagIds ?? prefill?.addTagIds ?? [])
+      setSkipInbox(rule?.actions.skipInbox ?? false)
+      setDisposition(nextDisposition)
+      setMoveToFolderId(rule?.actions.moveToFolderId ?? null)
+      setKeepUnresolvedFolder(Boolean(rule?.unresolvedFolderName))
+      setMarkRead(rule?.actions.markRead ?? false)
+      setMarkStarred(rule?.actions.markStarred ?? false)
+      setMuteNotification(rule?.actions.muteNotification ?? false)
+      setSetCategory(rule?.actions.setCategory ?? 'none')
+      setStopProcessing(rule?.stopProcessing ?? false)
+      setStopProcessingTouched(Boolean(rule))
+      setPendingNewTags([])
+      setAiInstruction('')
+      setAiError(null)
+      setAiPreview(null)
+      setQuickTagName('')
+      setFormError(null)
+      setSaveError(null)
+      setPreviewDraft(null)
+    }
+  }
+  useEffect(() => {
+    // Cancel any in-flight inline dry-run preview whenever dialog visibility or target changes.
+    aiPreviewSeq.current += 1
+  }, [open, currentRuleId, prefill])
 
   const selectedAccount = useMemo(
     () => (effectiveAccountId ? selectableAccounts.find((a) => a.id === effectiveAccountId) ?? null : null),
@@ -530,6 +650,10 @@ export function MailRuleDialog({
     setAccountId(nextAccountId)
     setMoveToFolderId(null)
     setKeepUnresolvedFolder(false)
+    clearAiPreview()
+    if (nextAccountId !== null && excludedAiAccounts.has(nextAccountId)) {
+      setAiError(null)
+    }
     if (nextAccountId === null && disposition === 'moveToFolder') {
       setDisposition('none')
       syncSmartStopDefault(skipInbox, 'none')
@@ -581,7 +705,7 @@ export function MailRuleDialog({
     }
   }
 
-  const buildPayload = (): UpsertMailRuleRequest | null => {
+  const buildPayload = (options?: { forPreview?: boolean; extraTagIds?: string[] }): UpsertMailRuleRequest | null => {
     const trimmedName = name.trim()
     if (!trimmedName) {
       setFormError(t('settings:mailRulesErrorNameRequired'))
@@ -610,7 +734,10 @@ export function MailRuleDialog({
     }
     const effectiveSkipInbox = disposition === 'moveToTrash' || disposition === 'moveToFolder' ? false : skipInbox
     const preservePendingFolder = keepUnresolvedFolder && disposition === 'none' && Boolean(rule?.unresolvedFolderName)
-    const hasAnyAction = selectedTagIds.length > 0
+    const combinedTagIds = options?.extraTagIds
+      ? [...new Set([...selectedTagIds, ...options.extraTagIds])]
+      : selectedTagIds
+    const hasPersistedAction = combinedTagIds.length > 0
       || effectiveSkipInbox
       || disposition === 'moveToFolder'
       || disposition === 'moveToTrash'
@@ -619,7 +746,8 @@ export function MailRuleDialog({
       || markStarred
       || muteNotification
       || setCategory !== 'none'
-    if (!hasAnyAction) {
+    const hasPendingOnlyAction = !hasPersistedAction && pendingNewTags.length > 0
+    if (!hasPersistedAction && !hasPendingOnlyAction) {
       setFormError(t('settings:mailRulesErrorActionRequired'))
       return null
     }
@@ -632,10 +760,11 @@ export function MailRuleDialog({
       matchMode,
       conditions: builtConditions,
       actions: {
-        tagIds: selectedTagIds,
+        tagIds: combinedTagIds,
         skipInbox: effectiveSkipInbox,
         moveToFolderId: disposition === 'moveToFolder' ? moveToFolderId : null,
-        markRead,
+        // Pending tags are created only on Save; for an ephemeral dry-run preview, keep a benign flag so core accepts the action set.
+        markRead: options?.forPreview && hasPendingOnlyAction ? true : markRead,
         markStarred,
         muteNotification,
         moveToTrash: disposition === 'moveToTrash',
@@ -646,14 +775,188 @@ export function MailRuleDialog({
     }
   }
 
+  const runInlinePreview = (draft: UpsertMailRuleRequest) => {
+    const seq = ++aiPreviewSeq.current
+    setAiPreview({ loading: true, data: null, error: null })
+    void client.previewMailRule({ ruleId: null, draft, includeArchived: false }).then(
+      (data) => {
+        if (aiPreviewSeq.current === seq) {
+          setAiPreview({ loading: false, data, error: null })
+        }
+      },
+      (error: unknown) => {
+        if (aiPreviewSeq.current === seq) {
+          setAiPreview({ loading: false, data: null, error })
+        }
+      },
+    )
+  }
+
+  const applyAiDraft = (draft: AiMailRuleGeneratedDraft) => {
+    const nextAccountId = draft.accountId && localContainerAccount?.id !== draft.accountId ? draft.accountId : null
+    const nextDisposition: DispositionMode = draft.moveToTrash
+      ? 'moveToTrash'
+      : draft.moveToFolderId && nextAccountId
+        ? 'moveToFolder'
+        : 'none'
+    const nextSkipInbox = nextDisposition === 'none' ? draft.skipInbox : false
+    const nextMoveToFolderId = nextDisposition === 'moveToFolder' ? draft.moveToFolderId : null
+
+    const existingByLower = new Map(tags.map((tag) => [tag.name.trim().toLowerCase(), tag.id]))
+    const nextTagIds = [...draft.tagIds]
+    const nextPending: string[] = []
+    const seenPending = new Set<string>()
+    for (const rawName of draft.newTagNames) {
+      const trimmed = rawName.trim()
+      if (!trimmed) continue
+      const key = trimmed.toLowerCase()
+      const existingId = existingByLower.get(key)
+      if (existingId) {
+        if (!nextTagIds.includes(existingId)) nextTagIds.push(existingId)
+      } else if (!seenPending.has(key)) {
+        seenPending.add(key)
+        nextPending.push(trimmed)
+      }
+    }
+
+    setName(draft.name)
+    setAccountId(nextAccountId)
+    setMatchMode(draft.matchMode)
+    setConditions(
+      draft.conditions.length > 0
+        ? draft.conditions.map(conditionToDraft)
+        : [{ uid: makeUid(), field: 'from', op: 'contains', values: [], pendingText: '', hasAttachment: true }],
+    )
+    setSelectedTagIds(nextTagIds)
+    setPendingNewTags(nextPending)
+    setDisposition(nextDisposition)
+    setMoveToFolderId(nextMoveToFolderId)
+    setKeepUnresolvedFolder(false)
+    setSkipInbox(nextSkipInbox)
+    setMarkRead(draft.markRead)
+    setMarkStarred(draft.markStarred)
+    setMuteNotification(draft.muteNotification)
+    setSetCategory(draft.setCategory ?? 'none')
+    setStopProcessing(draft.stopProcessing)
+    setStopProcessingTouched(true)
+    setFormError(null)
+    setSaveError(null)
+
+    const hasRealAction = nextTagIds.length > 0
+      || nextSkipInbox
+      || nextDisposition !== 'none'
+      || draft.markRead
+      || draft.markStarred
+      || draft.muteNotification
+      || draft.setCategory !== null
+    if (draft.conditions.length > 0 && (hasRealAction || nextPending.length > 0)) {
+      runInlinePreview({
+        id: rule?.id ?? null,
+        name: draft.name,
+        enabled,
+        accountId: nextAccountId,
+        matchMode: draft.matchMode,
+        conditions: draft.conditions,
+        actions: {
+          tagIds: nextTagIds,
+          skipInbox: nextSkipInbox,
+          moveToFolderId: nextMoveToFolderId,
+          markRead: !hasRealAction && nextPending.length > 0 ? true : draft.markRead,
+          markStarred: draft.markStarred,
+          muteNotification: draft.muteNotification,
+          moveToTrash: nextDisposition === 'moveToTrash',
+          setCategory: draft.setCategory,
+        },
+        stopProcessing: draft.stopProcessing,
+      })
+    } else {
+      clearAiPreview()
+    }
+  }
+
+  const runAiGenerate = async (rawInstruction: string) => {
+    const instruction = rawInstruction.trim()
+    if (!instruction || aiBusy || !aiBarAllowed) return
+    setAiBusy(true)
+    setAiError(null)
+    try {
+      const currentConditions = conditions
+        .map(draftToCondition)
+        .filter((cond) => cond.field === 'attachment' || cond.values.length > 0)
+      const prefillAllowed = Boolean(
+        prefill && (!prefill.accountId || !excludedAiAccounts.has(prefill.accountId)),
+      )
+      const current: AiMailRuleCurrentForm = {
+        name: name.trim(),
+        accountId: effectiveAccountId,
+        matchMode,
+        conditions: currentConditions,
+        tagIds: selectedTagIds,
+        pendingNewTags,
+        skipInbox: disposition === 'moveToTrash' || disposition === 'moveToFolder' ? false : skipInbox,
+        moveToFolderId: disposition === 'moveToFolder' ? moveToFolderId : null,
+        markRead,
+        markStarred,
+        muteNotification,
+        moveToTrash: disposition === 'moveToTrash',
+        setCategory: setCategory === 'none' ? null : setCategory,
+        stopProcessing,
+        ...(prefillAllowed && prefill?.senderAddress?.trim() ? { prefillSenderAddress: prefill.senderAddress.trim() } : {}),
+        ...(prefillAllowed && prefill?.senderName?.trim() ? { prefillSenderName: prefill.senderName.trim() } : {}),
+        ...(prefillAllowed && prefill?.subjectSuggestion?.trim() ? { prefillSubject: prefill.subjectSuggestion.trim() } : {}),
+      }
+      const result = await client.generateMailRuleDraft({ instruction, current })
+      if (result.needsConsent) {
+        setAiConsentOpen(true)
+        return
+      }
+      if (result.draft) {
+        applyAiDraft(result.draft)
+      }
+    } catch (error) {
+      setAiError(error)
+    } finally {
+      setAiBusy(false)
+    }
+  }
+
   const handleSave = async () => {
     if (saving) return
-    const payload = buildPayload()
-    if (!payload) return
+    const check = buildPayload()
+    if (!check) return
     setSaving(true)
     setSaveError(null)
+    let anyTagCreated = false
     try {
+      const createdTagIds: string[] = []
+      if (pendingNewTags.length > 0) {
+        const runningTags = [...tags]
+        const existingByLower = new Map(runningTags.map((tag) => [tag.name.trim().toLowerCase(), tag.id]))
+        for (const pendingName of pendingNewTags) {
+          const key = pendingName.trim().toLowerCase()
+          const existingId = existingByLower.get(key)
+          if (existingId) {
+            createdTagIds.push(existingId)
+            setSelectedTagIds((prev) => (prev.includes(existingId) ? prev : [...prev, existingId]))
+            setPendingNewTags((prev) => prev.filter((item) => item !== pendingName))
+          } else {
+            const created = await client.createMailTag({
+              name: pendingName.trim(),
+              color: nextTagColor(runningTags),
+            })
+            anyTagCreated = true
+            runningTags.push(created)
+            existingByLower.set(key, created.id)
+            createdTagIds.push(created.id)
+            setSelectedTagIds((prev) => (prev.includes(created.id) ? prev : [...prev, created.id]))
+            setPendingNewTags((prev) => prev.filter((item) => item !== pendingName))
+          }
+        }
+      }
+      const payload = buildPayload({ extraTagIds: createdTagIds })
+      if (!payload) return
       const saved = await client.upsertMailRule(payload)
+      setPendingNewTags([])
       void queryClient.invalidateQueries({ queryKey: ruleKeys.all })
       toast.success(rule ? t('settings:mailRulesUpdated') : t('settings:mailRulesCreated'))
       onSaved?.(saved)
@@ -661,12 +964,15 @@ export function MailRuleDialog({
     } catch (error) {
       setSaveError(error)
     } finally {
+      if (anyTagCreated) {
+        void queryClient.invalidateQueries({ queryKey: tagKeys.all })
+      }
       setSaving(false)
     }
   }
 
   const handleOpenPreview = () => {
-    const payload = buildPayload()
+    const payload = buildPayload({ forPreview: true })
     if (!payload) return
     setPreviewDraft(payload)
   }
@@ -732,6 +1038,89 @@ export function MailRuleDialog({
           </DialogHeader>
 
           <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 py-4">
+            {aiBarAllowed && (
+              <FailureBoundary area="assistant" onFailure={reportFailureTo(client)}>
+                <div
+                  data-slot="mail-rule-ai-bar"
+                  className="flex flex-col gap-2 rounded-lg border border-border/60 bg-muted/25 p-3"
+                >
+                  <div className="flex items-center gap-2">
+                    <AiMark className="size-4 shrink-0 text-foreground/75" />
+                    <Input
+                      value={aiInstruction}
+                      onChange={(event) => {
+                        setAiInstruction(event.target.value)
+                        if (aiError != null) setAiError(null)
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                        if (event.key === 'Enter' && aiInstruction.trim() && !aiBusy) {
+                          event.preventDefault()
+                          void runAiGenerate(aiInstruction)
+                        }
+                      }}
+                      placeholder={t('settings:mailRulesAiPlaceholder')}
+                      disabled={aiBusy}
+                      aria-label={t('settings:mailRulesAiPlaceholder')}
+                      className="h-8 flex-1 bg-background text-sm"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={aiBusy || !aiInstruction.trim()}
+                      onClick={() => void runAiGenerate(aiInstruction)}
+                      className="h-8 shrink-0 gap-1.5"
+                    >
+                      {aiBusy && <Spinner className="size-3.5" />}
+                      {aiBusy ? t('settings:mailRulesAiGenerating') : t('settings:mailRulesAiGenerate')}
+                    </Button>
+                  </div>
+
+                  {aiError != null && (
+                    <ErrorNotice message={t('settings:mailRulesAiFailed')} detail={errorText(aiError)} />
+                  )}
+
+                  {aiPreview && (aiPreview.data != null || aiPreview.error != null || showAiPreviewSpinner) && (
+                    aiPreview.error != null ? (
+                      <ErrorNotice message={t('settings:mailRulesPreviewFailed')} detail={errorText(aiPreview.error)} />
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                        {aiPreview.loading ? (
+                          <span className="inline-flex items-center gap-1.5">
+                            <Spinner className="size-3" />
+                            <span>{t('settings:mailRulesAiPreviewLoading')}</span>
+                          </span>
+                        ) : aiPreview.data ? (
+                          <>
+                            <span>
+                              {aiPreview.data.totalMatched === 0
+                                ? t('settings:mailRulesAiPreviewEmpty')
+                                : aiPreview.data.capped
+                                  ? t('settings:mailRulesAiPreviewCapped', {
+                                      total: aiPreview.data.totalMatched,
+                                      limit: aiPreview.data.actionableCount,
+                                    })
+                                  : t('settings:mailRulesAiPreviewMatched', { count: aiPreview.data.totalMatched })}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-6 px-2 text-xs"
+                              onClick={handleOpenPreview}
+                            >
+                              {t('settings:mailRulesAiPreviewOpen')}
+                            </Button>
+                          </>
+                        ) : null}
+                      </div>
+                    )
+                  )}
+                </div>
+              </FailureBoundary>
+            )}
+
             {/* Basics: name, enabled, account scope */}
             <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
               <div className="flex flex-col gap-1.5">
@@ -791,7 +1180,11 @@ export function MailRuleDialog({
                   <Select
                     value={matchMode}
                     items={matchModeLabels}
-                    onValueChange={(value) => { if (value) setMatchMode(value as MailRuleMatchMode) }}
+                    onValueChange={(value) => {
+                      if (!value) return
+                      setMatchMode(value as MailRuleMatchMode)
+                      clearAiPreview()
+                    }}
                   >
                     <SelectTrigger aria-label={t('settings:mailRulesMatchModeLabel')} className="h-8 w-44 text-xs">
                       <SelectValue />
@@ -822,6 +1215,7 @@ export function MailRuleDialog({
                               }
                             : item
                         )))
+                        clearAiPreview()
                       }}
                     >
                       <SelectTrigger
@@ -848,6 +1242,7 @@ export function MailRuleDialog({
                           setConditions((prev) => prev.map((item) => (
                             item.uid === cond.uid ? { ...item, hasAttachment: value !== 'no' } : item
                           )))
+                          clearAiPreview()
                         }}
                       >
                         <SelectTrigger className="h-9 flex-1">
@@ -869,6 +1264,7 @@ export function MailRuleDialog({
                             setConditions((prev) => prev.map((item) => (
                               item.uid === cond.uid ? { ...item, op: nextOp } : item
                             )))
+                            clearAiPreview()
                           }}
                         >
                           <SelectTrigger
@@ -897,6 +1293,7 @@ export function MailRuleDialog({
                                 ? { ...item, values: nextValues, pendingText: nextPending }
                                 : item
                             )))
+                            clearAiPreview()
                             if (formError) setFormError(null)
                           }}
                         />
@@ -909,7 +1306,10 @@ export function MailRuleDialog({
                       size="icon-sm"
                       disabled={conditions.length <= 1}
                       aria-label={t('settings:mailRulesRemoveCondition')}
-                      onClick={() => setConditions((prev) => prev.filter((item) => item.uid !== cond.uid))}
+                      onClick={() => {
+                        setConditions((prev) => prev.filter((item) => item.uid !== cond.uid))
+                        clearAiPreview()
+                      }}
                       className="mt-0.5 shrink-0 text-muted-foreground hover:text-destructive"
                     >
                       <HugeiconsIcon icon={Delete02Icon} className="size-4" />
@@ -924,17 +1324,20 @@ export function MailRuleDialog({
                   variant="outline"
                   size="sm"
                   disabled={conditions.length >= 10}
-                  onClick={() => setConditions((prev) => ([
-                    ...prev,
-                    {
-                      uid: makeUid(),
-                      field: 'subject',
-                      op: 'contains',
-                      values: [],
-                      pendingText: '',
-                      hasAttachment: true,
-                    },
-                  ]))}
+                  onClick={() => {
+                    setConditions((prev) => ([
+                      ...prev,
+                      {
+                        uid: makeUid(),
+                        field: 'subject',
+                        op: 'contains',
+                        values: [],
+                        pendingText: '',
+                        hasAttachment: true,
+                      },
+                    ]))
+                    clearAiPreview()
+                  }}
                 >
                   <HugeiconsIcon icon={Add01Icon} className="size-3.5" />
                   {t('settings:mailRulesAddCondition')}
@@ -944,17 +1347,20 @@ export function MailRuleDialog({
                     type="button"
                     variant="secondary"
                     size="sm"
-                    onClick={() => setConditions((prev) => ([
-                      ...prev,
-                      {
-                        uid: makeUid(),
-                        field: 'subject',
-                        op: 'contains',
-                        values: [prefill.subjectSuggestion!.trim()],
-                        pendingText: '',
-                        hasAttachment: true,
-                      },
-                    ]))}
+                    onClick={() => {
+                      setConditions((prev) => ([
+                        ...prev,
+                        {
+                          uid: makeUid(),
+                          field: 'subject',
+                          op: 'contains',
+                          values: [prefill.subjectSuggestion!.trim()],
+                          pendingText: '',
+                          hasAttachment: true,
+                        },
+                      ]))
+                      clearAiPreview()
+                    }}
                   >
                     <HugeiconsIcon icon={Add01Icon} className="size-3.5" />
                     {t('settings:mailRulesAddSubjectSuggestion')}
@@ -974,7 +1380,7 @@ export function MailRuleDialog({
                   <HugeiconsIcon icon={Tag01Icon} className="size-3.5" />
                   <span>{t('settings:mailRulesActionTags')}</span>
                 </div>
-                {tags.length > 0 && (
+                {(tags.length > 0 || pendingNewTags.length > 0) && (
                   <div className="flex flex-wrap gap-1.5">
                     {tags.map((tag) => {
                       const active = selectedTagIds.includes(tag.id)
@@ -996,6 +1402,23 @@ export function MailRuleDialog({
                         </button>
                       )
                     })}
+                    {pendingNewTags.map((pendingName) => (
+                      <Badge
+                        key={pendingName}
+                        variant="outline"
+                        className="gap-1 border-dashed border-primary/50 bg-primary/5 py-1 pr-1.5 pl-2.5 text-xs font-normal text-foreground"
+                      >
+                        <span>{t('settings:mailRulesAiPendingTag', { name: pendingName })}</span>
+                        <button
+                          type="button"
+                          aria-label={t('settings:mailRulesAiRemovePendingTag', { name: pendingName })}
+                          onClick={() => setPendingNewTags((prev) => prev.filter((item) => item !== pendingName))}
+                          className="rounded-sm p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                        >
+                          <HugeiconsIcon icon={Cancel01Icon} className="size-3" />
+                        </button>
+                      </Badge>
+                    ))}
                   </div>
                 )}
                 <div className="flex items-center gap-2">
@@ -1003,6 +1426,7 @@ export function MailRuleDialog({
                     value={quickTagName}
                     onChange={(event) => setQuickTagName(event.target.value)}
                     onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || event.keyCode === 229) return
                       if (event.key === 'Enter') {
                         event.preventDefault()
                         void handleQuickCreateTag()
@@ -1213,8 +1637,22 @@ export function MailRuleDialog({
           ruleName={previewDraft.name}
           ruleId={null}
           draft={previewDraft}
+          runDisabledReason={pendingNewTags.length > 0 ? t('settings:mailRulesPreviewSavePendingTagsFirst') : null}
         />
       )}
+
+      <AiConsentDialog
+        client={client}
+        service={assistant.service}
+        grant={() => client.assistantGrantConsent('summary')}
+        open={aiConsentOpen}
+        onOpenChange={setAiConsentOpen}
+        onGranted={() => {
+          void queryClient.invalidateQueries({ queryKey: settingsKeys.all })
+          void runAiGenerate(aiInstruction)
+        }}
+        onFailed={(error) => setAiError(error)}
+      />
     </>
   )
 }

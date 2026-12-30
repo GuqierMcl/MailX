@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Folder01Icon, Mail01Icon, Tag01Icon, UserIcon } from '@hugeicons/core-free-icons'
+import { FilterHorizontalIcon, Folder01Icon, Mail01Icon, Tag01Icon, UserIcon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import type { UiArea } from '@/generated/accounts'
 import { FailureBoundary } from '@/components/failure-boundary'
@@ -13,6 +13,7 @@ const KIND_ICON = {
   email: Mail01Icon,
   folder: Folder01Icon,
   tag: Tag01Icon,
+  rule: FilterHorizontalIcon,
 } as const
 
 function kindLabel(kind: MentionKind): string {
@@ -21,6 +22,7 @@ function kindLabel(kind: MentionKind): string {
     case 'email': return t('ai:mentions.email')
     case 'folder': return t('ai:mentions.folder')
     case 'tag': return t('ai:mentions.tag')
+    case 'rule': return t('ai:mentions.rule')
   }
 }
 

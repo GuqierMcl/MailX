@@ -29,6 +29,7 @@ import {
   RefreshIcon,
   Search01Icon,
   SourceCodeIcon,
+  SparklesIcon,
   SquareArrowUpRightIcon,
   StarIcon,
   Sun02Icon,
@@ -633,6 +634,15 @@ export function BodyContextMenu({
             <DropdownMenuItem key="create-rule" onClick={() => runAndClose(() => onCreateRule(summary))}>
               <HugeiconsIcon icon={FilterHorizontalIcon} />
               {t('mail:createMailRule')}
+            </DropdownMenuItem>,
+          )
+        }
+        if (!localOnly && summary.from.address.trim() !== '' && actions.onAiCreateRule) {
+          const onAiCreateRule = actions.onAiCreateRule
+          organizeGroup.push(
+            <DropdownMenuItem key="ai-create-rule" onClick={() => runAndClose(() => onAiCreateRule(summary))}>
+              <HugeiconsIcon icon={SparklesIcon} />
+              {t('mail:aiCreateMailRule')}
             </DropdownMenuItem>,
           )
         }

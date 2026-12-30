@@ -431,6 +431,12 @@ impl AccountService {
         self.mail_folders_with_options(account_id, false)
     }
 
+    /// Reads folders directly without deserializing account connection rows.
+    pub(crate) fn mail_folders_light(&self, account_id: &str) -> Result<Vec<Folder>, AppError> {
+        super::validate_uuid(account_id, "accountId")?;
+        self.storage.mail_folders(account_id)
+    }
+
     pub(crate) fn mail_folders_with_options(
         &self,
         account_id: &str,

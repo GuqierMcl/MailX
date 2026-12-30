@@ -25,6 +25,7 @@ import {
   SortByDown02Icon,
   SortByUp02Icon,
   SourceCodeIcon,
+  SparklesIcon,
   StarIcon,
   StarOffIcon,
   Sun02Icon,
@@ -112,6 +113,7 @@ export type ReaderToolbarProps = {
   onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
   onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
   onCreateRule?: (email: EmailSummary) => void
+  onAiCreateRule?: (email: EmailSummary) => void
   translation?: EmailTranslation
   aiSummary?: EmailSummaryState
   actionItems?: EmailActionItemsState
@@ -252,6 +254,7 @@ export function ReaderToolbar({
   onToggleTag,
   onCreateAndApplyTag,
   onCreateRule,
+  onAiCreateRule,
   translation,
   aiSummary,
   actionItems,
@@ -367,7 +370,8 @@ export function ReaderToolbar({
   const hasViewHeaders = Boolean(onViewHeaders && summary)
   const hasEditAsNew = Boolean(summary && onRespond)
   const hasCreateRule = Boolean(onCreateRule && summary && !localOnly && summary.from.address.trim() !== '')
-  const alwaysShowMoreMenu = hasLocalFileActions || hasPrint || hasRefetchBody || hasViewHeaders || hasCreateRule || (hasEditAsNew && !editAsNewProminent)
+  const hasAiCreateRule = Boolean(onAiCreateRule && summary && !localOnly && summary.from.address.trim() !== '')
+  const alwaysShowMoreMenu = hasLocalFileActions || hasPrint || hasRefetchBody || hasViewHeaders || hasCreateRule || hasAiCreateRule || (hasEditAsNew && !editAsNewProminent)
   const minTier = computeMinVisibleTier(availableWidth, layoutWidths.none, alwaysShowMoreMenu)
   const labelMode: ToolbarLabelMode = minTier === 1 ? pickLabelMode(availableWidth, layoutWidths, alwaysShowMoreMenu) : 'none'
   const showRespondLabels = labelMode === 'respond'
@@ -385,7 +389,7 @@ export function ReaderToolbar({
   const hasOverflow = hasCollapsedTier1 || hasCollapsedTier2 || hasCollapsedTier3 || hasCollapsedTier4
   const showEditAsNewInline = hasEditAsNew && editAsNewProminent && showT3
   const hasEditAsNewInMenu = hasEditAsNew && !showEditAsNewInline
-  const hasMoreMenu = hasOverflow || hasLocalFileActions || hasPrint || hasRefetchBody || hasViewHeaders || hasEditAsNewInMenu || hasCreateRule
+  const hasMoreMenu = hasOverflow || hasLocalFileActions || hasPrint || hasRefetchBody || hasViewHeaders || hasEditAsNewInMenu || hasCreateRule || hasAiCreateRule
 
   const showZone1 = showT4
   const showZone2 = showT4 && (!triageLocalOnly || Boolean(onRemoveLocal))
@@ -943,14 +947,22 @@ export function ReaderToolbar({
                 </>
               )}
 
-              {hasCreateRule && summary && onCreateRule && (
+              {(hasCreateRule || hasAiCreateRule) && summary && (
                 <>
                   {(hasOverflow || hasLocalFileActions || hasPrint || hasRefetchBody || hasViewHeaders || hasEditAsNewInMenu) && <DropdownMenuSeparator />}
                   <DropdownMenuGroup>
-                    <DropdownMenuItem onClick={() => onCreateRule(summary)}>
-                      <HugeiconsIcon icon={FilterHorizontalIcon} />
-                      <span>{t('mail:createMailRule')}</span>
-                    </DropdownMenuItem>
+                    {hasCreateRule && onCreateRule && (
+                      <DropdownMenuItem onClick={() => onCreateRule(summary)}>
+                        <HugeiconsIcon icon={FilterHorizontalIcon} />
+                        <span>{t('mail:createMailRule')}</span>
+                      </DropdownMenuItem>
+                    )}
+                    {hasAiCreateRule && onAiCreateRule && (
+                      <DropdownMenuItem onClick={() => onAiCreateRule(summary)}>
+                        <HugeiconsIcon icon={SparklesIcon} />
+                        <span>{t('mail:aiCreateMailRule')}</span>
+                      </DropdownMenuItem>
+                    )}
                   </DropdownMenuGroup>
                 </>
               )}

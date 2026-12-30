@@ -88,7 +88,7 @@ struct MergedActions {
     matched_rule_ids: Vec<String>,
 }
 
-fn validate_name(raw: &str) -> Result<String, AppError> {
+pub(crate) fn validate_name(raw: &str) -> Result<String, AppError> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.chars().count() > MAX_RULE_NAME_CHARS
@@ -134,7 +134,7 @@ fn validate_text_values(
     Ok(cleaned)
 }
 
-fn validate_conditions(
+pub(crate) fn validate_conditions(
     conditions: &[MailRuleCondition],
 ) -> Result<Vec<MailRuleCondition>, AppError> {
     if conditions.is_empty() || conditions.len() > MAX_RULE_CONDITIONS {
@@ -174,7 +174,7 @@ fn validate_conditions(
     Ok(cleaned)
 }
 
-fn has_any_action(actions: &MailRuleActions) -> bool {
+pub(crate) fn has_any_action(actions: &MailRuleActions) -> bool {
     !actions.tag_ids.is_empty()
         || actions.skip_inbox
         || actions.move_to_folder_id.is_some()
@@ -734,16 +734,74 @@ impl Storage {
             .collect())
     }
 
+    /// Lightweight O(1) validation of a rule draft without scanning Inbox messages.
+    pub(crate) fn validate_mail_rule_draft(
+        &self,
+        request: &UpsertMailRuleRequest,
+        has_pending_new_tags: bool,
+    ) -> Result<(), AppError> {
+        validate_name(&request.name)?;
+        validate_conditions(&request.conditions)?;
+        let backends = self.account_backend_map()?;
+        let account_id = validate_account_scope(&backends, request.account_id.as_deref())?;
+        validate_tag_ids(&self.db, &request.actions.tag_ids)?;
+        validate_and_resolve_folder_target(
+            &self.db,
+            &backends,
+            account_id.as_deref(),
+            request.actions.move_to_folder_id.as_deref(),
+            request.actions.move_to_trash,
+        )?;
+        if !has_any_action(&request.actions) && !has_pending_new_tags {
+            return Err(AppError::validation("actions"));
+        }
+        if let Some(cat) = &request.actions.set_category
+            && !super::categories::category_exists(&self.db, cat)?
+        {
+            return Err(AppError::validation("actions.setCategory"));
+        }
+        if let Some(raw_id) = request.id.as_deref() {
+            let id = parse_canonical_uuid(raw_id, "id")?;
+            let exists: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mail_rules WHERE id = ?1)",
+                [&id],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Err(AppError::new(ErrorCode::NotFound));
+            }
+        } else {
+            let count: i64 = self
+                .db
+                .query_row("SELECT COUNT(*) FROM mail_rules", [], |r| r.get(0))?;
+            if count as usize >= MAX_MAIL_RULES {
+                return Err(AppError::validation("rules"));
+            }
+        }
+        Ok(())
+    }
+
     /// Creates or updates one incoming mail rule.
     pub(crate) fn upsert_mail_rule(
         &mut self,
         request: &UpsertMailRuleRequest,
     ) -> Result<MailRule, AppError> {
+        self.upsert_mail_rule_with_new_tags(request, &[])
+            .map(|(rule, _)| rule)
+    }
+
+    /// Atomically creates any missing tags and creates or updates one incoming mail rule
+    /// inside a single SQLite transaction so any failure rolls back all tag creations.
+    pub(crate) fn upsert_mail_rule_with_new_tags(
+        &mut self,
+        request: &UpsertMailRuleRequest,
+        new_tag_names: &[String],
+    ) -> Result<(MailRule, Vec<crate::MailTag>), AppError> {
         let name = validate_name(&request.name)?;
         let conditions = validate_conditions(&request.conditions)?;
         let backends = self.account_backend_map()?;
         let account_id = validate_account_scope(&backends, request.account_id.as_deref())?;
-        let tag_ids = validate_tag_ids(&self.db, &request.actions.tag_ids)?;
+        let mut tag_ids = validate_tag_ids(&self.db, &request.actions.tag_ids)?;
         let (move_to_folder_id, mut move_to_folder_remote_name, _) =
             validate_and_resolve_folder_target(
                 &self.db,
@@ -775,7 +833,10 @@ impl Storage {
             move_to_folder_remote_name = Some(existing_remote);
         }
 
-        if !has_any_action(&request.actions) && move_to_folder_remote_name.is_none() {
+        if !has_any_action(&request.actions)
+            && new_tag_names.is_empty()
+            && move_to_folder_remote_name.is_none()
+        {
             return Err(AppError::validation("actions"));
         }
         if let Some(cat) = &request.actions.set_category
@@ -793,6 +854,17 @@ impl Storage {
         let stamp = now_iso();
 
         let tx = self.db.transaction()?;
+        let mut created_tags = Vec::with_capacity(new_tag_names.len());
+        for raw_tag_name in new_tag_names {
+            let (tag, created) = Self::create_or_reuse_mail_tag_in_tx(&tx, raw_tag_name)?;
+            if !tag_ids.contains(&tag.id) {
+                tag_ids.push(tag.id.clone());
+            }
+            if created {
+                created_tags.push(tag);
+            }
+        }
+
         let rule_id = if let Some(raw_id) = request.id.as_deref() {
             let id = parse_canonical_uuid(raw_id, "id")?;
             let changed = tx.execute(
@@ -883,10 +955,12 @@ impl Storage {
         }
         tx.commit()?;
 
-        self.list_mail_rules()?
+        let rule = self
+            .list_mail_rules()?
             .into_iter()
             .find(|rule| rule.id == rule_id)
-            .ok_or_else(|| AppError::new(ErrorCode::Internal))
+            .ok_or_else(|| AppError::new(ErrorCode::Internal))?;
+        Ok((rule, created_tags))
     }
 
     /// Deletes a rule by UUID. Returns `true` if a rule was removed.
@@ -1005,13 +1079,60 @@ impl Storage {
     fn load_manual_inbox_candidates(
         &self,
         account_id: Option<&str>,
+        allowed_accounts: Option<&[String]>,
         include_archived: bool,
     ) -> Result<Vec<RuleCandidateMessage>, AppError> {
+        if let Some(allowed) = allowed_accounts {
+            if allowed.is_empty() {
+                return Ok(Vec::new());
+            }
+            if let Some(acct) = account_id
+                && !allowed.iter().any(|id| id == acct)
+            {
+                return Ok(Vec::new());
+            }
+        }
+
+        // Step 1: resolve the small set of matching inbox folders first so each
+        // per-folder `messages` query binds `m.folder_id = ?1` as a constant and
+        // walks `messages_by_folder` directly in `(received_at DESC, id DESC)`
+        // order with zero `USE TEMP B-TREE FOR ORDER BY`.
+        let mut folder_clauses = vec!["f.selectable = 1".to_owned(), "f.role = 'inbox'".to_owned()];
+        let mut folder_values: Vec<Value> = Vec::new();
+        if let Some(acct) = account_id {
+            folder_clauses.push("f.account_id = ?".to_owned());
+            folder_values.push(acct.to_owned().into());
+        } else if let Some(allowed) = allowed_accounts {
+            let placeholders = vec!["?"; allowed.len()].join(", ");
+            folder_clauses.push(format!("f.account_id IN ({placeholders})"));
+            for acct in allowed {
+                folder_values.push(acct.clone().into());
+            }
+        }
+        let folder_sql = format!(
+            "SELECT f.id, f.account_id, f.mailbox_source_id
+             FROM folders f
+             JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+             WHERE {}",
+            folder_clauses.join(" AND ")
+        );
+        let mut folder_stmt = self.db.prepare_cached(&folder_sql)?;
+        let inbox_folders: Vec<(String, String, String)> = folder_stmt
+            .query_map(params_from_iter(folder_values), |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if inbox_folders.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Step 2: scan each inbox folder strictly through `messages_by_folder`.
         let presence = super::messages::QueryTablePresence::load(&self.db)?;
         let mut clauses = vec![
-            "f.selectable = 1".to_owned(),
-            "f.role = 'inbox'".to_owned(),
+            "m.folder_id = ?1".to_owned(),
             "m.remote_state = 'present'".to_owned(),
+            "m.account_id = ?2".to_owned(),
+            "m.mailbox_source_id = ?3".to_owned(),
         ];
         if presence.has_deletions {
             clauses.push(
@@ -1029,30 +1150,40 @@ impl Storage {
             clauses.push(format!("NOT {blocked_expr}"));
         }
         if !include_archived && presence.has_archives {
-            clauses.push(format!("NOT {}", presence.archived_sql("m", "f")));
-        }
-        let mut values: Vec<Value> = Vec::new();
-        if let Some(acct) = account_id {
-            clauses.push("f.account_id = ?".to_owned());
-            values.push(acct.to_owned().into());
+            clauses.push(
+                "NOT EXISTS (SELECT 1 FROM message_archives r \
+                 WHERE r.account_id = m.account_id \
+                   AND r.mailbox_source_id = m.mailbox_source_id \
+                   AND r.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> '' \
+                     THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END)"
+                    .to_owned(),
+            );
         }
         let sql = format!(
             "SELECT m.id, m.account_id, m.mailbox_source_id, m.message_id_header,
                     m.from_name, m.from_address, m.to_addresses, m.cc_addresses,
                     m.subject, m.has_attachment, m.received_at, m.body_state,
                     {blocked_expr} AS is_blocked
-             FROM folders f
-             JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
-             CROSS JOIN messages m INDEXED BY messages_by_folder ON m.folder_id = f.id
-             WHERE m.account_id = f.account_id AND m.mailbox_source_id = f.mailbox_source_id
-               AND {}
+             FROM messages m INDEXED BY messages_by_folder
+             WHERE {}
              ORDER BY m.received_at DESC, m.id DESC",
             clauses.join(" AND ")
         );
         let mut stmt = self.db.prepare_cached(&sql)?;
-        let rows = stmt
-            .query_map(params_from_iter(values), candidate_from_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut rows = Vec::new();
+        for (folder_id, acct_id, source_id) in &inbox_folders {
+            let chunk = stmt
+                .query_map(params![folder_id, acct_id, source_id], candidate_from_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows.extend(chunk);
+        }
+        if inbox_folders.len() > 1 {
+            rows.sort_by(|a, b| {
+                b.received_at
+                    .cmp(&a.received_at)
+                    .then_with(|| b.id.cmp(&a.id))
+            });
+        }
         Ok(rows)
     }
 
@@ -1061,10 +1192,21 @@ impl Storage {
         &self,
         request: &RunMailRuleRequest,
     ) -> Result<MailRulePreview, AppError> {
+        self.preview_mail_rule_scoped(request, None)
+    }
+
+    /// Previews how many existing Inbox messages match a saved or draft rule,
+    /// optionally restricted to `allowed_accounts` (for AI / scoped tool callers).
+    pub(crate) fn preview_mail_rule_scoped(
+        &self,
+        request: &RunMailRuleRequest,
+        allowed_accounts: Option<&[String]>,
+    ) -> Result<MailRulePreview, AppError> {
         let backends = self.account_backend_map()?;
         let (stored, _) = self.resolve_manual_rule(request, &backends)?;
         let candidates = self.load_manual_inbox_candidates(
             stored.rule.account_id.as_deref(),
+            allowed_accounts,
             request.include_archived,
         )?;
         let mut total_matched: usize = 0;
@@ -1097,15 +1239,28 @@ impl Storage {
     }
 
     /// Executes one saved or draft rule over up to `MAX_MANUAL_RULE_BATCH` existing Inbox messages.
+    #[cfg(test)]
     pub(crate) fn run_mail_rule(
         &mut self,
         request: &RunMailRuleRequest,
+        now: DateTime<Utc>,
+    ) -> Result<(MailRuleRunOutcome, IncomingRuleEffects), AppError> {
+        self.run_mail_rule_scoped(request, None, now)
+    }
+
+    /// Executes one saved or draft rule over up to `MAX_MANUAL_RULE_BATCH` existing Inbox messages,
+    /// optionally restricted to `allowed_accounts`.
+    pub(crate) fn run_mail_rule_scoped(
+        &mut self,
+        request: &RunMailRuleRequest,
+        allowed_accounts: Option<&[String]>,
         now: DateTime<Utc>,
     ) -> Result<(MailRuleRunOutcome, IncomingRuleEffects), AppError> {
         let backends = self.account_backend_map()?;
         let (stored, saved_rule_id) = self.resolve_manual_rule(request, &backends)?;
         let candidates = self.load_manual_inbox_candidates(
             stored.rule.account_id.as_deref(),
+            allowed_accounts,
             request.include_archived,
         )?;
         let mut matched: Vec<RuleCandidateMessage> = Vec::new();

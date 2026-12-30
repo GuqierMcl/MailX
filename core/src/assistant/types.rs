@@ -521,6 +521,8 @@ pub enum ConfirmAction {
     AiDraft,
     /// Changing a draft the user (or MCP) created.
     UserDraft,
+    /// Creating, updating, deleting, or running an incoming mail rule.
+    Rule,
 }
 
 /// Why a send deserves a second look.
@@ -589,6 +591,47 @@ pub enum ConfirmDraftChange {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ConfirmRuleChange {
+    Create,
+    Update,
+    Delete,
+    Run,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ConfirmRuleWarning {
+    MoveToTrash,
+    MuteNotification,
+    SkipInbox,
+    GlobalAllAccounts,
+    GlobalAffectsExcludedAccounts,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmRuleActions {
+    pub tag_names: Vec<String>,
+    pub new_tag_names: Vec<String>,
+    pub skip_inbox: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub folder_name: Option<String>,
+    pub mark_read: bool,
+    pub mark_starred: bool,
+    pub mute_notification: bool,
+    pub move_to_trash: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category_id: Option<crate::MailCategory>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category_name: Option<String>,
+    pub stop_processing: bool,
+}
+
 /// The facts a confirmation card shows. Built by the core from current data;
 /// nothing in it is text the model wrote about its own action.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -634,6 +677,27 @@ pub enum ConfirmationDetails {
         subject: String,
         origin: DraftOrigin,
         change: ConfirmDraftChange,
+    },
+    Rule {
+        change: ConfirmRuleChange,
+        rule_name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        scope_account_name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        scope_account_address: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        match_mode: Option<crate::MailRuleMatchMode>,
+        conditions: Vec<crate::MailRuleCondition>,
+        actions: ConfirmRuleActions,
+        preview_matched: u32,
+        preview_actionable: u32,
+        preview_capped: bool,
+        preview_subjects: Vec<String>,
+        can_run_now: bool,
+        warnings: Vec<ConfirmRuleWarning>,
     },
 }
 

@@ -4,17 +4,23 @@ import { toast } from '@/components/ui/toast'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
-import { categoryKeys, contactKeys, mailKeys, tagKeys, verificationCodeKeys } from '@/lib/query-client'
+import { categoryKeys, contactKeys, mailKeys, ruleKeys, tagKeys, verificationCodeKeys } from '@/lib/query-client'
 
 /** Agent writes and UI writes share the same committed local state events. */
 export function useMailStateChanges(client: MailxClient) {
   const queryClient = useQueryClient()
 
   useEffect(() => client.onMailStateChanged((change) => {
+    if (change.kind === 'rules' && change.changedCount === 0) {
+      void queryClient.invalidateQueries({ queryKey: ruleKeys.all })
+      void queryClient.invalidateQueries({ queryKey: tagKeys.all })
+      return
+    }
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
     void queryClient.invalidateQueries({ queryKey: categoryKeys.all })
     void queryClient.invalidateQueries({ queryKey: tagKeys.all })
+    void queryClient.invalidateQueries({ queryKey: ruleKeys.all })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.reminders() })

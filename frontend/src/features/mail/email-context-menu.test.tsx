@@ -43,6 +43,8 @@ type ContactCallbacks =
   | 'onToggleTag'
   | 'onOpenTagPicker'
   | 'onCreateRule'
+  | 'onAiCreateRule'
+  | 'canAiCreateRule'
 
 function everything(): Required<Omit<EmailMenuCallbacks, ContactCallbacks | 'onPrint'>> {
   return {
@@ -100,6 +102,33 @@ describe('emailMenuActions', () => {
     action?.run()
     expect(onCreateRule).toHaveBeenCalledWith(target)
     expect(kinds(emailMenuActions(email('local', { localOnly: true }), { ...everything(), onCreateRule })).flat()).not.toContain('createRule')
+  })
+
+  it('offers AI rule creation right after createRule and hides it for localOnly or excluded accounts', () => {
+    const onCreateRule = vi.fn()
+    const onAiCreateRule = vi.fn()
+    const target = email('ai-rule-msg')
+    const groups = emailMenuActions(target, {
+      ...everything(),
+      onCreateRule,
+      onAiCreateRule,
+      canAiCreateRule: (item) => item.accountId !== 'excluded',
+    })
+    const flat = groups.flat()
+    const createIdx = flat.findIndex((item) => item.kind === 'createRule')
+    const aiIdx = flat.findIndex((item) => item.kind === 'aiCreateRule')
+    expect(aiIdx).toBe(createIdx + 1)
+    expect(flat[aiIdx]).toMatchObject({ kind: 'aiCreateRule', label: 'mail:aiCreateMailRule' })
+    flat[aiIdx]?.run()
+    expect(onAiCreateRule).toHaveBeenCalledWith(target)
+
+    // Hidden for localOnly or when canAiCreateRule returns false.
+    expect(kinds(emailMenuActions(email('local', { localOnly: true }), { ...everything(), onAiCreateRule })).flat()).not.toContain('aiCreateRule')
+    expect(kinds(emailMenuActions(email('secret', { accountId: 'excluded' }), {
+      ...everything(),
+      onAiCreateRule,
+      canAiCreateRule: (item) => item.accountId !== 'excluded',
+    })).flat()).not.toContain('aiCreateRule')
   })
 
   it('offers moving next to archive, and moving back to the inbox only where it applies', () => {

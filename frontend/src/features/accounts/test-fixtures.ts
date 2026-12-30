@@ -630,6 +630,10 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
       appliedCount: 0,
       capped: false,
     }),
+    generateMailRuleDraft: vi.fn<MailxClient['generateMailRuleDraft']>().mockResolvedValue({
+      needsConsent: false,
+      draft: null,
+    }),
     setEmailTags: vi.fn<MailxClient['setEmailTags']>().mockImplementation(async (request) => ({
       changedCount: request.emailIds.length,
       processedCount: request.emailIds.length,

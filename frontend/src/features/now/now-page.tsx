@@ -15,7 +15,7 @@ import { errorDetail } from '@/i18n/errors'
 import { latestSettingsSnapshot } from '@/lib/settings-cache'
 import { instanceStorageKey } from '@/lib/instance-storage'
 import type { MailxClient } from '@/lib/mailx-client'
-import { e2eeSyncKeys, mailKeys } from '@/lib/query-client'
+import { e2eeSyncKeys, mailKeys, ruleKeys } from '@/lib/query-client'
 import { reportFailureTo } from '@/lib/report-failure'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { useSettings, useUpdateNow } from '@/features/settings/settings-queries'
@@ -193,6 +193,12 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
   const contactDirectory = useContactDirectory()
   const { categoriesById } = useMailCategories(client, true, profileScoped ? { accountIds } : undefined)
   const { tags, tagsById } = useMailTags(client)
+  const rulesQuery = useQuery({
+    queryKey: ruleKeys.list(),
+    queryFn: () => client.listMailRules(),
+    enabled: assistant.usable,
+    staleTime: 10_000,
+  })
   const snoozeAction = useSnoozeEmail(client)
   const markScopeRead = useMarkScopeRead(client)
   const archiveInboxCategory = useArchiveInboxCategory(client)
@@ -550,9 +556,10 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
     ],
     folders,
     tags,
+    rules: rulesQuery.data ?? [],
     accountsById,
     excludedAccountIds: excludedAiAccounts,
-  }), [contactDirectory.contacts, snoozes, awaitingReplies, actionItems, inboxRows, attachments, folders, tags, accountsById, excludedAiAccounts])
+  }), [contactDirectory.contacts, snoozes, awaitingReplies, actionItems, inboxRows, attachments, folders, tags, rulesQuery.data, accountsById, excludedAiAccounts])
 
   return (
     <div data-slot="now-page" className="relative min-h-0 flex-1 overflow-hidden bg-background">

@@ -17,6 +17,7 @@ mod help;
 mod mail;
 mod organize;
 mod paging;
+pub(crate) mod rules;
 mod sending;
 mod spec;
 #[cfg(test)]
@@ -48,6 +49,12 @@ pub use organize::{
     ArchiveEmailsInput, ArchiveEmailsOutput, CategorySummary, ListCategoriesInput,
     ListCategoriesOutput, ListTagsInput, ListTagsOutput, SetEmailFlagsInput, SetEmailFlagsOutput,
     SetMailTagsInput, SetMailTagsOutput, TagSummary,
+};
+pub use rules::{
+    DeleteRuleOutput, ListRulesInput, ListRulesOutput, PreviewRuleInput, PreviewRuleOutput,
+    PreviewRuleSample, RuleIdInput, RunRuleInput, RunRuleOutput, ToolMailRule,
+    ToolRuleActionsInput, ToolRuleActionsOut, ToolRuleCondition, ToolRuleDraftInput,
+    ToolRuleMatchMode, ToolRuleTextOp, UpsertRuleInput, UpsertRuleOutput,
 };
 pub use sending::{
     ListOutboxInput, ListOutboxOutput, OutboxFailure, OutboxIdInput, OutboxInfo, SendAction,

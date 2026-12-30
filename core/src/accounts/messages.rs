@@ -1302,11 +1302,41 @@ impl AccountService {
         self.storage.list_mail_rules()
     }
 
+    pub(crate) fn account_backends(
+        &self,
+    ) -> Result<std::collections::HashMap<String, crate::accounts::backend::MailBackend>, AppError>
+    {
+        Ok(self
+            .storage
+            .account_backend_map()?
+            .into_iter()
+            .map(|(id, profile)| (id, profile.backend))
+            .collect())
+    }
+
+    pub(crate) fn validate_mail_rule_draft(
+        &self,
+        request: &crate::mail::UpsertMailRuleRequest,
+        has_pending_new_tags: bool,
+    ) -> Result<(), AppError> {
+        self.storage
+            .validate_mail_rule_draft(request, has_pending_new_tags)
+    }
+
     pub fn upsert_mail_rule(
         &mut self,
         request: &crate::mail::UpsertMailRuleRequest,
     ) -> Result<crate::mail::MailRule, AppError> {
         self.storage.upsert_mail_rule(request)
+    }
+
+    pub(crate) fn upsert_mail_rule_with_new_tags(
+        &mut self,
+        request: &crate::mail::UpsertMailRuleRequest,
+        new_tag_names: &[String],
+    ) -> Result<(crate::mail::MailRule, Vec<crate::mail::MailTag>), AppError> {
+        self.storage
+            .upsert_mail_rule_with_new_tags(request, new_tag_names)
     }
 
     pub fn delete_mail_rule(&mut self, rule_id: &str) -> Result<bool, AppError> {
@@ -1327,9 +1357,19 @@ impl AccountService {
         self.storage.preview_mail_rule(request)
     }
 
-    pub(crate) fn run_mail_rule(
+    pub fn preview_mail_rule_scoped(
+        &self,
+        request: &crate::mail::RunMailRuleRequest,
+        allowed_accounts: Option<&[String]>,
+    ) -> Result<crate::mail::MailRulePreview, AppError> {
+        self.storage
+            .preview_mail_rule_scoped(request, allowed_accounts)
+    }
+
+    pub(crate) fn run_mail_rule_scoped(
         &mut self,
         request: &crate::mail::RunMailRuleRequest,
+        allowed_accounts: Option<&[String]>,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<
         (
@@ -1338,7 +1378,8 @@ impl AccountService {
         ),
         AppError,
     > {
-        self.storage.run_mail_rule(request, now)
+        self.storage
+            .run_mail_rule_scoped(request, allowed_accounts, now)
     }
 
     pub(crate) fn apply_incoming_rules_to_uids(

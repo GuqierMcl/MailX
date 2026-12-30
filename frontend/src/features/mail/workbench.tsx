@@ -21,7 +21,7 @@ import { Accessibility } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { File01Icon, Mail01Icon, MailUpload01Icon } from '@hugeicons/core-free-icons'
 import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Account, AccountSyncState, ConversationPage, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailCategoryDef, MailProfile, MailTag, OutboxItem, ReminderViewFilter, SidebarSettings } from '@/generated/accounts'
+import type { Account, AccountSyncState, ChatContext, ConversationPage, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailCategoryDef, MailProfile, MailTag, OutboxItem, ReminderViewFilter, SidebarSettings } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
 import { usePanelRef, type PanelImperativeHandle } from 'react-resizable-panels'
@@ -366,8 +366,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   const [askToken, setAskToken] = useState(0)
   // The assistant's island beside the mail (ai-chat-ui.md 5.1); not kept across launches.
   const [assistantOpen, setAssistantOpen] = useState(false)
-  /** A capsule suggestion for the island to send as it opens. */
-  const [assistantAsk, setAssistantAsk] = useState<{ message: string; key: number } | null>(null)
+  /** A capsule suggestion or menu action for the island to send as it opens. */
+  const [assistantAsk, setAssistantAsk] = useState<{ message: string; context?: ChatContext | null; key: number } | null>(null)
   /** A body selection excerpt prefilled into the island input without auto-sending. */
   const [assistantPrefill, setAssistantPrefill] = useState<{ text: string; key: number } | null>(null)
   const [assistantFocus, setAssistantFocus] = useState(0)
@@ -4542,9 +4542,26 @@ export function Workbench({ client }: { client: MailxClient }) {
       : (() => { const unread = emails.find((email) => !email.isRead); return unread ? unread.from.name || unread.from.address : null })(),
     count: selection.items.length,
   }
-  const askAssistant = (message: string) => {
-    setAssistantAsk((current) => ({ message, key: (current?.key ?? 0) + 1 }))
+  const excludedAiAccounts = new Set(settingsQuery.data?.settings.assistant.excludedAccounts ?? [])
+  const askAssistant = (message: string, context?: ChatContext | null) => {
+    setAssistantAsk((current) => ({ message, context, key: (current?.key ?? 0) + 1 }))
     openAssistant()
+  }
+  const handleAiCreateRule = (email: EmailSummary) => {
+    if (!assistant.usable || email.localOnly || excludedAiAccounts.has(email.accountId)) return
+    if (selecting && selection.items.length > 1 && selection.items.some((item) => item.id === email.id)) {
+      const otherIds = selection.items
+        .filter((item) => item.id !== email.id && !item.localOnly && !excludedAiAccounts.has(item.accountId))
+        .map((item) => item.id)
+      const emailIds = [email.id, ...otherIds].slice(0, 20)
+      if (emailIds.length > 1) {
+        askAssistant(t('ai:suggest.emails.createRule'), { type: 'emails', emailIds })
+        return
+      }
+      askAssistant(t('ai:suggest.email.createRule'), { type: 'email', emailId: email.id })
+      return
+    }
+    askAssistant(t('ai:suggest.email.createRule'), { type: 'email', emailId: email.id })
   }
   const askAssistantSelection = (selection: string, targetEmail?: EmailSummary) => {
     const trimmed = selection.trim()
@@ -4840,6 +4857,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             onWidthCommit={(width) => saveLayout({ assistantWidth: width })}
             onClose={() => {
               setAssistantOpen(false)
+              setAssistantAsk(null)
               setAssistantPrefill(null)
             }}
             onOpenEmail={(email) => openOutsideProfile(email.accountId, () => openEmail(email))}
@@ -4854,6 +4872,9 @@ export function Workbench({ client }: { client: MailxClient }) {
             }}
             focusToken={assistantFocus}
             ask={assistantAsk}
+            onAskConsumed={(key) => {
+              setAssistantAsk((current) => (current?.key === key ? null : current))
+            }}
             prefill={assistantPrefill}
             onPrefillConsumed={(key) => {
               setAssistantPrefill((current) => (current?.key === key ? null : current))
@@ -5384,6 +5405,8 @@ export function Workbench({ client }: { client: MailxClient }) {
                   },
                 })
               }}
+              onAiCreateRule={assistant.usable ? handleAiCreateRule : undefined}
+              canAiCreateRule={(email) => !excludedAiAccounts.has(email.accountId)}
               onBlockSender={(email) => blockAddress(email.from)}
               onUnblockSender={(email) => { void senderRules.unblockSender(email.from.address) }}
               isBlocked={(email) => senderRules.isBlocked(email.from.address)}
@@ -5866,6 +5889,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                   },
                 })
               }}
+              onAiCreateRule={assistant.usable && opened && !excludedAiAccounts.has(opened.accountId) ? handleAiCreateRule : undefined}
               contextAccountIds={profileAccountIds}
               contextInspectorOpen={contextInspectorOpen}
               onToggleContextInspector={toggleContextInspector}

@@ -1,5 +1,8 @@
 //! Incoming mail automation rule commands shared across hosts.
-use mailx_core::{AppError, ReorderMailRulesRequest, RunMailRuleRequest, UpsertMailRuleRequest};
+use mailx_core::{
+    AiMailRuleDraftRequest, AppError, ReorderMailRulesRequest, RunMailRuleRequest,
+    UpsertMailRuleRequest,
+};
 use serde_json::Value;
 
 use crate::{EmptyArgs, HostRpcContext, IdArgs, WriteArgs, parse_args, to_json};
@@ -67,6 +70,17 @@ pub async fn dispatch<C: HostRpcContext>(
                     ctx.on_badge_changed();
                 }
                 to_json(outcome)
+            }
+            .await,
+        ),
+        "rules_ai_draft" => Some(
+            async {
+                let args: WriteArgs<AiMailRuleDraftRequest> = parse_args(payload)?;
+                to_json(
+                    ctx.assistant()?
+                        .generate_mail_rule_draft(args.request)
+                        .await?,
+                )
             }
             .await,
         ),

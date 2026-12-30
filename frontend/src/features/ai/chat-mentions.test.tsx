@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Contact, EmailSummary, Folder, MailTag } from '@/generated/accounts'
+import type { Contact, EmailSummary, Folder, MailRule, MailTag } from '@/generated/accounts'
 import { ChatInput } from './chat-input'
 import { applyMention, buildMentionCandidates, detectActiveMention, type ChatMentionSources } from './chat-mention-utils'
 
@@ -124,11 +124,63 @@ const TAGS: MailTag[] = [
   },
 ]
 
+const RULES: MailRule[] = [
+  {
+    id: 'rule-visible',
+    name: 'Invoice Triage',
+    enabled: true,
+    sortOrder: 0,
+    accountId: 'acc-1',
+    matchMode: 'all',
+    conditions: [{ field: 'subject', op: 'contains', values: ['Invoice'] }],
+    actions: { tagIds: [], skipInbox: true, moveToFolderId: null, markRead: false, markStarred: false, muteNotification: false, moveToTrash: false, setCategory: null },
+    stopProcessing: false,
+    hitCount: 0,
+    lastHitAt: null,
+    unresolvedFolderName: null,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  },
+  {
+    id: 'rule-global',
+    name: 'Newsletter Cleanup',
+    enabled: true,
+    sortOrder: 1,
+    accountId: null,
+    matchMode: 'all',
+    conditions: [{ field: 'from', op: 'contains', values: ['news'] }],
+    actions: { tagIds: [], skipInbox: false, moveToFolderId: null, markRead: true, markStarred: false, muteNotification: false, moveToTrash: false, setCategory: null },
+    stopProcessing: false,
+    hitCount: 0,
+    lastHitAt: null,
+    unresolvedFolderName: null,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  },
+  {
+    id: 'rule-excluded',
+    name: 'Secret Rule',
+    enabled: true,
+    sortOrder: 2,
+    accountId: 'acc-secret',
+    matchMode: 'all',
+    conditions: [{ field: 'subject', op: 'contains', values: ['Secret'] }],
+    actions: { tagIds: [], skipInbox: true, moveToFolderId: null, markRead: false, markStarred: false, muteNotification: false, moveToTrash: false, setCategory: null },
+    stopProcessing: false,
+    hitCount: 0,
+    lastHitAt: null,
+    unresolvedFolderName: null,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  },
+]
+
 const SOURCES: ChatMentionSources = {
   contacts: CONTACTS,
   emails: EMAILS,
   folders: FOLDERS,
   tags: TAGS,
+  rules: RULES,
   excludedAccountIds: new Set(['acc-secret']),
 }
 
@@ -150,11 +202,25 @@ describe('detectActiveMention', () => {
 })
 
 describe('buildMentionCandidates', () => {
-  it('filters out emails and folders belonging to AI-excluded accounts', () => {
+  it('filters out emails, folders, and single-account rules belonging to AI-excluded accounts', () => {
     const all = buildMentionCandidates('', SOURCES)
-    expect(all.map((item) => item.label)).toEqual(['Alice Lin', 'Q4 Budget Review', 'Projects', 'Urgent'])
+    expect(all.map((item) => item.label)).toEqual([
+      'Alice Lin',
+      'Q4 Budget Review',
+      'Projects',
+      'Urgent',
+      'Invoice Triage',
+    ])
     expect(buildMentionCandidates('Secret', SOURCES)).toEqual([])
     expect(buildMentionCandidates('PrivateVault', SOURCES)).toEqual([])
+    expect(buildMentionCandidates('Invoice', SOURCES)[0]).toMatchObject({
+      kind: 'rule',
+      insertText: '[Invoice Triage](mailx://rule/rule-visible) ',
+    })
+    expect(buildMentionCandidates('Newsletter', SOURCES)[0]).toMatchObject({
+      kind: 'rule',
+      insertText: '[Newsletter Cleanup](mailx://rule/rule-global) ',
+    })
   })
 })
 

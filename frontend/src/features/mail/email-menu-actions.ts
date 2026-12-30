@@ -12,6 +12,7 @@ import {
   MailOpen01Icon,
   PencilEdit02Icon,
   PrinterIcon,
+  SparklesIcon,
   StarIcon,
   Unarchive03Icon,
   UnavailableIcon,
@@ -111,20 +112,24 @@ export type EmailMenuCallbacks = {
   onOpenTagPicker?: (email: EmailSummary) => void
   /** Opens the incoming mail rule dialog prefilled from this message. */
   onCreateRule?: (email: EmailSummary) => void
+  /** Opens the AI assistant to draft an incoming mail rule from this message (or current multi-selection). */
+  onAiCreateRule?: (email: EmailSummary) => void
+  /** Whether AI rule creation is permitted for this message (e.g. account is not excluded from AI). */
+  canAiCreateRule?: (email: EmailSummary) => boolean
 }
 
 /** The move and save actions of a message, shared by the menu and the reader toolbars; see `useMoveEmail`. */
 export type MoveMenu = Pick<EmailMenuCallbacks, 'onMove' | 'canMove' | 'onMoveToInbox' | 'canMoveToInbox' | 'onSaveToLocal' | 'canSaveToLocal' | 'onExportLocal' | 'canExportLocal'>
 
 export type EmailMenuAction = {
-  kind: 'groupMode' | 'subjectRead' | 'subjectArchive' | 'open' | RespondKind | 'viewContact' | 'aggregate' | 'unaggregate' | 'renameAggregation' | 'priority' | 'unpriority' | 'createRule' | 'blockSender' | 'unblockSender' | 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'unarchive' | 'unsetAside' | 'moveToInbox' | 'move' | 'saveToLocal' | 'exportLocal' | 'print' | 'delete' | 'removeLocal'
+  kind: 'groupMode' | 'subjectRead' | 'subjectArchive' | 'open' | RespondKind | 'viewContact' | 'aggregate' | 'unaggregate' | 'renameAggregation' | 'priority' | 'unpriority' | 'createRule' | 'aiCreateRule' | 'blockSender' | 'unblockSender' | 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'unarchive' | 'unsetAside' | 'moveToInbox' | 'move' | 'saveToLocal' | 'exportLocal' | 'print' | 'delete' | 'removeLocal'
   label:
     | 'mail:subjectGroupRead' | 'mail:subjectGroupArchive' | 'mail:switchToSenderGrouping' | 'mail:switchToSubjectGrouping'
     | 'mail:openMessage' | 'mail:reply' | 'mail:replyAll' | 'mail:forward' | 'mail:editAsNew'
     | 'mail:markRead' | 'mail:markUnread' | 'mail:star' | 'mail:unstar'
     | 'mail:archive' | 'mail:unarchive' | 'mail:unsetAside' | 'mail:moveToInbox' | 'mail:moveTo' | 'mail:saveToLocal' | 'mail:exportEml' | 'mail:printMessage' | 'mail:delete' | 'mail:removeLocalCopy'
     | 'mail:viewContactMail' | 'mail:aggregateContact' | 'mail:unaggregateContact' | 'mail:renameAggregatedContact'
-    | 'mail:markPriority' | 'mail:unmarkPriority' | 'mail:createMailRule' | 'mail:blockSender' | 'mail:unblockSender'
+    | 'mail:markPriority' | 'mail:unmarkPriority' | 'mail:createMailRule' | 'mail:aiCreateMailRule' | 'mail:blockSender' | 'mail:unblockSender'
   icon: IconSvgElement
   destructive?: boolean
   /** Gets the click, so a Shift-click on a respond item can flip where it opens. */
@@ -137,7 +142,7 @@ export type EmailMenuAction = {
  * star, archive, delete or contact items, only removal from this device. Empty groups are dropped.
  */
 export function emailMenuActions(email: EmailSummary, available: EmailMenuCallbacks): EmailMenuAction[][] {
-  const { onOpen, onRespond, onFlag, onArchive, onUnsetAside, onDelete, onMove, canMove, onMoveToInbox, canMoveToInbox, onSaveToLocal, canSaveToLocal, onExportLocal, canExportLocal, onPrint, onRemoveLocal, canArchive, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onCreateRule, onBlockSender, onUnblockSender, isBlocked, isOwnSender, viewingContact } = available
+  const { onOpen, onRespond, onFlag, onArchive, onUnsetAside, onDelete, onMove, canMove, onMoveToInbox, canMoveToInbox, onSaveToLocal, canSaveToLocal, onExportLocal, canExportLocal, onPrint, onRemoveLocal, canArchive, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onCreateRule, onAiCreateRule, canAiCreateRule, onBlockSender, onUnblockSender, isBlocked, isOwnSender, viewingContact } = available
   const localOnly = email.localOnly
   const hasServerMember = email.threadGroup && email.threadGroup.members.length > 0
     ? email.threadGroup.members.some((member) => !member.localOnly)
@@ -198,6 +203,9 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
   }
   if (hasContact && onCreateRule) {
     contact.push({ kind: 'createRule', label: 'mail:createMailRule', icon: FilterHorizontalIcon, run: () => onCreateRule(email) })
+  }
+  if (hasContact && onAiCreateRule && (canAiCreateRule?.(email) ?? true)) {
+    contact.push({ kind: 'aiCreateRule', label: 'mail:aiCreateMailRule', icon: SparklesIcon, run: () => onAiCreateRule(email) })
   }
   if (hasContact && senderBlocked && onUnblockSender) {
     contact.push({ kind: 'unblockSender', label: 'mail:unblockSender', icon: UnavailableIcon, run: () => onUnblockSender(email) })

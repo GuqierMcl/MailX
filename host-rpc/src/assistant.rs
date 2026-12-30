@@ -18,6 +18,8 @@ pub struct AssistantRespondArgs {
     pub run_id: String,
     pub request_id: String,
     pub approved: bool,
+    #[serde(default)]
+    pub run_rule_now: bool,
 }
 
 #[derive(Deserialize)]
@@ -73,8 +75,12 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
         "assistant_respond" => Some(
             async {
                 let args: AssistantRespondArgs = parse_args(payload)?;
-                ctx.assistant()?
-                    .respond(&args.run_id, &args.request_id, args.approved)?;
+                ctx.assistant()?.respond_with_options(
+                    &args.run_id,
+                    &args.request_id,
+                    args.approved,
+                    args.run_rule_now,
+                )?;
                 Ok(Value::Null)
             }
             .await,

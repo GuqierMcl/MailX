@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
-import { useQueryClient, type InfiniteData } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowDown01Icon, Cancel01Icon, ChatAdd01Icon, CheckListIcon, Mail01Icon, MailEdit01Icon } from '@hugeicons/core-free-icons'
@@ -15,7 +15,7 @@ import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { Account, ChatContext, EmailPage, EmailSummary, Folder } from '@/generated/accounts'
 import type { Mailbox } from '@/features/mail/mailbox'
 import type { MailxClient } from '@/lib/mailx-client'
-import { mailKeys } from '@/lib/query-client'
+import { mailKeys, ruleKeys } from '@/lib/query-client'
 import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
 import { AiConsentDialog } from './ai-consent-dialog'
@@ -320,20 +320,27 @@ type IslandProps = {
   onSelectMailbox: (mailbox: Mailbox) => void
   /** Changes when something outside asks to start typing. */
   focusToken: number
-  /** A request to send now (a capsule suggestion); `key` changes for each one. */
-  ask?: { message: string; key: number } | null
+  /** A request to send now (a capsule suggestion or menu action); `key` changes for each one. */
+  ask?: { message: string; context?: ChatContext | null; key: number } | null
+  /** Called once an `ask` request has been consumed so closing and reopening never replays it. */
+  onAskConsumed?: (key: number) => void
   /** Prefills the composer input (e.g. a quoted excerpt from the mail body) without auto-sending. */
   prefill?: { text: string; key: number } | null
   /** Called once a `prefill` request has been loaded into the composer input so closing and reopening never re-injects it. */
   onPrefillConsumed?: (key: number) => void
 }
 
-function AssistantIslandView({ client, chat, service, view, width, overlay, onWidthCommit, onClose, onOpenEmail, onOpenDraft, allAccountScope, accounts, folders, onSelectMailbox, focusToken, ask, prefill, onPrefillConsumed }: IslandProps) {
+function AssistantIslandView({ client, chat, service, view, width, overlay, onWidthCommit, onClose, onOpenEmail, onOpenDraft, allAccountScope, accounts, folders, onSelectMailbox, focusToken, ask, onAskConsumed, prefill, onPrefillConsumed }: IslandProps) {
   useTranslation()
   const reduced = usePrefersReducedMotion()
   const queryClient = useQueryClient()
   const contactDirectory = useContactDirectory()
   const { tags } = useMailTags(client)
+  const rulesQuery = useQuery({
+    queryKey: ruleKeys.list(),
+    queryFn: () => client.listMailRules(),
+    staleTime: 10_000,
+  })
   const settings = useSettings(client)
   const excludedAiAccounts = useMemo(
     () => new Set(settings.data?.settings.assistant.excludedAccounts ?? []),
@@ -374,9 +381,10 @@ function AssistantIslandView({ client, chat, service, view, width, overlay, onWi
     emails: cachedEmails,
     folders,
     tags,
+    rules: rulesQuery.data ?? [],
     accountsById,
     excludedAccountIds: excludedAiAccounts,
-  }), [contactDirectory.contacts, cachedEmails, folders, tags, accountsById, excludedAiAccounts])
+  }), [contactDirectory.contacts, cachedEmails, folders, tags, rulesQuery.data, accountsById, excludedAiAccounts])
   const [input, setInput] = useState<HTMLTextAreaElement | null>(null)
   /** The run that stopped for consent; `restore` puts a typed message back if the user declines. */
   const [waiting, setWaiting] = useState<Waiting | null>(null)
@@ -469,16 +477,26 @@ function AssistantIslandView({ client, chat, service, view, width, overlay, onWi
     return () => cancelAnimationFrame(frame)
   }, [input, prefillKey])
 
-  // A suggestion chosen on the capsule is sent once, about what is on screen, like a typed message.
+  // A suggestion or menu action is consumed once: sent immediately when idle, or prefilled into the input if busy.
   const asked = useRef<number | null>(null)
+  const [seenBusyAskKey, setSeenBusyAskKey] = useState<number | null>(null)
   const askKey = ask?.key ?? null
   const askMessage = ask?.message ?? ''
-  const askContext = activeView?.context ?? null
+  const askContext = ask?.context !== undefined ? ask.context : (activeView?.context ?? null)
+  if (askKey !== null && askKey !== seenBusyAskKey && chat.busy) {
+    setSeenBusyAskKey(askKey)
+    if (askMessage.trim()) setRestore({ text: askMessage, key: askKey })
+  }
   useEffect(() => {
     if (askKey === null || asked.current === askKey) return
     asked.current = askKey
-    if (!chat.busy) send(askMessage, askContext)
-  }, [askKey, askMessage, askContext, chat.busy, send])
+    onAskConsumed?.(askKey)
+    if (!chat.busy) {
+      send(askMessage, askContext)
+    } else if (askMessage.trim()) {
+      focusInput()
+    }
+  }, [askKey, askMessage, askContext, chat.busy, focusInput, onAskConsumed, send])
 
   const pendingId = chat.pending?.requestId ?? null
   useEffect(() => {
@@ -494,7 +512,7 @@ function AssistantIslandView({ client, chat, service, view, width, overlay, onWi
 
   const env = useMemo<ChatEnv>(() => ({
     client, onOpenEmail, onOpenDraft, accounts, folders, onOpenFolder: (folder) => onSelectMailbox({ kind: 'folder', folder }),
-    respond: (approved) => { void chat.respond(approved) }, retry,
+    respond: (approved, options) => { void chat.respond(approved, options) }, retry,
     newChat, openSettings,
     regenerate, continueReply, onEdit: editMessage,
     focusInput, undone: chat.undone, markUndone: chat.markUndone,

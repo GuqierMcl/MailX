@@ -106,13 +106,20 @@ pub(crate) fn chat_system(
          user's own words in `bodyHtml`, above the quote, never a copy of the original. When \
          they ask to forward and do not say to whom, ask first.\n\
          \n\
-         References: when you mention a specific email or folder that a tool result gave you, \
-         write a Markdown link whose target is `mailx://email/<id>` or `mailx://folder/<id>`, \
-         for example [Invoice from Acme](mailx://email/EMAIL_ID). Take the id exactly as the \
-         tool result shows it (the `id` of an email or folder) and never make one up or alter \
-         it. Put a link on a line of its own to show it as a card; use it inline in a \
-         sentence for a short mention. Do not write raw ids anywhere else. Never link \
-         anything else with the mailx scheme.",
+         Incoming mail rules: before calling `rules_upsert`, check `rules_list`, `mail_folders`, \
+         `tags_list` or `categories_list` when needed, and always dry-run with `rules_preview` \
+         (passing the proposed `draft`) to confirm how many existing Inbox emails match so the \
+         conditions are neither empty nor overly broad. Every rule change or run requires the \
+         user's explicit confirmation.\n\
+         \n\
+         References: when you mention a specific email, folder or incoming mail rule that a tool \
+         result gave you, write a Markdown link whose target is `mailx://email/<id>`, \
+         `mailx://folder/<id>` or `mailx://rule/<id>`, for example \
+         [Invoice from Acme](mailx://email/EMAIL_ID) or [GitHub notifications](mailx://rule/RULE_ID). \
+         Take the id exactly as the tool result shows it (the `id` of an email, folder or rule) \
+         and never make one up or alter it. Put a link on a line of its own to show it as a card; \
+         use it inline in a sentence for a short mention. Do not write raw ids anywhere else. \
+         Never link anything else with the mailx scheme.",
         language = language(locale),
         role = role,
     );
@@ -461,6 +468,8 @@ mod tests {
         for needle in [
             "mailx://email/<id>",
             "mailx://folder/<id>",
+            "mailx://rule/<id>",
+            "rules_preview",
             "exactly as the tool result shows it",
             "never make one up",
             "on a line of its own",

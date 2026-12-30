@@ -29,6 +29,7 @@ mod email_summary;
 mod history;
 mod policy;
 mod prompt;
+mod rule_draft;
 mod runs;
 mod summary;
 #[cfg(test)]
@@ -54,19 +55,24 @@ use crate::{
     tools::Tools,
 };
 use conversations::Conversations;
+pub use rule_draft::{
+    AiMailRuleCurrentForm, AiMailRuleDraftRequest, AiMailRuleDraftResult, AiMailRuleGeneratedDraft,
+    MAX_RULE_AI_INSTRUCTION_CHARS,
+};
 use runs::Runs;
 use summary::SummaryCache;
 pub use types::{
     AssistantEvent, AssistantEventKind, AssistantPurpose, CachedEmailActionItems,
     CachedEmailSummary, ChatContext, ChatTurn, ChatTurnConfirmation, ChatTurnReasoning,
     ChatTurnTool, ComposeAssistState, ComposeTask, ConfirmAction, ConfirmAttachment,
-    ConfirmDraftChange, ConfirmOutcome, ConfirmWarning, ConfirmationDetails, ConfirmationRequest,
-    ConversationChange, ConversationDetail, ConversationList, ConversationSummary,
-    ConversationsChanged, DEFAULT_CONVERSATION_PAGE, FinishedReason, FlagRestore,
-    MAX_COMPOSE_INSTRUCTION_CHARS, MAX_COMPOSE_TEXT_CHARS, MAX_CONTEXT_EMAILS,
-    MAX_CONVERSATION_PAGE, MAX_MESSAGE_CHARS, Occasion, OrganizeChange, PendingConfirmation,
-    RewriteStyle, RunKind, RunKindTag, RunReasoning, RunSnapshot, RunState, StartRun, TagRestore,
-    ToolActivity, ToolActivitySummary, ToolStatus, ToolUndo, TurnState,
+    ConfirmDraftChange, ConfirmOutcome, ConfirmRuleActions, ConfirmRuleChange, ConfirmRuleWarning,
+    ConfirmWarning, ConfirmationDetails, ConfirmationRequest, ConversationChange,
+    ConversationDetail, ConversationList, ConversationSummary, ConversationsChanged,
+    DEFAULT_CONVERSATION_PAGE, FinishedReason, FlagRestore, MAX_COMPOSE_INSTRUCTION_CHARS,
+    MAX_COMPOSE_TEXT_CHARS, MAX_CONTEXT_EMAILS, MAX_CONVERSATION_PAGE, MAX_MESSAGE_CHARS, Occasion,
+    OrganizeChange, PendingConfirmation, RewriteStyle, RunKind, RunKindTag, RunReasoning,
+    RunSnapshot, RunState, StartRun, TagRestore, ToolActivity, ToolActivitySummary, ToolStatus,
+    ToolUndo, TurnState,
 };
 
 /// The built-in assistant. Cheap to clone; clones share their runs.
@@ -959,6 +965,16 @@ impl Assistant {
         contact_signature::extract(&self.inner, normalized).await
     }
 
+    /// Generates a structured incoming mail rule form draft from a natural-language
+    /// instruction (optionally refining current form fields). Enforces consent and
+    /// `assistant.excluded_accounts` scope without reading inbox message bodies.
+    pub async fn generate_mail_rule_draft(
+        &self,
+        request: AiMailRuleDraftRequest,
+    ) -> Result<AiMailRuleDraftResult, AppError> {
+        rule_draft::generate(&self.inner, request).await
+    }
+
     /// Answers the confirmation a run is waiting on: `approved` runs the
     /// tool call with its original arguments, otherwise the model is told the
     /// user declined. Only the run's current request can be answered, once.
@@ -967,7 +983,26 @@ impl Assistant {
     /// waits on a different request, or the request was already answered,
     /// canceled or timed out).
     pub fn respond(&self, run_id: &str, request_id: &str, approved: bool) -> Result<(), AppError> {
-        self.inner.runs.respond(run_id, request_id, approved)
+        self.respond_with_options(run_id, request_id, approved, false)
+    }
+
+    /// Answers the confirmation a run is waiting on with optional action flags
+    /// (such as `run_rule_now` when approving `rules_upsert`).
+    pub fn respond_with_options(
+        &self,
+        run_id: &str,
+        request_id: &str,
+        approved: bool,
+        run_rule_now: bool,
+    ) -> Result<(), AppError> {
+        self.inner.runs.respond(
+            run_id,
+            request_id,
+            runs::ConfirmAnswer {
+                approved,
+                run_rule_now,
+            },
+        )
     }
 
     /// Stops a run: its connection closes and it ends `canceled`. A run that

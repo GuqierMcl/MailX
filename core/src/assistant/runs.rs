@@ -31,10 +31,19 @@ pub(crate) const KEEP_FINISHED_FOR: Duration = Duration::from_secs(10 * 60);
 /// ... and no more than this many of them.
 pub(crate) const KEEP_FINISHED_RUNS: usize = 20;
 
-/// The loop's end of a confirmation: `true` approves.
+/// User's response to a pending confirmation card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ConfirmAnswer {
+    pub approved: bool,
+    /// When approving `rules_upsert`, whether to immediately run the saved rule
+    /// against matching Inbox messages in permitted accounts.
+    pub run_rule_now: bool,
+}
+
+/// The loop's end of a confirmation.
 struct Waiting {
     request_id: String,
-    answer: oneshot::Sender<bool>,
+    answer: oneshot::Sender<ConfirmAnswer>,
 }
 
 struct Entry {
@@ -447,7 +456,7 @@ impl Runs {
         run_id: &str,
         call_id: &str,
         request: ConfirmationRequest,
-    ) -> Option<(String, oneshot::Receiver<bool>)> {
+    ) -> Option<(String, oneshot::Receiver<ConfirmAnswer>)> {
         let mut table = self.lock();
         let request_id = Uuid::new_v4().to_string();
         if !self.apply(
@@ -485,7 +494,7 @@ impl Runs {
         &self,
         run_id: &str,
         request_id: &str,
-        approved: bool,
+        answer: ConfirmAnswer,
     ) -> Result<(), AppError> {
         let mut table = self.lock();
         let entry = table
@@ -502,7 +511,7 @@ impl Runs {
         }
         let waiting = entry.waiting.take().expect("checked above");
         // The loop stopped listening (it timed out a moment ago).
-        if waiting.answer.send(approved).is_err() {
+        if waiting.answer.send(answer).is_err() {
             return Err(AppError::new(ErrorCode::Conflict));
         }
         self.apply(

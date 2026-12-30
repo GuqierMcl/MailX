@@ -1480,9 +1480,14 @@ async fn every_tool_the_agent_can_see_is_classified() {
         .tools
         .list(crate::tools::Audience::BuiltinAgent)
     {
+        let expected = if matches!(tool.id, "rules_upsert" | "rules_delete" | "rules_run") {
+            policy::Decision::Ask
+        } else {
+            policy::Decision::Run
+        };
         assert_eq!(
             policy::classify(tool.id, &direct, policy::DraftSource::Assistant),
-            policy::Decision::Run,
+            expected,
             "{} is not in any category",
             tool.id
         );
@@ -4497,11 +4502,11 @@ async fn now_briefing_respects_consent_exclusions_scope_and_cache() {
 #[tokio::test]
 async fn multi_step_mail_queries_auto_compact_and_persist_checkpoint() {
     let fx = Fx::new().await;
-    // Set a tight context window (budget = 9,600 tokens, above tool definitions
+    // Set a tight context window (budget = 11,200 tokens, above tool definitions
     // + system prompt) so a verbose earlier reply triggers proactive
     // auto-compaction on the next turn.
     fx.ai
-        .set_default_model(Some(model_ref(&fx.connection_id, "m", Some(12_000))))
+        .set_default_model(Some(model_ref(&fx.connection_id, "m", Some(14_000))))
         .await
         .unwrap();
     let long_reply =
@@ -4646,7 +4651,7 @@ async fn chat_injects_client_time_zone_into_system_prompt() {
 async fn regenerating_a_compacted_turn_preserves_checkpoint_across_reload() {
     let fx = Fx::new().await;
     fx.ai
-        .set_default_model(Some(model_ref(&fx.connection_id, "m", Some(12_000))))
+        .set_default_model(Some(model_ref(&fx.connection_id, "m", Some(14_000))))
         .await
         .unwrap();
     let long_reply =
@@ -4740,4 +4745,268 @@ async fn mid_stream_context_length_error_after_output_does_not_retry_or_duplicat
     assert_eq!(done.text, "部分输出");
     assert!(!done.compacted);
     assert_eq!(fx.requests(), reqs_before + 1);
+}
+
+#[tokio::test]
+async fn rules_tools_always_confirm_preview_and_optionally_run_now_scoped() {
+    let fx = Fx::new().await;
+    // Even with organize set to Direct, rule write/run tools MUST always ask confirmation.
+    let excluded = fx.other_account();
+    let excluded_source: String = fx
+        .db
+        .query_row(
+            "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+            [&excluded],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let excluded_inbox = uuid::Uuid::new_v4().to_string();
+    fx.db
+        .execute(
+            "INSERT INTO folders(id, account_id, mailbox_source_id, remote_name, parent_id, name, delimiter, role, selectable, attributes, unread_count, total_count, uid_next, uid_validity, synced_at)
+             SELECT ?1, ?2, ?3, 'INBOX', NULL, 'INBOX', delimiter, 'inbox', 1, attributes, 0, 0, uid_next, uid_validity, synced_at
+             FROM folders WHERE role = 'inbox' LIMIT 1",
+            params![excluded_inbox, excluded, excluded_source],
+        )
+        .unwrap();
+    fx.db
+        .execute(
+            "INSERT INTO folder_sync_cursors(folder_id, uid_validity, window_start, window_capped, backfill_done, highest_uid, updated_at)
+             SELECT ?1, uid_validity, window_start, window_capped, backfill_done, highest_uid, updated_at
+             FROM folder_sync_cursors WHERE folder_id = (SELECT id FROM folders WHERE role = 'inbox' LIMIT 1)",
+            params![excluded_inbox],
+        )
+        .unwrap();
+    fx.db
+        .execute(
+            "UPDATE messages SET subject = 'Billing Statement #1' WHERE id = ?1",
+            [&fx.emails[0]],
+        )
+        .unwrap();
+    fx.db
+        .execute(
+            "UPDATE messages SET account_id = ?1, mailbox_source_id = ?2, folder_id = ?3, subject = 'Billing Statement #2' WHERE id = ?4",
+            params![excluded, excluded_source, excluded_inbox, fx.emails[1]],
+        )
+        .unwrap();
+
+    fx.configure(|a| {
+        a.organize = AssistantMode::Direct;
+        a.excluded_accounts = vec![excluded.clone()];
+    });
+
+    // 1. Create a global rule: pauses with ConfirmAction::Rule, scoped preview, amber warnings,
+    //    and can_run_now = true. Approving with run_rule_now = true saves AND applies only to allowed account.
+    let upsert_args = json!({
+        "name": "Billing Auto-Archive",
+        "matchMode": "all",
+        "conditions": [{ "field": "subject", "op": "contains", "values": ["Billing Statement"] }],
+        "actions": {
+            "tags": ["Finance"],
+            "createMissingTags": true,
+            "skipInbox": true,
+            "muteNotification": true
+        }
+    });
+    fx.model(vec![
+        calls(&[("r1", "rules_upsert", upsert_args)]),
+        say("Created and applied the rule."),
+    ]);
+    let started = fx.chat("create a rule for billing statements").await;
+    let asked = pending(&fx.assistant, &started.run_id).await;
+    assert_eq!(asked.request.action, ConfirmAction::Rule);
+    assert_eq!(asked.request.tool, "rules_upsert");
+    match &asked.request.details {
+        ConfirmationDetails::Rule {
+            change,
+            rule_name,
+            actions,
+            preview_matched,
+            preview_actionable,
+            preview_subjects,
+            can_run_now,
+            warnings,
+            ..
+        } => {
+            assert_eq!(*change, ConfirmRuleChange::Create);
+            assert_eq!(rule_name, "Billing Auto-Archive");
+            assert_eq!(actions.new_tag_names, vec!["Finance".to_owned()]);
+            assert_eq!(*preview_matched, 1);
+            assert_eq!(*preview_actionable, 1);
+            assert_eq!(preview_subjects, &vec!["Billing Statement #1".to_owned()]);
+            assert!(*can_run_now);
+            assert!(warnings.contains(&ConfirmRuleWarning::SkipInbox));
+            assert!(warnings.contains(&ConfirmRuleWarning::MuteNotification));
+            assert!(warnings.contains(&ConfirmRuleWarning::GlobalAffectsExcludedAccounts));
+        }
+        other => panic!("expected ConfirmationDetails::Rule, got {other:?}"),
+    }
+
+    fx.assistant
+        .respond_with_options(&started.run_id, &asked.request_id, true, true)
+        .unwrap();
+    let done = fx.finished(&started.run_id).await;
+    assert_eq!(done.state, RunState::Completed);
+    let saved_rules = fx.core.list_mail_rules().unwrap();
+    assert_eq!(saved_rules.len(), 1);
+    let rule_id = saved_rules[0].id.clone();
+    assert!(fx.core.get_email(&fx.emails[0]).unwrap().summary.archived);
+    assert!(
+        !fx.core.get_email(&fx.emails[1]).unwrap().summary.archived,
+        "run_rule_now must never touch excluded accounts"
+    );
+    let second_req = fx.request(1).to_string();
+    assert!(second_req.contains("appliedNow"), "{second_req}");
+
+    // 1b. Denying a rules_upsert confirmation with createMissingTags must leave ZERO orphan tags.
+    let denied_args = json!({
+        "name": "Denied Orphan Rule",
+        "accountId": fx.account,
+        "matchMode": "all",
+        "conditions": [{ "field": "subject", "op": "contains", "values": ["Never"] }],
+        "actions": {
+            "tags": ["ShouldNotBeCreated"],
+            "createMissingTags": true
+        }
+    });
+    fx.model(vec![
+        calls(&[("r_deny", "rules_upsert", denied_args)]),
+        say("Cancelled."),
+    ]);
+    let deny_started = fx.chat("create a rule with a new tag").await;
+    let deny_asked = pending(&fx.assistant, &deny_started.run_id).await;
+    fx.assistant
+        .respond(&deny_started.run_id, &deny_asked.request_id, false)
+        .unwrap();
+    let deny_done = fx.finished(&deny_started.run_id).await;
+    assert_eq!(deny_done.state, RunState::Completed);
+    assert!(
+        fx.core
+            .find_mail_tag_by_id_or_name("ShouldNotBeCreated")
+            .unwrap()
+            .is_none(),
+        "denying rules_upsert must not create any pending tags"
+    );
+
+    // 1c. rules_run also forces confirmation even with organize == Direct.
+    fx.model(vec![
+        calls(&[("r_run", "rules_run", json!({ "ruleId": rule_id }))]),
+        say("Ran rule."),
+    ]);
+    let run_started = fx.chat("run that rule now").await;
+    let run_asked = pending(&fx.assistant, &run_started.run_id).await;
+    assert_eq!(run_asked.request.action, ConfirmAction::Rule);
+    assert_eq!(run_asked.request.tool, "rules_run");
+    fx.assistant
+        .respond(&run_started.run_id, &run_asked.request_id, true)
+        .unwrap();
+    let run_done = fx.finished(&run_started.run_id).await;
+    assert_eq!(run_done.state, RunState::Completed);
+
+    // 2. rules_delete also forces confirmation even with organize == Direct,
+    //    and warns when deleting a global rule while accounts are excluded.
+    fx.model(vec![
+        calls(&[("r2", "rules_delete", json!({ "ruleId": rule_id }))]),
+        say("Deleted the rule."),
+    ]);
+    let del_started = fx.chat("delete that rule").await;
+    let del_asked = pending(&fx.assistant, &del_started.run_id).await;
+    assert_eq!(del_asked.request.action, ConfirmAction::Rule);
+    assert_eq!(del_asked.request.tool, "rules_delete");
+    match &del_asked.request.details {
+        ConfirmationDetails::Rule {
+            change,
+            can_run_now,
+            warnings,
+            ..
+        } => {
+            assert_eq!(*change, ConfirmRuleChange::Delete);
+            assert!(!can_run_now);
+            assert!(warnings.contains(&ConfirmRuleWarning::GlobalAffectsExcludedAccounts));
+        }
+        other => panic!("expected delete Rule confirmation, got {other:?}"),
+    }
+    fx.assistant
+        .respond(&del_started.run_id, &del_asked.request_id, true)
+        .unwrap();
+    let del_done = fx.finished(&del_started.run_id).await;
+    assert_eq!(del_done.state, RunState::Completed);
+    assert!(fx.core.list_mail_rules().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn rules_ai_draft_checks_consent_and_drops_excluded_account_current_form() {
+    let fx = Fx::new().await;
+    let excluded = fx.other_account();
+    fx.configure(|a| a.excluded_accounts = vec![excluded.clone()]);
+
+    // 1. Revoked consent returns needs_consent without hitting the model.
+    fx.assistant.revoke_consent().unwrap();
+    let blocked = fx
+        .assistant
+        .generate_mail_rule_draft(AiMailRuleDraftRequest {
+            instruction: "archive invoices".into(),
+            current: None,
+        })
+        .await
+        .unwrap();
+    assert!(blocked.needs_consent);
+    assert!(blocked.draft.is_none());
+    assert_eq!(fx.requests(), 0);
+
+    // 2. After granting consent, passing a `current` form bound to an excluded account
+    //    drops `current` completely so excluded rule name/conditions are never sent to the LLM.
+    fx.assistant.grant_consent().await.unwrap();
+    let completion = json!({
+        "choices": [{
+            "message": {
+                "content": r#"{"name":"Invoices","matchMode":"all","conditions":[{"field":"subject","op":"contains","values":["Invoice"]}],"actions":{"skipInbox":true}}"#
+            }
+        }]
+    })
+    .to_string()
+    .into_bytes();
+    fx.model(vec![vec![completion]]);
+    let result = fx
+        .assistant
+        .generate_mail_rule_draft(AiMailRuleDraftRequest {
+            instruction: "archive invoices".into(),
+            current: Some(AiMailRuleCurrentForm {
+                name: "SECRET_EXCLUDED_RULE".into(),
+                account_id: Some(excluded),
+                match_mode: crate::MailRuleMatchMode::All,
+                conditions: vec![crate::MailRuleCondition::From {
+                    op: crate::MailRuleTextOp::Equals,
+                    values: vec!["secret-ceo@private.test".into()],
+                }],
+                tag_ids: vec![],
+                pending_new_tags: vec!["SecretTag".into()],
+                skip_inbox: true,
+                move_to_folder_id: None,
+                mark_read: false,
+                mark_starred: false,
+                mute_notification: false,
+                move_to_trash: false,
+                set_category: None,
+                stop_processing: true,
+                prefill_sender_address: Some("secret-ceo@private.test".into()),
+                prefill_sender_name: Some("Secret CEO".into()),
+                prefill_subject: Some("Secret Payroll".into()),
+            }),
+        })
+        .await
+        .unwrap();
+    assert!(!result.needs_consent);
+    assert_eq!(result.draft.as_ref().unwrap().name, "Invoices");
+    let sent_prompt = fx.request(0).to_string();
+    assert!(
+        !sent_prompt.contains("SECRET_EXCLUDED_RULE"),
+        "{sent_prompt}"
+    );
+    assert!(
+        !sent_prompt.contains("secret-ceo@private.test"),
+        "{sent_prompt}"
+    );
+    assert!(!sent_prompt.contains("SecretTag"), "{sent_prompt}");
+    assert!(!sent_prompt.contains("Secret Payroll"), "{sent_prompt}");
 }
