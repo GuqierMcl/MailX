@@ -81,20 +81,20 @@
     "editCancel": "キャンセル",
     "redoFailed": "送信できませんでした。もう一度お試しください。",
     "regenerate": "別の回答を生成",
-    "continue": "続きを書く",
+    "continue": "続きを生成",
     "newConversation": "新しいチャット",
     "back": "戻る",
     "backToBottom": "一番下へ戻る",
     "confirmWaiting": "確認待ちの操作があります",
     "resume": "チャットに戻る",
-    "resumeWorking": "アシスタントが返信中です · チャットに戻る",
+    "resumeWorking": "アシスタントが回答中です · チャットに戻る",
     "noTools": "このモデルはメールの操作に対応しておらず、質問に答えることしかできません。",
     "list": "会話",
     "assistantSays": "アシスタント",
     "youSay": "自分",
-    "replyDone": "アシスタントが返信しました",
-    "replyStopped": "返信を停止しました",
-    "replyFailed": "返信に失敗しました",
+    "replyDone": "アシスタントが回答しました",
+    "replyStopped": "回答を停止しました",
+    "replyFailed": "回答に失敗しました",
     "openDraft": "下書きを開く",
     "draftBy": "AI が作成した下書き",
     "draftByMcp": "MCP 経由で作成した下書き",
@@ -201,16 +201,16 @@
         "done_other": "{{count}} 件のリマインダーが見つかりました"
       },
       "reminders_dismiss": {
-        "running": "リマインダーを閉じています…",
-        "done_other": "{{count}} 件のリマインダーを閉じました"
+        "running": "リマインダーを解除しています…",
+        "done_other": "{{count}} 件のリマインダーを解除しました"
       },
       "calendar_items_list": {
         "running": "予定とタスクを確認中…",
         "done_other": "{{count}} 件の予定またはタスクが見つかりました"
       },
       "action_item_set_status": {
-        "running": "アクションアイテムの状態を更新中…",
-        "done_other": "{{count}} 件のアクションアイテムの状態を更新しました"
+        "running": "予定・タスクの状態を更新中…",
+        "done_other": "{{count}} 件の予定・タスクの状態を更新しました"
       },
       "mail_flags": {
         "running": "既読・スターの状態を更新中…",
@@ -308,8 +308,8 @@
         "unsnooze": "これらのメッセージのスヌーズを解除しますか？",
         "watchReply": "これらの送信済みメッセージを返信待ちにしますか？",
         "unwatchReply": "これらのメッセージの返信待ちを解除しますか？",
-        "dismissReminders": "これらのリマインダーを閉じますか？",
-        "actionItemStatus": "これらのアクションアイテムの状態を更新しますか？",
+        "dismissReminders": "これらのリマインダーを解除しますか？",
+        "actionItemStatus": "これらの予定・タスクの MailX 内の状態を更新しますか？",
         "flags": "これらのメッセージの既読・スターの状態を変更しますか？",
         "tags": "これらのメッセージのタグを変更しますか？",
         "refresh": "メールを今すぐ同期しますか？",
@@ -336,7 +336,7 @@
         "unsnooze": "スヌーズを解除",
         "watchReply": "返信待ちにする",
         "unwatchReply": "返信待ちを解除",
-        "dismissReminders": "閉じる",
+        "dismissReminders": "解除",
         "actionItemStatus": "状態を更新",
         "flags": "変更",
         "tags": "変更",
@@ -405,7 +405,7 @@
         "addTags": "タグ {{tags}} を追加",
         "removeTags": "タグ {{tags}} を外す",
         "saveToLocal": "元のメッセージは変更せず、ローカルフォルダーにオフライン用の完全なコピーを保存します",
-        "actionItemStatus_other": "{{count}} 件のアクションアイテムを「{{status}}」にします（MailX 内の状態のみを更新し、外部カレンダーには書き込みません）",
+        "actionItemStatus_other": "{{count}} 件の予定・タスクを「{{status}}」にします（MailX 内の状態のみを更新し、外部カレンダーには書き込みません）",
         "separator": "、"
       },
       "actionItemStatus": {

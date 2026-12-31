@@ -27,7 +27,7 @@
   "watchReplyDueTitle": "まだ返信がありません",
   "watchReplyDueSingle": "{{recipient}} 宛て：{{subject}}",
   "actionSnooze1h": "1 時間スヌーズ",
-  "actionDismissReminder": "閉じる",
+  "actionDismissReminder": "確認済み",
   "actionEndWatch": "返信待ちを終了",
   "actionStar": "スターを付ける",
   "actionRead": "既読にする",
