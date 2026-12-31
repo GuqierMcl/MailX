@@ -1,0 +1,63 @@
+name: Build unsigned iOS IPA
+
+on:
+  push:
+    branches: [ios-unsigned-build]
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    name: Build unsigned iOS IPA
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --cwd mobile
+      - name: Build Rust mobile core for iOS device
+        run: bun scripts/build-mobile-ios-rust.mjs --release --device-only
+      - name: Generate iOS project and install Pods
+        run: |
+          set -euo pipefail
+          cd mobile
+          bunx expo prebuild --platform ios --clean
+          printf 'export NODE_BINARY="%s"\n' "$(command -v node)" > ios/.xcode.env.local
+          if [ ! -d ios/Pods ]; then
+            (cd ios && pod install)
+          fi
+      - name: Archive and package unsigned IPA
+        run: |
+          set -euo pipefail
+          archive_path="$RUNNER_TEMP/MailClientUnsigned.xcarchive"
+          xcodebuild archive \
+            -workspace mobile/ios/MailX.xcworkspace \
+            -scheme MailX \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$archive_path" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+          app_bundle="$archive_path/Products/Applications/MailX.app"
+          test -d "$app_bundle"
+          mkdir -p "$RUNNER_TEMP/unsigned-ipa/Payload" dist-ios
+          cp -R "$app_bundle" "$RUNNER_TEMP/unsigned-ipa/Payload/"
+          (cd "$RUNNER_TEMP/unsigned-ipa" && zip -qry "$GITHUB_WORKSPACE/dist-ios/MailClient_unsigned-ios.ipa" Payload)
+          test -s dist-ios/MailClient_unsigned-ios.ipa
+          unzip -l dist-ios/MailClient_unsigned-ios.ipa | grep -q 'Payload/MailX.app/'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-ios-ipa
+          path: dist-ios/MailClient_unsigned-ios.ipa
+          if-no-files-found: error
+          retention-days: 7
