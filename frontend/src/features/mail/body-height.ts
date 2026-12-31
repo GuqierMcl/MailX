@@ -8,6 +8,7 @@
 
 import { instanceStorageKey } from '@/lib/instance-storage'
 import type { BodyImageSource } from '@/lib/mailx-client'
+import type { GestureTrace } from './mouse-gestures'
 
 export const MIN_AUTO_HEIGHT = 48
 export const MAX_AUTO_HEIGHT = 16_000
@@ -181,6 +182,9 @@ export type BodyForwardedKeyPayload = {
 }
 
 export type BodyInputHandler = {
+  onGesturePreview?: (trace: GestureTrace | null, begin?: boolean) => void
+  onGestureEscape?: () => boolean
+  onGestureRelease?: (x: number, y: number) => boolean
   onNavigate?: (direction: BodyNavigationDirection) => void
   onKey?: (payload: BodyForwardedKeyPayload) => void
 }
@@ -195,6 +199,7 @@ export type BodyHydrateSlot = {
 }
 
 export type BodyFrameHandlers = {
+  gestureRect?: () => DOMRect | undefined
   onHeight?: (payload: BodyHeightPayload) => void
   onFocus?: () => void
   onLinkClick?: (payload: BodyContextMenuLink) => void
@@ -259,6 +264,14 @@ const handlers = new WeakMap<MessageEventSource, BodyFrameHandlers>()
 const registeredEntries = new Set<BodyFrameHandlers>()
 const extraMenuDismissers = new Set<() => void>()
 const bodyInputHandlers = new Set<BodyInputHandler>()
+let tracingFrame: BodyFrameHandlers | null = null
+const suppressFrameMenu = new WeakSet<BodyFrameHandlers>()
+
+function clearFrameTrace(entry: BodyFrameHandlers) {
+  if (tracingFrame !== entry) return
+  tracingFrame = null
+  for (const handler of bodyInputHandlers) handler.onGesturePreview?.(null)
+}
 let legacyWebviewNoticeDismissed = false
 const legacyWebviewNoticeListeners = new Set<() => void>()
 
@@ -425,6 +438,41 @@ function onWindowMessage(event: MessageEvent) {
   if (!entry) return
   const data = event.data as Record<string, unknown> | null
   if (!data || typeof data !== 'object') return
+  if (data.type === 'mailx:body-gesture') {
+    const { startX, startY, x, y } = data
+    const rect = entry.gestureRect?.()
+    // WebView2 can keep delivering events to the captured body outside its
+    // bounds. Only the press has to be inside the frame.
+    const px = rect && typeof x === 'number' ? rect.left + x : NaN
+    const py = rect && typeof y === 'number' ? rect.top + y : NaN
+    const inWindow = px >= 0 && py >= 0 && px <= window.innerWidth && py <= window.innerHeight
+    if (data.end === true) {
+      if (tracingFrame !== entry) return
+      if (data.release === true && inWindow) {
+        for (const handler of bodyInputHandlers) {
+          if (handler.onGestureRelease?.(px, py)) {
+            suppressFrameMenu.add(entry)
+            break
+          }
+        }
+      }
+      return clearFrameTrace(entry)
+    }
+    if (!rect || !inWindow || typeof startX !== 'number' || typeof startY !== 'number'
+      || !Number.isFinite(startX) || !Number.isFinite(startY)
+      || startX < 0 || startY < 0 || startX > rect.width || startY > rect.height) return
+    const begin = data.begin === true
+    if (begin) {
+      if (x !== startX || y !== startY) return
+      suppressFrameMenu.delete(entry)
+      if (tracingFrame) clearFrameTrace(tracingFrame)
+      tracingFrame = entry
+    } else if (tracingFrame !== entry) return
+    for (const handler of bodyInputHandlers) {
+      handler.onGesturePreview?.({ startX: rect.left + startX, startY: rect.top + startY, x: px, y: py }, begin)
+    }
+    return
+  }
   if (data.type === 'mailx:body-focus') {
     entry.onFocus?.()
     return
@@ -452,6 +500,14 @@ function onWindowMessage(event: MessageEvent) {
       ctrlKey: data.ctrlKey === true,
     }
     if (!isAllowedForwardedKey(payload)) return
+    if (key === 'Escape' && tracingFrame === entry) {
+      for (const handler of bodyInputHandlers) {
+        if (handler.onGestureEscape?.()) {
+          suppressFrameMenu.add(entry)
+          return
+        }
+      }
+    }
     for (const inputHandler of bodyInputHandlers) {
       inputHandler.onKey?.(payload)
     }
@@ -468,6 +524,7 @@ function onWindowMessage(event: MessageEvent) {
     const x = data.x
     const y = data.y
     if (typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y)) return
+    if (suppressFrameMenu.delete(entry) && data.fromGesture === true) return
     const selection = typeof data.selection === 'string' ? data.selection.slice(0, MAX_MENU_SELECTION_CHARS) : ''
     const link = parseContextMenuLink(data.link)
     const image = parseContextMenuImage(data.image)
@@ -547,6 +604,7 @@ export function registerBodyHeightListener(
   return () => {
     if (released) return
     released = true
+    clearFrameTrace(entry)
     registeredEntries.delete(entry)
     if (handlers.get(source) === entry) {
       handlers.delete(source)

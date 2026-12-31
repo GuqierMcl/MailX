@@ -1,9 +1,11 @@
 import { useEffectEvent, useLayoutEffect, useRef } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { MailCategory } from '@/generated/accounts'
 import { isBrowserShortcut } from '@/lib/browser-defaults'
 import * as host from '@/lib/host'
 import { dismissAllBodyMenus, registerBodyInputHandler } from './body-height'
 import { mailboxAccountId, type Mailbox } from './mailbox'
+import { createGesturePreview, listenForMouseGestures, mouseGesture, type MouseGesture } from './mouse-gestures'
 import {
   matchForwardedSingleKey,
   matchNavigationKey,
@@ -127,7 +129,7 @@ export type NavigationHistoryController = {
   pruneWhere: (shouldRemove: (entry: NavigationSnapshot) => boolean) => void
   cancelApplying: (fallbackCurrent: NavigationSnapshot) => void
   reset: () => void
-  commit: (next: NavigationSnapshot, options?: { isStartupRedirect?: boolean }) => void
+  commit: (next: NavigationSnapshot, options?: { isStartupRedirect?: boolean; groupReturn?: boolean }) => void
   canNavigate: (
     direction: NavigationDirection,
     fallback: { readerActive: boolean; inSubView: boolean },
@@ -213,7 +215,7 @@ export function createNavigationHistoryController(): NavigationHistoryController
       applying = false
     },
 
-    commit(next: NavigationSnapshot, options?: { isStartupRedirect?: boolean }) {
+    commit(next, options) {
       if (applying) {
         applying = false
         const preservedScroll = current && sameContext(current, next)
@@ -264,6 +266,16 @@ export function createNavigationHistoryController(): NavigationHistoryController
         }
         current = next
         trimMatchingTop()
+        return
+      }
+
+      // The gesture follows the group header, skipping any messages opened
+      // inside the group. Forward should restore the last one in a single step.
+      if (options?.groupReturn && !sameContext(previous, next)) {
+        while (back.length && sameContext(back[back.length - 1], previous)) back.pop()
+        if (back.length && sameContext(back[back.length - 1], next)) back.pop()
+        pushBounded(forward, previous)
+        current = next
         return
       }
 
@@ -371,6 +383,9 @@ type UseWorkbenchNavigationOptions = {
   escapeGoesBack: boolean
   selecting: boolean
   singleKeys: boolean
+  gestures: boolean
+  gestureBrowse: boolean
+  listHidden: boolean
   onApplySnapshot: (target: NavigationSnapshot, from: NavigationSnapshot, direction: NavigationDirection) => boolean | void
   onCloseReader: () => void
   onStepBack: () => void
@@ -392,6 +407,9 @@ export function useWorkbenchNavigation({
   escapeGoesBack,
   selecting,
   singleKeys,
+  gestures,
+  gestureBrowse,
+  listHidden,
   onApplySnapshot,
   onCloseReader,
   onStepBack,
@@ -399,7 +417,9 @@ export function useWorkbenchNavigation({
   onRunShortcut,
   onPrint,
 }: UseWorkbenchNavigationOptions) {
+  const { t } = useTranslation('mail')
   const prevStartupApplied = useRef(startupApplied)
+  const returningFromGroup = useRef(false)
   const lastConsumedNavButton = useRef<{ button: number; time: number } | null>(null)
 
   useLayoutEffect(() => {
@@ -413,7 +433,8 @@ export function useWorkbenchNavigation({
       && controller.current.opened === null
       && controller.current.contact === null
       && controller.current.categoryView === null
-    controller.commit({ ...snapshot, listScrollTop: getScrollTop() }, { isStartupRedirect })
+    controller.commit({ ...snapshot, listScrollTop: getScrollTop() }, { isStartupRedirect, groupReturn: returningFromGroup.current })
+    returningFromGroup.current = false
   })
 
   const canNavigate = useEffectEvent((direction: NavigationDirection): boolean =>
@@ -440,6 +461,29 @@ export function useWorkbenchNavigation({
       onStepBack()
     }
     return true
+  })
+
+  const previewLabel = useEffectEvent((direction: MouseGesture) => {
+    if (direction === 'back') return (listHidden && readerActive) || inSubView ? '←  ' + t('gestureBack') : null
+    if (direction === 'forward') return canNavigate('forward') ? '→  ' + t('shortcutForward') : null
+    if (!gestureBrowse) return null
+    return direction === 'previous' ? '↑  ' + t('shortcutPrevious') : '↓  ' + t('shortcutNext')
+  })
+
+  const onGesture = useEffectEvent((dx: number, dy: number) => {
+    if (!gestures || blocked || document.visibilityState === 'hidden') return false
+    const direction = mouseGesture(dx, dy)
+    if (!direction) return false
+    if (direction === 'back') {
+      if (listHidden && readerActive) onCloseReader()
+      else if (inSubView) {
+        returningFromGroup.current = true
+        onStepBack()
+      } else return false
+      return true
+    }
+    if (direction === 'forward') return canNavigate('forward') && navigate('forward')
+    return gestureBrowse && onRunShortcut(direction)
   })
 
   const onMouseDown = useEffectEvent((event: MouseEvent) => {
@@ -550,6 +594,12 @@ export function useWorkbenchNavigation({
       if (id) onRunShortcut(id)
     }
   })
+
+  useLayoutEffect(() => {
+    if (!gestures || blocked) return
+    const preview = createGesturePreview((direction) => previewLabel(direction))
+    return listenForMouseGestures((dx, dy) => onGesture(dx, dy), preview)
+  }, [gestures, blocked])
 
   useLayoutEffect(() => {
     const handleMouseDown = (event: MouseEvent) => onMouseDown(event)

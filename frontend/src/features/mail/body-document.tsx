@@ -1068,6 +1068,7 @@ function BodyFrame({
     const source = bodyScriptsEnabled() ? iframeRef.current?.contentWindow : null
     const stopMessages = source
       ? registerBodyHeightListener(source, {
+          gestureRect: () => iframeRef.current?.getBoundingClientRect(),
           onHeight: effectiveAutoHeight
             ? ({ height, clamped }) => {
                 domReady.current = true

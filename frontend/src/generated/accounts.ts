@@ -1857,6 +1857,14 @@ silentStart: boolean,
  */
 singleKeyShortcuts: boolean,
 /**
+ * Right-button drags to leave a mail group or navigate forward.
+ */
+mouseGestures?: boolean,
+/**
+ * Opt in separately because opening an adjacent message can mark it read.
+ */
+mouseGestureBrowse?: boolean,
+/**
  * The view shown when the main window starts: the Now page (the default,
  * also for files written before the setting existed) or the unified inbox
  * (now-page.md section 2).

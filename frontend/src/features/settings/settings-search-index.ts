@@ -84,6 +84,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
 
   // Shortcuts
   { id: 'shortcuts.singleKey', section: 'shortcuts', labelKey: 'singleKeyShortcuts', descriptionKey: 'singleKeyShortcutsHint', keywords: 'single key shortcuts 单键 快捷键' },
+  { id: 'shortcuts.mouseGestures', section: 'shortcuts', labelKey: 'mouseGestures', descriptionKey: 'mouseGesturesHint', keywords: 'right click drag swipe back forward previous next 鼠标 手势 右键 左滑 右滑 上滑 下滑 聚合 返回 上一封 下一封' },
   { id: 'shortcuts.list', section: 'shortcuts', labelKey: 'shortcutsList', keywords: 'keyboard shortcuts 快捷键 列表' },
 
   // Notifications

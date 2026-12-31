@@ -73,6 +73,14 @@ MailX automatically sorts incoming Inbox mail entirely on your computer with thr
 - **Per-message categorization with quick escalation**: right-clicking a message and choosing **Categorize as → Personal / Notifications / Newsletters** (or a custom category; or dragging messages onto a Split List tab) updates just that message or conversation by default with an **Undo** toast. When the categorized mail shares a single external sender, the toast also offers one-click **Apply to sender** and (for non-public email domains) **Apply to @domain** buttons to promote the choice into a sender or domain auto-sort rule. You can also choose **Categorize as → Reset to automatic** at any time. From the reader's **contact card**, change the sender's category, turn on **Show in main list**, or **Reset to automatic**. Sender category overrides and main-list choices are collected under **Settings → Rules → Categories**, where **Reset** clears both the category override and the main-list choice and returns the sender to automatic header classification. These changes only affect how MailX files mail; they never move or change messages on your mail server.
 - **Search by category**: pick any category filter in `Cmd/Ctrl + K`, or type `category:<name>` alongside keywords and date filters.
 
+### Return to the mail list with mouse gestures
+
+A blue line follows the pointer while you hold down the right mouse button and drag. In split view, you can drag left from the message body into the list. Release when **← Back** appears to go back. The line and label then disappear.
+
+On Windows, hold the right mouse button in the list or reader, drag left and release to leave a sender or category group. In split view a single gesture leaves the group even after you read several messages, keeping the current message open. In single-pane view, drag left to return to the group list, then left again to leave the group. Drag right to go forward.
+
+Under **Settings → Keyboard shortcuts → Mouse gestures**, you can disable gestures or turn on **Drag up or down to switch messages**. Drag up for the previous message or down for the next. Your automatic mark-as-read setting applies. A plain right-click still opens the usual menu.
+
 ## Date grouping, layout and conversations
 
 - **Group by date**: message lists and search results group mail by local date by default into **Today**, **Yesterday**, **This week**, **Last week** and **Earlier** (Today and Yesterday take priority). Under **Settings → Appearance → Message list**, change **First day of the week** or turn off **Group by date** for a flat list.

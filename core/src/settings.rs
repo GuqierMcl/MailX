@@ -1967,6 +1967,12 @@ pub struct GeneralSettings {
     /// Single-key mail shortcuts in the main window (`j`, `e`, `s`, ...).
     /// Modifier shortcuts such as Cmd/Ctrl+N stay on regardless.
     pub single_key_shortcuts: bool,
+    /// Right-button drags to leave a mail group or navigate forward.
+    #[ts(as = "Option<bool>", optional)]
+    pub mouse_gestures: bool,
+    /// Opt in separately because opening an adjacent message can mark it read.
+    #[ts(as = "Option<bool>", optional)]
+    pub mouse_gesture_browse: bool,
     /// The view shown when the main window starts: the Now page (the default,
     /// also for files written before the setting existed) or the unified inbox
     /// (now-page.md section 2).
@@ -2347,6 +2353,8 @@ impl Default for GeneralSettings {
             hide_dock_in_background: false,
             silent_start: false,
             single_key_shortcuts: true,
+            mouse_gestures: true,
+            mouse_gesture_browse: false,
             startup_view: StartupView::Now,
             download_directory: None,
             ask_download_location: true,
@@ -3757,6 +3765,8 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                         "hideDockInBackground",
                         "silentStart",
                         "singleKeyShortcuts",
+                        "mouseGestures",
+                        "mouseGestureBrowse",
                         "askDownloadLocation",
                     ] {
                         if general.get(key).is_some_and(|value| !value.is_boolean()) {

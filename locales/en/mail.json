@@ -708,6 +708,7 @@
   "shortcutOpen": "Open message",
   "shortcutClose": "Close message or go back",
   "shortcutBack": "Go back",
+  "gestureBack": "Back",
   "shortcutForward": "Go forward",
   "shortcutSearch": "Search mail",
   "shortcutPalette": "Open the command palette to search mail or switch profiles",
