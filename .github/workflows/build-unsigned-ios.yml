@@ -10,7 +10,7 @@ permissions:
 jobs:
   build-ios:
     name: Build unsigned iOS IPA
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
