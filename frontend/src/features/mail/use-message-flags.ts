@@ -20,15 +20,34 @@ function showLocalStarNotice(client: QueryClient) {
   return client.getQueryData<SettingsSnapshot>(settingsKeys.all)?.settings.mail.showLocalStarNotice !== false
 }
 
-function refreshReadCounts(client: QueryClient, flag: Flag) {
+// Opening a sender starts the first page and the reader in parallel. A page
+// without data cannot receive the optimistic patch and may return a stale dot.
+function pendingFirstPages(client: QueryClient, flag: Flag) {
+  if (flag !== 'read') return []
+  return client.getQueryCache().findAll({
+    queryKey: mailKeys.emailLists(),
+    fetchStatus: 'fetching',
+    predicate: ({ state }) => state.data === undefined,
+  })
+}
+
+function refreshReadCounts(client: QueryClient, flag: Flag, initialPages: ReturnType<typeof pendingFirstPages>) {
   if (flag !== 'read') return
   void client.invalidateQueries({ queryKey: mailKeys.tree() })
+  // Include pages that finished during the write. Invalidation alone would
+  // reuse a still-pending first request, so cancel it before reading again.
+  const pending = pendingFirstPages(client, flag)
+  for (const query of pending) {
+    void client.cancelQueries({ queryKey: query.queryKey, exact: true })
+  }
+  const raced = new Set([...initialPages, ...pending])
   // Sender and category rows only store totals, not member ids. Let the local
   // core recount in the original scope on return, even before server write-back.
   void client.invalidateQueries({
     queryKey: mailKeys.emailLists(),
-    predicate: ({ state }) => {
-      const data = state.data as InfiniteData<EmailPage> | undefined
+    predicate: (query) => {
+      if (raced.has(query)) return true
+      const data = query.state.data as InfiniteData<EmailPage> | undefined
       return !!data?.pages.some((page) => page.items.some((row) => row.senderGroup || row.categoryGroup))
     },
   })
@@ -187,6 +206,7 @@ export function useMessageFlags(client: MailxClient) {
     const field = FIELD[flag]
     const before = email[field]
     if (before === wanted) return
+    const initialPages = pendingFirstPages(queryClient, flag)
     patchEverywhere(queryClient, email.id, (item) => ({ ...item, [field]: wanted, pendingChanges: true }))
     try {
       const outcome = await client.setFlag(email.id, flag, wanted)
@@ -200,7 +220,7 @@ export function useMessageFlags(client: MailxClient) {
       patchEverywhere(queryClient, email.id, (item) => ({ ...item, [field]: before, pendingChanges: false }))
       toast.error(flag === 'read' ? t('mail:changeReadFailed') : t('mail:changeStarFailed'), { description: errorText(error) })
     } finally {
-      refreshReadCounts(queryClient, flag)
+      refreshReadCounts(queryClient, flag, initialPages)
     }
   }, [client, queryClient])
 
@@ -216,6 +236,7 @@ export function useMessageFlags(client: MailxClient) {
     const targets = items.filter((item) => !item.localOnly).slice(0, SELECTION_LIMIT)
     const left = items.filter((item) => !item.localOnly).slice(SELECTION_LIMIT).map((item) => item.id)
     const changing = targets.filter((item) => item[field] !== wanted)
+    const initialPages = pendingFirstPages(queryClient, flag)
     const applyPatch: SummaryPatch = (row) => ({ ...row, [field]: wanted, pendingChanges: true })
     patchManyEverywhere(queryClient, new Map(changing.map((item) => [item.id, applyPatch])))
     const before = new Map(changing.map((item) => [item.id, item[field]]))
@@ -240,7 +261,7 @@ export function useMessageFlags(client: MailxClient) {
       outcome = await client.setFlags(targets.map((item) => item.id), flag, wanted)
     } catch (error) {
       restore(changing.map((item) => item.id))
-      refreshReadCounts(queryClient, flag)
+      refreshReadCounts(queryClient, flag, initialPages)
       toast.error(failedTitle, { description: errorText(error) })
       settle({ done: [], failed: items.map((item) => item.id) })
       return
@@ -253,7 +274,7 @@ export function useMessageFlags(client: MailxClient) {
       const clearPending: SummaryPatch = (row) => ({ ...row, pendingChanges: false })
       patchManyEverywhere(queryClient, new Map(localStars.map((result) => [result.emailId, clearPending])))
     }
-    refreshReadCounts(queryClient, flag)
+    refreshReadCounts(queryClient, flag, initialPages)
     const failedSet = new Set(failedIds)
     const failed = [...failedIds, ...local, ...left]
     const done = targets.map((item) => item.id).filter((id) => !failedSet.has(id))

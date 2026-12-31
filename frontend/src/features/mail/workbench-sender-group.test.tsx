@@ -73,6 +73,49 @@ const lastQuery = (client: Awaited<ReturnType<typeof setup>>['client']) => clien
 afterEach(() => vi.restoreAllMocks())
 
 describe('grouped sender rows', () => {
+  it.each(['before', 'after'])('clears only the opened dot when the first contact page arrives %s the local read settles', async (order) => {
+    const source = [...items]
+    const { client } = await setup(source)
+    let releasePage!: () => void
+    let releaseWrite!: () => void
+    const pageGate = new Promise<void>((resolve) => { releasePage = resolve })
+    const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve })
+    let first = true
+    client.listEmails.mockImplementation(async (query) => {
+      const snapshot = page(listRows(query, source))
+      if (first && query.correspondentAddresses?.length) {
+        first = false
+        await pageGate
+      }
+      return snapshot
+    })
+    client.setFlag.mockImplementation(async (id, flag, wanted) => {
+      await writeGate
+      const index = source.findIndex((row) => row.id === id)
+      if (flag === 'read') source[index] = { ...source[index], isRead: wanted }
+      return 'localOnly'
+    })
+
+    await userEvent.click(groupRow())
+    await waitFor(() => expect(client.setFlag).toHaveBeenCalledWith('a3', 'read', true))
+    expect(first).toBe(false)
+    if (order === 'before') {
+      releasePage()
+      await waitFor(() => expect(rows()).toHaveLength(3))
+      releaseWrite()
+    } else {
+      releaseWrite()
+      await waitFor(() => expect(source[0].isRead).toBe(true))
+      releasePage()
+    }
+    await waitFor(() => {
+      expect(rows()).toHaveLength(3)
+      expect(within(rows()[0]).queryByRole('img', { name: '未读' })).toBeNull()
+      expect(within(rows()[1]).getByRole('img', { name: '未读' })).toBeInTheDocument()
+    })
+    expect(client.setFlag).toHaveBeenCalledTimes(1)
+  })
+
   it.each([1, 2])('refreshes the group before server write-back (messages read: %i)', async (count) => {
     const source = items.map((row) => row.from === bob ? { ...row, isRead: false } : row)
     const { client } = await setup(source)
