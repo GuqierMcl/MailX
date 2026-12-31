@@ -196,7 +196,7 @@ impl Storage {
                 let mime_type: String = row.get(8)?;
                 let filename = row
                     .get::<_, Option<String>>(7)?
-                    .map(|name| crate::mail::filename::repair_folded_extension(&name, &mime_type))
+                    .map(|name| crate::mail::filename::repair_attachment_name(&name, &mime_type))
                     .unwrap_or_default();
                 let size = u64::try_from(row.get::<_, i64>(9)?).unwrap_or(0);
                 let message_id_header: Option<String> = row.get(10)?;
