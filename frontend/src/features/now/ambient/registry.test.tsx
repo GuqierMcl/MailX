@@ -1,8 +1,8 @@
-import { act, render } from '@/test/render'
+import { act, fireEvent, render } from '@/test/render'
 import { useId } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildAmbientContext } from './context'
-import { NowAmbient } from './now-ambient'
+import { AMBIENT_IDLE_MS, NowAmbient } from './now-ambient'
 import { NOW_AMBIENT_SCENE_KEY, readNowAmbientScene, writeNowAmbientScene } from './preference'
 import {
   AMBIENT_GROUPS,
@@ -231,5 +231,58 @@ describe('NowAmbient lifecycle', () => {
     } finally {
       descriptor.mockRestore()
     }
+  })
+
+  describe('when nobody uses the focused window', () => {
+    const renderPlaying = () => {
+      vi.useFakeTimers()
+      const ctx = buildAmbientContext(new Date('2026-01-20T04:00:00Z'), 'zh-CN', 'Asia/Shanghai')
+      const { container } = render(<NowAmbient context={ctx} scene="peaks" mode="full" />)
+      return () => container.querySelector('[data-slot="now-ambient"]')
+    }
+    const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
+
+    it('pauses after a while', () => {
+      const host = renderPlaying()
+      wait(AMBIENT_IDLE_MS - 1)
+      expect(host()).not.toHaveAttribute('data-paused')
+      wait(1)
+      expect(host()).toHaveAttribute('data-paused', 'true')
+    })
+
+    it('keeps playing while there is input', () => {
+      const host = renderPlaying()
+      wait(AMBIENT_IDLE_MS - 1000)
+      fireEvent.keyDown(window, { key: 'j' })
+      wait(AMBIENT_IDLE_MS - 1000)
+      expect(host()).not.toHaveAttribute('data-paused')
+      wait(1000)
+      expect(host()).toHaveAttribute('data-paused', 'true')
+    })
+
+    it.each([
+      ['pointer move', () => fireEvent(window, new MouseEvent('pointermove', { screenX: 5, screenY: 5 }))],
+      ['press', () => fireEvent.pointerDown(window)],
+      ['wheel', () => fireEvent.wheel(window)],
+      ['key', () => fireEvent.keyDown(window, { key: 'j' })],
+      ['window focus', () => fireEvent.focus(window)],
+    ])('resumes on %s and pauses again later', (_, input) => {
+      const host = renderPlaying()
+      wait(AMBIENT_IDLE_MS)
+      expect(host()).toHaveAttribute('data-paused', 'true')
+      input()
+      expect(host()).not.toHaveAttribute('data-paused')
+      wait(AMBIENT_IDLE_MS)
+      expect(host()).toHaveAttribute('data-paused', 'true')
+    })
+
+    it('ignores repeated moves of a resting pointer', () => {
+      const host = renderPlaying()
+      const move = () => fireEvent(window, new MouseEvent('pointermove', { screenX: 5, screenY: 5 }))
+      move()
+      wait(AMBIENT_IDLE_MS)
+      move()
+      expect(host()).toHaveAttribute('data-paused', 'true')
+    })
   })
 })
