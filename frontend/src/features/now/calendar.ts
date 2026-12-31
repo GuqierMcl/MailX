@@ -63,13 +63,48 @@ export function lunarDate(date: Date, timeZone?: string): { month: number; day: 
   }
 }
 
+/** True when the BCP-47 language tag targets Simplified or Traditional Chinese (`zh`, `zh-CN`, `zh-TW`, `zh-HK`, `zh-Hant`, ...). */
+export function isChineseLanguage(language: string): boolean {
+  const norm = language.trim().toLowerCase()
+  return norm === 'zh' || norm.startsWith('zh-')
+}
+
+const HEAVENLY_STEMS = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛', '壬', '癸'] as const
+const EARTHLY_BRANCHES = ['子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥'] as const
+
+/** True on Chinese New Year's Eve (both 29-day and 30-day 腊月 years): today is month 12 (non-leap) and tomorrow is 正月初一. */
+export function isSpringFestivalEve(date: Date): boolean {
+  const today = lunarDate(date)
+  if (!today || today.leap || today.month !== 12) return false
+  const tomorrow = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1, 12, 0, 0)
+  const nextLunar = lunarDate(tomorrow)
+  return Boolean(nextLunar && !nextLunar.leap && nextLunar.month === 1 && nextLunar.day === 1)
+}
+
+/**
+ * The Gregorian year corresponding to the Chinese lunar year of `date`
+ * (e.g., 2027-02-05 腊月廿九 -> 2026; 2027-02-06 正月初一 -> 2027).
+ */
+export function lunarRelatedYear(date: Date, lunar = lunarDate(date)): number | null {
+  if (!lunar) return null
+  const gYear = date.getFullYear()
+  const gMonth = date.getMonth() + 1
+  return lunar.month >= 11 && gMonth <= 3 ? gYear - 1 : gYear
+}
+
+/** Traditional Sexagenary stem-branch name for a lunar year (e.g., 2026 -> 丙午, 2027 -> 丁未). */
+export function lunarStemBranch(lunarYear: number): string {
+  const offset = (((lunarYear - 4) % 60) + 60) % 60
+  return `${HEAVENLY_STEMS[offset % 10]}${EARTHLY_BRANCHES[offset % 12]}`
+}
+
 /**
  * The holiday on this local date. English shows only New Year's Day; Chinese adds
  * the lunar festivals, which quietly drop out where the calendar is unavailable.
  */
 export function holidayOn(date: Date, language: string): Holiday | null {
   if (date.getMonth() === 0 && date.getDate() === 1) return 'newYear'
-  if (!language.startsWith('zh')) return null
+  if (!isChineseLanguage(language)) return null
   const lunar = lunarDate(date)
   if (!lunar || lunar.leap) return null
   return LUNAR_FESTIVALS[`${lunar.month}-${lunar.day}`] ?? null
@@ -149,7 +184,7 @@ export type DayOccasion = { kind: 'holiday'; holiday: Holiday } | { kind: 'solar
 export function occasionOn(date: Date, language: string): DayOccasion | null {
   const holiday = holidayOn(date, language)
   if (holiday) return { kind: 'holiday', holiday }
-  if (language.startsWith('zh')) {
+  if (isChineseLanguage(language)) {
     const term = solarTermOn(date)
     if (term) return { kind: 'solarTerm', term }
   }

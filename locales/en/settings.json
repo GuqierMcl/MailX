@@ -1360,6 +1360,8 @@
   "nowAmbientGroup": "Backdrop",
   "nowAmbient": "Ambient scene",
   "nowAmbientDescription": "Shows preset vector scenes for the time of day, solar terms, and regional holidays; stays still when reduced motion is on.",
+  "nowCeremony": "Festive greeting stage",
+  "nowCeremonyDescription": "Shows a one-time full-window greeting on New Year's rollover (and Lunar New Year's Eve / Spring Festival in Chinese locales), with a replay chip on Now.",
   "nowAmbientFull": "On",
   "nowAmbientStatic": "Static only",
   "nowAmbientOff": "Off",

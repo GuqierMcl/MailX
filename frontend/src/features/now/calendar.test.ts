@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { holidayOn, lunarDate, solarTermDate, solarTermOn } from './calendar'
+import { holidayOn, isChineseLanguage, isSpringFestivalEve, lunarDate, lunarRelatedYear, lunarStemBranch, solarTermDate, solarTermOn } from './calendar'
 
 describe('solar terms', () => {
   it.each([
@@ -55,5 +55,26 @@ describe('holidays', () => {
     expect(holidayOn(new Date(2026, 1, 17), 'en')).toBeNull()
     expect(holidayOn(new Date(2026, 0, 1), 'en')).toBe('newYear')
     expect(holidayOn(new Date(2026, 10, 14), 'zh-CN')).toBeNull()
+  })
+
+  it('detects Chinese New Year Eve, lunar related year, Stem-Branch, and Chinese BCP-47 variants', () => {
+    expect(isChineseLanguage('zh-CN')).toBe(true)
+    expect(isChineseLanguage('zh-TW')).toBe(true)
+    expect(isChineseLanguage('zh-Hant')).toBe(true)
+    expect(isChineseLanguage('en')).toBe(false)
+
+    // 2026-02-16 and 2028-01-25 are both Lunar New Year's Eve across runtimes.
+    expect(isSpringFestivalEve(new Date(2026, 1, 16, 12))).toBe(true)
+    expect(isSpringFestivalEve(new Date(2026, 1, 17, 12))).toBe(false)
+    expect(isSpringFestivalEve(new Date(2028, 0, 25, 12))).toBe(true)
+    expect(isSpringFestivalEve(new Date(2028, 0, 26, 12))).toBe(false)
+
+    expect(lunarRelatedYear(new Date(2026, 1, 16, 12))).toBe(2025)
+    expect(lunarRelatedYear(new Date(2026, 1, 17, 12))).toBe(2026)
+    expect(lunarRelatedYear(new Date(2028, 0, 25, 12))).toBe(2027)
+    expect(lunarRelatedYear(new Date(2028, 0, 26, 12))).toBe(2028)
+    expect(lunarStemBranch(2026)).toBe('丙午')
+    expect(lunarStemBranch(2027)).toBe('丁未')
+    expect(lunarStemBranch(2028)).toBe('戊申')
   })
 })

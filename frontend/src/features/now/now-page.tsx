@@ -38,6 +38,9 @@ import type { OpenIntent } from '@/features/outbox/use-compose'
 import { lineContext, lineKey, localDay, type LineContext, type NowKey } from './greeting'
 import { useAmbientContext } from './ambient/context'
 import { NowAmbient } from './ambient/now-ambient'
+import { useFestiveCeremonyEnabled } from '@/features/ceremony/preference'
+import { resolveReplayCeremony } from '@/features/ceremony/registry'
+import type { CeremonyPayload } from '@/features/ceremony/types'
 import { useNowAmbientMode, useNowAmbientScene } from './ambient/preference'
 import { useNowMailActions } from './use-now-mail-actions'
 import { nowSuggestions } from './now-suggestions'
@@ -108,6 +111,8 @@ export type NowPageProps = {
   onMailto?: (mailtoUrl: string, accountId?: string | null) => void
   /** Opens the quick AI connection dialog when the user clicks the gentle setup strip. */
   onConnectAi?: () => void
+  /** Replays the active festive ceremony stage on demand. */
+  onReplayCeremony?: (payload: CeremonyPayload) => void
   /** Changes when something outside (the command palette) asks to start typing to the assistant. */
   focusInputToken?: number
   /** Open on the conversation rather than the overview: the assistant's island just handed it over. */
@@ -128,7 +133,7 @@ function readAiPromptDismissed(): boolean {
   try { return localStorage.getItem(instanceStorageKey(NOW_AI_PROMPT_DISMISSED_KEY)) === '1' } catch { return false }
 }
 
-export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, folders, syncStates, draftCount, drafts, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenSavedContact, onOpenAccount, onOpenEmail, onReplyEmail, onOpenDraft, onOpenSettings, onMailto, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
+export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, folders, syncStates, draftCount, drafts, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenSavedContact, onOpenAccount, onOpenEmail, onReplyEmail, onOpenDraft, onOpenSettings, onMailto, onConnectAi, onReplayCeremony, focusInputToken, openConversation = false, verification }: NowPageProps) {
   const ambientContext = useAmbientContext()
   const { now, language, segment } = ambientContext
   const minute = useMinuteClock()
@@ -299,6 +304,10 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
 
   const [ambientMode] = useNowAmbientMode()
   const [ambientScene] = useNowAmbientScene()
+  const [festiveCeremonyEnabled] = useFestiveCeremonyEnabled()
+  const replayCeremony = festiveCeremonyEnabled && onReplayCeremony
+    ? resolveReplayCeremony({ date: now, language })
+    : null
   const [inConversation, setInConversation] = useState(openConversation)
   const baseMailActions = useNowMailActions(client)
   const [workflowBusyIds, setWorkflowBusyIds] = useState<ReadonlySet<string>>(() => new Set())
@@ -596,7 +605,20 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
           {shown && (
             <div data-slot="now-content" className="mx-auto grid w-full max-w-210 shrink-0 grid-cols-1 gap-x-6 gap-y-8 lg:grid-cols-2">
               <header {...motionProps(mode, 0, 'px-3 lg:col-span-2')}>
-                <p className="text-sm text-muted-foreground">{date}</p>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <p className="text-sm text-muted-foreground">{date}</p>
+                  {replayCeremony && (
+                    <button
+                      type="button"
+                      data-slot="now-ceremony-replay"
+                      onClick={() => onReplayCeremony?.(replayCeremony)}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-amber-500/12 px-2.5 py-0.5 text-xs font-medium text-amber-700 transition-colors hover:bg-amber-500/18 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:bg-amber-400/14 dark:text-amber-300 dark:hover:bg-amber-400/22"
+                    >
+                      <span aria-hidden="true" className="text-[10px]">✦</span>
+                      <span>{replayCeremony.replayChip}</span>
+                    </button>
+                  )}
+                </div>
                 <h1 className="mt-1 text-3xl font-semibold tracking-tight text-balance"><GreetingIcon segment={segment} mode={mode} />{greeting}</h1>
                 <SummaryLine client={client} preset={data ? summaryLine(now, context) : null} summary={summary} mode={mode} />
                 <NowBriefing
@@ -706,6 +728,7 @@ function summaryLine(now: Date, context: LineContext) {
   const key: NowKey = lineKey(now, context)
   switch (context.kind) {
     case 'newMail': return t(key, { count: context.count })
+    case 'newYearEve': return t(key, { year: context.year })
     case 'holiday': return t(key, { holiday: t(`now:holidays.${context.holiday}`) })
     case 'solarTerm': return t(key, { term: t(`now:solarTerms.${context.term}`) })
     default: return t(key)

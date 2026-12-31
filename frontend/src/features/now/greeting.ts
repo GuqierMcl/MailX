@@ -1,7 +1,7 @@
 import type { ParseKeys } from 'i18next'
 import type { IconSvgElement } from '@hugeicons/react'
 import { MoonStarIcon, Sun01Icon, Sun03Icon, SunCloud01Icon, SunriseIcon, SunsetIcon } from '@hugeicons/core-free-icons'
-import { occasionOn, type Holiday, type SolarTerm } from './calendar'
+import { isChineseLanguage, isSpringFestivalEve, occasionOn, type Holiday, type SolarTerm } from './calendar'
 
 /** A message key of the `now` namespace. */
 export type NowKey = Extract<ParseKeys<['now']>, `now:${string}`>
@@ -55,6 +55,8 @@ export function localDay(date: Date): string {
 
 export type LineContext =
   | { kind: 'attention' }
+  | { kind: 'newYearEve'; year: number }
+  | { kind: 'springFestivalEve' }
   | { kind: 'holiday'; holiday: Holiday }
   | { kind: 'solarTerm'; term: SolarTerm }
   | { kind: 'newMail'; count: number }
@@ -66,7 +68,7 @@ export type LineContext =
 
 /** Lines per group in `now.json` (`a`, `b`, `c`, ...); both languages have the same set. */
 const LINE_COUNTS: Record<LineContext['kind'], number> = {
-  attention: 3, holiday: 3, solarTerm: 3, newMail: 3, monday: 3, friday: 3, weekend: 3, clear: 3, steady: 3,
+  attention: 3, newYearEve: 3, springFestivalEve: 3, holiday: 3, solarTerm: 3, newMail: 3, monday: 3, friday: 3, weekend: 3, clear: 3, steady: 3,
 }
 
 export type MailState = {
@@ -87,6 +89,12 @@ export type MailState = {
  */
 export function lineContext(date: Date, language: string, state: MailState): LineContext {
   if (state.attention) return { kind: 'attention' }
+  if (date.getMonth() === 11 && date.getDate() === 31) {
+    return { kind: 'newYearEve', year: date.getFullYear() }
+  }
+  if (isChineseLanguage(language) && isSpringFestivalEve(date)) {
+    return { kind: 'springFestivalEve' }
+  }
   const occasion = occasionOn(date, language)
   if (occasion?.kind === 'holiday') return { kind: 'holiday', holiday: occasion.holiday }
   if (occasion?.kind === 'solarTerm') return { kind: 'solarTerm', term: occasion.term }
