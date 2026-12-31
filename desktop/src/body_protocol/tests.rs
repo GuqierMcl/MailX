@@ -1822,6 +1822,22 @@ fn autosize_reported_height_adds_document_box_chrome_once() {
     );
     assert!(AUTOSIZE_SCRIPT.contains("scaleSteps<3&&availW>0&&sw<=availW*MAX_SCALE_RATIO"));
     assert!(AUTOSIZE_SCRIPT.contains("scaleBlocked=true;clearScale(root);"));
+    // Every rescale step settles before the single height report. Reporting the
+    // interim heights toggled the reading pane scrollbar, and its width change
+    // restarted the steps: a cycle longer than the parent guard recognizes.
+    let steps = AUTOSIZE_SCRIPT
+        .find("while(!scaleBlocked){var sw=root.scrollWidth||0;")
+        .expect("rescale steps loop inside measure()");
+    let report = AUTOSIZE_SCRIPT
+        .find("post({type:'mailx:body-height'")
+        .expect("height report");
+    assert!(steps < report);
+    assert_eq!(
+        AUTOSIZE_SCRIPT
+            .matches("post({type:'mailx:body-height'")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
