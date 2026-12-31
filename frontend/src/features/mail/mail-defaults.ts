@@ -29,4 +29,5 @@ export const DEFAULT_MAIL_SETTINGS: MailSettings = {
   conversationDeleteSent: 'ask',
   resurfaceOverdueWatchInInbox: true,
   autoGroupSenders: false,
+  showLocalStarNotice: true,
 }

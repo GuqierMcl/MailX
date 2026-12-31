@@ -81,7 +81,12 @@ export function ComposePane({ client }: { client: MailxClient }) {
         <Switch id="compose.collapseHeader" checked={compose.collapseHeader ?? true}
           onCheckedChange={(collapseHeader) => update.mutate({ collapseHeader })} />
       </SettingsRow>
-      <SettingsSaveError update={update} fields={['defaultAccountId', 'openMode', 'collapseHeader']} />
+      <SettingsRow label={t('settings:showCcByDefault')} htmlFor="compose.showCcByDefault"
+        description={t('settings:showCcByDefaultHint')} anchor="compose.showCcByDefault">
+        <Switch id="compose.showCcByDefault" checked={compose.showCcByDefault ?? false}
+          onCheckedChange={(showCcByDefault) => update.mutate({ showCcByDefault })} />
+      </SettingsRow>
+      <SettingsSaveError update={update} fields={['defaultAccountId', 'openMode', 'collapseHeader', 'showCcByDefault']} />
     </SettingsGroup>
     <SettingsGroup title={t('settings:send')}>
       <SettingsRow label={t('settings:undo')} htmlFor="compose.undoSend"

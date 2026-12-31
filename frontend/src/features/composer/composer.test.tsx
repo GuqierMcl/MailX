@@ -83,6 +83,16 @@ const headerRows = () => document.querySelector('[data-slot="composer-header-row
 afterEach(() => vi.useRealTimers())
 
 describe('composer layout', () => {
+  it.each(['new', 'reply', 'replyAll', 'forward'] as const)('keeps empty Cc visible for %s when enabled', async (kind) => {
+    setup(draft({ kind }), [account], { compose: { showCcByDefault: true } })
+    await body()
+    const cc = await screen.findByRole('combobox', { name: '抄送' })
+    await userEvent.click(cc)
+    await userEvent.click(screen.getByRole('textbox', { name: '主题' }))
+    expect(cc).toBeVisible()
+    expect(screen.queryByRole('combobox', { name: '密送' })).not.toBeInTheDocument()
+  })
+
   it('shows sender, recipients, subject, body and the bottom bar, with Cc and Bcc collapsed', async () => {
     setup()
     await body()

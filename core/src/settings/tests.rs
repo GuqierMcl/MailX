@@ -823,7 +823,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "inherit" } },
                 "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "showMenuBarUnreadCount": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
-                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "markVerificationMailReadAfterCopy": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "syncInterval": "minute1", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "autoMarkAsReadDelaySeconds": 0, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false, "subjectChangeThreading": "keep", "conversationDeleteSent": "ask", "resurfaceOverdueWatchInInbox": true, "autoGroupSenders": false },
+                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "markVerificationMailReadAfterCopy": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "syncInterval": "minute1", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "autoMarkAsReadDelaySeconds": 0, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false, "subjectChangeThreading": "keep", "conversationDeleteSent": "ask", "resurfaceOverdueWatchInInbox": true, "autoGroupSenders": false, "showLocalStarNotice": true },
                 "appearance": {
                     "theme": "system",
                     "appIcon": "dark",
@@ -872,7 +872,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "badge": { "enabled": true, "excludedAccounts": [], "includeReminders": true },
                 "now": { "arrangement": "auto", "order": [], "hidden": [], "ambientMode": "full" },
                 "profiles": { "profiles": [], "activeProfileId": null, "shortcutSlots": [] },
-                "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "autoSaveContacts": false, "autoSaveContactsPromptDismissed": false, "collapseHeader": true, "signatureDivider": true },
+                "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "autoSaveContacts": false, "autoSaveContactsPromptDismissed": false, "collapseHeader": true, "signatureDivider": true, "showCcByDefault": false },
                 "mcp": { "enabled": false, "allowTrash": false },
                 "assistant": {
                     "enabled": true,
@@ -2012,6 +2012,7 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
             auto_save_contacts_prompt_dismissed: false,
             collapse_header: true,
             signature_divider: true,
+            show_cc_by_default: false,
         }
     );
     fs::write(
@@ -2026,6 +2027,7 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
     );
     assert!(store.get().unwrap().settings.compose.collapse_header);
     assert!(store.get().unwrap().settings.compose.signature_divider);
+    assert!(store.get().unwrap().settings.mail.show_local_star_notice);
 
     let compose = ComposeSettings {
         default_account_id: "  account-1 ".into(),
@@ -2033,11 +2035,16 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
         open_mode: ComposeOpenMode::Inline,
         collapse_header: false,
         signature_divider: false,
+        show_cc_by_default: true,
         ..ComposeSettings::default()
     };
     let saved = store
         .patch(SettingsPatch {
             compose: Some(compose),
+            mail: Some(MailSettings {
+                show_local_star_notice: false,
+                ..MailSettings::default()
+            }),
             ..Default::default()
         })
         .unwrap();
@@ -2063,6 +2070,8 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
     assert_eq!(reloaded.settings.compose.open_mode, ComposeOpenMode::Inline);
     assert!(!reloaded.settings.compose.collapse_header);
     assert!(!reloaded.settings.compose.signature_divider);
+    assert!(reloaded.settings.compose.show_cc_by_default);
+    assert!(!reloaded.settings.mail.show_local_star_notice);
     let persisted: serde_json::Value =
         serde_json::from_str(&file_text(&directory, SETTINGS_FILE_NAME)).unwrap();
     assert_eq!(persisted["settings"]["compose"]["openMode"], "inline");

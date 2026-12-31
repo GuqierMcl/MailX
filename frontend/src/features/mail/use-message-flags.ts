@@ -1,11 +1,11 @@
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
-import { useQueryClient, type InfiniteData } from '@tanstack/react-query'
+import { useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query'
 import { toast } from '@/components/ui/toast'
-import type { ConversationPage, EmailDetail, EmailPage, EmailSummary, SelectedEmail } from '@/generated/accounts'
+import type { ConversationPage, EmailDetail, EmailPage, EmailSummary, SelectedEmail, SettingsSnapshot } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
-import { mailKeys } from '@/lib/query-client'
+import { mailKeys, settingsKeys } from '@/lib/query-client'
 import type { BatchSettle } from './use-delete-email'
 import { SELECTION_LIMIT } from './use-list-selection'
 
@@ -14,6 +14,44 @@ type Flag = 'read' | 'starred'
 /** What the user is told when a star can only be kept on this device. */
 const LOCAL_STAR_TITLE = 'mail:localStarTitle'
 const LOCAL_STAR_BODY = 'mail:localStarDescription'
+
+// Read at delivery time: a write-back may arrive after the preference changes.
+function showLocalStarNotice(client: QueryClient) {
+  return client.getQueryData<SettingsSnapshot>(settingsKeys.all)?.settings.mail.showLocalStarNotice !== false
+}
+
+// Opening a sender starts the first page and the reader in parallel. A page
+// without data cannot receive the optimistic patch and may return a stale dot.
+function pendingFirstPages(client: QueryClient, flag: Flag) {
+  if (flag !== 'read') return []
+  return client.getQueryCache().findAll({
+    queryKey: mailKeys.emailLists(),
+    fetchStatus: 'fetching',
+    predicate: ({ state }) => state.data === undefined,
+  })
+}
+
+function refreshReadCounts(client: QueryClient, flag: Flag, initialPages: ReturnType<typeof pendingFirstPages>) {
+  if (flag !== 'read') return
+  void client.invalidateQueries({ queryKey: mailKeys.tree() })
+  // Include pages that finished during the write. Invalidation alone would
+  // reuse a still-pending first request, so cancel it before reading again.
+  const pending = pendingFirstPages(client, flag)
+  for (const query of pending) {
+    void client.cancelQueries({ queryKey: query.queryKey, exact: true })
+  }
+  const raced = new Set([...initialPages, ...pending])
+  // Sender and category rows only store totals, not member ids. Let the local
+  // core recount in the original scope on return, even before server write-back.
+  void client.invalidateQueries({
+    queryKey: mailKeys.emailLists(),
+    predicate: (query) => {
+      if (raced.has(query)) return true
+      const data = query.state.data as InfiniteData<EmailPage> | undefined
+      return !!data?.pages.some((page) => page.items.some((row) => row.senderGroup || row.categoryGroup))
+    },
+  })
+}
 
 /** `EmailSummary` fields each flag drives. */
 const FIELD = { read: 'isRead', starred: 'isStarred' } as const
@@ -25,7 +63,11 @@ function patchListsMany(
   client: ReturnType<typeof useQueryClient>,
   changes: ReadonlyMap<string, SummaryPatch>,
 ) {
-  client.setQueriesData<InfiniteData<EmailPage>>({ queryKey: mailKeys.emailLists() }, (data) => {
+  client.setQueriesData<InfiniteData<EmailPage>>({
+    queryKey: mailKeys.emailLists(),
+    // A cache write clears invalidation. Keep inactive lists due for a recount stale.
+    predicate: (query) => query.isActive() || !query.state.isInvalidated,
+  }, (data) => {
     if (!data) return data
     let changed = false
     const pages = data.pages.map((page) => {
@@ -87,7 +129,7 @@ function patchListsMany(
         }),
       }
     })
-    return changed ? { ...data, pages } : data
+    return changed ? { ...data, pages } : undefined
   })
 }
 
@@ -155,8 +197,7 @@ function patchEverywhere(
  * the reader gets these flags from) and the server is written in the background.
  * A rejected change puts the old value back and says so.
  *
- * One notice per starred change that stays local, because it would otherwise be
- * silently different from what the other devices show.
+ * By default, warn when a star cannot sync to other devices.
  */
 export function useMessageFlags(client: MailxClient) {
   const queryClient = useQueryClient()
@@ -165,26 +206,21 @@ export function useMessageFlags(client: MailxClient) {
     const field = FIELD[flag]
     const before = email[field]
     if (before === wanted) return
+    const initialPages = pendingFirstPages(queryClient, flag)
     patchEverywhere(queryClient, email.id, (item) => ({ ...item, [field]: wanted, pendingChanges: true }))
-    // The sidebar's numbers live in the folder tree, a separate query that only a
-    // sync event refreshes. The core moves the folder's unread number in the same
-    // step as the change, so re-reading it (a local read, no network) is all it takes.
-    // Done on failure too, since the core may have changed it before refusing.
-    const refreshCounts = () => {
-      if (flag === 'read') void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
-    }
     try {
       const outcome = await client.setFlag(email.id, flag, wanted)
-      refreshCounts()
       if (outcome === 'localOnly') {
-        // Not pending: it is final. Tell the user, once for this change.
         patchEverywhere(queryClient, email.id, (item) => ({ ...item, pendingChanges: false }))
-        if (flag === 'starred' && wanted) toast.info(t(LOCAL_STAR_TITLE), { description: t(LOCAL_STAR_BODY), timeout: 9000 })
+        if (flag === 'starred' && wanted && showLocalStarNotice(queryClient)) {
+          toast.info(t(LOCAL_STAR_TITLE), { description: t(LOCAL_STAR_BODY), timeout: 9000 })
+        }
       }
     } catch (error) {
-      refreshCounts()
       patchEverywhere(queryClient, email.id, (item) => ({ ...item, [field]: before, pendingChanges: false }))
       toast.error(flag === 'read' ? t('mail:changeReadFailed') : t('mail:changeStarFailed'), { description: errorText(error) })
+    } finally {
+      refreshReadCounts(queryClient, flag, initialPages)
     }
   }, [client, queryClient])
 
@@ -200,6 +236,7 @@ export function useMessageFlags(client: MailxClient) {
     const targets = items.filter((item) => !item.localOnly).slice(0, SELECTION_LIMIT)
     const left = items.filter((item) => !item.localOnly).slice(SELECTION_LIMIT).map((item) => item.id)
     const changing = targets.filter((item) => item[field] !== wanted)
+    const initialPages = pendingFirstPages(queryClient, flag)
     const applyPatch: SummaryPatch = (row) => ({ ...row, [field]: wanted, pendingChanges: true })
     patchManyEverywhere(queryClient, new Map(changing.map((item) => [item.id, applyPatch])))
     const before = new Map(changing.map((item) => [item.id, item[field]]))
@@ -213,9 +250,6 @@ export function useMessageFlags(client: MailxClient) {
       }
       patchManyEverywhere(queryClient, patches)
     }
-    const refreshCounts = () => {
-      if (flag === 'read') void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
-    }
     const failedTitle = flag === 'read' ? t('mail:changeReadFailed') : t('mail:changeStarFailed')
     if (targets.length === 0) {
       toast.error(failedTitle)
@@ -226,13 +260,12 @@ export function useMessageFlags(client: MailxClient) {
     try {
       outcome = await client.setFlags(targets.map((item) => item.id), flag, wanted)
     } catch (error) {
-      refreshCounts()
       restore(changing.map((item) => item.id))
+      refreshReadCounts(queryClient, flag, initialPages)
       toast.error(failedTitle, { description: errorText(error) })
       settle({ done: [], failed: items.map((item) => item.id) })
       return
     }
-    refreshCounts()
     const failedIds = outcome.results.filter((result) => result.outcome === 'failed').map((result) => result.emailId)
     restore(failedIds)
     const localStars = outcome.results.filter((result) => result.outcome === 'localOnly')
@@ -241,13 +274,14 @@ export function useMessageFlags(client: MailxClient) {
       const clearPending: SummaryPatch = (row) => ({ ...row, pendingChanges: false })
       patchManyEverywhere(queryClient, new Map(localStars.map((result) => [result.emailId, clearPending])))
     }
+    refreshReadCounts(queryClient, flag, initialPages)
     const failedSet = new Set(failedIds)
     const failed = [...failedIds, ...local, ...left]
     const done = targets.map((item) => item.id).filter((id) => !failedSet.has(id))
     const title = failed.length > 0
       ? t('mail:batchFlagPartial', { count: done.length, failed: failed.length })
       : t(flag === 'read' ? (wanted ? 'mail:batchMarkedRead' : 'mail:batchMarkedUnread') : (wanted ? 'mail:batchStarred' : 'mail:batchUnstarred'), { count: done.length })
-    const localNotice = flag === 'starred' && wanted && localStars.length > 0
+    const localNotice = flag === 'starred' && wanted && localStars.length > 0 && showLocalStarNotice(queryClient)
     toast.info(title, localNotice ? { description: t(LOCAL_STAR_BODY), timeout: 9000 } : undefined)
     settle({ done, failed })
   }, [client, queryClient])
@@ -259,7 +293,7 @@ export function useMessageFlags(client: MailxClient) {
     // The open message holds its own copy of "waiting"; re-read it as well.
     void queryClient.invalidateQueries({ queryKey: mailKeys.all, predicate: isEmailDetail })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
-    if (written.localOnlyStars > 0) {
+    if (written.localOnlyStars > 0 && showLocalStarNotice(queryClient)) {
       toast.info(t(LOCAL_STAR_TITLE), { description: t(LOCAL_STAR_BODY), timeout: 9000 })
     }
   }), [client, queryClient])

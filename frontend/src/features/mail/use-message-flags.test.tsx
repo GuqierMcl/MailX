@@ -7,7 +7,7 @@ import { Toaster } from '@/components/ui/toast'
 import { testClient } from '@/features/accounts/test-fixtures'
 import type { EmailPage, EmailSummary, FlagWriteBack } from '@/generated/accounts'
 import { MailxClientError } from '@/lib/mailx-client'
-import { createQueryClient, mailKeys } from '@/lib/query-client'
+import { createQueryClient, mailKeys, settingsKeys } from '@/lib/query-client'
 import { normalizeAutoMarkAsReadDelay } from './mail-defaults'
 import { useMarkOpenedAsRead, useMessageFlags } from './use-message-flags'
 
@@ -49,6 +49,42 @@ function setup(initial: EmailSummary = email(), configure?: (client: ReturnType<
 afterEach(() => vi.useRealTimers())
 
 describe('read and starred changes', () => {
+  it('keeps the sender recount pending across a later star change after a batch read', async () => {
+    const first = email()
+    const { hook, queryClient, listed } = setup(first)
+    const groupKey = [...mailKeys.emailLists(), 'sources', { groupSenders: true }]
+    const data = queryClient.getQueryData<InfiniteData<EmailPage>>(KEY)!
+    const group = { ...first, senderGroup: { address: first.from.address, total: 3, unread: 2 } }
+    queryClient.setQueryData(groupKey, { ...data, pages: [{ ...data.pages[0], items: [group] }] })
+    await act(async () => { await hook.result.current.setFlags([first], 'read', true, vi.fn()) })
+    expect(queryClient.getQueryState(groupKey)?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(KEY)?.isInvalidated).toBe(false)
+    await act(async () => { await hook.result.current.setFlag(listed(), 'starred', true) })
+    expect(queryClient.getQueryState(groupKey)?.isInvalidated).toBe(true)
+    expect(listed()).toMatchObject({ isRead: true, isStarred: true })
+  })
+
+  it('can mute local star notices without hiding batch results or changing stars', async () => {
+    let emit: (written: FlagWriteBack) => void = () => undefined
+    const { client, hook, listed, queryClient } = setup(email(), (client) => {
+      client.onFlagWriteBack.mockImplementation((listener) => { emit = listener; return () => undefined })
+    })
+    const snapshot = await client.getSettings()
+    queryClient.setQueryData(settingsKeys.all, {
+      ...snapshot, settings: { ...snapshot.settings, mail: { ...snapshot.settings.mail, showLocalStarNotice: false } },
+    })
+    client.setFlag.mockResolvedValue('localOnly')
+    await act(async () => { await hook.result.current.setFlag(listed(), 'starred', true) })
+    expect(listed()).toMatchObject({ isStarred: true, pendingChanges: false })
+    act(() => emit({ accountId: 'account-1', sent: 0, localOnlyStars: 1 }))
+    expect(toasts()).toHaveLength(0)
+    client.setFlags.mockResolvedValue({ results: [{ emailId: 'other', outcome: 'localOnly', code: null }] })
+    await act(async () => { await hook.result.current.setFlags([email({ id: 'other' })], 'starred', true, vi.fn()) })
+    await waitFor(() => expect(toasts()).toHaveLength(1))
+    expect(toasts()[0]).toHaveTextContent('已为 1 封加星标')
+    expect(toasts()[0]).not.toHaveTextContent('该邮箱服务商')
+  })
+
   it('shows the new value in the list at once, before the host answers', async () => {
     let answer: (value: 'queued') => void = () => undefined
     const { client, hook, listed } = setup()

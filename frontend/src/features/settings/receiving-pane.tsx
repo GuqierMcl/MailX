@@ -337,6 +337,14 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onCheckedChange={(markReadOnArchiveOrDelete) => updateMail.mutate({ markReadOnArchiveOrDelete })}
           />
         </SettingsRow>
+        <SettingsRow label={t('settings:showLocalStarNotice')} description={t('settings:showLocalStarNoticeHint')} htmlFor="mail.showLocalStarNotice" anchor="receiving.showLocalStarNotice">
+          <Switch
+            id="mail.showLocalStarNotice"
+            checked={settings.data?.settings.mail.showLocalStarNotice ?? true}
+            disabled={!settings.data}
+            onCheckedChange={(showLocalStarNotice) => updateMail.mutate({ showLocalStarNotice })}
+          />
+        </SettingsRow>
         <SettingsRow label={t('settings:autoGroupSenders')} description={t('settings:autoGroupSendersHint')} htmlFor="mail.autoGroupSenders" anchor="receiving.autoGroupSenders">
           <Switch
             id="mail.autoGroupSenders"
@@ -422,7 +430,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onChange={(next) => updateAppearance.mutate({ foldQuotedReplies: next })}
           />
         </SettingsRow>
-        <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'autoMarkAsReadDelaySeconds', 'markReadOnArchiveOrDelete', 'autoGroupSenders', 'subjectChangeThreading', 'conversationDeleteSent']} />
+        <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'autoMarkAsReadDelaySeconds', 'markReadOnArchiveOrDelete', 'showLocalStarNotice', 'autoGroupSenders', 'subjectChangeThreading', 'conversationDeleteSent']} />
         <SettingsSaveError update={updateAppearance} fields={['conversationMode', 'threadOrder', 'threadExpand', 'collapseLongThreads', 'foldQuotedReplies']} />
       </SettingsGroup>
 

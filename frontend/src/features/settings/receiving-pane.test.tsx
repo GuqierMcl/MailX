@@ -19,6 +19,16 @@ function show(client = testClient(), desktop = true) {
 }
 
 describe('receiving settings', () => {
+  it('allows turning off the local star notice', async () => {
+    const { client } = show()
+    const toggle = await screen.findByRole('switch', { name: '星标仅保存在本机时提醒我' })
+    await waitFor(() => expect(toggle).toBeEnabled())
+    expect(toggle).toBeChecked()
+    await userEvent.click(toggle)
+    await waitFor(() => expect(toggle).not.toBeChecked())
+    expect(client.updateSettings).toHaveBeenCalledWith({ mail: { ...DEFAULT_MAIL_SETTINGS, showLocalStarNotice: false } })
+  })
+
   it('defaults inboxView to focused and unreadCountsMainListOnly off and persists changes', async () => {
     const { client } = show()
     const viewGroup = await screen.findByRole('radiogroup', { name: '默认收件箱视图' })
