@@ -1,4 +1,5 @@
 import { Extension, Mark, Node, textblockTypeInputRule, type Command, type Editor } from '@tiptap/core'
+import { splitBlockAs } from '@tiptap/pm/commands'
 import { closeHistory } from '@tiptap/pm/history'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { Plugin, Selection } from '@tiptap/pm/state'
@@ -560,6 +561,23 @@ export type MailListIndentOptions = {
   tabIndent: boolean
 }
 
+function splitIndentedBlock(editor: Editor, view: Editor['view']): boolean {
+  const { state } = view
+  const { $from } = state.selection
+  const node = $from.parent
+  if ((node.type.name !== 'paragraph' && node.type.name !== 'heading') || !isMailIndent(node.attrs.indent)) return false
+  const split = splitBlockAs((parent, atEnd) => {
+    if (parent.type.name !== 'paragraph' && parent.type.name !== 'heading') return null
+    const type = atEnd && parent.type.name === 'heading' ? state.schema.nodes.paragraph ?? parent.type : parent.type
+    return { type, attrs: { ...parent.attrs, indent: null } }
+  })
+  return split(state, (tr) => {
+    const marks = state.storedMarks || (state.selection.$to.parentOffset && state.selection.$from.marks())
+    if (marks) tr.ensureMarks(marks.filter((mark) => editor.extensionManager.splittableMarks.includes(mark.type.name)))
+    view.dispatch(tr)
+  })
+}
+
 /** Tab / Shift+Tab indent blocks or nest list items, without moving focus; Mod+]/[ stays available. */
 export const MailListIndent = Extension.create<MailListIndentOptions>({
   name: 'mailListIndent',
@@ -591,6 +609,13 @@ export const MailListIndent = Extension.create<MailListIndentOptions>({
     return [new Plugin({
       props: {
         handleKeyDown(view, event) {
+          if (event.key === 'Enter') {
+            if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false
+            if (event.isComposing || event.keyCode === 229 || view.composing) return false
+            if (!view.editable || !editor.isEditable) return false
+            if (editor.isActive('listItem') || editor.isActive('codeBlock')) return false
+            return splitIndentedBlock(editor, view)
+          }
           if (event.key !== 'Tab' || event.ctrlKey || event.metaKey || event.altKey) return false
           // Let the IME finish composing instead of inserting indentation mid-composition.
           if (event.isComposing || event.keyCode === 229 || view.composing) return true

@@ -50,6 +50,18 @@ function press(editor: Editor, value: string, modifiers: KeyboardEventInit = {})
   return event!
 }
 
+function textEnd(editor: Editor, text: string) {
+  let end = -1
+  editor.state.doc.descendants((node, pos) => {
+    if (node.isText && node.textContent?.includes(text)) {
+      end = pos + node.textContent.indexOf(text) + text.length
+      return false
+    }
+  })
+  if (end < 0) throw new Error(`text not found: ${text}`)
+  return end
+}
+
 describe('mail editor schema and clipboard', () => {
   it('keeps only supported formatting and strips active content, attributes, styles and images on paste', () => {
     const editor = engine()
@@ -118,6 +130,63 @@ describe('mail editor schema and clipboard', () => {
     expect(editor.getHTML()).toBe('<p>body<br></p>')
     key(editor, 'Enter')
     expect(editor.getHTML()).toBe('<p>body<br></p><p></p>')
+  })
+
+  it('starts an unindented paragraph after Enter in indented paragraphs and headings', () => {
+    const paragraph = engine('<p data-indent="2">Alpha</p>')
+    paragraph.commands.setTextSelection(textEnd(paragraph, 'Alpha'))
+    expect(key(paragraph, 'Enter').defaultPrevented).toBe(true)
+    expect(paragraph.getHTML()).toBe('<p data-indent="2">Alpha</p><p></p>')
+    expect(paragraph.state.selection.$from.parent.type.name).toBe('paragraph')
+    expect(paragraph.state.selection.$from.parentOffset).toBe(0)
+    expect(paragraph.state.selection.$from.parent.attrs.indent).toBeNull()
+
+    paragraph.commands.undo()
+    expect(paragraph.getHTML()).toBe('<p data-indent="2">Alpha</p>')
+    paragraph.commands.redo()
+    expect(paragraph.getHTML()).toBe('<p data-indent="2">Alpha</p><p></p>')
+
+    const mid = engine('<p data-indent="3">AlphaBeta</p>')
+    mid.commands.setTextSelection(textEnd(mid, 'Alpha'))
+    expect(key(mid, 'Enter').defaultPrevented).toBe(true)
+    expect(mid.getHTML()).toBe('<p data-indent="3">Alpha</p><p>Beta</p>')
+    expect(mid.state.selection.$from.parentOffset).toBe(0)
+
+    const heading = engine('<h2 data-indent="2">Title</h2>')
+    heading.commands.setTextSelection(textEnd(heading, 'Title'))
+    expect(key(heading, 'Enter').defaultPrevented).toBe(true)
+    expect(heading.getHTML()).toBe('<h2 data-indent="2">Title</h2><p></p>')
+    expect(heading.state.selection.$from.parent.type.name).toBe('paragraph')
+    expect(heading.state.selection.$from.parent.attrs.indent).toBeNull()
+
+    const headingMid = engine('<h2 data-indent="1">AlphaBeta</h2>')
+    headingMid.commands.setTextSelection(textEnd(headingMid, 'Alpha'))
+    expect(key(headingMid, 'Enter').defaultPrevented).toBe(true)
+    expect(headingMid.getHTML()).toBe('<h2 data-indent="1">Alpha</h2><h2>Beta</h2>')
+    expect(headingMid.state.selection.$from.parentOffset).toBe(0)
+
+    const softBreak = engine('<p data-indent="2">Alpha</p>')
+    softBreak.commands.setTextSelection(textEnd(softBreak, 'Alpha'))
+    expect(key(softBreak, 'Enter', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(softBreak.getHTML()).toBe('<p data-indent="2">Alpha<br></p>')
+  })
+
+  it('keeps list Enter nesting and exits an empty list item into an unindented paragraph', () => {
+    const editor = engine('<ul><li><p>one</p><ul><li><p>two</p></li></ul></li></ul>')
+    editor.commands.setTextSelection(textEnd(editor, 'two'))
+    expect(key(editor, 'Enter').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<ul><li><p>one</p><ul><li><p>two</p></li><li><p></p></li></ul></li></ul>')
+    expect(editor.getHTML()).not.toContain('data-indent')
+    expect(editor.state.selection.$from.parent.type.name).toBe('paragraph')
+
+    editor.commands.setContent('<ul><li><p>one</p></li></ul>')
+    editor.commands.setTextSelection(textEnd(editor, 'one'))
+    expect(key(editor, 'Enter').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<ul><li><p>one</p></li><li><p></p></li></ul>')
+    expect(key(editor, 'Enter').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<ul><li><p>one</p></li></ul><p></p>')
+    expect(editor.state.selection.$from.parent.type.name).toBe('paragraph')
+    expect(editor.state.selection.$from.parent.attrs.indent).toBeNull()
   })
 
   it('does not inject a style element into the strict-CSP page', () => {
