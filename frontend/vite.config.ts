@@ -18,6 +18,25 @@ export default defineConfig({
     // asks for it. Production keeps the editor in its own dynamically loaded chunk.
     warmup: { clientFiles: ['./src/features/composer/mail-body-editor.tsx'] },
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-react', test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 30 },
+            { name: 'vendor-ui', test: /[\\/]node_modules[\\/](@base-ui|@floating-ui|tabbable|cmdk|react-resizable-panels)[\\/]/, priority: 25 },
+            { name: 'vendor-icons', test: /[\\/]node_modules[\\/]@hugeicons[\\/]/, priority: 25 },
+            { name: 'vendor-dnd', test: /[\\/]node_modules[\\/]@dnd-kit[\\/]/, priority: 25 },
+            // Keep `marked` above `vendor-editor`: both the eager AI markdown renderer and
+            // lazy `@tiptap/markdown` import it, so without higher priority Rolldown's
+            // recursive dependency inclusion would pull `vendor-editor` into the initial entry.
+            { name: 'vendor-data', test: /[\\/]node_modules[\\/](@tanstack|i18next|react-i18next|@tauri-apps|marked)[\\/]/, priority: 25 },
+            { name: 'vendor-editor', test: /[\\/]node_modules[\\/](@tiptap[\\/]|prosemirror-)/, priority: 10 },
+          ],
+        },
+      },
+    },
+  },
   resolve: {
     alias: {
       "@": resolve(configDirectory, "./src"),

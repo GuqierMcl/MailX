@@ -17,7 +17,11 @@ function draft(): Draft {
 }
 
 beforeEach(() => vi.resetModules())
-afterEach(() => vi.doUnmock('./mail-body-editor'))
+afterEach(() => {
+  vi.doUnmock('./mail-body-editor')
+  vi.doUnmock('@tiptap/core')
+  vi.doUnmock('@tiptap/react')
+})
 
 describe('editor loading', () => {
   it('starts the editor while draft IPC is still pending, even under StrictMode', async () => {
@@ -73,4 +77,16 @@ describe('editor loading', () => {
     expect(screen.getByRole('textbox', { name: '主题' })).toHaveValue('Keep my edit')
     expect(client.getDraft).toHaveBeenCalledTimes(1)
   })
+
+  it('keeps Tiptap out of the static import graph of composer and compose settings panes', async () => {
+    const tiptapCoreLoaded = vi.fn(() => ({}))
+    const tiptapReactLoaded = vi.fn(() => ({}))
+    vi.doMock('@tiptap/core', tiptapCoreLoaded)
+    vi.doMock('@tiptap/react', tiptapReactLoaded)
+    await import('./composer')
+    await import('@/features/settings/signatures-pane')
+    await import('@/features/settings/templates-pane')
+    expect(tiptapCoreLoaded).not.toHaveBeenCalled()
+    expect(tiptapReactLoaded).not.toHaveBeenCalled()
+  }, 20_000)
 })

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -27,7 +27,9 @@ import { mailKeys } from '@/lib/query-client'
 import { SettingsGroup, SettingsLoadError, SettingsRow } from './settings-layout'
 import { useSettings } from './settings-queries'
 import { subjectForDisplay, templatePreviewText } from '@/features/composer/template-variables'
-import { TemplateDialog } from './template-dialog'
+const TemplateDialog = lazy(() =>
+  import('./template-dialog').then((module) => ({ default: module.TemplateDialog })),
+)
 import { ALL_TEMPLATE_KINDS, GLOBAL_TEMPLATE_KINDS, effectiveTemplateId } from './template-defaults'
 import { useTemplateMutation, useTemplates } from './template-queries'
 
@@ -269,11 +271,13 @@ export function TemplatesSection({ client }: { client: MailxClient }) {
       )}
 
       {dialog && (
-        <TemplateDialog
-          client={client}
-          editing={dialog.kind === 'edit' ? dialog.template : null}
-          onClose={() => setDialog(null)}
-        />
+        <Suspense fallback={null}>
+          <TemplateDialog
+            client={client}
+            editing={dialog.kind === 'edit' ? dialog.template : null}
+            onClose={() => setDialog(null)}
+          />
+        </Suspense>
       )}
 
       {accountDialog && (

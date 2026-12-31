@@ -24,7 +24,6 @@ import { host, mockSeed, transport } from '@/lib/host'
 import { createDesktopClient, type MailxClient } from '@/lib/mailx-client'
 import { createHttpClient } from '@/lib/http-client'
 import { composerScheduledAt, windowRole } from '@/lib/composer-window'
-import { createMockClient, seedPreviewOutbox } from '@/lib/mock-client'
 import { createQueryClient } from '@/lib/query-client'
 import { resetSettingsCache } from '@/lib/settings-cache'
 import { preloadMailBodyEditor } from '@/features/composer/mail-body-editor-loader'
@@ -42,27 +41,29 @@ import { AccountIconSourceProvider } from '@/features/accounts/account-avatar'
 // A plain browser in development gets synthetic data so the UI can be designed without the desktop host.
 // `?composer=<id>` previews a composer window: that tab's own mock has no such draft, so it
 // starts one (blank, first account). "Opening" a composer from the main preview opens such a tab.
-const localClient = transport === 'mock'
-  ? createMockClient({
-    seed: mockSeed(),
-    resolveDraft: () => null,
-    onOpenComposer: (draft, fresh, scheduledAt) => {
-      const params = new URLSearchParams(window.location.search)
-      params.set('composer', draft.id)
-      if (fresh) params.set('fresh', '1')
-      else params.delete('fresh')
-      if (scheduledAt) params.set('scheduledAt', scheduledAt)
-      else params.delete('scheduledAt')
-      window.open(`${window.location.pathname}?${params}`, `composer-${draft.id}`, 'popup,width=760,height=680')
-    },
+const localClient = import.meta.env.DEV && transport === 'mock'
+  ? await import('@/lib/mock-client').then(({ createMockClient, seedPreviewOutbox }) => {
+    const client = createMockClient({
+      seed: mockSeed(),
+      resolveDraft: () => null,
+      onOpenComposer: (draft, fresh, scheduledAt) => {
+        const params = new URLSearchParams(window.location.search)
+        params.set('composer', draft.id)
+        if (fresh) params.set('fresh', '1')
+        else params.delete('fresh')
+        if (scheduledAt) params.set('scheduledAt', scheduledAt)
+        else params.delete('scheduledAt')
+        window.open(`${window.location.pathname}?${params}`, `composer-${draft.id}`, 'popup,width=760,height=680')
+      },
+    })
+    // Browser preview only: `?seed=outbox` fills the mock with a draft and with sends that end failed,
+    // unknown and waiting for a retry, so the drafts and outbox views can be looked at.
+    if (mockSeed() === 'outbox') {
+      void seedPreviewOutbox(client)
+    }
+    return client
   })
   : transport === 'http' ? null : createDesktopClient()
-
-// Browser preview only: `?seed=outbox` fills the mock with a draft and with sends that end failed,
-// unknown and waiting for a retry, so the drafts and outbox views can be looked at.
-if (localClient && transport === 'mock' && mockSeed() === 'outbox') {
-  void seedPreviewOutbox(localClient)
-}
 
 const previewPlatform = import.meta.env.DEV ? previewPlatformFromUrl(window.location.search) : null
 const role = windowRole()

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -30,7 +30,9 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { SettingsGroup, SettingsLoadError, SettingsRow, SettingsSaveError } from './settings-layout'
 import { useSettings, useUpdateCompose } from './settings-queries'
-import { SignatureDialog } from './signature-dialog'
+const SignatureDialog = lazy(() =>
+  import('./signature-dialog').then((module) => ({ default: module.SignatureDialog })),
+)
 import { resolveGlobalReplySignatureId } from './signature-defaults'
 import { useDeleteSignature, useSetAccountSignature, useSetDefaultSignature, useSignatures } from './signature-queries'
 
@@ -409,11 +411,13 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
       )}
 
       {dialog && (
-        <SignatureDialog
-          client={client}
-          editing={dialog.kind === 'edit' ? dialog.signature : null}
-          onClose={() => setDialog(null)}
-        />
+        <Suspense fallback={null}>
+          <SignatureDialog
+            client={client}
+            editing={dialog.kind === 'edit' ? dialog.signature : null}
+            onClose={() => setDialog(null)}
+          />
+        </Suspense>
       )}
 
       <AlertDialog open={removing !== null} onOpenChange={(open) => !open && setRemoving(null)}>
