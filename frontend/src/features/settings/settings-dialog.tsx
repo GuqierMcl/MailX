@@ -156,8 +156,11 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
   // Links inside a page end the search like the navigation does; otherwise the
   // results would keep covering the navigation for a page they did not open.
   const openContactsTab = (tab: ContactsTab) => {
+    exportsNav.reset()
     setContactsTabRequest((prev) => ({ tab, nonce: (prev?.nonce ?? 0) + 1 }))
     setSection('contacts')
+    setAppearanceFocusRequest(undefined)
+    setAnchorJump(null)
     search.clear()
   }
 
@@ -243,14 +246,20 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
   return (
     <Dialog open={target !== null} onOpenChange={(open, details) => {
       if (open) return
-      if (exportsNav.page && details.reason === 'escape-key') {
-        details.cancel()
-        if (search.expanded) search.clear()
-        else {
+      if (details.reason === 'escape-key') {
+        if (search.expanded) {
+          details.cancel()
+          search.clear()
+          return
+        }
+        if (exportsNav.page) {
+          details.cancel()
           setAnchorJump(null)
           exportsNav.stepBack()
+          return
         }
-      } else onClose()
+      }
+      onClose()
     }}>
       <DialogContent className="flex h-[min(680px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden rounded-2xl p-0 md:max-w-[780px] lg:max-w-[900px]">
         <DialogDescription className="sr-only">{t('settings:dialogDescription')}</DialogDescription>
@@ -322,7 +331,20 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
             <SettingsAnchorContext.Provider value={anchorJump}>
             <div ref={mainRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
               {section === 'webAccount' && webSession && <WebAccountPane onNavigate={selectSection} />}
-              {section === 'server' && webSession && <WebServerPane client={client} exportsNav={exportsNav} onNavigate={selectSection} />}
+              {section === 'server' && webSession && (
+                <WebServerPane
+                  client={client}
+                  exportsNav={{
+                    ...exportsNav,
+                    open: (initial) => {
+                      setAnchorJump(null)
+                      search.clear()
+                      exportsNav.open(initial)
+                    },
+                  }}
+                  onNavigate={selectSection}
+                />
+              )}
               {section === 'general' && <GeneralPane client={client} />}
               {section === 'network' && <NetworkPane client={client} onNavigate={selectSection} onOpenAccounts={onOpenAccounts} />}
               {section === 'appearance' && <AppearancePane client={client} focusRequest={appearanceFocusRequest} />}

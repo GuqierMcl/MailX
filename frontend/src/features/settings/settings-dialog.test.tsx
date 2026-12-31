@@ -673,6 +673,25 @@ describe('settings search', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
+  it('clears expanded search on Escape even after focus moves into the setting pane', async () => {
+    const { dialog, input, onClose } = renderSearch({ target: { section: 'general' } })
+    await userEvent.type(input, '静音')
+    await userEvent.click(dialog.querySelector<HTMLElement>('[data-settings-search-option="contacts.muted"]')!)
+    const mutedTab = await within(dialog).findByRole('tab', { name: /静音/ })
+    await userEvent.click(mutedTab)
+    expect(input).not.toHaveFocus()
+    expect(input).toHaveValue('静音')
+
+    await userEvent.keyboard('{Escape}')
+    expect(input).toHaveValue('')
+    expect(within(dialog).queryByTestId('settings-search-panel')).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('navigation', { name: '设置' })).not.toHaveAttribute('inert')
+    expect(onClose).not.toHaveBeenCalled()
+
+    await userEvent.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
   it('switches tabs between consecutive results of one tabbed page', async () => {
     const { dialog, input } = renderSearch({ target: { section: 'general' } })
     await userEvent.type(input, '发件人')
