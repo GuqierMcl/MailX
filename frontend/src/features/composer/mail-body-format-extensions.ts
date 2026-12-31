@@ -1,4 +1,5 @@
 import { Extension, Mark, Node, textblockTypeInputRule, type Command, type Editor } from '@tiptap/core'
+import { closeHistory } from '@tiptap/pm/history'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { Plugin, Selection } from '@tiptap/pm/state'
 import { fontFamilyCss } from '@/lib/appearance'
@@ -408,7 +409,10 @@ function stepBlockIndent(delta: 1 | -1 | 0): Command {
         }
       })
     }
-    if (changed && tr.selection.empty) tr.setStoredMarks(storedMarks)
+    if (changed) {
+      if (dispatch) closeHistory(tr)
+      if (tr.selection.empty) tr.setStoredMarks(storedMarks)
+    }
     return applicable
   }
 }
@@ -499,21 +503,71 @@ export const MailBlockIndent = Extension.create({
   },
 })
 
-/** Tab / Shift+Tab list nesting (without trapping focus outside lists) plus Mod+]/[ block indent. */
-export const MailListIndent = Extension.create({
+const CODE_BLOCK_INDENT = '  '
+
+function stepCodeBlockIndent(editor: Editor, direction: 1 | -1): void {
+  const { state } = editor
+  const { selection } = state
+  const { $from, $to } = selection
+  if ($from.parent.type.name !== 'codeBlock' || $to.parent !== $from.parent) return
+  const blockStart = $from.start()
+  const content = $from.parent.textContent
+  const from = $from.parentOffset
+  const to = selection.empty ? from : $to.parentOffset
+  const starts = [0]
+  for (let index = 0; index < content.length; index += 1) {
+    if (content[index] === '\n') starts.push(index + 1)
+  }
+  const lineEnd = (start: number) => {
+    const next = content.indexOf('\n', start)
+    return next === -1 ? content.length : next
+  }
+  const tr = state.tr
+  const removeLineIndent = (start: number): boolean => {
+    const match = /^(?: {1,2}|\t)/.exec(content.slice(start))
+    if (!match) return false
+    tr.delete(blockStart + start, blockStart + start + match[0].length)
+    return true
+  }
+  if (selection.empty) {
+    if (direction === 1) {
+      tr.insertText(CODE_BLOCK_INDENT, blockStart + from)
+    } else {
+      let start = 0
+      for (const value of starts) if (value <= from) start = value
+      removeLineIndent(start)
+    }
+  } else {
+    const lines = starts.filter((start) => lineEnd(start) > from && start < to).reverse()
+    let changed = false
+    for (const start of lines) {
+      if (direction === 1) {
+        tr.insertText(CODE_BLOCK_INDENT, blockStart + start)
+        changed = true
+      } else if (removeLineIndent(start)) {
+        changed = true
+      }
+    }
+    if (!changed) return
+  }
+  if (!tr.docChanged) return
+  closeHistory(tr)
+  editor.view.dispatch(tr)
+}
+
+export type MailListIndentOptions = {
+  /** Whether Tab / Shift+Tab indent the document instead of moving focus to the next control. */
+  tabIndent: boolean
+}
+
+/** Tab / Shift+Tab indent blocks or nest list items, without moving focus; Mod+]/[ stays available. */
+export const MailListIndent = Extension.create<MailListIndentOptions>({
   name: 'mailListIndent',
+  addOptions() {
+    return { tabIndent: true }
+  },
   addKeyboardShortcuts() {
     return {
-      Tab: () => {
-        if (!this.editor.isActive('listItem')) return false
-        this.editor.commands.sinkListItem('listItem')
-        return true
-      },
-      'Shift-Tab': () => {
-        if (!this.editor.isActive('listItem')) return false
-        this.editor.commands.liftListItem('listItem')
-        return true
-      },
       'Mod-]': () => this.editor.isActive('listItem')
         ? this.editor.commands.sinkListItem('listItem')
         : this.editor.commands.indentMailBlock(),
@@ -530,5 +584,33 @@ export const MailListIndent = Extension.create({
         return this.editor.commands.outdentMailBlock()
       },
     }
+  },
+  addProseMirrorPlugins() {
+    if (!this.options.tabIndent) return []
+    const editor = this.editor
+    return [new Plugin({
+      props: {
+        handleKeyDown(view, event) {
+          if (event.key !== 'Tab' || event.ctrlKey || event.metaKey || event.altKey) return false
+          // Let the IME finish composing instead of inserting indentation mid-composition.
+          if (event.isComposing || event.keyCode === 229 || view.composing) return true
+          if (!view.editable || !editor.isEditable) return false
+          const direction = event.shiftKey ? -1 : 1
+          if (editor.isActive('table')) return true
+          if (editor.isActive('listItem')) {
+            if (direction === 1) editor.commands.sinkListItem('listItem')
+            else editor.commands.liftListItem('listItem')
+            return true
+          }
+          if (editor.isActive('codeBlock')) {
+            stepCodeBlockIndent(editor, direction)
+            return true
+          }
+          if (direction === 1) editor.commands.indentMailBlock()
+          else editor.commands.outdentMailBlock()
+          return true
+        },
+      },
+    })]
   },
 })

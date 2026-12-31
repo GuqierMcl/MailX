@@ -42,6 +42,14 @@ function key(editor: Editor, value: string, modifiers: KeyboardEventInit = {}) {
   return event
 }
 
+function press(editor: Editor, value: string, modifiers: KeyboardEventInit = {}) {
+  let event: KeyboardEvent | null = null
+  act(() => {
+    event = key(editor, value, modifiers)
+  })
+  return event!
+}
+
 describe('mail editor schema and clipboard', () => {
   it('keeps only supported formatting and strips active content, attributes, styles and images on paste', () => {
     const editor = engine()
@@ -607,14 +615,18 @@ describe('MailBodyEditor', () => {
     expect(body.querySelector<HTMLHRElement>('hr')?.style.width).toBe('')
     expect(editor.getHTML()).not.toContain('data-rule-width')
 
-    // Tab outside a list never traps keyboard navigation; inside a list it nests and Shift+Tab lifts.
-    // On an unindented plain paragraph, Increase indent is enabled (for block indent) while Decrease indent stays disabled.
+    // Tab indents the plain paragraph without moving focus; inside a list it nests and Shift+Tab lifts.
+    // On an unindented plain paragraph, Increase indent is enabled (for block indent) while Decrease indent starts disabled.
     act(() => {
       editor.commands.setContent('<ul><li><p>one</p></li><li><p>two</p></li></ul><p>plain</p>')
       editor.commands.setTextSelection(editor.state.doc.content.size - 2)
     })
-    expect(key(editor, 'Tab').defaultPrevented).toBe(false)
+    expect(press(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toContain('<p data-indent="1">plain</p>')
     expect(screen.getByRole('button', { name: '增加缩进' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '减少缩进' })).toBeEnabled()
+    expect(press(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toContain('<p>plain</p>')
     expect(screen.getByRole('button', { name: '减少缩进' })).toBeDisabled()
 
     // On the first item of a list, sinking is unavailable while lifting out of the list remains available.
@@ -703,6 +715,106 @@ describe('MailBodyEditor', () => {
     })
     await userEvent.click(screen.getByRole('button', { name: '无序列表' }))
     expect(editor.getHTML()).toBe('<ul><li><p>Item</p></li></ul>')
+  })
+
+  it('indents and outdents paragraphs with Tab / Shift+Tab, including multi-paragraph selections and undo/redo', async () => {
+    const { onChange, editorRef, rerender } = renderEditor('<p>First</p><p>Second</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+
+    act(() => editorRef.current?.setSelection({ from: 2, to: 2 }))
+    expect(press(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(onChange).toHaveBeenLastCalledWith('<p data-indent="1">First</p><p>Second</p>')
+    expect(press(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p data-indent="2">First</p><p>Second</p>')
+    expect(press(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p data-indent="1">First</p><p>Second</p>')
+
+    // Each Tab / Shift+Tab is its own history step, so undo and redo move one level at a time.
+    await userEvent.click(screen.getByRole('button', { name: '撤销' }))
+    expect(editor.getHTML()).toBe('<p data-indent="2">First</p><p>Second</p>')
+    await userEvent.click(screen.getByRole('button', { name: '重做' }))
+    expect(editor.getHTML()).toBe('<p data-indent="1">First</p><p>Second</p>')
+
+    // A multi-paragraph selection updates every selected block and clamps at zero.
+    act(() => editorRef.current?.setSelection({ from: 2, to: 11 }))
+    expect(press(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(onChange).toHaveBeenLastCalledWith('<p data-indent="2">First</p><p data-indent="1">Second</p>')
+    expect(press(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p data-indent="1">First</p><p>Second</p>')
+    expect(press(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p>First</p><p>Second</p>')
+    expect(press(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p>First</p><p>Second</p>')
+
+    // Saved draft HTML reopens with the same controlled indentation.
+    rerender('<p data-indent="1">First</p><p data-indent="2">Second</p>')
+    expect(editor.getHTML()).toBe('<p data-indent="1">First</p><p data-indent="2">Second</p>')
+  })
+
+  it('nests and lifts list items with Tab / Shift+Tab without inserting tab characters', async () => {
+    const { onChange, editorRef } = renderEditor('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+
+    // A top-level first item cannot nest further, but Tab still keeps focus in the editor.
+    act(() => editorRef.current?.setSelection({ from: 3, to: 3 }))
+    expect(press(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+
+    act(() => editorRef.current?.setSelection({ from: 10, to: 10 }))
+    expect(press(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<ul><li><p>one</p><ul><li><p>two</p></li></ul></li></ul>')
+    expect(editor.getText()).not.toContain('\t')
+    expect(body.querySelector('li [data-indent]')).toBeNull()
+    expect(press(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+    expect(onChange).toHaveBeenLastCalledWith('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+  })
+
+  it('indents code block lines with spaces instead of tab characters', () => {
+    const editor = engine('<pre><code>alpha\nbeta</code></pre>')
+    editor.commands.setTextSelection({ from: 1, to: 11 })
+    expect(key(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<pre><code>  alpha\n  beta</code></pre>')
+    expect(editor.getText()).not.toContain('\t')
+    expect(key(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<pre><code>alpha\nbeta</code></pre>')
+    editor.commands.setTextSelection(4)
+    expect(key(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<pre><code>alp  ha\nbeta</code></pre>')
+  })
+
+  it('ignores Tab during IME composition', async () => {
+    const { onChange, editorRef } = renderEditor('<p>composition</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+    act(() => editorRef.current?.setSelection({ from: 3, to: 3 }))
+    fireEvent.compositionStart(body)
+    fireEvent.keyDown(body, { key: 'Tab', isComposing: true, keyCode: 229 })
+    fireEvent.compositionEnd(body)
+    expect(onChange).not.toHaveBeenCalled()
+    expect(editor.getHTML()).toBe('<p>composition</p>')
+  })
+
+  it('keeps native Tab focus navigation on toolbar controls, locked drafts and non-composer editors', async () => {
+    const { rerender } = renderEditor('<p>Hello</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+    const toolbarTab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    screen.getByRole('button', { name: '粗体' }).dispatchEvent(toolbarTab)
+    expect(toolbarTab.defaultPrevented).toBe(false)
+
+    rerender('<p>Hello</p>', true)
+    expect(press(editor, 'Tab').defaultPrevented).toBe(false)
+    expect(editor.getHTML()).toBe('<p>Hello</p>')
+
+    const nonComposer = new Editor({ ...mailEditorOptions(null, null, { tabIndent: false }), content: '<p>Hello</p>' })
+    editors.push(nonComposer)
+    nonComposer.commands.setTextSelection(2)
+    expect(key(nonComposer, 'Tab').defaultPrevented).toBe(false)
+    expect(key(nonComposer, 'Tab', { shiftKey: true }).defaultPrevented).toBe(false)
+    expect(nonComposer.getHTML()).toBe('<p>Hello</p>')
   })
 
   it('toggles a first-line indent on paragraphs only, and clears it with Backspace or clear formatting', async () => {

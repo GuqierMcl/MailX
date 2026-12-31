@@ -84,7 +84,7 @@ export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage
   // transformPastedHTML: filterClipboardHtml — must come from the composer's options. A plain
   // override here would let pasted or dragged markup (including a source signature block) reach
   // the schema unfiltered and be rebuilt from its own HTML.
-  const baseOptions = mailEditorOptions(images, variableHost, { tables: variables })
+  const baseOptions = mailEditorOptions(images, variableHost, { tables: variables, tabIndent: false })
   const editor = useEditor({
     ...baseOptions,
     content: initialHtml || '<p></p>',
