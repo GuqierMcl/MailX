@@ -153,6 +153,13 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
     setAnchorJump(null)
     search.clear()
   }
+  // Links inside a page end the search like the navigation does; otherwise the
+  // results would keep covering the navigation for a page they did not open.
+  const openContactsTab = (tab: ContactsTab) => {
+    setContactsTabRequest((prev) => ({ tab, nonce: (prev?.nonce ?? 0) + 1 }))
+    setSection('contacts')
+    search.clear()
+  }
 
   // Leaving exports unmounts the tabs. Only an export search should react to
   // that ref changing, or a jump back to an ordinary setting scrolls twice.
@@ -324,10 +331,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
               {section === 'notifications' && (
                 <NotificationsPane
                   client={client}
-                  onManageMutedSenders={() => {
-                    setContactsTabRequest((prev) => ({ tab: 'muted', nonce: (prev?.nonce ?? 0) + 1 }))
-                    setSection('contacts')
-                  }}
+                  onManageMutedSenders={() => openContactsTab('muted')}
                 />
               )}
               {section === 'diagnostics' && supports('diagnosticLogs') && <DiagnosticsPane client={client} />}
@@ -348,12 +352,8 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
                 <CategoriesPane
                   client={client}
                   onNavigate={(nextSection, options) => {
-                    if (nextSection === 'contacts' && options?.contactsTab) {
-                      setContactsTabRequest((prev) => ({ tab: options.contactsTab!, nonce: (prev?.nonce ?? 0) + 1 }))
-                      setSection('contacts')
-                    } else {
-                      selectSection(nextSection)
-                    }
+                    if (nextSection === 'contacts' && options?.contactsTab) openContactsTab(options.contactsTab)
+                    else selectSection(nextSection)
                   }}
                 />
               )}

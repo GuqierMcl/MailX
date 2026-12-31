@@ -1,5 +1,5 @@
 import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
-import { act, render, screen, waitFor, within } from '@/test/render'
+import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
@@ -570,9 +570,9 @@ describe('settings search', () => {
     await userEvent.keyboard('{Enter}')
 
     expect(within(dialog).getByRole('heading', { name: '快捷键' })).toBeInTheDocument()
-    expect(input).toHaveValue('')
-    expect(input).toHaveAttribute('aria-expanded', 'false')
-    expect(within(dialog).queryByRole('listbox')).not.toBeInTheDocument()
+    expect(input).toHaveValue('快捷键')
+    expect(input).toHaveAttribute('aria-expanded', 'true')
+    expect(input).toHaveAttribute('aria-activedescendant', within(dialog).getAllByRole('option')[1].id)
     const target = await waitFor(() => {
       const element = dialog.querySelector<HTMLElement>('[data-settings-anchor="shortcuts.list"]')
       expect(element).not.toBeNull()
@@ -630,7 +630,7 @@ describe('settings search', () => {
     await userEvent.click(option!)
 
     expect(within(dialog).getByRole('heading', { name: '外观' })).toBeInTheDocument()
-    expect(input).toHaveValue('')
+    expect(input).toHaveValue('邮件字号')
     const target = await waitFor(() => {
       const element = dialog.querySelector<HTMLElement>('[data-settings-anchor="appearance.mailFontSize"]')
       expect(element).not.toBeNull()
@@ -639,6 +639,108 @@ describe('settings search', () => {
     await waitFor(() => expect(target).toHaveClass('settings-anchor-flash'))
     expect(scrollIntoView.mock.contexts).toContain(target)
     await waitFor(() => expect(target).not.toHaveClass('settings-anchor-flash'), { timeout: 3000 })
+  })
+
+  it('keeps the query and the results after a click so the next match is one click away (#982)', async () => {
+    const { dialog, input, onClose } = renderSearch({ target: { section: 'general' } })
+    await userEvent.type(input, '静音')
+    const option = (id: string) => dialog.querySelector<HTMLElement>(`[data-settings-search-option="${id}"]`)!
+    const flashed = (id: string) => waitFor(() => (
+      expect(dialog.querySelector(`[data-settings-anchor="${id}"]`)).toHaveClass('settings-anchor-flash')
+    ))
+
+    await userEvent.click(option('notifications.mutedSenders'))
+    await flashed('notifications.mutedSenders')
+    expect(input).toHaveValue('静音')
+    expect(option('notifications.mutedSenders')).toHaveAttribute('aria-selected', 'true')
+
+    // A screen reader clicks without hovering first.
+    fireEvent.click(option('contacts.muted'))
+    expect(within(dialog).getByRole('heading', { name: '规则' })).toBeInTheDocument()
+    await flashed('contacts.muted')
+    expect(input).toHaveValue('静音')
+    expect(option('contacts.muted')).toHaveAttribute('aria-selected', 'true')
+
+    // The same result can be located again after scrolling away.
+    dialog.querySelector('[data-settings-anchor="contacts.muted"]')!.classList.remove('settings-anchor-flash')
+    await userEvent.click(option('contacts.muted'))
+    await flashed('contacts.muted')
+
+    await userEvent.keyboard('{Escape}')
+    expect(input).toHaveValue('')
+    expect(within(dialog).getByRole('navigation', { name: '设置' })).not.toHaveAttribute('inert')
+    expect(within(dialog).getByRole('heading', { name: '规则' })).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('switches tabs between consecutive results of one tabbed page', async () => {
+    const { dialog, input } = renderSearch({ target: { section: 'general' } })
+    await userEvent.type(input, '发件人')
+    for (const [id, name] of [['contacts.priority', /优先/], ['contacts.blocked', /已屏蔽/]] as const) {
+      await userEvent.click(dialog.querySelector<HTMLElement>(`[data-settings-search-option="${id}"]`)!)
+      await waitFor(() => expect(within(dialog).getByRole('tab', { name })).toHaveAttribute('aria-selected', 'true'))
+    }
+    expect(input).toHaveValue('发件人')
+  })
+
+  it('ends the search when a link inside the page opens another one', async () => {
+    const { dialog, input } = renderSearch({ target: { section: 'general' } })
+    await userEvent.type(input, '静音发件人')
+    await userEvent.click(dialog.querySelector<HTMLElement>('[data-settings-search-option="notifications.mutedSenders"]')!)
+    await userEvent.click(await within(dialog).findByRole('button', { name: '管理静音发件人' }))
+
+    expect(within(dialog).getByRole('heading', { name: '规则' })).toBeInTheDocument()
+    expect(input).toHaveValue('')
+    expect(within(dialog).getByRole('navigation', { name: '设置' })).not.toHaveAttribute('inert')
+  })
+
+  it('folds the results away after a pick in narrow windows, where they would cover the setting', async () => {
+    const original = window.matchMedia
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === '(max-width: 767px)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }))
+    try {
+      const { dialog, input, onClose } = renderSearch({ target: { section: 'general' } })
+      const nav = within(dialog).getByRole('navigation', { name: '设置' })
+      const option = (id: string) => dialog.querySelector<HTMLElement>(`[data-settings-search-option="${id}"]`)!
+      const expectFolded = () => {
+        expect(input).toHaveValue('邮件字')
+        expect(input).toHaveAttribute('aria-expanded', 'false')
+        expect(input).not.toHaveAttribute('aria-controls')
+        expect(within(dialog).queryByTestId('settings-search-panel')).not.toBeInTheDocument()
+        expect(nav).not.toHaveAttribute('inert')
+      }
+      await userEvent.type(input, '邮件字')
+      await userEvent.click(option('appearance.mailFontSize'))
+      expect(within(dialog).getByRole('heading', { name: '外观' })).toBeInTheDocument()
+      expectFolded()
+
+      // Enter must not jump again while no result is visible.
+      const target = dialog.querySelector('[data-settings-anchor="appearance.mailFontSize"]')
+      await waitFor(() => expect(target).toHaveClass('settings-anchor-flash'))
+      const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+      scroll.mockClear()
+      await userEvent.keyboard('{Enter}')
+      expect(scroll).not.toHaveBeenCalled()
+      expectFolded()
+
+      await userEvent.click(input)
+      expect(within(dialog).getByTestId('settings-search-panel')).toBeInTheDocument()
+      await userEvent.click(option('appearance.mailFont'))
+      expectFolded()
+
+      // The first arrow key only brings the results back, at the one picked last.
+      await userEvent.keyboard('{ArrowDown}')
+      expect(option('appearance.mailFont')).toHaveAttribute('aria-selected', 'true')
+      await userEvent.keyboard('{Enter}')
+      expectFolded()
+
+      await userEvent.keyboard('{Escape}')
+      expect(input).toHaveValue('')
+      expect(onClose).not.toHaveBeenCalled()
+    } finally {
+      window.matchMedia = original
+    }
   })
 
   it('switches to the matching tab when a result lives in a tabbed page', async () => {
