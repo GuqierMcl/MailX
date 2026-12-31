@@ -25,7 +25,7 @@ import {
 } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { SETTINGS_CARD_CLASS, SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError } from '@/features/settings/settings-layout'
+import { SETTINGS_CARD_CLASS, SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSurface } from '@/features/settings/settings-layout'
 import { useSettings, useUpdateLayout, useUpdateNotifications } from '@/features/settings/settings-queries'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { networkKeys } from '@/lib/query-client'
@@ -181,9 +181,9 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
                 </SidebarFooter>
               )}
             </Sidebar>
-            <main className="flex min-h-0 min-w-0 flex-1 transform-gpu flex-col overflow-hidden bg-(--settings-canvas)">
+            <SettingsSurface className="flex-1">
               <div aria-hidden className="hidden h-11 shrink-0 md:block" />
-              <div data-slot="accounts-detail-scroll" className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-4 md:pt-0">
+              <div data-slot="accounts-detail-scroll" className="relative flex min-h-0 flex-1 flex-col overflow-y-auto pt-4 md:pt-0">
                 {showProfiles && profiles ? (
                   <MailProfilesPage accounts={visibleAccounts} manager={profiles} />
                 ) : activeId ? (
@@ -219,7 +219,7 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
                   </SettingsPage>
                 )}
               </div>
-            </main>
+            </SettingsSurface>
           </SidebarProvider>
         </DialogContent>
       </Dialog>

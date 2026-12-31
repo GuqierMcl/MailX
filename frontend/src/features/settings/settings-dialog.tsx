@@ -3,6 +3,8 @@ import { t } from '@/i18n'
 import { useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { ArrowLeft01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
+import { ErrorNotice } from '@/components/error-notice'
+import { FailureBoundary } from '@/components/failure-boundary'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import {
   Sidebar,
@@ -17,6 +19,7 @@ import {
 } from '@/components/ui/sidebar'
 import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
+import { reportFailureTo } from '@/lib/report-failure'
 import { DiagnosticsPane } from './diagnostics-pane'
 import { SecurityPane } from './security-pane'
 import { EncryptionPane } from './encryption-pane'
@@ -48,6 +51,7 @@ import { WebAccountPane } from '@/features/web-auth/web-account-security'
 import { SettingsLoginAlertSlot } from '@/features/web-auth/login-alerts'
 import { WebSessionContext } from '@/features/web-auth/web-instance-security-context'
 import { cn } from '@/lib/utils'
+import { SettingsSurface } from './settings-layout'
 import { SETTINGS_SEARCH_ENTRIES, type SettingsSearchEntry } from './settings-search-index'
 import { SettingsAnchorContext, useSettingsSearch } from './settings-search-state'
 import { SettingsSearchField, SettingsSearchResults } from './settings-search-ui'
@@ -290,7 +294,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
               )}
             </div>
           </Sidebar>
-          <main className="flex min-h-0 min-w-0 transform-gpu flex-col overflow-hidden bg-(--settings-canvas) md:col-start-2 md:row-span-2 md:row-start-1">
+          <SettingsSurface className="md:col-start-2 md:row-span-2 md:row-start-1">
             <header className="flex shrink-0 items-center gap-2 px-6 pt-5 pb-3 md:pt-6 md:pr-12 md:pb-4">
               {exportsNav.page && (
                 <button type="button" autoFocus aria-label={t('settings:exports.backToServer')}
@@ -313,67 +317,75 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
             </header>
             {webSession && target && <SettingsLoginAlertSlot key={webSession.sessionGeneration} />}
             <SettingsAnchorContext.Provider value={anchorJump}>
-            <div ref={mainRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-              {section === 'webAccount' && webSession && <WebAccountPane onNavigate={selectSection} />}
-              {section === 'server' && webSession && <WebServerPane client={client} exportsNav={exportsNav} onNavigate={selectSection} />}
-              {section === 'general' && <GeneralPane client={client} />}
-              {section === 'network' && <NetworkPane client={client} onNavigate={selectSection} onOpenAccounts={onOpenAccounts} />}
-              {section === 'appearance' && <AppearancePane client={client} focusRequest={appearanceFocusRequest} />}
-              {section === 'now' && <NowPane client={client} />}
-              {section === 'shortcuts' && <ShortcutsPane client={client} />}
-              {section === 'notifications' && (
-                <NotificationsPane
-                  client={client}
-                  onManageMutedSenders={() => {
-                    setContactsTabRequest((prev) => ({ tab: 'muted', nonce: (prev?.nonce ?? 0) + 1 }))
-                    setSection('contacts')
-                  }}
-                />
-              )}
-              {section === 'diagnostics' && supports('diagnosticLogs') && <DiagnosticsPane client={client} />}
-              {section === 'receiving' && <ReceivingPane client={client} onNavigate={selectSection} />}
-              {section === 'compose' && <ComposePane client={client} />}
-              {section === 'contacts' && (
-                <ContactsPane
-                  client={client}
-                  initialTabRequest={contactsTabRequest}
-                  onViewContact={onViewContact}
-                  onManageCategories={() => selectSection('categories')}
-                />
-              )}
-              {section === 'mailEnhancements' && <MailEnhancementsPane client={client} />}
-              {section === 'localFolders' && <LocalFoldersPane client={client} />}
-              {section === 'offlineStorage' && <OfflineStoragePane client={client} onNavigate={selectSection} />}
-              {section === 'categories' && (
-                <CategoriesPane
-                  client={client}
-                  onNavigate={(nextSection, options) => {
-                    if (nextSection === 'contacts' && options?.contactsTab) {
-                      setContactsTabRequest((prev) => ({ tab: options.contactsTab!, nonce: (prev?.nonce ?? 0) + 1 }))
+            {/* `relative` keeps visually hidden text inside this scroller. Without it that text stretches the
+                clipped surface around it, and jumping to a setting scrolls the whole page out of view. */}
+            <div ref={mainRef} data-slot="settings-detail-scroll" className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
+              {/* A page that fails to render must not take the dialog, or the way to the other pages, with it. */}
+              <FailureBoundary area="app" onFailure={reportFailureTo(client)} resetKey={section} fallback={(retry) => (
+                <ErrorNotice layout="centered" message={t('settings:pageFailed')} detail={t('settings:pageFailedDetail')}
+                  actionLabel={t('settings:retry')} onAction={retry} />
+              )}>
+                {section === 'webAccount' && webSession && <WebAccountPane onNavigate={selectSection} />}
+                {section === 'server' && webSession && <WebServerPane client={client} exportsNav={exportsNav} onNavigate={selectSection} />}
+                {section === 'general' && <GeneralPane client={client} />}
+                {section === 'network' && <NetworkPane client={client} onNavigate={selectSection} onOpenAccounts={onOpenAccounts} />}
+                {section === 'appearance' && <AppearancePane client={client} focusRequest={appearanceFocusRequest} />}
+                {section === 'now' && <NowPane client={client} />}
+                {section === 'shortcuts' && <ShortcutsPane client={client} />}
+                {section === 'notifications' && (
+                  <NotificationsPane
+                    client={client}
+                    onManageMutedSenders={() => {
+                      setContactsTabRequest((prev) => ({ tab: 'muted', nonce: (prev?.nonce ?? 0) + 1 }))
                       setSection('contacts')
-                    } else {
-                      selectSection(nextSection)
-                    }
-                  }}
-                />
-              )}
-              {section === 'tags' && <TagsPane client={client} />}
-              {section === 'security' && <SecurityPane client={client} />}
-              {section === 'encryption' && <EncryptionPane client={client} />}
-              {section === 'translation' && <TranslationPane client={client} onNavigate={selectSection} />}
-              {section === 'ai' && <AiPane client={client} assistantChat onNavigate={selectSection} />}
-              {section === 'mcp' && <McpPane client={client} onNavigate={selectSection} />}
-              {section === 'syncBackup' && <SyncBackupPane client={client} />}
-              {section === 'about' && (
-                <AboutPane
-                  client={client}
-                  onReplayOnboarding={onReplayOnboarding}
-                  onOpenDiagnostics={supports('diagnosticLogs') ? () => selectSection('diagnostics') : undefined}
-                />
-              )}
+                    }}
+                  />
+                )}
+                {section === 'diagnostics' && supports('diagnosticLogs') && <DiagnosticsPane client={client} />}
+                {section === 'receiving' && <ReceivingPane client={client} onNavigate={selectSection} />}
+                {section === 'compose' && <ComposePane client={client} />}
+                {section === 'contacts' && (
+                  <ContactsPane
+                    client={client}
+                    initialTabRequest={contactsTabRequest}
+                    onViewContact={onViewContact}
+                    onManageCategories={() => selectSection('categories')}
+                  />
+                )}
+                {section === 'mailEnhancements' && <MailEnhancementsPane client={client} />}
+                {section === 'localFolders' && <LocalFoldersPane client={client} />}
+                {section === 'offlineStorage' && <OfflineStoragePane client={client} onNavigate={selectSection} />}
+                {section === 'categories' && (
+                  <CategoriesPane
+                    client={client}
+                    onNavigate={(nextSection, options) => {
+                      if (nextSection === 'contacts' && options?.contactsTab) {
+                        setContactsTabRequest((prev) => ({ tab: options.contactsTab!, nonce: (prev?.nonce ?? 0) + 1 }))
+                        setSection('contacts')
+                      } else {
+                        selectSection(nextSection)
+                      }
+                    }}
+                  />
+                )}
+                {section === 'tags' && <TagsPane client={client} />}
+                {section === 'security' && <SecurityPane client={client} />}
+                {section === 'encryption' && <EncryptionPane client={client} />}
+                {section === 'translation' && <TranslationPane client={client} onNavigate={selectSection} />}
+                {section === 'ai' && <AiPane client={client} assistantChat onNavigate={selectSection} />}
+                {section === 'mcp' && <McpPane client={client} onNavigate={selectSection} />}
+                {section === 'syncBackup' && <SyncBackupPane client={client} />}
+                {section === 'about' && (
+                  <AboutPane
+                    client={client}
+                    onReplayOnboarding={onReplayOnboarding}
+                    onOpenDiagnostics={supports('diagnosticLogs') ? () => selectSection('diagnostics') : undefined}
+                  />
+                )}
+              </FailureBoundary>
             </div>
             </SettingsAnchorContext.Provider>
-          </main>
+          </SettingsSurface>
           <footer className="min-w-0 bg-sidebar px-2.5 pt-2 pb-3 md:col-start-1 md:row-start-2">
             <button
               type="button"

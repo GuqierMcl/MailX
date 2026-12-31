@@ -407,6 +407,8 @@
   "dialogDescription": "Manage MailX language, appearance, notifications, sending and privacy.",
   "version": "Version",
   "readFailed": "Cannot load settings",
+  "pageFailed": "Could not display this settings page",
+  "pageFailedDetail": "Try again, or open another settings page.",
   "retry": "Retry",
   "recoveredTitle": "Settings could not be read",
   "recoveredDescription": "Default settings are in use. The original file was preserved as settings.json.bak.",

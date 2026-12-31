@@ -2,6 +2,8 @@ import { useContext, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorNotice } from '@/components/error-notice'
 import { errorDetail } from '@/i18n/errors'
+import { os } from '@/lib/host'
+import { cn } from '@/lib/utils'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { Radio } from '@base-ui/react/radio'
@@ -17,6 +19,21 @@ import { SettingsAnchorContext } from './settings-search-state'
 
 export const SETTINGS_CARD_CLASS =
   'rounded-xl bg-(--settings-card) ring-1 ring-foreground/[0.06] shadow-[0_1px_2px_rgb(0_0_0/0.03)] dark:ring-white/[0.07] dark:shadow-none'
+
+/**
+ * The right-hand side of the settings and accounts dialogs. Windows keeps it on
+ * an opaque GPU layer of its own, because text inside a rounded, clipped dialog
+ * otherwise loses ClearType. Other systems have no ClearType to keep, and the
+ * element outlives every page switch: a layer WebKit stopped painting would stay
+ * blank until the dialog closes (#983).
+ */
+export function SettingsSurface({ className, children }: { className?: string; children: ReactNode }) {
+  return (
+    <main className={cn('flex min-h-0 min-w-0 flex-col overflow-hidden bg-(--settings-canvas)', os === 'windows' && 'transform-gpu', className)}>
+      {children}
+    </main>
+  )
+}
 
 /** Scrollable body of one settings page; `footer` sticks to the bottom edge. */
 export function SettingsPage({ children, footer, footerNotice }: { children: ReactNode; footer?: ReactNode; footerNotice?: ReactNode }) {

@@ -888,7 +888,8 @@ it('scrolls the detail pane inside an inner container below the close-button cle
   expect(main).toHaveClass('overflow-hidden')
   expect(main).not.toHaveClass('overflow-y-auto')
   const scroller = main.querySelector('[data-slot="accounts-detail-scroll"]')!
-  expect(scroller).toHaveClass('overflow-y-auto')
+  // `relative` keeps visually hidden text inside the scroller instead of stretching `main` (#983).
+  expect(scroller).toHaveClass('relative', 'overflow-y-auto')
   expect(main.firstElementChild).toHaveClass('h-11', 'shrink-0')
   expect(main.firstElementChild).not.toBe(scroller)
   const closeButton = within(dialog).getByRole('button', { name: '关闭' })
