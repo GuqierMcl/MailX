@@ -1,0 +1,125 @@
+name: Publish existing unsigned iOS IPA
+
+on:
+  push:
+    branches: [publish-ios-ipa-20261231]
+    paths: [.github/workflows/publish-existing-ios-ipa.yml]
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: publish-ios-unsigned-20261231
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'wyxxit-tech/mail-client-source'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download the already built IPA
+        uses: actions/download-artifact@v4
+        with:
+          name: unsigned-ios-ipa
+          run-id: 52965719904
+          github-token: ${{ github.token }}
+          path: ipa
+      - name: Verify and publish the existing package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import plistlib
+          import re
+          import subprocess
+          import zipfile
+          from pathlib import Path
+
+          repo = os.environ['GITHUB_REPOSITORY']
+          assert repo == 'wyxxit-tech/mail-client-source'
+          source = 'f816c554875662c6ed7da82cd0fed37abe93c872'
+          tag = 'ios-unsigned-v0.1.0-beta.1-20261231'
+          expected = '1bbe83b1c5332d7cd30845548c34737e8aed5ba445c64bfcbc8698b2b3398b68'
+          package = Path('ipa/MailClient_unsigned-ios.ipa')
+
+          def command(*args):
+              subprocess.run(['gh', *args], check=True)
+
+          def api(path, missing_ok=False):
+              result = subprocess.run(['gh', 'api', path], capture_output=True, text=True, check=False)
+              if result.returncode:
+                  if missing_ok and re.search(r'HTTP 404', result.stderr):
+                      return None
+                  raise RuntimeError(result.stderr)
+              return json.loads(result.stdout)
+
+          assert package.is_file() and package.stat().st_size == 31396343
+          with package.open('rb') as file:
+              assert hashlib.file_digest(file, 'sha256').hexdigest() == expected
+          with zipfile.ZipFile(package) as archive:
+              assert archive.testzip() is None
+              info = plistlib.loads(archive.read('Payload/MailX.app/Info.plist'))
+              assert info['CFBundleIdentifier'] == 'com.mailxapp.mobile'
+              assert info['CFBundleShortVersionString'] == '0.1.0'
+              assert info['CFBundleVersion'] == '100301'
+              assert info['MinimumOSVersion'] == '16.4'
+
+          run = api(f'repos/{repo}/actions/runs/52965719904')
+          assert run['head_sha'] == source and run['head_branch'] == 'ios-unsigned-build'
+          assert run['status'] == 'completed' and run['conclusion'] == 'success'
+
+          ref = api(f'repos/{repo}/git/ref/tags/{tag}', missing_ok=True)
+          if ref:
+              assert ref['object']['type'] == 'commit' and ref['object']['sha'] == source
+
+          notes = '''Existing unsigned iPhone IPA from the successful build below. / 分发下方成功构建生成的现有未签名 iPhone IPA。
+
+          - Version / 版本: 0.1.0-beta.1 (iOS 0.1.0, build 100301).
+          - Platform / 平台: iPhoneOS arm64.
+          - Minimum iOS / 最低系统: 16.4; static compatibility checked for iOS 17.1.1 / 已通过 iOS 17.1.1 静态兼容检查。
+          - Validation / 验证: package CRC, architecture and minimum OS checks passed; installation on iOS 17.1.1 confirmed / 包完整性、架构和最低系统检查通过，已确认在 iOS 17.1.1 安装成功。
+          - App launch and full functionality have not been tested / 尚未进行启动和完整功能测试。
+          - Signing / 签名: unsigned IPA; requires a compatible installation method / 未签名 IPA，需要使用支持该包的安装方式。
+
+          Build / 构建: https://github.com/wyxxit-tech/mail-client-source/actions/runs/52965719904
+          Source / 源码: f816c554875662c6ed7da82cd0fed37abe93c872
+
+          SHA-256 (`MailClient_unsigned-ios.ipa`):
+          `1bbe83b1c5332d7cd30845548c34737e8aed5ba445c64bfcbc8698b2b3398b68`
+          '''
+          Path('release-notes.md').write_text(notes, encoding='utf-8')
+
+          release = api(f'repos/{repo}/releases/tags/{tag}', missing_ok=True)
+          if release is None:
+              command('release', 'create', tag, '--repo', repo, '--target', source,
+                      '--title', 'MailX iOS 0.1.0-beta.1 未签名 IPA', '--draft',
+                      '--prerelease', '--latest=false', '--notes-file', 'release-notes.md')
+              release = api(f'repos/{repo}/releases/tags/{tag}')
+          assert release['prerelease'] and release['target_commitish'] == source
+          matches = [asset for asset in release['assets'] if asset['name'] == package.name]
+          assert len(release['assets']) == len(matches) and len(matches) <= 1
+          if not matches:
+              assert release['draft'], 'Refusing to change a published release without the expected asset'
+              command('release', 'upload', tag, str(package), '--repo', repo)
+              release = api(f'repos/{repo}/releases/tags/{tag}')
+              matches = [asset for asset in release['assets'] if asset['name'] == package.name]
+          assert len(matches) == 1
+          asset = matches[0]
+          assert asset['state'] == 'uploaded' and asset['size'] == package.stat().st_size
+          if asset.get('digest'):
+              assert asset['digest'] == 'sha256:' + expected
+          if release['draft']:
+              command('release', 'edit', tag, '--repo', repo, '--draft=false',
+                      '--prerelease', '--latest=false')
+          release = api(f'repos/{repo}/releases/tags/{tag}')
+          assert not release['draft'] and release['prerelease']
+          print(json.dumps({'release_url': release['html_url'],
+                            'download_url': asset['browser_download_url'],
+                            'ipa_sha256': expected, 'published': True}))
+          PY
