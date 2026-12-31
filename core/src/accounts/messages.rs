@@ -199,9 +199,10 @@ pub(crate) fn spawn_category_backfill_with(
             let crate::storage::category_backfill::CategoryBackfillStep {
                 finished,
                 updated: step_updated,
+                rules_rekeyed,
                 account_ids: step_accounts,
             } = step;
-            updated += step_updated;
+            updated += step_updated + rules_rekeyed;
             for account_id in step_accounts {
                 if !account_ids.contains(&account_id) {
                     account_ids.push(account_id);
@@ -288,9 +289,10 @@ pub(crate) fn spawn_background_maintenance(
                 let crate::storage::category_backfill::CategoryBackfillStep {
                     finished,
                     updated: step_updated,
+                    rules_rekeyed,
                     account_ids: step_accounts,
                 } = step;
-                updated += step_updated;
+                updated += step_updated + rules_rekeyed;
                 for account_id in step_accounts {
                     if !account_ids.contains(&account_id) {
                         account_ids.push(account_id);

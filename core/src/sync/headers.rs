@@ -5,6 +5,7 @@ use mail_parser::{Address, MessageParser};
 
 use crate::imap::RemoteHeader;
 use crate::mail::category::{ClassificationInput, classify_message};
+use crate::mail::encoded_word::decode_display_name;
 use crate::mail::{MailAddress, MailCategory};
 
 /// Parsed metadata before the storage layer assigns its local message identity.
@@ -245,12 +246,7 @@ fn addresses(addresses: Option<&Address<'_>>) -> Vec<MailAddress> {
                 return None;
             }
             Some(MailAddress {
-                name: entry
-                    .name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_owned),
+                name: entry.name.as_deref().and_then(decode_display_name),
                 address: address.to_owned(),
             })
         })
@@ -360,6 +356,40 @@ mod tests {
             assert_eq!(record.from_name.as_deref(), Some("林晓"));
             assert_eq!(record.from_address, "lin@example.com");
         }
+    }
+
+    #[test]
+    fn decodes_names_whose_encoded_word_is_glued_to_plain_text() {
+        for name in [
+            "Example=?UTF-8?B?5a6i5pyN?=",
+            "\"Example=?UTF-8?B?5a6i5pyN?=\"",
+        ] {
+            let record = parse_header(
+                &remote(format!(
+                    "From: {name} <from@example.com>\r\nTo: {name} <to@example.com>\r\n\
+                     Cc: {name} <cc@example.com>\r\nReply-To: {name} <reply@example.com>\r\n\r\n"
+                )),
+                sync_time(),
+            );
+            assert_eq!(record.from_name.as_deref(), Some("Example客服"), "{name}");
+            assert_eq!(record.from_address, "from@example.com");
+            for (list, address) in [
+                (&record.to_addresses, "to@example.com"),
+                (&record.cc_addresses, "cc@example.com"),
+                (&record.reply_to_addresses, "reply@example.com"),
+            ] {
+                assert_eq!(list.len(), 1, "{name}");
+                assert_eq!(list[0].name.as_deref(), Some("Example客服"), "{name}");
+                assert_eq!(list[0].address, address);
+            }
+        }
+        // A decoded name never becomes the address.
+        let record = parse_header(
+            &remote("From: A=?UTF-8?Q?=3Cboss=40example=2Eorg=3E?= <a@example.com>\r\n\r\n"),
+            sync_time(),
+        );
+        assert_eq!(record.from_name.as_deref(), Some("A<boss@example.org>"));
+        assert_eq!(record.from_address, "a@example.com");
     }
 
     #[test]

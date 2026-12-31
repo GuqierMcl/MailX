@@ -2,18 +2,13 @@
 //! treated as hostile: it must never leave the folder the user picked, hide its
 //! real extension behind a text direction trick, or name a Windows device.
 
-use std::borrow::Cow;
-
-use mail_parser::parsers::MessageStream;
+use super::encoded_word::decode_leftover_words;
 
 /// UTF-8 bytes. Common file systems allow 255; the rest is room for a suffix
 /// such as " (1)" that a host may add to avoid a clash.
 const MAX_NAME_BYTES: usize = 200;
 const MAX_EXTENSION_BYTES: usize = 16;
 const FALLBACK: &str = "attachment";
-/// RFC 2047 allows 75 bytes, but real senders put a whole name in one word.
-/// The cap keeps a name full of unfinished words from being scanned repeatedly.
-const MAX_ENCODED_WORD_BYTES: usize = 2048;
 
 fn is_unsafe(ch: char) -> bool {
     ch.is_control()
@@ -105,53 +100,6 @@ fn extension_matches_mime(ext_lower: &str, mime_type: &str) -> bool {
         "application/xml" | "text/xml" => ext_lower == "xml",
         _ => false,
     }
-}
-
-/// Decodes the RFC 2047 encoded word at the start of `value` and returns it with
-/// its length. An encoded word is ASCII; anything else is left as it is.
-fn decode_encoded_word(value: &str) -> Option<(String, usize)> {
-    let bytes = value.as_bytes();
-    let word = bytes[..bytes.len().min(MAX_ENCODED_WORD_BYTES)].strip_prefix(b"=")?;
-    let mut stream = MessageStream::new(word);
-    let decoded = stream.decode_rfc2047()?;
-    let length = 1 + stream.offset();
-    bytes[..length].is_ascii().then_some((decoded, length))
-}
-
-/// Decodes complete encoded words that the MIME parser left in a name. The
-/// parser only looks for them after white space, a quote or another word, so it
-/// returns `发票2026=?GBK?Q?51=2Ezip?=` as sent and the extension stays hidden.
-/// One pass on purpose: nested words could otherwise inflate a name.
-fn decode_leftover_words(name: &str) -> Cow<'_, str> {
-    if !name.contains("=?") {
-        return Cow::Borrowed(name);
-    }
-    let mut decoded = String::with_capacity(name.len());
-    let mut rest = name;
-    let mut after_word = false;
-    while let Some(start) = rest.find("=?") {
-        let (text, candidate) = rest.split_at(start);
-        let word = decode_encoded_word(candidate);
-        // White space between two encoded words only separates them.
-        let separator = after_word
-            && word.is_some()
-            && text
-                .bytes()
-                .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'));
-        if !separator {
-            decoded.push_str(text);
-        }
-        after_word = word.is_some();
-        if let Some((value, length)) = word {
-            decoded.push_str(&value);
-            rest = &candidate[length..];
-        } else {
-            decoded.push_str("=?");
-            rest = &candidate[2..];
-        }
-    }
-    decoded.push_str(rest);
-    Cow::Owned(decoded)
 }
 
 /// The attachment name the sender meant, for display and for recognizing its
@@ -300,6 +248,7 @@ pub fn ensure_extension(name: String, extension: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mail::encoded_word::MAX_ENCODED_WORD_BYTES;
 
     fn name(value: &str) -> String {
         safe_file_name(Some(value), "application/octet-stream")

@@ -55,6 +55,9 @@ pub(crate) fn sequence_fingerprint(header: &[u8], size: u64) -> String {
     fingerprint_of(&[message_id, &date, &from, subject, &size_text])
 }
 
+/// Uses the name exactly as the parser returns it. Decoding what it leaves
+/// undecoded would change the fingerprint of mail that is already stored, and
+/// the next session would download it again as new.
 fn first_address(address: &mail_parser::Addr<'_>) -> String {
     format!(
         "{}|{}",
@@ -168,6 +171,21 @@ mod tests {
             fingerprint_of(&["id@example.com", "date", "from", "subject", "10"])
         );
         assert!(!is_fingerprint("1a2b3c"));
+    }
+
+    #[test]
+    fn an_undecoded_name_keeps_its_stored_fingerprint() {
+        let header = b"Subject: hi\r\nFrom: Example=?UTF-8?B?5a6i5pyN?= <a@example.com>\r\n\r\n";
+        assert_eq!(
+            sequence_fingerprint(header, 42),
+            fingerprint_of(&[
+                "",
+                "",
+                "Example=?UTF-8?B?5a6i5pyN?=|a@example.com",
+                "hi",
+                "42"
+            ])
+        );
     }
 
     #[test]
