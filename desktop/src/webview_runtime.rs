@@ -1,7 +1,19 @@
-//! Inspects the live Windows WebView2 runtime to detect legacy versions
-//! lacking `ICoreWebView2_22` (`AddWebResourceRequestedFilterWithRequestSourceKinds`),
-//! where cross-origin body iframe subresources bypass Wry's custom protocol.
+//! WebView 运行时兼容处理，包括 Linux 图形渲染选择和 Windows 子帧过滤能力检测。
 #![cfg_attr(windows, allow(unsafe_code))]
+
+#[cfg(target_os = "linux")]
+pub(crate) fn use_compatibility_renderer() -> bool {
+    renderer_not_overridden(|key| std::env::var_os(key).is_some())
+        && crate::storage_location::linux_startup_general()
+            .is_some_and(|general| general.linux_graphics_compatibility)
+}
+
+#[cfg(target_os = "linux")]
+fn renderer_not_overridden(is_set: impl Fn(&str) -> bool) -> bool {
+    !is_set("WEBKIT_DISABLE_DMABUF_RENDERER")
+        && !is_set("WEBKIT_FORCE_DMABUF_RENDERER")
+        && !is_set("WEBKIT_DISABLE_COMPOSITING_MODE")
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WebViewRuntimeStatus {
@@ -106,6 +118,19 @@ pub(crate) fn inspect(_window: &tauri::WebviewWindow) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn compatibility_mode_preserves_explicit_renderer_choices() {
+        assert!(renderer_not_overridden(|_| false));
+        for key in [
+            "WEBKIT_DISABLE_DMABUF_RENDERER",
+            "WEBKIT_FORCE_DMABUF_RENDERER",
+            "WEBKIT_DISABLE_COMPOSITING_MODE",
+        ] {
+            assert!(!renderer_not_overridden(|name| name == key));
+        }
+    }
 
     #[test]
     fn sanitize_version_keeps_only_clean_numeric_runtime_versions() {

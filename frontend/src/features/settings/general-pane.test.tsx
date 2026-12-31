@@ -60,6 +60,26 @@ describe('general window behavior settings', () => {
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: true, showMenuBarIcon: true, showMenuBarUnreadCount: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true } }))
   })
 
+  it('keeps Linux graphics compatibility off by default and independent of tray availability', async () => {
+    const { client } = show({ platform: 'linux', backgroundAvailable: false })
+    const toggle = await screen.findByRole('switch', { name: '图形兼容模式' })
+    await waitFor(() => expect(toggle).not.toHaveAttribute('aria-disabled', 'true'))
+    expect(toggle).not.toBeChecked()
+    expect(screen.getByText(/完全退出并重新启动 MailX/)).toBeInTheDocument()
+    await userEvent.click(toggle)
+    await waitFor(() => expect(toggle).toBeChecked())
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ general: expect.objectContaining({ linuxGraphicsCompatibility: true, releaseUiInBackground: false }) })
+    await userEvent.click(toggle)
+    await waitFor(() => expect(toggle).not.toBeChecked())
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ general: expect.objectContaining({ linuxGraphicsCompatibility: false }) })
+  })
+
+  it.each(['windows', 'macos'] as const)('hides Linux graphics compatibility on %s', async platform => {
+    show({ platform })
+    await screen.findByRole('switch', { name: '后台节能模式' })
+    expect(screen.queryByRole('switch', { name: '图形兼容模式' })).not.toBeInTheDocument()
+  })
+
   it('disables background hiding when Linux has no available tray', async () => {
     show({ platform: 'linux', backgroundAvailable: false })
     const select = await screen.findByRole('combobox', { name: '关闭主窗口时' })

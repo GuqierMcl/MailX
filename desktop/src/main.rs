@@ -79,6 +79,15 @@ impl mailx_core::EventSink for DesktopEvents {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    if webview_runtime::use_compatibility_renderer() {
+        // 安全性：在进程入口、创建任何线程及初始化 GTK、WebKit、Tauri 之前设置。
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
+    }
+
     // A copy or undo action reaching a fresh process has nothing to act on;
     // an open action starts MailX normally.
     #[cfg(windows)]

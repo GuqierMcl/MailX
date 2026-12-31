@@ -681,6 +681,8 @@
   "closeBehavior": "When closing the main window",
   "closeBehaviorHint": "Applies only to closing the main window. The minimize button keeps its system behavior.",
   "releaseUiInBackground": "Background power saving",
+  "linuxGraphicsCompatibility": "Graphics compatibility mode",
+  "linuxGraphicsCompatibilityHint": "Try this if the graphics process crashes when closing a window on Linux. Scrolling may be less smooth. Quit MailX completely and reopen it after changing this setting.",
   "releaseUiInBackgroundHint": "Hide the main window immediately and free its memory once drafts are saved and pending work finishes. On a silent start, load the interface when you open the window.",
   "closeBackgroundTray": "Minimize to system tray",
   "closeBackgroundMac": "Close window and keep running",

@@ -679,6 +679,8 @@
   "closeBehavior": "关闭主窗口时",
   "closeBehaviorHint": "只影响主窗口的关闭操作，最小化按钮仍遵循系统行为。",
   "releaseUiInBackground": "后台节能模式",
+  "linuxGraphicsCompatibility": "图形兼容模式",
+  "linuxGraphicsCompatibilityHint": "Linux 下关窗时若出现图形进程崩溃，可尝试开启。可能降低滚动流畅度。更改后请完全退出并重新启动 MailX。",
   "releaseUiInBackgroundHint": "关闭时立即隐藏主窗口，等草稿保存、当前任务完成后再释放界面内存。静默启动时仅在打开窗口后加载界面。",
   "closeBackgroundTray": "最小化到系统托盘",
   "closeBackgroundMac": "关闭窗口并继续运行",

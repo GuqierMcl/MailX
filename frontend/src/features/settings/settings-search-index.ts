@@ -35,6 +35,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'general.defaultMail', section: 'general', labelKey: 'defaultMail', descriptionKey: 'defaultMailHint', keywords: 'mailto default mail handler 默认 邮件 客户端', capability: 'defaultMailClient' },
   { id: 'general.closeBehavior', section: 'general', labelKey: 'closeBehavior', descriptionKey: 'closeBehaviorHint', keywords: 'close window background quit 关闭 后台 退出', capability: 'appLifecycle' },
   { id: 'general.releaseUiInBackground', section: 'general', labelKey: 'releaseUiInBackground', descriptionKey: 'releaseUiInBackgroundHint', keywords: 'background memory 后台 释放 内存', capability: 'appLifecycle' },
+  { id: 'general.linuxGraphicsCompatibility', section: 'general', labelKey: 'linuxGraphicsCompatibility', descriptionKey: 'linuxGraphicsCompatibilityHint', keywords: 'Linux WebKit Wayland DMA-BUF GPU rendering 图形兼容 渲染 显卡', capability: 'linuxGraphicsCompatibility' },
   { id: 'general.showMenuBarIcon', section: 'general', labelKey: 'showMenuBarIcon', descriptionKey: 'showMenuBarIconHint', keywords: 'menu bar tray 菜单栏', capability: 'appLifecycle' },
   { id: 'general.showMenuBarUnreadCount', section: 'general', labelKey: 'showMenuBarUnreadCount', descriptionKey: 'showMenuBarUnreadCountHint', keywords: 'menu bar unread count 菜单栏 未读', capability: 'appLifecycle' },
   { id: 'general.hideDock', section: 'general', labelKey: 'hideDock', descriptionKey: 'hideDockHint', keywords: 'dock cmd tab 程序坞', capability: 'appLifecycle' },

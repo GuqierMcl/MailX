@@ -1956,6 +1956,10 @@ pub struct GeneralSettings {
     /// Destroy the main window WebView when closing to background (or during
     /// silent login startup) to release UI memory; keep only the Rust core.
     pub release_ui_in_background: bool,
+    /// Linux 桌面端启动时选择兼容渲染路径，仅保存在本机。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub linux_graphics_compatibility: bool,
     /// Optional macOS menu bar shortcut.
     pub show_menu_bar_icon: bool,
     /// Show the configured unread badge count next to the macOS menu bar icon even while the Dock icon remains visible.
@@ -2342,6 +2346,7 @@ impl Default for GeneralSettings {
             update_source: UpdateSource::Github,
             close_behavior: CloseBehavior::Ask,
             release_ui_in_background: false,
+            linux_graphics_compatibility: false,
             show_menu_bar_icon: true,
             show_menu_bar_unread_count: true,
             hide_dock_in_background: false,
@@ -2961,6 +2966,13 @@ fn storage_error() -> AppError {
 }
 
 impl SettingsStore {
+    /// 图形运行时初始化前只读配置，文件修复与备份仍由正式打开流程负责。
+    pub fn startup_general(data_directory: &Path) -> Option<GeneralSettings> {
+        let path = data_directory.join(SETTINGS_FILE_NAME);
+        let metadata = fs::symlink_metadata(&path).ok()?;
+        read_file(&path, &metadata).map(|settings| settings.general)
+    }
+
     /// Loads settings without creating the directory or file. Only I/O errors
     /// other than a missing file fail; unusable content is moved aside.
     pub fn open(data_directory: &Path) -> Result<Self, AppError> {
@@ -3320,6 +3332,8 @@ impl SettingsStore {
         next.general.update_source = local_update_source;
         next.general.close_behavior = local_close_behavior;
         next.general.release_ui_in_background = local_release_ui;
+        next.general.linux_graphics_compatibility =
+            state.settings.general.linux_graphics_compatibility;
         next.general.show_menu_bar_icon = local_menu_bar_icon;
         next.general.show_menu_bar_unread_count = local_menu_bar_unread;
         next.general.hide_dock_in_background = local_hide_dock;
@@ -3752,6 +3766,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     for key in [
                         "autoUpdate",
                         "releaseUiInBackground",
+                        "linuxGraphicsCompatibility",
                         "showMenuBarIcon",
                         "showMenuBarUnreadCount",
                         "hideDockInBackground",

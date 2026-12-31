@@ -33,6 +33,14 @@ To keep MailX fast and light on disk space, each folder's first sync downloads t
 
 This means the network dropped at a critical moment and MailX cannot tell whether the server accepted the message. To avoid sending a duplicate, MailX will not retry automatically. Check with the recipient or your provider's webmail Sent folder first, then retry manually from the **Outbox** if needed.
 
+## Linux reports a WebKitWebProcess crash when I close the window
+
+If you can still open MailX from the tray, turn off **Background power saving** under **Settings → General**. Keep MailX running in the background when you close the main window. Try closing and reopening the window a few times. This keeps the interface in memory while hidden, so MailX still receives mail but uses more memory.
+
+To keep background power saving on, try enabling **Graphics compatibility mode** under **Settings → General**. Quit MailX completely and reopen it. If scrolling becomes noticeably slower, turn the option off and restart MailX.
+
+If this only happens with the AppImage, quit MailX from the tray and compare it with the same version packaged for your distribution. When reporting the issue, include your desktop environment, graphics hardware, package type and the time of the crash so the diagnostic logs can be checked. Avoid posting memory dumps publicly because they can contain email content.
+
 ## Why does my whole Windows PC's internet slow down while MailX runs in the background?
 
 MailX uses almost no bandwidth in the background and never changes your system network or proxy settings. If browsers, downloads and other apps across Windows are capped to a crawl (for example around 1 MB/s) whenever MailX is open or minimized to the tray—and return to full speed as soon as you quit—a pre-installed "game network booster" utility is likely mistaking MailX's hardware-accelerated window for a running game and throttling all other traffic on your PC (common with Network Boost in Lenovo Vantage or Legion Space, ASUS GameFirst, HP OMEN Gaming Hub, MSI LAN Manager, and Intel Killer Intelligence Center).

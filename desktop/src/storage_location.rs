@@ -237,6 +237,45 @@ pub(crate) fn resolve_storage(
     temp_dir: &Path,
     override_dir: Option<&OsStr>,
 ) -> ResolvedStorage {
+    resolve_location(
+        portable_build,
+        app_data_dir.ok().and_then(Path::parent),
+        exe_path,
+        temp_dir,
+        override_dir,
+        checked_profile,
+    )
+}
+
+/// 图形库初始化前仅定位配置，避免提前打开数据库或创建数据目录。
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_startup_general() -> Option<mailx_core::GeneralSettings> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| std::env::home_dir().map(|home| home.join(".local/share")));
+    let storage = resolve_location(
+        PORTABLE_BUILD,
+        base.as_deref(),
+        std::env::current_exe().ok().as_deref(),
+        &std::env::temp_dir(),
+        std::env::var_os(DATA_DIR_OVERRIDE).as_deref(),
+        |dir| Ok(dir.to_owned()),
+    );
+    if storage.pending_migration.is_some() {
+        return None;
+    }
+    mailx_core::SettingsStore::startup_general(&storage.data_dir.ok()?)
+}
+
+fn resolve_location(
+    portable_build: bool,
+    data_root: Option<&Path>,
+    exe_path: Option<&Path>,
+    temp_dir: &Path,
+    override_dir: Option<&OsStr>,
+    profile: fn(&Path) -> Result<PathBuf, AppError>,
+) -> ResolvedStorage {
     let unavailable = || AppError::new(ErrorCode::StorageUnavailable);
 
     // Tier 1: Explicit environment variable override (dev / isolated smoke profiles).
@@ -250,7 +289,7 @@ pub(crate) fn resolve_storage(
         return match valid {
             Some(name) => ResolvedStorage {
                 mode: StorageMode::EnvOverride,
-                data_dir: checked_profile(&data_dir),
+                data_dir: profile(&data_dir),
                 display_dir: data_dir.clone(),
                 default_data_dir: data_dir,
                 bootstrap_path: None,
@@ -361,7 +400,7 @@ pub(crate) fn resolve_storage(
     }
 
     // Tier 3 & 4: Normal installed build.
-    let default_data_dir = match app_data_dir.ok().and_then(|dir| dir.parent()) {
+    let default_data_dir = match data_root {
         Some(base) if !base.as_os_str().is_empty() => base.join(DATA_DIR_NAME),
         _ => {
             return ResolvedStorage {
@@ -407,7 +446,7 @@ pub(crate) fn resolve_storage(
         Ok(None) => {
             return ResolvedStorage {
                 mode: StorageMode::Default,
-                data_dir: checked_profile(&default_data_dir),
+                data_dir: profile(&default_data_dir),
                 display_dir: default_data_dir.clone(),
                 default_data_dir,
                 bootstrap_path: Some(bootstrap_path),
@@ -538,7 +577,7 @@ pub(crate) fn resolve_storage(
             }
             ResolvedStorage {
                 mode: StorageMode::Custom,
-                data_dir: checked_profile(&custom),
+                data_dir: profile(&custom),
                 display_dir: custom,
                 default_data_dir,
                 bootstrap_path: Some(bootstrap_path),
@@ -551,7 +590,7 @@ pub(crate) fn resolve_storage(
         }
         _ => ResolvedStorage {
             mode: StorageMode::Default,
-            data_dir: checked_profile(&default_data_dir),
+            data_dir: profile(&default_data_dir),
             display_dir: default_data_dir.clone(),
             default_data_dir,
             bootstrap_path: Some(bootstrap_path),
