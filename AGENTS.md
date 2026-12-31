@@ -1,6 +1,6 @@
 # MailX 仓库协作约定
 
-MailX 是本地优先、AI 原生邮件工作台。仓库包含 `core` Rust 库、`host-rpc`（`mailx-host-rpc` 共享领域 RPC 层）、React + TypeScript + Vite + shadcn 前端（经 `CoreRpcClient` 复用共享命令）、`desktop` Tauri 宿主、本地 MCP 服务与 stdio bridge、个人单用户自托管 `server`（随 `v*` 分发多架构容器镜像 `ghcr.io/guqiermcl/mailx-server`），以及当前处于独立测试阶段（`mobile-v*` 预发布）的移动端（`mobile-ffi` 及 `mobile`）。桌面端是已发布主力产品，已实现多账号同步、统一收件箱、本地全文搜索与分页、按需正文缓存和隔离阅读、标记与移动写回、删除与撤销、本机归档、附件保存、邮件翻译、富文本写信、本地草稿、SMTP 发送队列、写信附件与内嵌图片、已发送本机副本、IMAP IDLE、新邮件通知、应用图标未读角标（macOS、Linux 与 Windows 任务栏，Windows 托盘可选新邮件闪烁）、后台运行、可选开机自启动与内置 AI「此刻」助手。本地 MCP 由设置总开关授权，覆盖读取、整理、草稿与附件管理、直接发信。
+MailX 是本地优先、AI 原生邮件工作台。仓库包含 `core` Rust 库、`host-rpc`（`mailx-host-rpc` 共享领域 RPC 层）、React + TypeScript + Vite + shadcn 前端（经 `CoreRpcClient` 复用共享命令）、`desktop` Tauri 宿主、本地 MCP 服务与 stdio bridge、个人单用户自托管 `server`（随 `v*` 分发多架构容器镜像 `ghcr.io/guqiermcl/mailx-server`），以及当前处于独立测试阶段（`mobile-v*` 预发布）的移动端（`mobile-ffi` 及 `mobile`）。桌面端是已发布主力产品，已实现多账号同步、统一收件箱、本地全文搜索与分页、按需正文缓存和隔离阅读、标记与移动写回、删除与撤销、本机归档、附件保存、邮件翻译、富文本写信、本地草稿、SMTP 发送队列、写信附件与内嵌图片、已发送本机副本、IMAP IDLE、新邮件通知、应用图标未读角标（macOS、Linux 与 Windows 任务栏，Windows 和 Linux 托盘可选新邮件提醒）、后台运行、可选开机自启动与内置 AI「此刻」助手。本地 MCP 由设置总开关授权，覆盖读取、整理、草稿与附件管理、直接发信。
 
 已发布版本以 Releases 和 CHANGELOG 为准；`docs/development/validation.md` 只写验证方式（验证什么、怎么验证、什么算验证通过），具体结果、测试数量与实际测试过的平台 / 客户端 / 服务商组合写进当次 PR 描述、CI 运行记录与 Release 说明；不要在各文档入口复制当前版本号、候选提交或最新测试进度。功能存在不等于所有平台和服务商组合均已验证；技术选型、目录、接口和路线图均可随项目演化调整，后续用户要求与明确的新设计优先。
 

@@ -591,7 +591,7 @@ v9 为旧草稿增加可空 `body_html`；读取旧草稿时由核心把纯文�
 | --- | --- | --- |
 | `Sync(AccountSyncState)` | 账号同步状态变化 | `mailx://sync-state`，前端据修订号重新读取 |
 | `FlagWriteBack(FlagWriteBack)` | 一轮已读 / 星标写回结束 | `mailx://flags` |
-| `NewMail(NewMail)` | 收件箱有新的未读邮件 | 系统通知（见文末“新邮件通知”）；Windows 可选托盘闪烁（见“托盘图标闪烁”） |
+| `NewMail(NewMail)` | 收件箱有新的未读邮件 | 系统通知（见文末“新邮件通知”）；Windows 和 Linux 可选托盘提醒（见“托盘图标闪烁”） |
 | `Previews(EmailPreviews)` | 一批列表预览抓取完成 | `mailx://email-previews`，仅 main 窗口 |
 | `Outbox(OutboxChanged)` | 发送队列项状态变化 | `mailx://outbox`；进入 `accepted` / `failed` / `unknown` 且主窗口不在前台时发系统通知 |
 | `DraftChanged(DraftChanged)` | 草稿创建 / 保存 / 删除，或被队列锁定 / 释放 | `mailx://drafts` |
@@ -1307,7 +1307,7 @@ type ConversationsChanged = { conversationId: string | null; change: "saved" | "
 
 ### 托盘图标闪烁
 
-`notifications.trayFlash`（默认关，旧文件缺少该字段时为关）只在 Windows 生效。`NewMail` 到达时，若该开关开、`NewMail::for_delivery` 认为这批邮件会被通知（总开关开、账号未静音），且主窗口不在前台，宿主让托盘图标在当前图标与透明图之间每 500 ms 交替闪烁；已在闪烁时不重复开始，开始前在主线程上再确认一次主窗口不在前台，托盘图标不存在或图形无法生成时不开始。闪烁不受 `whenFocused` 影响，也与是否实际弹出通知无关。以下任一情况停止并恢复静态图标：主窗口获得焦点、被显示或重建后显示（从托盘、通知或菜单打开，即使没有焦点变化事件）、每次切换时发现主窗口已在前台或托盘图标已不存在、未读角标的数字变为 0、设置保存后 `trayFlash` 或通知总开关为关。所有图标变更在主线程依次执行，避免闪烁与停止交错。`app_get_lifecycle` 的 `trayFlashAvailable`（仅 Windows 为 true）决定设置页“新邮件通知”分组是否显示“托盘图标闪烁”开关；浏览器预览没有桌面宿主时显示，带 `?platform=` 的预览按所选平台取值。实现见 `desktop/src/tray.rs`。
+`notifications.trayFlash`（默认关，旧文件缺少该字段时为关）在 Windows 和有可用托盘的 Linux 会话生效。`NewMail` 到达时，若该开关开、`NewMail::for_delivery` 认为这批邮件会被通知（总开关开、账号未静音），且主窗口不在前台，Windows 和 Linux 在常态图标与同尺寸透明图之间每 500 ms 切换一次，保留托盘条目和菜单。已在闪烁时不重复开始，开始前在主线程上再确认一次主窗口不在前台，托盘图标不存在或图形无法生成时不开始。闪烁不受 `whenFocused` 影响，也与是否实际弹出通知无关。没有独立的到期提醒时，以下任一情况停止新邮件闪烁并恢复静态图标：主窗口获得焦点、被显示或重建后显示（从托盘、通知或菜单打开，即使没有焦点变化事件）、触发提醒的邮件均已处理或不再符合通知条件、切换时发现窗口已在前台或托盘图标已不存在、Linux 托盘宿主消失、Windows 未读角标的数字变为 0、设置保存后 `trayFlash` 或通知总开关为关。主窗口重新显示或聚焦时清除所有闪烁来源。所有图标变更在主线程依次执行，避免闪烁与停止交错。`app_get_lifecycle` 的 `trayFlashAvailable`（Windows 为 true，Linux 随 `backgroundAvailable` 变化）决定设置页“新邮件通知”分组是否显示“托盘图标闪烁”开关；浏览器预览没有桌面宿主时显示，带 `?platform=` 的预览按所选平台取值。实现见 `desktop/src/tray.rs`。
 
 ### 应用图标未读角标
 
@@ -1554,7 +1554,7 @@ type AccountRemoval = { accountId: string; draftIds: string[]; credentialsPendin
 
 写信入队请求 `QueueSendRequest` 增加可选字段 `watchReplyUntil`（必须在 `scheduledAt ?? now` 之后且不超过 1 年），发件箱投递并在服务器副本核对（含服务商重写 `Message-ID`）时自动延续关注；取消定时发件或删除发件箱项时自动清理未发出的关注。列表查询 `EmailListQuery` 新增 `reminderFilter`（`all` / `due` / `snoozed` / `watching`）供「提醒与跟进」统一视图使用，以及 `includeOverdueWatches` 供收件箱置顶展示超期未获回复发件（受 `mail.resurfaceOverdueWatchInInbox` 控制，默认开启）。
 
-后台提醒调度循环将到达截止时间的延后邮件与关注回复汇总为 `CoreEvent::RemindersDue`（desktop 转发为 `mailx://reminders-due`），并通过持久化的 `notified_at` 保证离线/关机后重启补发一次。提醒通知独立于被动新邮件过滤（不受 `priorityOnly`、账号静音、发件人静音及前台静默抑制限制），由 `notifications.remindersEnabled`、`notifications.remindersInAppBanner`、`notifications.remindersTrayFlash`（Windows）与 `badge.includeReminders`（默认开启，自动避免与未读邮件重复计数）控制；Windows 原生提醒通知在允许预览时提供「延后 1 小时」与「已知悉 / 结束关注」快捷操作按钮。
+后台提醒调度循环将到达截止时间的延后邮件与关注回复汇总为 `CoreEvent::RemindersDue`（desktop 转发为 `mailx://reminders-due`），并通过持久化的 `notified_at` 保证离线/关机后重启补发一次。提醒通知独立于被动新邮件过滤（不受 `priorityOnly`、账号静音、发件人静音及前台静默抑制限制），由 `notifications.remindersEnabled`、`notifications.remindersInAppBanner`、`notifications.remindersTrayFlash`（Windows 和 Linux，Linux 独立保留到期提醒，打开主窗口或关闭该项后停止）与 `badge.includeReminders`（默认开启，自动避免与未读邮件重复计数）控制；Windows 原生提醒通知在允许预览时提供「延后 1 小时」与「已知悉 / 结束关注」快捷操作按钮。
 
 UI、MCP / AI 的归档或取消归档都使用精确撤销回执；Agent 变更经事件显示提示，UI 自己的调用使用返回回执避免重复提示。可选 undoToken 经主窗口 `emails_undo_archive` 命令（`{ undoToken }`，返回空）调用核心 `undo_archive`，只恢复该批次真实改变的归档键。已有状态不反转；后续对同一键的操作、账号来源改变、回执过期或重复使用使撤销失败。内存回执最多 100 条，有效 10 分钟，重启失效；token 不出现在 MCP 结果中。正常归档数据仍持久化。
 

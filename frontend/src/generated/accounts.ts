@@ -1689,9 +1689,7 @@ mutedAccounts: Array<string>,
  */
 mutedSenders: Array<string>,
 /**
- * Flash the tray icon when new mail arrives while the MailX window is
- * not in front, until the window is opened. Only hosts with a tray that
- * can flash use it (Windows).
+ * 后台收到新邮件时，在 Windows 和支持的 Linux 桌面闪烁托盘图标。
  */
 trayFlash: boolean,
 /**
@@ -1719,7 +1717,7 @@ remindersEnabled?: boolean,
  */
 remindersInAppBanner?: boolean,
 /**
- * Flash the Windows tray icon when reminders become due while MailX is not focused.
+ * 后台提醒到期时，在 Windows 和支持的 Linux 桌面闪烁托盘图标。
  */
 remindersTrayFlash?: boolean, };
 
