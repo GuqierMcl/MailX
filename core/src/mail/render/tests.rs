@@ -1881,6 +1881,51 @@ fn header_folded_pdf_attachment_extensions_are_repaired() {
 }
 
 #[test]
+fn attachment_names_mixing_plain_text_and_encoded_words_keep_their_extension() {
+    let raw = email(
+        "multipart/mixed; boundary=m",
+        concat!(
+            "--m\r\nContent-Type: text/plain\r\n\r\nhi\r\n",
+            // No space before the encoded word (#987).
+            "--m\r\nContent-Type: application/octet-stream; name=\"发票2026=?GBK?Q?5170=2Ezip?=\"\r\n",
+            "Content-Disposition: attachment; filename=\"发票2026=?GBK?Q?5170=2Ezip?=\"\r\n\r\nZIP1\r\n",
+            // Folded between the plain text and the word, name parameter only.
+            "--m\r\nContent-Type: application/octet-stream; name=\"发票2026\r\n =?GBK?Q?5171=2Ezip?=\"\r\n",
+            "Content-Disposition: attachment\r\n\r\nZIP2\r\n",
+            // No declared type: the decoded extension marks it as a binary file.
+            "--m\r\nContent-Disposition: attachment; filename=\"账单=?UTF-8?B?LnBkZg==?=\"\r\n\r\nPDF\r\n",
+            "--m--\r\n",
+        ),
+    );
+    let expected = ["发票20265170.zip", "发票2026 5171.zip", "账单.pdf"];
+    let rendered = render(&raw, "owner").unwrap();
+    let parts: Vec<_> = rendered
+        .parts
+        .iter()
+        .map(|part| (part.filename.as_deref().unwrap(), part.mime_type.as_str()))
+        .collect();
+    assert_eq!(
+        parts,
+        expected.map(|name| (name, "application/octet-stream"))
+    );
+
+    let forwarded = attachment_contents(&raw).unwrap();
+    let forwarded_names: Vec<_> = forwarded
+        .iter()
+        .filter_map(|file| file.file_name.as_deref())
+        .collect();
+    assert_eq!(forwarded_names, expected);
+
+    let selected = rendered.parts.iter().map(|part| part.part_index).collect();
+    let bytes = attachment_archive(&raw, selected).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    assert_eq!(zip.len(), expected.len());
+    for name in expected {
+        assert!(zip.by_name(name).is_ok(), "{name}");
+    }
+}
+
+#[test]
 fn blocked_remote_images_render_layout_preserving_placeholders_and_hide_pixels() {
     let input = concat!(
         r#"<p>Intro</p>"#,
