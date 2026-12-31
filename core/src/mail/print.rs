@@ -232,6 +232,24 @@ fn labels_for(locale: SupportedLocale) -> PrintLabels {
             translation_heading: "Translation",
             print_window_prefix: "Print",
         },
+        SupportedLocale::Ja => PrintLabels {
+            print_action: "印刷・PDF として保存",
+            close_action: "閉じる",
+            no_subject: "（件名なし）",
+            to: "宛先",
+            cc: "Cc",
+            reply_to: "返信先",
+            subject: "件名",
+            attachments: "添付ファイル",
+            messages_count_prefix: "全 ",
+            messages_count_suffix: " 件",
+            empty_body: "（本文なし）",
+            undecrypted_notice: "この暗号化されたメッセージは復号するまで印刷できません。",
+            openpgp_decrypted: "OpenPGP 復号済み",
+            openpgp_decrypted_verified: "OpenPGP 復号済み · 署名検証済み",
+            translation_heading: "翻訳",
+            print_window_prefix: "印刷",
+        },
     }
 }
 
@@ -244,7 +262,7 @@ pub fn print_window_title(locale: SupportedLocale, subject: &str) -> String {
     } else {
         trimmed
     };
-    format!("{} — {title}", labels.print_window_prefix)
+    format!("{} · {title}", labels.print_window_prefix)
 }
 
 fn looks_encrypted_only(detail: &EmailDetail) -> bool {
@@ -902,6 +920,7 @@ fn format_timestamp(raw: &str, locale: SupportedLocale) -> String {
     match locale {
         SupportedLocale::ZhCn => local.format("%Y-%m-%d %H:%M").to_string(),
         SupportedLocale::En => local.format("%b %d, %Y, %H:%M").to_string(),
+        SupportedLocale::Ja => local.format("%Y/%m/%d %H:%M").to_string(),
     }
 }
 

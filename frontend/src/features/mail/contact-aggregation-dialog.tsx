@@ -85,7 +85,7 @@ export function ContactAggregationDialog({
   const addressRadioRef = useRef<HTMLButtonElement>(null)
 
   const effectiveScope: 'sender' | 'address' = canChooseSender ? scope : 'address'
-  const listSeparator = i18n.language.toLowerCase().startsWith('zh') ? '、' : ', '
+  const listSeparator = i18n.language.toLowerCase().startsWith('zh') || i18n.language.toLowerCase().startsWith('ja') ? '、' : ', '
   const examples = preview.distinctSenderNames.slice(0, 3).join(listSeparator)
   const defaultAddressLabel = preview.distinctSenderCount >= 2 ? address : (trimmedSender ?? address)
   const description = canChooseSender

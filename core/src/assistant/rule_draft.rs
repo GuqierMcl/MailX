@@ -204,6 +204,7 @@ fn system_prompt(locale: SupportedLocale) -> String {
     let lang = match locale {
         SupportedLocale::ZhCn => "Simplified Chinese",
         SupportedLocale::En => "English",
+        SupportedLocale::Ja => "Japanese",
     };
     format!(
         "You convert a user's natural-language description into a structured MailX incoming mail \

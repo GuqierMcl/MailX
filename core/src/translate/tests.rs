@@ -1126,6 +1126,7 @@ fn language_table() {
     assert!(!same_language("en", "fr"));
     assert!(!same_language("", ""));
     assert_eq!(for_ui_language("zh-CN"), "zh-Hans");
+    assert_eq!(for_ui_language("ja"), "ja");
     assert_eq!(for_ui_language("en"), "en");
     assert_eq!(for_ui_language("en-US"), "en");
     assert_eq!(for_ui_language("zh-TW"), "en");

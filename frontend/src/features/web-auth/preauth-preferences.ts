@@ -16,7 +16,7 @@ export function consumePreauthLanguage(): SupportedLocale | null {
   try {
     const value = sessionStorage.getItem(PREAUTH_LANGUAGE_KEY)
     sessionStorage.removeItem(PREAUTH_LANGUAGE_KEY)
-    return value === 'zh-CN' || value === 'en' ? value : null
+    return value === 'zh-CN' || value === 'en' || value === 'ja' ? value : null
   } catch {
     return null
   }

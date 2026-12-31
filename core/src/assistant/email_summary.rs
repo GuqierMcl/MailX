@@ -40,6 +40,7 @@ pub(super) fn resolve_language(
         SummaryLanguage::Interface => languages::for_ui_language(match locale {
             SupportedLocale::ZhCn => "zh-CN",
             SupportedLocale::En => "en",
+            SupportedLocale::Ja => "ja",
         }),
         SummaryLanguage::Fixed { code } => code.as_str(),
     };

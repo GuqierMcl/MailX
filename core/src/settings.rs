@@ -2366,7 +2366,7 @@ fn normalize_download_directory(value: Option<String>) -> Option<String> {
 }
 
 fn valid_language(value: &str) -> bool {
-    matches!(value, "system" | "zh-CN" | "en")
+    matches!(value, "system" | "zh-CN" | "en" | "ja")
 }
 
 /// Section updates merge under the store lock so simultaneous saves cannot

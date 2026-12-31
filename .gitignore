@@ -64,6 +64,7 @@
 .agents/skills/*
 !.agents/skills/release/
 !.agents/skills/release-mobile/
+!.agents/skills/natural-japanese/
 .cursor/
 .zcode/
 .codegraph/

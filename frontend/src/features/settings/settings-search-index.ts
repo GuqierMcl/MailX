@@ -28,7 +28,7 @@ export type SettingsSearchEntry = {
  */
 export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   // General
-  { id: 'general.language', section: 'general', labelKey: 'language', descriptionKey: 'languageHint', keywords: 'locale interface language 语言 界面' },
+  { id: 'general.language', section: 'general', labelKey: 'language', descriptionKey: 'languageHint', keywords: 'locale interface language 语言 界面 言語 インターフェース' },
   { id: 'general.startupView', section: 'general', labelKey: 'startupView', descriptionKey: 'startupViewHint', keywords: 'startup start view 启动 启动时打开' },
   { id: 'general.autostart', section: 'general', labelKey: 'autostart', descriptionKey: 'autostartHint', keywords: 'login launch startup 开机 自启动 登录', capability: 'autostart' },
   { id: 'general.silentStart', section: 'general', labelKey: 'silentStart', descriptionKey: 'silentStartHint', keywords: 'silent background start 静默 启动', capability: 'autostart' },

@@ -1807,9 +1807,9 @@ enabled: boolean,
  */
 allowTrash: boolean, };
 
-export type LanguagePreference = "system" | "zh-CN" | "en";
+export type LanguagePreference = "system" | "zh-CN" | "en" | "ja";
 
-export type SupportedLocale = "zh-CN" | "en";
+export type SupportedLocale = "zh-CN" | "en" | "ja";
 
 export type CloseBehavior = "ask" | "background" | "quit";
 

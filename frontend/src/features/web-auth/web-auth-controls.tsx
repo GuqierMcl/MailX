@@ -128,10 +128,10 @@ export function WebAuthControls({
             }
           >
             <HugeiconsIcon icon={LanguagesIcon} strokeWidth={1.9} className="size-3.5" aria-hidden="true" />
-            <span>{i18n.language.startsWith('zh') ? '中文' : 'EN'}</span>
+            <span>{i18n.language.startsWith('zh') ? '中文' : i18n.language.startsWith('ja') ? '日本語' : 'EN'}</span>
           </PopoverTrigger>
           <PopoverContent align="end" className="w-36 p-1" data-web-auth-languages>
-            {(['zh-CN', 'en'] as const).map((code) => {
+            {(['zh-CN', 'en', 'ja'] as const).map((code) => {
               const active = i18n.language === code
               return (
                 <button
@@ -143,7 +143,7 @@ export function WebAuthControls({
                     active && 'font-medium text-foreground',
                   )}
                 >
-                  <span>{code === 'zh-CN' ? '简体中文' : 'English'}</span>
+                  <span>{code === 'zh-CN' ? '简体中文' : code === 'ja' ? '日本語' : 'English'}</span>
                   {active && <HugeiconsIcon icon={Tick02Icon} className="size-3.5" aria-hidden="true" />}
                 </button>
               )

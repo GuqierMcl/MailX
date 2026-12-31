@@ -58,6 +58,7 @@ fn labels(locale: SupportedLocale) -> Labels {
     serde_json::from_str(match locale {
         SupportedLocale::ZhCn => include_str!("../../locales/zh-CN/desktop.json"),
         SupportedLocale::En => include_str!("../../locales/en/desktop.json"),
+        SupportedLocale::Ja => include_str!("../../locales/ja/desktop.json"),
     })
     .expect("embedded desktop menu resources")
 }

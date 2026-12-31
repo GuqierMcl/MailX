@@ -32,8 +32,8 @@
       return JSON.parse(localStorage.getItem(key) || "null");
     }
     function validLocale(value) {
-      return (value.language === "system" || value.language === "zh-CN" || value.language === "en") &&
-        (value.effectiveLocale === "zh-CN" || value.effectiveLocale === "en");
+      return (value.language === "system" || value.language === "zh-CN" || value.language === "en" || value.language === "ja") &&
+        (value.effectiveLocale === "zh-CN" || value.effectiveLocale === "en" || value.effectiveLocale === "ja");
     }
     function validTheme(value) {
       return value.theme === "light" || value.theme === "dark" || value.theme === "system";
@@ -55,7 +55,11 @@
             ? [nav.language]
             : [];
       var first = String(list[0] || "").trim().replace(/_/g, "-").toLowerCase();
-      bootLocale = first === "zh" || first.indexOf("zh-") === 0 ? "zh-CN" : "en";
+      bootLocale = first === "zh" || first.indexOf("zh-") === 0
+        ? "zh-CN"
+        : first === "ja" || first.indexOf("ja-") === 0
+          ? "ja"
+          : "en";
     }
     docEl.lang = bootLocale;
 

@@ -38,6 +38,7 @@ MailX 是本地优先、AI 原生邮件工作台。仓库包含 `core` Rust 库�
 - 移动端界面遵循 `docs/architecture/mobile-ui-design.md`：控件统一走 `mobile/src/components/glass/GlassPrimitives.tsx` 适配双端材质（iOS 原生液态玻璃、Android 禁用半透明阴影脏边的干净扁平控件），按钮遵循“纯图标或纯短文本二选一”（通用高频动作一律纯图标，淘汰冗余“图标 + 文字”胶囊）。
 - 新增或修改错误提示时遵循[错误提示规范](docs/architecture/ui-design.md#错误提示)。整个内容区无法显示时居中，局部操作失败时就近提示，优先复用 `ErrorNotice`。
 - 版本号只通过 `bun run version:bump` / `version:set` 修改，更新日志在发版 PR 中统一整理进 `CHANGELOG.md`；发版由推送 `v*` 标签触发 `.github/workflows/release.yml`，生成草稿 Release，内含应用内更新使用的 `latest.json`（macOS 已签名公证，Windows 代码签名尚未实现）。流程见 `docs/development/release.md`。
+- 检查或修改日语文案（`locales/ja/*.json`、`locales/ja/GLOSSARY.md`、代码内日语字符串）时，使用 `.agents/skills/natural-japanese` 的流程（读 `SKILL.md`，用 `scripts/lint.py` / `scripts/calques.py` 检查），并同步维护 `locales/ja/GLOSSARY.md`。
 - 结构化代码查询优先使用可用的 CodeGraph 工具；文字与文档查找使用 `rg`。
 
 ## 检查

@@ -1,13 +1,15 @@
 import { instanceStorageKey } from '@/lib/instance-storage'
 import { i18n } from './index'
 
-export type SupportedLocale = 'zh-CN' | 'en'
+export type SupportedLocale = 'zh-CN' | 'en' | 'ja'
 export type LanguagePreference = 'system' | SupportedLocale
 const CACHE_KEY = 'mailx.language'
 
 export function systemLocale(languages: readonly string[] = navigator.languages): SupportedLocale {
   const language = languages[0]?.replaceAll('_', '-').toLowerCase() ?? ''
-  return language === 'zh' || language.startsWith('zh-') ? 'zh-CN' : 'en'
+  if (language === 'zh' || language.startsWith('zh-')) return 'zh-CN'
+  if (language === 'ja' || language.startsWith('ja-')) return 'ja'
+  return 'en'
 }
 
 export function cachedLanguage(bootInstance?: string): { language: LanguagePreference; effectiveLocale: SupportedLocale } {
@@ -15,8 +17,8 @@ export function cachedLanguage(bootInstance?: string): { language: LanguagePrefe
     const cached: unknown = JSON.parse(localStorage.getItem(instanceStorageKey(CACHE_KEY, bootInstance)) ?? 'null')
     if (cached && typeof cached === 'object') {
       const { language, effectiveLocale } = cached as Record<string, unknown>
-      if ((language === 'system' || language === 'zh-CN' || language === 'en') &&
-          (effectiveLocale === 'zh-CN' || effectiveLocale === 'en')) return { language, effectiveLocale }
+      if ((language === 'system' || language === 'zh-CN' || language === 'en' || language === 'ja') &&
+          (effectiveLocale === 'zh-CN' || effectiveLocale === 'en' || effectiveLocale === 'ja')) return { language, effectiveLocale }
     }
   } catch { /* A first-frame cache is optional. The host remains authoritative. */ }
   if (bootInstance) return cachedLanguage()
