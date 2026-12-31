@@ -25,7 +25,10 @@ fn decode_encoded_word(value: &str) -> Option<(String, usize)> {
 /// Decodes complete encoded words that the MIME parser left in a name. The
 /// parser only looks for them after white space, a quote or another word, so it
 /// returns `发票2026=?GBK?Q?51=2Ezip?=` as sent and the extension stays hidden.
-/// One pass on purpose: nested words could otherwise inflate a name.
+/// Each call scans left-to-right in a single non-recursive pass and returns
+/// `Cow::Borrowed` when no `=?` remains, so repeated calls across read-time
+/// repair and `safe_file_name` are idempotent for ordinary single-layer names
+/// (while nested encoded words strictly shrink and are still sanitized).
 pub(crate) fn decode_leftover_words(name: &str) -> Cow<'_, str> {
     if !name.contains("=?") {
         return Cow::Borrowed(name);

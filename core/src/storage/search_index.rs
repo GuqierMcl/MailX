@@ -767,11 +767,17 @@ pub(crate) fn refresh_message(db: &Connection, message_id: &str) -> rusqlite::Re
     addresses_text(to, &mut people);
     addresses_text(cc, &mut people);
     let mut statement = db.prepare_cached(
-        "SELECT filename FROM message_parts
+        "SELECT filename, mime_type FROM message_parts
          WHERE message_id = ?1 AND is_inline = 0 AND filename IS NOT NULL ORDER BY part_index",
     )?;
     let attachments = statement
-        .query_map([message_id], |row| row.get::<_, String>(0))?
+        .query_map([message_id], |row| {
+            let name: String = row.get(0)?;
+            let mime_type: String = row.get(1)?;
+            Ok(crate::mail::filename::repair_attachment_name(
+                &name, &mime_type,
+            ))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     write_doc(
         db,

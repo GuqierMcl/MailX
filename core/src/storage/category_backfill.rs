@@ -52,6 +52,8 @@ pub(crate) struct CategoryBackfillStep {
     pub(crate) finished: bool,
     /// Rows whose stored category or names were actually rewritten.
     pub(crate) updated: usize,
+    /// Contact aggregation rules moved or deduplicated during this batch.
+    pub(crate) rules_rekeyed: usize,
     /// Accounts owning those rows, deduplicated and sorted.
     pub(crate) account_ids: Vec<String>,
 }
@@ -128,6 +130,31 @@ impl Storage {
         Ok(())
     }
 
+    fn mark_rekeyed_aggregations_e2ee_dirty(&self, rekeyed: &[(String, String, Option<String>)]) {
+        if rekeyed.is_empty() {
+            return;
+        }
+        let Some(st) = self.load_e2ee_sync_state().ok().flatten() else {
+            return;
+        };
+        if st.config.backend.is_none() || !st.config.categories.contacts {
+            return;
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let kind = crate::e2ee_sync::model::record_kinds::CONTACT_AGGREGATION;
+        for (addr, old_key, new_key) in rekeyed {
+            let addr_lower = addr.to_ascii_lowercase();
+            let old_eff = format!("raw:{addr_lower}\n{old_key}");
+            let _ = self.mark_e2ee_record_dirty(kind, &old_eff, true, now_ms);
+            let _ = self.delete_e2ee_pending(&format!("{kind}:{old_eff}"));
+            if let Some(nk) = new_key {
+                let new_eff = format!("raw:{addr_lower}\n{nk}");
+                let _ = self.mark_e2ee_record_dirty(kind, &new_eff, false, now_ms);
+                let _ = self.delete_e2ee_pending(&format!("{kind}:{new_eff}"));
+            }
+        }
+    }
+
     /// Re-derives one batch of cached rows with the current sender rules and
     /// name decoding. The first batch also moves grouping rules to the decoded
     /// names, so they keep matching both repaired and newly arrived mail.
@@ -145,14 +172,18 @@ impl Storage {
             return Ok(CategoryBackfillStep {
                 finished: true,
                 updated: 0,
+                rules_rekeyed: 0,
                 account_ids: Vec::new(),
             });
         }
         let started = Instant::now();
         let tx = self.db.transaction()?;
-        if cursor.is_empty() {
-            super::contacts::rekey_undecoded_sender_names(&tx)?;
-        }
+        let rekeyed = if cursor.is_empty() {
+            super::contacts::rekey_undecoded_sender_names(&tx)?
+        } else {
+            Vec::new()
+        };
+        let rules_rekeyed = rekeyed.len();
         type PageRow = (String, String, String, String, Option<String>, bool);
         let rows: Vec<PageRow> = {
             let mut statement = tx.prepare(PAGE_SQL)?;
@@ -175,9 +206,11 @@ impl Storage {
                 [],
             )?;
             tx.commit()?;
+            self.mark_rekeyed_aggregations_e2ee_dirty(&rekeyed);
             return Ok(CategoryBackfillStep {
                 finished: true,
                 updated: 0,
+                rules_rekeyed,
                 account_ids: Vec::new(),
             });
         };
@@ -219,9 +252,11 @@ impl Storage {
             [&last],
         )?;
         tx.commit()?;
+        self.mark_rekeyed_aggregations_e2ee_dirty(&rekeyed);
         Ok(CategoryBackfillStep {
             finished: false,
             updated,
+            rules_rekeyed,
             account_ids: account_ids.into_iter().collect(),
         })
     }

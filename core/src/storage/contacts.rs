@@ -178,7 +178,13 @@ fn stats(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, ContactStats)> {
 /// decoded name, which is what messages carry now. The key alone is not enough:
 /// it is lowercased, and Base64 text is case-sensitive. When a rule for the
 /// decoded name already exists, that one stays and the unreachable one goes.
-pub(super) fn rekey_undecoded_sender_names(db: &Connection) -> rusqlite::Result<()> {
+///
+/// Returns `(address, old_key, Some(new_key))` for moved rules and
+/// `(address, old_key, None)` for removed duplicates so callers can mark E2EE
+/// sync records dirty and notify listeners.
+pub(super) fn rekey_undecoded_sender_names(
+    db: &Connection,
+) -> rusqlite::Result<Vec<(String, String, Option<String>)>> {
     let rules: Vec<(String, String, String)> = db
         .prepare(
             "SELECT address, sender_name_key, sender_name FROM contact_aggregations
@@ -186,6 +192,7 @@ pub(super) fn rekey_undecoded_sender_names(db: &Connection) -> rusqlite::Result<
         )?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
+    let mut changes = Vec::new();
     for (address, key, name) in rules {
         // Rules never hold control characters (`normalize_optional_sender_name`).
         let Some(decoded) = decode_display_name(&name)
@@ -193,19 +200,25 @@ pub(super) fn rekey_undecoded_sender_names(db: &Connection) -> rusqlite::Result<
         else {
             continue;
         };
+        let new_key = decoded.to_ascii_lowercase();
         let moved = db.execute(
             "UPDATE OR IGNORE contact_aggregations SET sender_name_key = ?3, sender_name = ?4
              WHERE address = ?1 AND sender_name_key = ?2",
-            params![address, key, decoded.to_ascii_lowercase(), decoded],
+            params![address, key, new_key, decoded],
         )?;
-        if moved == 0 {
-            db.execute(
+        if moved > 0 {
+            changes.push((address, key, Some(new_key)));
+        } else {
+            let deleted = db.execute(
                 "DELETE FROM contact_aggregations WHERE address = ?1 AND sender_name_key = ?2",
                 params![address, key],
             )?;
+            if deleted > 0 {
+                changes.push((address, key, None));
+            }
         }
     }
-    Ok(())
+    Ok(changes)
 }
 
 impl Storage {

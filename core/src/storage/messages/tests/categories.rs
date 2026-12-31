@@ -795,6 +795,81 @@ fn backfill_keeps_the_rule_already_saved_under_the_decoded_name() {
 }
 
 #[test]
+fn backfill_marks_rekeyed_aggregations_dirty_when_e2ee_sync_is_configured() {
+    const RAW: &str = "Example=?UTF-8?B?5a6i5pyN?=";
+    // Unconfigured database: rekeying must not create e2ee_sync_state or dirty rows.
+    let mut unconfigured = setup();
+    unconfigured
+        .service
+        .set_contact_aggregation_scoped("service@example.com", Some(RAW), true, Some("客服组"))
+        .unwrap();
+    let step = unconfigured.service.category_backfill_step().unwrap();
+    assert_eq!(step.rules_rekeyed, 1);
+    assert!(
+        unconfigured
+            .service
+            .storage()
+            .load_e2ee_sync_state()
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        unconfigured
+            .service
+            .storage()
+            .count_e2ee_dirty_records()
+            .unwrap(),
+        0
+    );
+
+    // Configured database with contacts sync enabled: both old tombstone and new
+    // live aggregation rule are marked dirty so probe fast-paths push them.
+    let mut configured = setup();
+    configured
+        .service
+        .set_contact_aggregation_scoped("service@example.com", Some(RAW), true, Some("客服组"))
+        .unwrap();
+    {
+        let mut state = configured
+            .service
+            .storage()
+            .ensure_e2ee_sync_state()
+            .unwrap();
+        state.config.backend = Some(crate::e2ee_sync::model::StoredBackendConfig::Webdav {
+            url: "https://dav.example.com/sync".into(),
+            remote_path: String::new(),
+            username: "user".into(),
+            allow_insecure_http: false,
+            trusted_certificate: None,
+        });
+        state.config.categories.contacts = true;
+        configured
+            .service
+            .storage()
+            .save_e2ee_sync_state(&state)
+            .unwrap();
+    }
+    let step = configured.service.category_backfill_step().unwrap();
+    assert_eq!(step.rules_rekeyed, 1);
+    let records = configured
+        .service
+        .storage()
+        .list_e2ee_sync_records()
+        .unwrap();
+    let old_key = format!(
+        "contact_aggregation:raw:service@example.com\n{}",
+        RAW.to_ascii_lowercase()
+    );
+    let new_key = "contact_aggregation:raw:service@example.com\nexample客服";
+    let old_row = records.iter().find(|r| r.record_key == old_key).unwrap();
+    assert!(old_row.deleted);
+    assert!(old_row.dirty);
+    let new_row = records.iter().find(|r| r.record_key == new_key).unwrap();
+    assert!(!new_row.deleted);
+    assert!(new_row.dirty);
+}
+
+#[test]
 fn backfill_passes_over_an_unreadable_address_list() {
     let mut f = setup();
     put(&mut f, &[record(1), record(2)]);
