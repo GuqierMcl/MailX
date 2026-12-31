@@ -9,7 +9,7 @@
 - 构建桌面端需对应平台的 [Tauri 前置依赖](https://v2.tauri.app/start/prerequisites/)：Windows 的 MSVC 构建工具与 WebView2、macOS 的 Xcode 工具链、Linux 的 WebKitGTK 等。
 - 仅开发 `core/` 不需要 Tauri、WebView 或系统 GUI 依赖；桌面开发需要 Tauri 前置依赖。Tauri CLI 作为 `frontend/` 工作区的开发依赖安装，由根目录脚本统一调用。
 
-仓库顶层目录：`core/` 是共享 Rust 核心，`host-rpc/` 是多宿主共用的宿主无关领域 RPC 分发层，`frontend/` 是 React + TypeScript + Vite + shadcn 前端工程，`desktop/` 是 Tauri 桌面宿主（已发布主力产品），`mcp-server/` 提供宿主内的本地 MCP 服务与共享工具描述符转换，`mcp-bridge/` 提供随应用打包的 stdio bridge，`server/` 是个人单用户自托管 Web 宿主，提供远程 MCP（测试 / 未发布，Tier 2），`mobile-ffi/` 是移动端 C-ABI 桥接（测试 / 未发布，Tier 2）。根目录 `package.json` 是命令入口和工作区版本入口，`bun run version:check` 校验根目录、`frontend/package.json` 与 Cargo workspace 的版本一致。
+仓库顶层目录：`core/` 是共享 Rust 核心，`host-rpc/` 是多宿主共用的宿主无关领域 RPC 分发层，`frontend/` 是 React + TypeScript + Vite + shadcn 前端工程，`desktop/` 是 Tauri 桌面宿主（已发布主力产品），`mcp-server/` 提供宿主内的本地 MCP 服务与共享工具描述符转换，`mcp-bridge/` 提供随应用打包的 stdio bridge，`server/` 是个人单用户自托管 Web 宿主（提供远程 MCP，随 `v*` 分发容器镜像，Tier 2），`mobile-ffi/` 是移动端 C-ABI 桥接（独立测试阶段，Tier 2）。根目录 `package.json` 是命令入口和工作区版本入口，`bun run version:check` 校验根目录、`frontend/package.json` 与 Cargo workspace 的版本一致。
 
 根 Cargo workspace 包含 `core/`、`host-rpc/`、`desktop/`、`mcp-server/`、`mcp-bridge/`、`server/` 和 `mobile-ffi/`；前端工作区位于 `frontend/`，公共 Rust 包元数据与依赖版本在根 `Cargo.toml` 管理，`Cargo.lock` 跟踪 Rust 解析结果，`bun.lock` 跟踪前端解析结果。Cargo 包暂不发布到 crates.io；当前版本以根 `package.json` 为入口，并经 `version:check` 核对各包和 Cargo.lock。已发布版本以 GitHub Releases 为准。
 
@@ -57,7 +57,7 @@ bun run rust:test
 # 与 CI 相同的方式运行测试并列出慢测试，需先安装 cargo-nextest
 bun run rust:test:ci
 
-# 服务器包（测试 / 未发布，Tier 2）：不依赖 Tauri、WebView 或 frontend/dist
+# 服务器包（Tier 2）：不依赖 Tauri、WebView 或 frontend/dist
 bun run server:check
 bun run server:test
 # 本地启动；数据目录与主密钥由环境变量给出，见 server/README.md
@@ -138,8 +138,8 @@ MailX 自有 Logo 的唯一设计源文件为 `branding/logo.svg`。更新后执
 - **frontend**：React + TypeScript + Vite + shadcn（Mira preset）；账号业务界面由 shadcn 组件组成，缺少组件时按现有配置安装。MailxClient 隔离传输，Rust DTO 生成 TypeScript，表单状态与应用契约分别维护。
 - **mcp-server**：本地 IPC 监听、握手认证和 MCP 工具适配（含共享 `wire::to_tool` 转换），调用共享核心工具服务；由宿主授予动作和账号范围。
 - **mcp-bridge**：连接外部客户端 stdio 与运行中 MailX 的本地 IPC，随桌面包以 `mailx-mcp` 发布；不直接访问邮件数据库或凭证。
-- **server** 个人自托管 Web 宿主（测试阶段，Tier 2）。每个实例常驻唯一 `MailxCore`。主人可用本地密码与可选 TOTP 或绑定的 OIDC 身份登录。主站提供 API、SSE 和沙箱正文，可启用独立正文源和远程 MCP。共享领域命令经 `host-rpc` 分发，复用 `core` 的邮件与工具能力。见 [Server 说明](../../server/README.md)。
-- **mobile-ffi**：移动端 C-ABI 桥接（测试 / 未发布，Tier 2），经 `host-rpc` 复用共享领域命令。
+- **server**：个人自托管 Web 宿主（Tier 2）。每个实例常驻唯一 `MailxCore`。主人可用本地密码与可选 TOTP 或绑定的 OIDC 身份登录。主站提供 API、SSE 和沙箱正文，可启用独立正文源和远程 MCP。共享领域命令经 `host-rpc` 分发，复用 `core` 的邮件与工具能力。见 [Server 说明](../../server/README.md)。
+- **mobile-ffi**：移动端 C-ABI 桥接（独立测试阶段，Tier 2），经 `host-rpc` 复用共享领域命令。
 
 不预建空 trait、Repository 层或每种技术的独立 crate。需要多个实现、平台适配或故障注入时再引入明确接口。
 

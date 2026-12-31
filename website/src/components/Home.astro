@@ -71,7 +71,10 @@ const showcaseSizes = '(max-width: 860px) calc(100vw - 2.5rem), 700px'
     {t.home.faq.map((item, index) => (
       <details class="island" data-reveal style={`--i:${index}`}>
         <summary>{item.q}</summary>
-        <p>{item.a}</p>
+        <p>
+          {item.a}
+          {item.link && <Fragment>{' '}<a class="faq-link" href={localePath(locale, item.link.path)}>{item.link.label} →</a></Fragment>}
+        </p>
       </details>
     ))}
   </section>
@@ -148,6 +151,8 @@ const showcaseSizes = '(max-width: 860px) calc(100vw - 2.5rem), 700px'
   .faq summary::after { content: ""; flex: none; width: 0.5em; height: 0.5em; border: solid var(--mx-muted); border-width: 0 2px 2px 0; transform: translateY(-25%) rotate(45deg); }
   .faq details[open] summary::after { transform: translateY(25%) rotate(225deg); }
   .faq p { margin: 0; padding: 0 1.4rem 1.2rem; color: var(--mx-muted); }
+  .faq-link { font-weight: 600; color: var(--mx-accent); text-decoration: none; white-space: nowrap; }
+  .faq-link:hover { text-decoration: underline; }
 
   .closing { text-align: center; padding-block: 7.5rem 2rem; }
   .closing p { margin: 0.75rem 0 1.75rem; }

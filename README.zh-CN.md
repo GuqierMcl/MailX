@@ -8,7 +8,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square&labelColor=1f1f22)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/GuqierMcl/MailX?include_prereleases&sort=semver&style=flat-square&labelColor=1f1f22)](https://github.com/GuqierMcl/MailX/releases)
-[![Platform: Windows | macOS | Linux](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey?style=flat-square&labelColor=1f1f22)](https://github.com/GuqierMcl/MailX/releases)
+[![Platform: Windows | macOS | Linux | Docker](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Docker-lightgrey?style=flat-square&labelColor=1f1f22)](https://github.com/GuqierMcl/MailX/releases)
 <br />
 [![QQ 群: 1138217299](https://img.shields.io/badge/QQ%20%E7%BE%A4-1138217299-EB1923?style=flat-square&labelColor=1f1f22&logo=qq&logoColor=white)](https://qm.qq.com/cgi-bin/qm/qr?k=JfCPgFID_a8pNhHt0PzKquApQippCvja&jump_from=webapi&authKey=KOzWMJX8g6iKKoSgEgH45G/JN0qgKW7bV8xAlxIugNcCjFHvV9oYyBrDXG09Wa2n)
 [![Discord: Join](https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&labelColor=1f1f22&logo=discord&logoColor=white)](https://discord.gg/QqDvZ4yDGV)
@@ -153,9 +153,16 @@ bun run check                 # 运行版本、i18n、类型生成、类型、Li
 
 ## 自托管 MailX Server
 
-MailX Server 目前处于测试阶段，尚未正式发布。
+在自己的服务器或 NAS 上持续运行个人工作台，从任意浏览器访问同一收件箱，并可通过端到端加密同步与桌面端共享邮箱配置。
 
-用一个镜像、一个数据卷和端口 `8080` 启动个人工作台。在浏览器创建唯一的主人账号，连接多个邮箱，通过空间区分工作和个人邮件。保留本地密码登录，可启用两步验证、绑定 OIDC 身份和配置远程 MCP。请选用包含单主人注册功能的镜像，版本选择、Compose 和备份见[自托管指南](docs/guides/zh-CN/self-hosting.md)。从旧版测试实例切换时，推荐用空卷重新部署并配置。可通过「同步与备份」取回邮箱配置，本地邮件请按[迁移指南](docs/guides/zh-CN/self-hosting-migration.md)另行保存。
+下载 [`compose.yml`](compose.yml) 到独立目录即可一键启动（中国大陆可在同目录 `.env` 中写入 `MAILX_IMAGE=docker.cnb.cool/nieex/mailx/mailx-server:latest`）：
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/GuqierMcl/MailX/main/compose.yml
+docker compose up -d
+```
+
+启动后在浏览器打开 `http://localhost:8080` 创建主人账号。HTTPS 反向代理、NAS 目录权限、服务器附件转存、远程 MCP 与备份恢复见[自托管指南](https://mailxapp.com/zh-CN/docs/self-hosting/)（[仓库源文件](docs/guides/zh-CN/self-hosting.md)）；服务端架构与源码运行见 [`server/README.md`](server/README.md)。
 
 ## 隐私与数据
 
