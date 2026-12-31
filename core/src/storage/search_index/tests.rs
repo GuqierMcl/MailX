@@ -183,6 +183,25 @@ fn body_commit_indexes_body_people_and_attachment_names() {
 }
 
 #[test]
+fn refresh_message_repairs_undecoded_cached_attachment_names() {
+    let (_directory, mut store) = open();
+    add_message(&store.db, "m1", 1, "Invoice");
+    commit_body(&mut store, "m1", "请查收发票", Some("placeholder.zip"));
+    // Simulate a pre-upgrade cached `message_parts.filename` with a leftover encoded word.
+    store
+        .db
+        .execute(
+            "UPDATE message_parts SET filename = '发票2026=?GBK?Q?5170=2Ezip?=',
+             mime_type = 'application/octet-stream' WHERE message_id = 'm1'",
+            [],
+        )
+        .unwrap();
+    refresh_message(&store.db, "m1").unwrap();
+    assert_eq!(row(&store.db, "m1").unwrap()[4], "发票20265170.zip");
+    assert_eq!(matching(&store.db, "5170.zip"), ["m1"]);
+}
+
+#[test]
 fn preview_commit_updates_the_index() {
     let (_directory, mut store) = open();
     add_message(&store.db, "m1", 1, "Hello");

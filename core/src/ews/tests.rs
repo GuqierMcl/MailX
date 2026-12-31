@@ -673,7 +673,7 @@ async fn item_pagination_loads_recipient_metadata_without_fetching_bodies() {
             let metadata = success(
                 "GetItem",
                 &format!(
-                    "<m:Items><t:Message><t:ItemId Id=\"item{offset}\"/><t:ToRecipients><t:Mailbox><t:Name>Visible</t:Name><t:EmailAddress>visible@example.org</t:EmailAddress></t:Mailbox></t:ToRecipients><t:ReplyTo><t:Mailbox><t:EmailAddress>reply@example.org</t:EmailAddress></t:Mailbox></t:ReplyTo></t:Message></m:Items>"
+                    "<m:Items><t:Message><t:ItemId Id=\"item{offset}\"/><t:ToRecipients><t:Mailbox><t:Name>Visible</t:Name><t:EmailAddress>visible@example.org</t:EmailAddress></t:Mailbox></t:ToRecipients><t:ReplyTo><t:Mailbox><t:Name>Example=?UTF-8?B?5a6i5pyN?=</t:Name><t:EmailAddress>reply@example.org</t:EmailAddress></t:Mailbox></t:ReplyTo></t:Message></m:Items>"
                 ),
             );
             reply(&mut peer, "200 OK", "", &metadata).await;
@@ -690,7 +690,12 @@ async fn item_pagination_loads_recipient_metadata_without_fetching_bodies() {
     );
     client.recipients(&mut first.items).await.unwrap();
     assert_eq!(first.items[0].to[0].address, "visible@example.org");
+    assert_eq!(first.items[0].to[0].name.as_deref(), Some("Visible"));
     assert_eq!(first.items[0].reply_to[0].address, "reply@example.org");
+    assert_eq!(
+        first.items[0].reply_to[0].name.as_deref(),
+        Some("Example客服")
+    );
     let mut last = client
         .items("folder", Utc::now(), first.next_offset.unwrap(), 50)
         .await

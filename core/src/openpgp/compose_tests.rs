@@ -8,7 +8,7 @@ use super::*;
 const MIME: &[u8] = b"From: Lin <lin@example.com>\r\n\
 To: Mei <mei@example.com>\r\n\
 Cc: Bo <bo@example.com>\r\n\
-Subject: =?utf-8?b?5rWL6K+V?= plans\r\n\
+Subject: =?utf-8?b?5rWL6K+V?= release-plan\r\n\
 Message-ID: <compose@example.com>\r\n\
 Date: Tue, 08 Dec 2026 10:00:00 +0000\r\n\
 MIME-Version: 1.0\r\n\
@@ -58,7 +58,7 @@ fn signs_the_content_entity_as_multipart_signed() {
     let text = String::from_utf8(signed.clone()).unwrap();
     assert!(text.contains("Content-Type: multipart/signed; micalg=pgp-sha256;"));
     // Outer headers are kept; the subject is not hidden.
-    assert!(text.contains("Subject: =?utf-8?b?5rWL6K+V?= plans\r\n"));
+    assert!(text.contains("Subject: =?utf-8?b?5rWL6K+V?= release-plan\r\n"));
     assert!(text.starts_with("From: Lin <lin@example.com>\r\n"));
     assert_eq!(text.matches("MIME-Version: 1.0").count(), 1);
 
@@ -104,7 +104,8 @@ fn encrypts_with_protected_headers_and_an_embedded_signature() {
     .unwrap();
     let text = String::from_utf8(encrypted.clone()).unwrap();
     assert!(text.contains(&format!("Subject: {HIDDEN_SUBJECT}\r\n")));
-    assert!(!text.contains("plans"));
+    // Hyphenated token cannot appear inside random Base64 PGP armor.
+    assert!(!text.contains("release-plan"));
     assert!(!text.contains("plan is ready"));
     assert!(text.contains("Content-Type: multipart/encrypted;"));
     assert!(text.contains("Message-ID: <compose@example.com>\r\n"));
@@ -127,7 +128,7 @@ fn encrypts_with_protected_headers_and_an_embedded_signature() {
     assert!(verified(&decrypted.signature, &lin));
     assert_eq!(
         message::protected_subject(&decrypted.data).as_deref(),
-        Some("测试 plans")
+        Some("测试 release-plan")
     );
     let entity = String::from_utf8(decrypted.data.clone()).unwrap();
     assert!(entity.contains("protected-headers=\"v1\""));

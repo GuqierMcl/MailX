@@ -1146,6 +1146,44 @@ async fn attachments_are_read_from_the_local_copy_with_a_safe_name() {
 }
 
 #[tokio::test]
+async fn names_cached_with_an_undecoded_word_are_repaired_without_a_rebuild() {
+    let sent = "发票2026=?GBK?Q?5170=2Epdf?=";
+    let raw = String::from_utf8(mail_with_attachments())
+        .unwrap()
+        .replace("report.pdf", sent);
+    let (_directory, core, ids, db) = fixture(&[raw.as_bytes()]);
+    // What a version without the repair stored for the same message.
+    let updated = db
+        .execute(
+            "UPDATE message_parts SET filename = ?1 WHERE mime_type = 'application/pdf'",
+            [sent],
+        )
+        .unwrap();
+    assert_eq!(updated, 1);
+
+    let detail = core.get_email(&ids[0]).unwrap();
+    let listed = detail
+        .attachments
+        .iter()
+        .find(|part| part.mime_type == "application/pdf")
+        .unwrap();
+    assert_eq!(listed.filename, "发票20265170.pdf");
+    let info = core
+        .attachment_info(ids[0].clone(), listed.id.clone())
+        .await
+        .unwrap();
+    assert_eq!(info.file_name, "发票20265170.pdf");
+    let stored: String = db
+        .query_row(
+            "SELECT filename FROM message_parts WHERE mime_type = 'application/pdf'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, sent, "reading must not rebuild the cached body");
+}
+
+#[tokio::test]
 async fn selected_zip_preserves_unicode_names_and_bytes_and_rejects_inline_parts() {
     use std::io::{Cursor, Read};
     let raw = String::from_utf8(mail_with_attachments())

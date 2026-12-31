@@ -2,6 +2,8 @@
 //! treated as hostile: it must never leave the folder the user picked, hide its
 //! real extension behind a text direction trick, or name a Windows device.
 
+use super::encoded_word::decode_leftover_words;
+
 /// UTF-8 bytes. Common file systems allow 255; the rest is room for a suffix
 /// such as " (1)" that a host may add to avoid a clash.
 const MAX_NAME_BYTES: usize = 200;
@@ -100,10 +102,18 @@ fn extension_matches_mime(ext_lower: &str, mime_type: &str) -> bool {
     }
 }
 
+/// The attachment name the sender meant, for display and for recognizing its
+/// type. It is still untrusted: only `safe_file_name` makes it safe to create.
+/// Stored names go through this when read, so a message cached before a repair
+/// was added shows the right name without rendering its body again.
+pub fn repair_attachment_name(name: &str, mime_type: &str) -> String {
+    repair_folded_extension(&decode_leftover_words(name), mime_type)
+}
+
 /// Repairs ASCII horizontal whitespace (`' '` / `'\t'`) inserted inside a safe
 /// passive file extension by non-compliant MIME header line folding (such as
 /// `filename="报告.pd\r\n f"` or an RFC 2047 word followed by folded ASCII `f`).
-pub fn repair_folded_extension(name: &str, mime_type: &str) -> String {
+fn repair_folded_extension(name: &str, mime_type: &str) -> String {
     let trimmed = name.trim_end_matches([' ', '\t']);
     let Some(dot) = trimmed.rfind('.') else {
         return name.to_owned();
@@ -176,8 +186,10 @@ fn truncate(value: &str, max_bytes: usize) -> &str {
 /// A single path component that is safe to create on Windows, macOS and Linux.
 /// `mime_type` only supplies an extension when the sender gave no usable name.
 pub fn safe_file_name(name: Option<&str>, mime_type: &str) -> String {
+    // Decode first: an encoded word can hide separators and unsafe characters.
+    let decoded = decode_leftover_words(name.unwrap_or(""));
     // Only the last component counts, whatever separator the sender used.
-    let last = name.unwrap_or("").rsplit(['/', '\\']).next().unwrap_or("");
+    let last = decoded.rsplit(['/', '\\']).next().unwrap_or("");
     let repaired = repair_folded_extension(last, mime_type);
     let cleaned: String = repaired
         .chars()
@@ -236,6 +248,7 @@ pub fn ensure_extension(name: String, extension: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mail::encoded_word::MAX_ENCODED_WORD_BYTES;
 
     fn name(value: &str) -> String {
         safe_file_name(Some(value), "application/octet-stream")
@@ -380,6 +393,80 @@ mod tests {
             assert_ne!(result, ".");
             assert_ne!(result, "..");
             assert!(result.len() <= MAX_NAME_BYTES);
+        }
+    }
+
+    #[test]
+    fn encoded_words_glued_to_plain_text_are_decoded() {
+        for (sent, expected) in [
+            // The invoice mail from #987: no space before the encoded word.
+            (
+                "中国联通数电发票11 张2026122226=?GBK?Q?517000000934091294=2Ezip?=",
+                "中国联通数电发票11 张2026122226517000000934091294.zip",
+            ),
+            // The same name folded before the word.
+            ("发票2026 =?GBK?Q?5170=2Ezip?=", "发票2026 5170.zip"),
+            ("发票=?UTF-8?B?5oql5ZGKLnBkZg==?=", "发票报告.pdf"),
+            ("a=?utf-8?q?_b=2Etxt?=", "a b.txt"),
+            // White space between two words is only a separator.
+            ("a=?GBK?Q?51=2Ez?= =?GBK?Q?ip?=", "a51.zip"),
+            ("a=?GBK?Q?51=2Ez?=\r\n\t=?GBK?Q?ip?=", "a51.zip"),
+            ("a=?GBK?Q?51?= b=?GBK?Q?=2Ezip?=", "a51 b.zip"),
+            // Folding inside the extension is still repaired after decoding.
+            ("发票=?GBK?Q?51=2Epd?= f", "发票51.pdf"),
+        ] {
+            assert_eq!(
+                repair_attachment_name(sent, "application/octet-stream"),
+                expected,
+                "{sent:?}"
+            );
+            assert_eq!(name(sent), expected, "{sent:?}");
+        }
+    }
+
+    #[test]
+    fn incomplete_or_invalid_encoded_words_stay_as_sent() {
+        let oversized = format!("a=?GBK?Q?{}?=", "x".repeat(MAX_ENCODED_WORD_BYTES));
+        for sent in [
+            "a=?b.txt",
+            "a=?GBK?Q?51=2Ezip",
+            "a=?GBK?Q?=ZZ?=.txt",
+            "a=?GBK?X?51?=.txt",
+            "a=?GBK?Q?发票=2Ezip?=",
+            "=?=?=?",
+            "报告 2026.pdf",
+            oversized.as_str(),
+        ] {
+            assert_eq!(
+                repair_attachment_name(sent, "application/octet-stream"),
+                sent
+            );
+        }
+        // An invalid word does not hide a valid one after it.
+        assert_eq!(name("a=?b=?GBK?Q?51=2Ezip?="), "a=_b51.zip");
+        // Decoding happens once, so nested words cannot inflate a name.
+        assert_eq!(
+            repair_attachment_name(
+                "a=?UTF-8?Q?=3D=3FUTF-8=3FQ=3Fb=3F=3D?=",
+                "application/octet-stream"
+            ),
+            "a=?UTF-8?Q?b?="
+        );
+    }
+
+    #[test]
+    fn decoded_words_are_cleaned_like_any_other_name() {
+        for (sent, expected) in [
+            // Path separators and a drive letter.
+            ("a=?UTF-8?Q?=2E=2E=2Fx=2Eexe?=", "x.exe"),
+            ("a=?UTF-8?Q?C=3A=5Cx=2Eexe?=", "x.exe"),
+            ("a=?UTF-8?Q?=E2=80=AEfdp=2Eexe?=", "a_fdp.exe"),
+            ("a/=?UTF-8?Q?NUL=2Etxt?=", "_NUL.txt"),
+            ("a=?UTF-8?Q?=00=0D=0A=2Etxt?=", "a___.txt"),
+            // A `/` in the Base64 text is not a path separator.
+            ("a=?UTF-8?B?Pz8/LnppcA==?=", "a___.zip"),
+        ] {
+            assert_eq!(name(sent), expected, "{sent:?}");
         }
     }
 

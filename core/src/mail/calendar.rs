@@ -38,7 +38,7 @@ fn extract(raw: &[u8]) -> Vec<DetectedActionItem> {
                     .is_some_and(|s| s.eq_ignore_ascii_case("calendar"))
         });
         let is_ics_filename = part.attachment_name().is_some_and(|name| {
-            crate::mail::filename::repair_folded_extension(name, "text/calendar")
+            crate::mail::filename::repair_attachment_name(name, "text/calendar")
                 .to_ascii_lowercase()
                 .ends_with(".ics")
         });
@@ -698,6 +698,25 @@ END:VCALENDAR\r\n";
         assert_eq!(item.location.as_deref(), Some("Room 302"));
         assert_eq!(item.url.as_deref(), Some("https://meet.example.com/q4"));
         assert!(!item.cancelled);
+    }
+
+    #[test]
+    fn finds_an_invite_whose_extension_is_in_an_encoded_word() {
+        let raw = "\
+MIME-Version: 1.0\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename=\"会议=?UTF-8?Q?=2Eics?=\"\r\n\
+\r\n\
+BEGIN:VCALENDAR\r\n\
+BEGIN:VEVENT\r\n\
+UID:invite-1\r\n\
+DTSTART:20261203T100000Z\r\n\
+SUMMARY:Review\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+        let items = extract_ics_from_eml(raw.as_bytes());
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Review");
     }
 
     #[test]

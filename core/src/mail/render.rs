@@ -829,7 +829,7 @@ pub fn attachment_contents(raw: &[u8]) -> Result<Vec<DecodedAttachment>, RenderE
 
 fn part_filename(part: &mail_parser::MessagePart<'_>, mime_type: &str) -> Option<String> {
     part.attachment_name()
-        .map(|name| crate::mail::filename::repair_folded_extension(name, mime_type))
+        .map(|name| crate::mail::filename::repair_attachment_name(name, mime_type))
 }
 
 pub(crate) fn parse(raw: &[u8]) -> Result<Message<'_>, RenderError> {
@@ -1184,9 +1184,9 @@ fn is_iso2022_charset(charset: &str) -> bool {
 }
 
 fn has_known_binary_extension(name: &str) -> bool {
-    let last = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    let repaired = crate::mail::filename::repair_folded_extension(last, "application/octet-stream");
-    let trimmed = repaired.trim_end_matches([' ', '\t', '.']);
+    let repaired = crate::mail::filename::repair_attachment_name(name, "application/octet-stream");
+    let last = repaired.rsplit(['/', '\\']).next().unwrap_or("");
+    let trimmed = last.trim_end_matches([' ', '\t', '.']);
     let Some(dot) = trimmed.rfind('.') else {
         return false;
     };

@@ -902,7 +902,9 @@ fn mailboxes(node: Node<'_, '_>, name: &str) -> Vec<MailAddress> {
         .filter(|node| node.has_tag_name((TYPES, "Mailbox")))
         .filter_map(|node| {
             Some(MailAddress {
-                name: text(node, "Name"),
+                name: text(node, "Name")
+                    .as_deref()
+                    .and_then(crate::mail::encoded_word::decode_display_name),
                 address: text(node, "EmailAddress")?,
             })
         })
