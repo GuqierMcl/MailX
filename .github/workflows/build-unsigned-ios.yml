@@ -11,7 +11,7 @@ jobs:
   build-ios:
     name: Build unsigned iOS IPA
     runs-on: macos-26-intel
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
@@ -40,6 +40,7 @@ jobs:
           set -euo pipefail
           archive_path="$RUNNER_TEMP/MailClientUnsigned.xcarchive"
           xcodebuild archive \
+            -jobs 2 \
             -workspace mobile/ios/MailX.xcworkspace \
             -scheme MailX \
             -configuration Release \
