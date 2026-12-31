@@ -1,6 +1,6 @@
 # Web 服务器宿主
 
-状态：**已入仓（测试 / 未发布，Tier 2 排在桌面端迭代之后）**。实现位于 `server/`，部署参数、反代和备份流程见[自托管指南](../guides/zh-CN/self-hosting.md)。
+状态：**已随 `v*` 分发多架构容器镜像（`ghcr.io/guqiermcl/mailx-server` 与 CNB 镜像，Tier 2 排在桌面端迭代之后）**。实现位于 `server/`，部署参数、反代和备份流程见[自托管指南](../guides/zh-CN/self-hosting.md)。
 
 MailX Server 为个人单用户工作台提供自托管服务。主人可使用多个邮箱和空间，通过本地密码、可选 TOTP 或已绑定的 OIDC 身份登录同一工作台。产品定位见 [ADR 0006](../adr/0006-server-multi-client-backend.md#2026-12-修订收敛为单用户自托管实例)。
 

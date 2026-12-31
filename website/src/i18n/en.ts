@@ -2,7 +2,7 @@ import type { Strings } from './zh-CN'
 
 const strings: Strings = {
   siteName: 'MailX',
-  description: 'A local-first, AI-native email client: fast, light, and every mailbox in one place. For macOS, Windows and Linux, free and open source.',
+  description: 'A local-first, AI-native email client: fast, light, and every mailbox in one place. For macOS, Windows and Linux, or self-hosted on your own server or NAS, free and open source.',
   nav: { home: 'Home', download: 'Download', docs: 'Docs', changelog: 'Changelog', github: 'GitHub', darkMode: 'Dark mode' },
   home: {
     title: 'MailX: a local-first, AI-native email client',
@@ -10,7 +10,7 @@ const strings: Strings = {
     tagline: 'Fast, light, and every mailbox in one place.',
     download: 'Download for free',
     docs: 'Read the guide',
-    platforms: 'For macOS, Windows and Linux · Free and open source',
+    platforms: 'For macOS, Windows and Linux · Self-host on your server or NAS · Free and open source',
     screenshotAlt: 'The MailX window: mailboxes on the left, the inbox in the middle, the AI assistant on the right',
     providersTitle: 'Your mailbox is probably supported',
     providers: ['Gmail', 'iCloud Mail', 'Outlook', 'Microsoft 365', 'Exchange', 'QQ Mail', '163 Mail', '126 Mail', 'Yeah Mail', 'LINUX DO Mail', '139 Mail', '189 Mail', 'Sina Mail', 'Feishu Mail', 'Lark Mail', 'Alibaba Cloud Mail', 'Alibaba Mail', 'Yahoo Mail', 'Yandex Mail'],
@@ -43,7 +43,8 @@ const strings: Strings = {
       { q: 'Do I have to use AI?', a: 'No. Without an AI provider, AI does nothing and everything else works as usual.' },
       { q: 'How are Personal, Notifications and Newsletters sorted?', a: 'MailX sorts them on your computer from the sender address, subject and built-in message details, with no internet connection and no AI. Verification codes go to Notifications, clear newsletters go to Newsletters, automated notices such as bills and receipts go to Notifications, and everything else stays in Personal. If something is sorted wrong, right-click the message and choose Categorize as to change it.' },
       { q: 'How do updates work?', a: 'On macOS, Windows and the Linux AppImage, MailX updates inside the app. The deb and rpm versions tell you, and you install the new version by hand.' },
-      { q: 'Is there a phone app?', a: 'Not yet, but it is planned. For now, MailX runs on macOS, Windows and Linux computers.' },
+      { q: 'Can I run MailX on my own server or NAS?', a: 'Yes. You can host MailX on your own server or NAS to keep mail syncing around the clock and open the same workspace in any browser—your mail and passwords still stay on your own machine.', link: { label: 'Read the self-hosting guide', path: '/docs/self-hosting/' } },
+      { q: 'Is there a phone app?', a: 'A dedicated phone app is still in testing. Today you can install MailX on macOS, Windows and Linux computers, or host it on your own server or NAS and open it in a browser.' },
     ],
     closingTitle: 'Try MailX today',
     closingBody: 'Free and open source, with no ads and no usage tracking.',
@@ -61,6 +62,14 @@ const strings: Strings = {
     macos: { name: 'macOS', note: 'Requires macOS 11 or later. Notarized by Apple, so it opens right away.', arm: 'Apple silicon (M series)', intel: 'Intel', which: 'Not sure which one? Open the Apple menu → About This Mac and look at “Chip” or “Processor”.', homebrew: 'Or install with Homebrew:', copy: 'Copy', copied: 'Copied' },
     windows: { name: 'Windows', note: 'For 64-bit Windows. If a blue warning appears the first time, choose “More info” → “Run anyway”.', x64: 'x64 (Intel / AMD)', arm64: 'ARM64 (Snapdragon and others)', portableGroup: 'Portable (ZIP, no installer)', which: 'Not sure which one? Open Settings → System → About and look at “System type”.' },
     linux: { name: 'Linux', note: 'The AppImage updates itself from inside the app; deb and rpm need each new version installed by hand.', minimum: 'Supports Ubuntu 22.04, Debian 12, Deepin 23, openKylin 2.0, or newer.', x64: 'x64 (Intel / AMD)', arm64: 'ARM64', appimage: 'AppImage', deb: 'deb (Debian / Ubuntu / Deepin)', rpm: 'rpm (Fedora / openSUSE)' },
+    selfHost: {
+      title: 'Self-host on your own server or NAS (Docker)',
+      note: 'Keep mail syncing on your own machine and open the same workspace from any browser. Start with compose.yml from the guide, or run:',
+      commandLabel: 'Start with one command (port 8080):',
+      guide: 'Self-hosting guide',
+      copy: 'Copy',
+      copied: 'Copied',
+    },
     fallback: 'The latest version could not be read right now. Download it from GitHub instead.',
     allReleases: 'All versions',
     checksums: 'Checksums (SHA-256)',
