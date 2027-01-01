@@ -7,6 +7,8 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { Add01Icon, Layers01Icon, Mail01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { Account, AccountRemoval, AccountSyncState, DefaultNetworkRoute } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
+import { ErrorNotice } from '@/components/error-notice'
+import { FailureBoundary } from '@/components/failure-boundary'
 import { Delayed } from '@/components/ui/delayed'
 import { toast } from '@/components/ui/toast'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
@@ -25,10 +27,11 @@ import {
 } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { SETTINGS_CARD_CLASS, SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError } from '@/features/settings/settings-layout'
+import { SETTINGS_CARD_CLASS, SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSurface } from '@/features/settings/settings-layout'
 import { useSettings, useUpdateLayout, useUpdateNotifications } from '@/features/settings/settings-queries'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { networkKeys } from '@/lib/query-client'
+import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
 import { sortAccountsForDisplay } from './account-order'
 import { AccountHeader, type ProfilePreview } from './account-header'
@@ -94,10 +97,14 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
 
   // Reset the view whenever the dialog is opened with a new target.
   const [openedFor, setOpenedFor] = useState<AccountsTarget | null>(null)
+  const [openNonce, setOpenNonce] = useState(0)
   if (target !== openedFor) {
     setOpenedFor(target)
     setShowProfiles(target?.section === 'profiles')
-    if (target) setSelectedId(target.accountId ?? null)
+    if (target) {
+      setOpenNonce((nonce) => nonce + 1)
+      setSelectedId(target.accountId ?? null)
+    }
   }
 
   // Without an explicit pick, open on the first account. The dialog never picks an
@@ -181,45 +188,60 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
                 </SidebarFooter>
               )}
             </Sidebar>
-            <main className="flex min-h-0 min-w-0 flex-1 transform-gpu flex-col overflow-hidden bg-(--settings-canvas)">
+            <SettingsSurface className="flex-1">
               <div aria-hidden className="hidden h-11 shrink-0 md:block" />
-              <div data-slot="accounts-detail-scroll" className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-4 md:pt-0">
-                {showProfiles && profiles ? (
-                  <MailProfilesPage accounts={visibleAccounts} manager={profiles} />
-                ) : activeId ? (
-                  <AccountDetail
-                    key={`${activeId}:${connectionVersion}`}
-                    client={client}
-                    accountId={activeId}
-                    sync={syncStates[activeId]}
-                    profiles={profiles}
-                    onSaved={onAccountsChanged}
-                    onEditConnection={() => setEditingConnection(activeId)}
-                    onRemoved={removed}
-                    onRemovingChange={(busy) => setRemovingId((current) => busy ? activeId : current === activeId ? null : current)}
-                  />
-                ) : (
-                  <SettingsPage>
-                    <Empty className="rounded-xl bg-(--settings-card) ring-1 ring-foreground/[0.06] shadow-[0_1px_2px_rgb(0_0_0/0.03)] dark:ring-white/[0.07] dark:shadow-none">
-                      <EmptyHeader>
-                        <EmptyMedia variant="icon">
-                          <HugeiconsIcon icon={Mail01Icon} />
-                        </EmptyMedia>
-                        <EmptyTitle>{t('accounts:startWithAccount')}</EmptyTitle>
-                        <EmptyDescription>{t('accounts:accountStorageHint')}</EmptyDescription>
-                      </EmptyHeader>
-                      <EmptyContent>
-                        <Button onClick={onAddAccount}>
-                          <HugeiconsIcon icon={Add01Icon} />
+              <div data-slot="accounts-detail-scroll" className="relative flex min-h-0 flex-1 flex-col overflow-y-auto pt-4 md:pt-0">
+                <FailureBoundary
+                  area="app"
+                  onFailure={reportFailureTo(client)}
+                  resetKey={`${openNonce}|${showProfiles ? '1' : '0'}|${activeId ?? ''}|${connectionVersion}`}
+                  fallback={(retry) => (
+                    <ErrorNotice
+                      layout="centered"
+                      message={t('accounts:pageFailed')}
+                      detail={t('accounts:pageFailedDetail')}
+                      actionLabel={t('settings:retry')}
+                      onAction={retry}
+                    />
+                  )}
+                >
+                  {showProfiles && profiles ? (
+                    <MailProfilesPage accounts={visibleAccounts} manager={profiles} />
+                  ) : activeId ? (
+                    <AccountDetail
+                      key={`${activeId}:${connectionVersion}`}
+                      client={client}
+                      accountId={activeId}
+                      sync={syncStates[activeId]}
+                      profiles={profiles}
+                      onSaved={onAccountsChanged}
+                      onEditConnection={() => setEditingConnection(activeId)}
+                      onRemoved={removed}
+                      onRemovingChange={(busy) => setRemovingId((current) => busy ? activeId : current === activeId ? null : current)}
+                    />
+                  ) : (
+                    <SettingsPage>
+                      <Empty className="rounded-xl bg-(--settings-card) ring-1 ring-foreground/[0.06] shadow-[0_1px_2px_rgb(0_0_0/0.03)] dark:ring-white/[0.07] dark:shadow-none">
+                        <EmptyHeader>
+                          <EmptyMedia variant="icon">
+                            <HugeiconsIcon icon={Mail01Icon} />
+                          </EmptyMedia>
+                          <EmptyTitle>{t('accounts:startWithAccount')}</EmptyTitle>
+                          <EmptyDescription>{t('accounts:accountStorageHint')}</EmptyDescription>
+                        </EmptyHeader>
+                        <EmptyContent>
+                          <Button onClick={onAddAccount}>
+                            <HugeiconsIcon icon={Add01Icon} />
 
-                          {t('accounts:addFirstAccount')}
-                        </Button>
-                      </EmptyContent>
-                    </Empty>
-                  </SettingsPage>
-                )}
+                            {t('accounts:addFirstAccount')}
+                          </Button>
+                        </EmptyContent>
+                      </Empty>
+                    </SettingsPage>
+                  )}
+                </FailureBoundary>
               </div>
-            </main>
+            </SettingsSurface>
           </SidebarProvider>
         </DialogContent>
       </Dialog>

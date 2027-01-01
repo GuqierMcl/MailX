@@ -405,6 +405,8 @@
   "dialogDescription": "管理 MailX 的语言、外观、通知、发信与隐私。",
   "version": "版本",
   "readFailed": "无法读取设置",
+  "pageFailed": "无法显示此设置页",
+  "pageFailedDetail": "可以重试，或先使用其他设置页。",
   "retry": "重试",
   "recoveredTitle": "设置无法读取",
   "recoveredDescription": "已改用默认设置，原来的设置文件保留为 settings.json.bak。",

@@ -31,6 +31,8 @@
   "loadAccountFailed": "Could not load account settings",
   "retryLoad": "Retry loading",
   "loadingAccount": "Loading account settings",
+  "pageFailed": "Could not display this page",
+  "pageFailedDetail": "Try again, or switch to another page.",
   "credentialsNeedConfirmation": "Credentials need confirmation",
   "changedIdentityHint": "The server or login identity changed. MailX will not connect with old credentials until you re-enter the password.",
   "changedIdentityOAuthHint": "The mail servers for this account changed, so MailX stopped using its saved sign-in. Remove the account and add it again.",
