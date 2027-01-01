@@ -731,13 +731,15 @@ const MailMarkdown = Markdown.extend({
 export type MailEditorSchemaOptions = {
   /** Enable data tables (composer and templates); disabled for visual signatures. */
   tables?: boolean
+  /** Whether Tab / Shift+Tab indent the document instead of moving focus to the next control. */
+  tabIndent?: boolean
 }
 
 /** `variables` sets how template variable chips behave here; without it they show but do nothing. */
 export function mailEditorOptions(
   images: InlineImageController | null = null,
   variables: VariableHost | null = null,
-  { tables = true }: MailEditorSchemaOptions = {},
+  { tables = true, tabIndent = true }: MailEditorSchemaOptions = {},
 ): Partial<EditorOptions> {
   return {
     injectCSS: false,
@@ -761,8 +763,10 @@ export function mailEditorOptions(
       MailHardBreak,
       MailHorizontalRule,
       MailCodeBlock,
-      MailListIndent,
+      // Register MailTable before MailListIndent; MailListIndent also sets explicit priority: 50
+      // so table Tab / Shift+Tab navigation and row append always take precedence.
       ...(tables ? MAIL_TABLE_EXTENSIONS : []),
+      MailListIndent.configure({ tabIndent }),
       MailLink,
       // Before SignatureBlock: the source rule must win for its own blocks.
       SourceSignatureBlock.configure({ controller: images }),
