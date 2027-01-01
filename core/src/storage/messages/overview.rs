@@ -31,7 +31,7 @@ use crate::{
         EmailUnsubscribe, MailAddress, MailCategory,
         action_items::{ActionItemKind, ActionItemSource, ActionItemStatus, DetectedActionItem},
         calendar,
-        filename::repair_folded_extension,
+        filename::repair_attachment_name,
         unsubscribe::parse_list_unsubscribe,
     },
     storage::{Storage, outbox::EXPLICIT_RECIPIENT},
@@ -670,7 +670,7 @@ impl Storage {
                             .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(3, size))?;
                         let filename = row
                             .get::<_, Option<String>>(1)?
-                            .map(|name| repair_folded_extension(&name, &mime_type))
+                            .map(|name| repair_attachment_name(&name, &mime_type))
                             .unwrap_or_default();
                         Ok(AttachmentSummary {
                             id: format!("{id}:{index}"),

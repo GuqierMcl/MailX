@@ -661,6 +661,234 @@ fn category_backfill_reclassifies_bulk_sender_subdomains_once() {
     assert_eq!(done_again.updated, 0);
 }
 
+/// Runs the background pass to its end and returns the rows it rewrote.
+fn finish_backfill(f: &mut Fixture) -> usize {
+    let mut updated = 0;
+    // A slow machine may end a batch early, one row at the least.
+    for _ in 0..50 {
+        let step = f.service.category_backfill_step().unwrap();
+        updated += step.updated;
+        if step.finished {
+            return updated;
+        }
+    }
+    panic!("the pass does not finish");
+}
+
+#[test]
+fn backfill_decodes_stored_names_and_keeps_search_and_grouping_in_step() {
+    const RAW: &str = "Example=?UTF-8?B?5a6i5pyN?=";
+    let named = |name: &str, address: &str| MailAddress {
+        name: Some(name.into()),
+        address: address.into(),
+    };
+    let mut f = setup();
+    // What a version without the decoding stored.
+    let old = MessageRecord {
+        from_name: Some(RAW.into()),
+        from_address: "service@example.com".into(),
+        to_addresses: vec![
+            named("Me=?UTF-8?Q?=2E?=", "me@example.test"),
+            named("Lin", "lin@example.test"),
+        ],
+        cc_addresses: vec![named(RAW, "cc@example.test")],
+        reply_to_addresses: vec![named(RAW, "reply@example.test")],
+        ..record(1)
+    };
+    // Only looks like an encoded word.
+    let invalid = MessageRecord {
+        from_name: Some("What=?".into()),
+        ..record(2)
+    };
+    put(&mut f, &[old, invalid, record(3)]);
+    f.service
+        .set_contact_aggregation_scoped("service@example.com", Some(RAW), true, Some("客服组"))
+        .unwrap();
+    let search = |f: &Fixture| {
+        f.service
+            .list_emails(&EmailListQuery {
+                text: Some("客服".into()),
+                ..inbox_query()
+            })
+            .unwrap()
+            .items
+            .len()
+    };
+    assert_eq!(search(&f), 0);
+
+    assert_eq!(finish_backfill(&mut f), 1);
+
+    let row = |uid: u32| -> (Option<String>, String, String, String) {
+        f.db.query_row(
+            "SELECT from_name, to_addresses, cc_addresses, reply_to_addresses
+             FROM messages WHERE uid = ?1",
+            [uid],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap()
+    };
+    let (from, to, cc, reply_to) = row(1);
+    let list = |json: &str| serde_json::from_str::<Vec<MailAddress>>(json).unwrap();
+    assert_eq!(from.as_deref(), Some("Example客服"));
+    assert_eq!(
+        list(&to),
+        [
+            named("Me.", "me@example.test"),
+            named("Lin", "lin@example.test")
+        ]
+    );
+    assert_eq!(list(&cc), [named("Example客服", "cc@example.test")]);
+    assert_eq!(
+        list(&reply_to),
+        [named("Example客服", "reply@example.test")]
+    );
+    assert_eq!(row(2).0.as_deref(), Some("What=?"));
+    assert_eq!(row(3).0.as_deref(), Some("林女士"));
+    assert_eq!(search(&f), 1);
+
+    // The grouping rule still covers the message, with its settings intact.
+    let rules = f.service.list_contact_aggregations().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].sender_name.as_deref(), Some("Example客服"));
+    assert_eq!(rules[0].custom_name.as_deref(), Some("客服组"));
+    assert_eq!(rules[0].message_count, 1);
+    f.service
+        .rename_contact_aggregation("service@example.com", Some("Example客服"), None)
+        .unwrap();
+
+    assert_eq!(
+        finish_backfill(&mut f),
+        0,
+        "a finished pass changes nothing"
+    );
+}
+
+#[test]
+fn backfill_keeps_the_rule_already_saved_under_the_decoded_name() {
+    let mut f = setup();
+    for (name, custom) in [
+        ("Example=?UTF-8?B?5a6i5pyN?=", "旧"),
+        ("Example客服", "新"),
+        ("Other=?", "其他"),
+    ] {
+        f.service
+            .set_contact_aggregation_scoped("service@example.com", Some(name), true, Some(custom))
+            .unwrap();
+    }
+    // Rules are moved even when no message is stored.
+    assert_eq!(finish_backfill(&mut f), 0);
+    let mut rules: Vec<_> = f
+        .service
+        .list_contact_aggregations()
+        .unwrap()
+        .into_iter()
+        .map(|rule| (rule.sender_name.unwrap(), rule.custom_name.unwrap()))
+        .collect();
+    rules.sort();
+    assert_eq!(
+        rules,
+        [
+            ("Example客服".to_owned(), "新".to_owned()),
+            ("Other=?".to_owned(), "其他".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn backfill_marks_rekeyed_aggregations_dirty_when_e2ee_sync_is_configured() {
+    const RAW: &str = "Example=?UTF-8?B?5a6i5pyN?=";
+    // Unconfigured database: rekeying must not create e2ee_sync_state or dirty rows.
+    let mut unconfigured = setup();
+    unconfigured
+        .service
+        .set_contact_aggregation_scoped("service@example.com", Some(RAW), true, Some("客服组"))
+        .unwrap();
+    let step = unconfigured.service.category_backfill_step().unwrap();
+    assert_eq!(step.rules_rekeyed, 1);
+    assert!(
+        unconfigured
+            .service
+            .storage()
+            .load_e2ee_sync_state()
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        unconfigured
+            .service
+            .storage()
+            .count_e2ee_dirty_records()
+            .unwrap(),
+        0
+    );
+
+    // Configured database with contacts sync enabled: both old tombstone and new
+    // live aggregation rule are marked dirty so probe fast-paths push them.
+    let mut configured = setup();
+    configured
+        .service
+        .set_contact_aggregation_scoped("service@example.com", Some(RAW), true, Some("客服组"))
+        .unwrap();
+    {
+        let mut state = configured
+            .service
+            .storage()
+            .ensure_e2ee_sync_state()
+            .unwrap();
+        state.config.backend = Some(crate::e2ee_sync::model::StoredBackendConfig::Webdav {
+            url: "https://dav.example.com/sync".into(),
+            remote_path: String::new(),
+            username: "user".into(),
+            allow_insecure_http: false,
+            trusted_certificate: None,
+        });
+        state.config.categories.contacts = true;
+        configured
+            .service
+            .storage()
+            .save_e2ee_sync_state(&state)
+            .unwrap();
+    }
+    let step = configured.service.category_backfill_step().unwrap();
+    assert_eq!(step.rules_rekeyed, 1);
+    let records = configured
+        .service
+        .storage()
+        .list_e2ee_sync_records()
+        .unwrap();
+    let old_key = format!(
+        "contact_aggregation:raw:service@example.com\n{}",
+        RAW.to_ascii_lowercase()
+    );
+    let new_key = "contact_aggregation:raw:service@example.com\nexample客服";
+    let old_row = records.iter().find(|r| r.record_key == old_key).unwrap();
+    assert!(old_row.deleted);
+    assert!(old_row.dirty);
+    let new_row = records.iter().find(|r| r.record_key == new_key).unwrap();
+    assert!(!new_row.deleted);
+    assert!(new_row.dirty);
+}
+
+#[test]
+fn backfill_passes_over_an_unreadable_address_list() {
+    let mut f = setup();
+    put(&mut f, &[record(1), record(2)]);
+    f.db.execute_batch(
+        "UPDATE messages SET to_addresses = '[\"=?' WHERE uid = 1;
+         UPDATE messages SET from_name = 'A=?UTF-8?Q?=42?=';",
+    )
+    .unwrap();
+    assert_eq!(finish_backfill(&mut f), 2);
+    let names: Vec<String> =
+        f.db.prepare("SELECT from_name FROM messages")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+    assert_eq!(names, ["AB", "AB"]);
+}
+
 #[test]
 fn category_backfill_pages_by_cursor_while_rows_change() {
     let mut f = setup();

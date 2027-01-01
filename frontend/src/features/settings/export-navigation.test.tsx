@@ -300,6 +300,20 @@ describe('server attachment export navigation', () => {
     expect(scroll.mock.contexts.filter(element => element === target)).toHaveLength(1)
   })
 
+  it('clears search when opening attachment export details from server overview', async () => {
+    setup()
+    const configure = await summary()
+    const input = screen.getByRole('combobox', { name: '搜索设置' })
+    await userEvent.type(input, '主密钥{Enter}')
+    expect(input).toHaveValue('主密钥')
+    expect(screen.getByTestId('settings-search-panel')).toBeVisible()
+    await userEvent.click(configure)
+    await detail()
+    expect(input).toHaveValue('')
+    expect(screen.queryByTestId('settings-search-panel')).toBeNull()
+    expect(screen.getByRole('navigation', { name: '设置' })).not.toHaveAttribute('inert')
+  })
+
   it.each([false, true])('allows startup navigation and nested picker interaction (overlay=%s)', async overlay => {
     const { close } = setup({ startup: true, overlay })
     await userEvent.click(await summary())

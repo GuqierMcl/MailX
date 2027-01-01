@@ -11,6 +11,7 @@ pub mod body_source;
 pub mod calendar;
 pub mod category;
 pub(crate) mod compatibility;
+pub(crate) mod encoded_word;
 pub mod filename;
 pub mod header_insights;
 pub(crate) mod mbox;

@@ -4401,7 +4401,7 @@ impl Storage {
                         let filename = row
                             .get::<_, Option<String>>(1)?
                             .map(|name| {
-                                crate::mail::filename::repair_folded_extension(&name, &mime_type)
+                                crate::mail::filename::repair_attachment_name(&name, &mime_type)
                             })
                             .unwrap_or_default();
                         Ok(AttachmentSummary {
@@ -4491,7 +4491,7 @@ impl Storage {
                     .filename
                     .as_deref()
                     .map(|name| {
-                        crate::mail::filename::repair_folded_extension(name, &part.mime_type)
+                        crate::mail::filename::repair_attachment_name(name, &part.mime_type)
                     })
                     .unwrap_or_default(),
                 mime_type: part.mime_type.clone(),

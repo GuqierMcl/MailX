@@ -10,7 +10,10 @@ use crate::net::images::{ImageFetchError, ImageFetchFailure};
 use crate::{
     AppError, ErrorCode,
     accounts::AccountService,
-    mail::render::{self, InlineImage, RemoteImageRole, RemoteImageSlot, SANITIZER_VERSION},
+    mail::{
+        filename::repair_attachment_name,
+        render::{self, InlineImage, RemoteImageRole, RemoteImageSlot, SANITIZER_VERSION},
+    },
     storage::bodies::{BodyIdentity, StoredBlob},
 };
 
@@ -461,16 +464,20 @@ impl MailxCore {
         part_index: Option<usize>,
     ) -> Option<String> {
         let core = self.clone();
+        let original_name = |part: render::RenderedPart| {
+            let name = part.filename?;
+            Some(repair_attachment_name(&name, &part.mime_type))
+        };
         tokio::task::spawn_blocking(move || {
             let service = core.read_accounts().ok()?;
             check(&service, &binding).ok()?;
             if let Some(cid) = cid {
                 let (_, part) = service.body_part(&binding.identity, &cid).ok()??;
-                return part.filename;
+                return original_name(part);
             }
             if let Some(index) = part_index {
                 let (_, part) = service.body_attachment(&binding.identity, index).ok()??;
-                return part.filename;
+                return original_name(part);
             }
             None
         })
