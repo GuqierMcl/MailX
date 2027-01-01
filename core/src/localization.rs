@@ -70,7 +70,11 @@ impl SupportedLocale {
     fn text(self, templates: bool, key: &str, values: &[(&str, &str)]) -> String {
         let catalog = catalogs(self);
         let resources = if templates { &catalog.1 } else { &catalog.0 };
-        let fallback = catalogs(if self == Self::Ja { Self::En } else { Self::ZhCn });
+        let fallback = catalogs(if self == Self::Ja {
+            Self::En
+        } else {
+            Self::ZhCn
+        });
         let fallback = if templates { &fallback.1 } else { &fallback.0 };
         let template = resources
             .get(key)
@@ -375,7 +379,10 @@ mod tests {
             );
         }
         for tag in ["ja", "ja-JP", "JA_jp.UTF-8"] {
-            assert_eq!(SupportedLocale::from_system_tag(Some(tag)), SupportedLocale::Ja);
+            assert_eq!(
+                SupportedLocale::from_system_tag(Some(tag)),
+                SupportedLocale::Ja
+            );
         }
         for tag in [None, Some("fr-FR"), Some("en-GB")] {
             assert_eq!(SupportedLocale::from_system_tag(tag), SupportedLocale::En);
@@ -395,10 +402,7 @@ mod tests {
         assert_eq!(SupportedLocale::En.new_mail(1), "1 new message");
         assert_eq!(SupportedLocale::En.new_mail(2), "2 new messages");
         assert_eq!(SupportedLocale::ZhCn.new_mail(1), "1 封新邮件");
-        assert_eq!(
-            SupportedLocale::Ja.new_mail(1),
-            "新着メッセージ 1 件"
-        );
+        assert_eq!(SupportedLocale::Ja.new_mail(1), "新着メッセージ 1 件");
         assert_eq!(
             SupportedLocale::En.reply_intro("2026-10-25 14:00", "{{date}}"),
             "\nOn 2026-10-25 14:00, {{date}} wrote:"

@@ -370,9 +370,7 @@ pub(crate) fn action_items_system(locale: crate::SupportedLocale, time_zone: &st
             "Simplified Chinese (keeping proper nouns and purely English titles intact)"
         }
         crate::SupportedLocale::En => "English (preserving proper nouns from the email)",
-        crate::SupportedLocale::Ja => {
-            "Japanese (preserving proper nouns from the email)"
-        }
+        crate::SupportedLocale::Ja => "Japanese (preserving proper nouns from the email)",
     };
     format!(
         "You extract calendar events and actionable tasks from one email inside <email>.\n\
@@ -574,7 +572,10 @@ mod tests {
         assert!(ja.contains("Japanese"));
         assert!(ja.contains("about 40 Japanese characters"));
         assert!(ja.contains("3 日ぶりに開くと、新着メッセージが 12 件たまっていた。"));
-        assert!(ja.contains("過去 7 日間に 42 件のメールが届き"), "the bad example");
+        assert!(
+            ja.contains("過去 7 日間に 42 件のメールが届き"),
+            "the bad example"
+        );
         assert!(!ja.contains("Three days away"));
     }
 
