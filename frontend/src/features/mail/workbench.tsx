@@ -153,6 +153,7 @@ import { useSenderRules } from './use-sender-rules'
 import { type AddressActions } from './address-popover'
 import { parseMailtoUrl, sanitizeDraftRecipient } from './mailto'
 import { useMailStateChanges } from './use-mail-state-changes'
+import { publishSyncStates, useSyncStates } from './mail-sync-store'
 import { refreshEmailListFirstPage, trimInactiveEmailLists } from './mail-list-cache'
 import { forgetUserRemovals, removeAsUser, removedByUser } from './own-removals'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
@@ -375,7 +376,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const [assistantFocus, setAssistantFocus] = useState(0)
   // Set when the island gave its conversation to the Now page, so that page opens on it.
   const [nowHandoff, setNowHandoff] = useState(false)
-  const [syncStates, setSyncStates] = useState<Record<string, AccountSyncState>>({})
+  const syncStates = useSyncStates()
   const syncSnapshots = useRef<Record<string, AccountSyncState>>({})
   const removedAccounts = useRef(new Set<string>())
   const { tasks: backfillTasks, setTasks: setBackfillTasks } = useBackfillTasks(client)
@@ -622,6 +623,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   // accounts whose content is unchanged so memoized rows keep their identity.
   const lastAccountsRef = useRef<Account[]>([])
   const accounts = useMemo(
+    // eslint-disable-next-line react-hooks/refs -- the previous list is kept in a ref on purpose: reusing unchanged rows happens during render
     () => reuseUnchanged(lastAccountsRef.current, tree.data?.accounts ?? []),
     [tree.data],
   )
@@ -823,7 +825,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     const nextSync = { ...syncSnapshots.current }
     delete nextSync[report.accountId]
     syncSnapshots.current = nextSync
-    setSyncStates(nextSync)
+    publishSyncStates(nextSync)
     setOpened((opened) => opened?.accountId === report.accountId ? null : opened)
     setContact((current) => current?.accountId === report.accountId ? null : current)
     setMailbox((current) => {
@@ -850,7 +852,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       const previousGeneration = previous?.mailboxSourceId === state.mailboxSourceId && previous.generation === state.generation
         ? previous : undefined
       syncSnapshots.current = { ...syncSnapshots.current, [state.accountId]: state }
-      setSyncStates(syncSnapshots.current)
+      publishSyncStates(syncSnapshots.current)
       // The stream gap already triggered a reload for the new baseline.
       if (afterGap && !previous) return
       // A queried snapshot also recovers notifications missed while the tree was loading.
@@ -871,7 +873,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       void client.listSyncStates().then((states) => {
         if (!active || request !== snapshotRequest) return
         states.forEach((state) => apply(state, afterGap))
-        if (afterGap && states.length === 0) setSyncStates(syncSnapshots.current)
+        if (afterGap && states.length === 0) publishSyncStates(syncSnapshots.current)
       }, () => undefined)
     }
     const refreshMailAfterGap = () => {
@@ -911,6 +913,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       stopInitialOpen?.()
       stopResync()
       stop()
+      publishSyncStates({})
     }
   }, [client, accountIdentity, scheduleTreeReload, queryClient])
 
@@ -1466,6 +1469,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   // for every row whose content is unchanged so its memoized card can bail out.
   const lastEmailsRef = useRef<EmailSummary[]>([])
   const emails = useMemo(
+    // eslint-disable-next-line react-hooks/refs -- the previous rows are kept in a ref on purpose: reusing unchanged rows happens during render
     () => reuseUnchanged(lastEmailsRef.current, [...new Map((pages ?? []).flatMap((page) => page.items).map((email) => [email.id, email])).values()]),
     [pages],
   )

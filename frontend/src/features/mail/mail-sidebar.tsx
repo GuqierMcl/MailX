@@ -1,7 +1,7 @@
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { errorText } from '@/i18n/errors'
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { DragDropProvider, useDragDropMonitor, useDroppable } from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
 import { OptimisticSortingPlugin } from '@dnd-kit/dom/sortable'
@@ -345,7 +345,7 @@ function specialRoleLabel(role: SpecialRoleOption): string {
   }
 }
 
-export function MailSidebar(props: MailSidebarProps) {
+function MailSidebarImpl(props: MailSidebarProps) {
   const { hasProvider } = useMailDnd()
   if (hasProvider) {
     return <MailSidebarInner {...props} />
@@ -4145,3 +4145,6 @@ function SyncFailureAction({ failure, account, defaultNetworkRoute }: {
     </Tooltip>
   )
 }
+
+/** Memoized so a Workbench re-render caused by unrelated state does not redraw this component. */
+export const MailSidebar = memo(MailSidebarImpl)

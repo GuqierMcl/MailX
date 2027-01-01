@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ContextMenu as ContextMenuPrimitive } from '@base-ui/react/context-menu'
 import { defaultRangeExtractor, useVirtualizer, type Range, type Virtualizer } from '@tanstack/react-virtual'
 import { t } from '@/i18n'
@@ -308,7 +308,7 @@ const HEADER_FOLD_CATEGORY_ACTIONS_WIDTH = 440
 const HEADER_FOLD_SELECT_WIDTH = 340
 const HEADER_COMPACT_VIEW_PILL_WIDTH = 310
 
-export function EmailList(props: EmailListProps) {
+function EmailListImpl(props: EmailListProps) {
   useTranslation()
   const { title, account, accountName, accountScopeControl, contact, categoryHeading, inboxViewControl, activeTag, filter, onFilterChange, selection, selectionActions, emptyFolderAction, sentView = false, blockedView = false, emails } = props
   const headerRef = useRef<HTMLDivElement>(null)
@@ -2064,3 +2064,6 @@ function HistoryCoveragePrompt({ dateSearch, ...historyCoverage }: HistoryCovera
     </div>
   )
 }
+
+/** Memoized so a Workbench re-render caused by unrelated state does not redraw this component. */
+export const EmailList = memo(EmailListImpl)
