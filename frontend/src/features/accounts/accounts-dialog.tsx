@@ -1,5 +1,6 @@
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
+import { filterSyncStates, useSyncStates } from '../mail/mail-sync-store'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -77,7 +78,11 @@ type AccountsDialogProps = {
  * the right. The profile saves as it is edited; the connection is shown as a
  * summary and changed in its own dialog.
  */
-export function AccountsDialog({ client, target, accounts, syncStates, onClose, onAccountsChanged, onAddAccount, profiles }: AccountsDialogProps) {
+export function AccountsDialog({ client, target, accounts, syncStates: syncStatesProp, onClose, onAccountsChanged, onAddAccount, profiles }: AccountsDialogProps) {
+  // An open dialog refreshes its sync indicators from the store instead of waiting for
+  // a workbench re-render; the prop remains the fallback when the store is empty.
+  const subscribedSyncStates = useSyncStates()
+  const syncStates = Object.keys(subscribedSyncStates).length > 0 ? filterSyncStates(subscribedSyncStates, accounts) : syncStatesProp
   useTranslation()
   const [showProfiles, setShowProfiles] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)

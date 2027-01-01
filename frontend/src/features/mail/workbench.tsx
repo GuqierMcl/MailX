@@ -154,6 +154,8 @@ import { type AddressActions } from './address-popover'
 import { parseMailtoUrl, sanitizeDraftRecipient } from './mailto'
 import { useMailStateChanges } from './use-mail-state-changes'
 import { filterSyncStates, liveSyncStates, publishSyncStates, subscribeSyncStates, useSyncSelector, useSyncStates } from './mail-sync-store'
+import { useStableCallback } from '@/hooks/use-stable-callback'
+import { noteWorkbenchRender } from './workbench-render-stats'
 import { refreshEmailListFirstPage, trimInactiveEmailLists } from './mail-list-cache'
 import { forgetUserRemovals, removeAsUser, removedByUser } from './own-removals'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
@@ -302,6 +304,7 @@ type OpenedState = OpenedEmail & { source: string | null; swipeAction?: SwipeRea
 type ContactView = NavigationContact
 
 export function Workbench({ client }: { client: MailxClient }) {
+  if (import.meta.env.MODE === 'test') noteWorkbenchRender()
   useTranslation()
   const queryClient = useQueryClient()
   // Shares the cache with `ContactDirectoryProvider`; used here to widen the
@@ -4303,6 +4306,45 @@ export function Workbench({ client }: { client: MailxClient }) {
         return { mode, initialAct: (mode === 'firstRun' && !skipWelcome ? 'welcome' : 'account') as OnboardingAct }
       })()
     : null)
+  // Stable identities for the sidebar's inline callbacks: MailSidebar and
+  // MailRail are memo() boundaries, and rebuilding these closures on every
+  // workbench render used to defeat the memo and redraw the whole sidebar.
+  const openAccountsMenu = useStableCallback((accountId?: string) => setAccountsTarget(accountId ? { accountId } : {}))
+  const openSidebarSettings = useStableCallback(() => openSettings())
+  const openWebAccountSettings = useStableCallback(() => setSettings({ section: 'webAccount' }))
+  const composeFromSidebar = useStableCallback((intent?: OpenIntent) => void compose.compose(intent))
+  const refreshAccountFromSidebar = useStableCallback((accountId: string) => client.refreshSync(accountId))
+  const toggleAccountMute = useStableCallback((account: Account, muted: boolean) => {
+    const current = settingsQuery.data?.settings.notifications.mutedAccounts
+    if (!current) return
+    const next = new Set(current)
+    if (muted) next.add(account.id)
+    else next.delete(account.id)
+    updateNotifications.mutate(
+      { mutedAccounts: [...next].sort() },
+      {
+        onSuccess: () => {
+          toast.success(
+            muted
+              ? t('mail:accountMenu.notificationsMuted', { name: account.displayName })
+              : t('mail:accountMenu.notificationsUnmuted', { name: account.displayName }),
+          )
+        },
+        onError: (cause) => {
+          toast.error(t('mail:accountMenu.notificationsUpdateFailed'), { description: errorText(cause) })
+        },
+      },
+    )
+  })
+  const reorderSidebarTags = useStableCallback(async (tagIds: string[]) => { await mailTags.reorderTags(tagIds) })
+  const createRuleFromSidebarTag = useStableCallback((tag: MailTag) => setSettings({
+    section: 'contacts',
+    contactsTab: 'incoming',
+    ruleDraft: { addTagIds: [tag.id], nameSuggestion: tag.name },
+  }))
+  const updateSidebarSettings = useStableCallback((sidebar: SidebarSettings) => updateLayout.mutate({ sidebar }))
+  const customizeSidebar = useStableCallback(() => setSettings({ section: 'appearance', appearanceSection: 'sidebar' }))
+
   if (activeOnboarding) {
     return (
       <>
@@ -4691,10 +4733,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     defaultNetworkRoute: settingsQuery.data?.settings.network.route,
     mailbox: activeMailbox,
     onSelect: selectMailbox,
-    onOpenAccounts: (accountId?: string) => setAccountsTarget(accountId ? { accountId } : {}),
-    onOpenSettings: () => openSettings(),
-    onOpenWebAccount: () => setSettings({ section: 'webAccount' }),
-    onCompose: (intent?: OpenIntent) => void compose.compose(intent),
+    onOpenAccounts: openAccountsMenu,
+    onOpenSettings: openSidebarSettings,
+    onOpenWebAccount: openWebAccountSettings,
+    onCompose: composeFromSidebar,
     composing: compose.busy,
     draftCount,
     draftCountsByAccount,
@@ -4702,34 +4744,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     outboxCountsByAccount,
     reminders: reminders.snapshot,
     showBlocked: senderRules.blockedCount > 0 || blockedView,
-    onRefresh: (accountId: string) => client.refreshSync(accountId),
+    onRefresh: refreshAccountFromSidebar,
     onChangeAccountColor: changeAccountColor,
     notificationsEnabled: settingsQuery.data?.settings.notifications.enabled ?? false,
     mutedAccountIds: settingsQuery.data?.settings.notifications.mutedAccounts,
-    onToggleAccountMute: settingsQuery.data
-      ? (account: Account, muted: boolean) => {
-          const current = settingsQuery.data?.settings.notifications.mutedAccounts
-          if (!current) return
-          const next = new Set(current)
-          if (muted) next.add(account.id)
-          else next.delete(account.id)
-          updateNotifications.mutate(
-            { mutedAccounts: [...next].sort() },
-            {
-              onSuccess: () => {
-                toast.success(
-                  muted
-                    ? t('mail:accountMenu.notificationsMuted', { name: account.displayName })
-                    : t('mail:accountMenu.notificationsUnmuted', { name: account.displayName }),
-                )
-              },
-              onError: (cause) => {
-                toast.error(t('mail:accountMenu.notificationsUpdateFailed'), { description: errorText(cause) })
-              },
-            },
-          )
-        }
-      : undefined,
+    onToggleAccountMute: settingsQuery.data ? toggleAccountMute : undefined,
     client,
     onFoldersChanged: refreshAccounts,
     onMarkScopeRead: requestScopedMarkRead,
@@ -4737,17 +4756,13 @@ export function Workbench({ client }: { client: MailxClient }) {
     onCreateTag: mailTags.createTag,
     onUpdateTag: mailTags.updateTag,
     onDeleteTag: mailTags.deleteTag,
-    onReorderTags: async (tagIds: string[]) => { await mailTags.reorderTags(tagIds) },
-    onCreateRuleFromTag: (tag: MailTag) => setSettings({
-      section: 'contacts',
-      contactsTab: 'incoming',
-      ruleDraft: { addTagIds: [tag.id], nameSuggestion: tag.name },
-    }),
+    onReorderTags: reorderSidebarTags,
+    onCreateRuleFromTag: createRuleFromSidebarTag,
     offlineStatuses,
     globalOfflineActive: (settingsQuery.data?.settings.mail.offlineWindow ?? 'off') !== 'off',
     sidebar: settingsQuery.data?.settings.layout.sidebar,
-    onUpdateSidebar: (sidebar: SidebarSettings) => updateLayout.mutate({ sidebar }),
-    onCustomizeSidebar: () => setSettings({ section: 'appearance', appearanceSection: 'sidebar' }),
+    onUpdateSidebar: updateSidebarSettings,
+    onCustomizeSidebar: customizeSidebar,
     sidebarMotion,
     sidebarFolderStyle,
   }
