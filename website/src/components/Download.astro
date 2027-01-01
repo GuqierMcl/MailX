@@ -1,11 +1,13 @@
 ---
 import Site from '../layouts/Site.astro'
-import { STRINGS, type Locale } from '../i18n'
+import { STRINGS, localePath, type Locale } from '../i18n'
 import { RELEASES_URL, formatSize, latestRelease, type Download, type DownloadId, type LinuxArchitecture } from '../lib/release'
 
 interface Props { locale: Locale }
 const { locale } = Astro.props
 const t = STRINGS[locale].download
+const dockerCmdGithub = 'docker run -d --name mailx --restart unless-stopped -p 8080:8080 -v mailx-data:/data ghcr.io/guqiermcl/mailx-server:latest'
+const dockerCmdCnb = 'docker run -d --name mailx --restart unless-stopped -p 8080:8080 -v mailx-data:/data docker.cnb.cool/nieex/mailx/mailx-server:latest'
 const release = await latestRelease()
 const find = (id: DownloadId): Download | undefined => release?.downloads[id]
 type Link = { id: string; label: string; download: Download | undefined }
@@ -107,6 +109,30 @@ const groups: { os: string; name: string; note: string; extra: string | null; co
     ) : (
       <section class="glass card fallback"><p>{t.fallback}</p><a class="button primary" href={`${RELEASES_URL}/latest`}>GitHub</a></section>
     )}
+    <section class="glass card self-host" data-reveal>
+      <div class="self-host-head">
+        <div>
+          <h2>{t.selfHost.title}</h2>
+          <p class="muted note">{t.selfHost.note}</p>
+        </div>
+        <a class="button" href={localePath(locale, '/docs/self-hosting/')}>{t.selfHost.guide} →</a>
+      </div>
+      <div class="command" data-cmd-github={dockerCmdGithub} data-cmd-cnb={dockerCmdCnb}>
+        <p class="muted command-label">{t.selfHost.commandLabel}</p>
+        <div class="command-box">
+          <code>{dockerCmdGithub}</code>
+          <button
+            type="button"
+            class="copy"
+            data-copy={dockerCmdGithub}
+            data-copy-label={t.selfHost.copy}
+            data-copied-label={t.selfHost.copied}
+          >
+            {t.selfHost.copy}
+          </button>
+        </div>
+      </div>
+    </section>
     <p class="muted more" data-reveal>
       {t.updates}{' '}
       <a href={RELEASES_URL}>{t.allReleases}</a>
@@ -168,7 +194,8 @@ const groups: { os: string; name: string; note: string; extra: string | null; co
   const sourceSwitch = document.querySelector<HTMLElement>('.source-switch')
   const sourceButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.source-switch button[data-source]'))
   const downloadLinks = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[data-href-github][data-href-cnb]'))
-  if (sourceSwitch && sourceButtons.length > 0 && downloadLinks.length > 0) {
+  const sourceCommands = Array.from(document.querySelectorAll<HTMLElement>('[data-cmd-github][data-cmd-cnb]'))
+  if (sourceSwitch && sourceButtons.length > 0 && (downloadLinks.length > 0 || sourceCommands.length > 0)) {
     sourceSwitch.hidden = false
   }
   for (const button of sourceButtons) {
@@ -180,6 +207,14 @@ const groups: { os: string; name: string; note: string; extra: string | null; co
       for (const anchor of downloadLinks) {
         const nextHref = source === 'cnb' ? anchor.dataset.hrefCnb : anchor.dataset.hrefGithub
         if (nextHref) anchor.href = nextHref
+      }
+      for (const box of sourceCommands) {
+        const nextCmd = source === 'cnb' ? box.dataset.cmdCnb : box.dataset.cmdGithub
+        if (!nextCmd) continue
+        const code = box.querySelector('code')
+        const copyButton = box.querySelector<HTMLButtonElement>('button[data-copy]')
+        if (code) code.textContent = nextCmd
+        if (copyButton) copyButton.dataset.copy = nextCmd
       }
     })
   }
@@ -263,6 +298,10 @@ const groups: { os: string; name: string; note: string; extra: string | null; co
   }
   .copy:hover { color: var(--mx-text); background: var(--mx-island); }
   .featured .command-label { text-align: center; }
+  .self-host { margin-top: 1.75rem; }
+  .self-host-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 1rem 1.5rem; }
+  .self-host-head .note { max-width: 62ch; }
+  .self-host .command-box code { min-width: 0; overflow-wrap: anywhere; }
   .more { margin: 2.5rem 0 0; font-size: 0.95rem; text-align: center; }
   .fallback { display: grid; gap: 1rem; justify-items: start; }
 

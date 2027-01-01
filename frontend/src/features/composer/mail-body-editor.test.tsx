@@ -3,6 +3,7 @@ import { createRef, lazy, StrictMode, Suspense } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Editor } from '@tiptap/core'
+import { NodeSelection } from '@tiptap/pm/state'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -40,6 +41,26 @@ function key(editor: Editor, value: string, modifiers: KeyboardEventInit = {}) {
   const event = new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true, ...modifiers })
   editor.view.dom.dispatchEvent(event)
   return event
+}
+
+function press(editor: Editor, value: string, modifiers: KeyboardEventInit = {}) {
+  let event: KeyboardEvent | null = null
+  act(() => {
+    event = key(editor, value, modifiers)
+  })
+  return event!
+}
+
+function textEnd(editor: Editor, text: string) {
+  let end = -1
+  editor.state.doc.descendants((node, pos) => {
+    if (node.isText && node.textContent?.includes(text)) {
+      end = pos + node.textContent.indexOf(text) + text.length
+      return false
+    }
+  })
+  if (end < 0) throw new Error(`text not found: ${text}`)
+  return end
 }
 
 describe('mail editor schema and clipboard', () => {
@@ -110,6 +131,151 @@ describe('mail editor schema and clipboard', () => {
     expect(editor.getHTML()).toBe('<p>body<br></p>')
     key(editor, 'Enter')
     expect(editor.getHTML()).toBe('<p>body<br></p><p></p>')
+  })
+
+  it('starts an unindented paragraph after Enter in indented paragraphs and headings', () => {
+    const paragraph = engine('<p data-indent="2">Alpha</p>')
+    paragraph.commands.setTextSelection(textEnd(paragraph, 'Alpha'))
+    expect(key(paragraph, 'Enter').defaultPrevented).toBe(true)
+    expect(paragraph.getHTML()).toBe('<p data-indent="2">Alpha</p><p></p>')
+    expect(paragraph.state.selection.$from.parent.type.name).toBe('paragraph')
+    expect(paragraph.state.selection.$from.parentOffset).toBe(0)
+    expect(paragraph.state.selection.$from.parent.attrs.indent).toBeNull()
+
+    paragraph.commands.undo()
+    expect(paragraph.getHTML()).toBe('<p data-indent="2">Alpha</p>')
+    paragraph.commands.redo()
+    expect(paragraph.getHTML()).toBe('<p data-indent="2">Alpha</p><p></p>')
+
+    const mid = engine('<p data-indent="3">AlphaBeta</p>')
+    mid.commands.setTextSelection(textEnd(mid, 'Alpha'))
+    expect(key(mid, 'Enter').defaultPrevented).toBe(true)
+    expect(mid.getHTML()).toBe('<p data-indent="3">Alpha</p><p>Beta</p>')
+    expect(mid.state.selection.$from.parentOffset).toBe(0)
+
+    const heading = engine('<h2 data-indent="2">Title</h2>')
+    heading.commands.setTextSelection(textEnd(heading, 'Title'))
+    expect(key(heading, 'Enter').defaultPrevented).toBe(true)
+    expect(heading.getHTML()).toBe('<h2 data-indent="2">Title</h2><p></p>')
+    expect(heading.state.selection.$from.parent.type.name).toBe('paragraph')
+    expect(heading.state.selection.$from.parent.attrs.indent).toBeNull()
+
+    const headingMid = engine('<h2 data-indent="1">AlphaBeta</h2>')
+    headingMid.commands.setTextSelection(textEnd(headingMid, 'Alpha'))
+    expect(key(headingMid, 'Enter').defaultPrevented).toBe(true)
+    expect(headingMid.getHTML()).toBe('<h2 data-indent="1">Alpha</h2><h2>Beta</h2>')
+    expect(headingMid.state.selection.$from.parentOffset).toBe(0)
+
+    const softBreak = engine('<p data-indent="2">Alpha</p>')
+    softBreak.commands.setTextSelection(textEnd(softBreak, 'Alpha'))
+    expect(key(softBreak, 'Enter', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(softBreak.getHTML()).toBe('<p data-indent="2">Alpha<br></p>')
+  })
+
+  it('preserves indent at offset 0 on Enter, lifts empty indented blocks in blockquotes, and keeps storedMarks and valid attrs', () => {
+    // Offset 0 in an indented paragraph inserts an unindented paragraph above and keeps caret in the original indented block.
+    const paraStart = engine('<p data-indent="2">Alpha</p>')
+    paraStart.commands.setTextSelection(1)
+    expect(key(paraStart, 'Enter').defaultPrevented).toBe(true)
+    expect(paraStart.getHTML()).toBe('<p></p><p data-indent="2">Alpha</p>')
+    expect(paraStart.state.selection.$from.parent.type.name).toBe('paragraph')
+    expect(paraStart.state.selection.$from.parentOffset).toBe(0)
+    expect(paraStart.state.selection.$from.parent.attrs.indent).toBe(2)
+    paraStart.commands.undo()
+    expect(paraStart.getHTML()).toBe('<p data-indent="2">Alpha</p>')
+
+    // Offset 0 in an indented heading keeps heading type, level, and indent on the original block.
+    const headingStart = engine('<h2 data-indent="2">Title</h2>')
+    headingStart.commands.setTextSelection(1)
+    expect(key(headingStart, 'Enter').defaultPrevented).toBe(true)
+    expect(headingStart.getHTML()).toBe('<p></p><h2 data-indent="2">Title</h2>')
+    expect(headingStart.state.selection.$from.parent.type.name).toBe('heading')
+    expect(headingStart.state.selection.$from.parent.attrs.level).toBe(2)
+    expect(headingStart.state.selection.$from.parent.attrs.indent).toBe(2)
+    expect(headingStart.state.selection.$from.parentOffset).toBe(0)
+    headingStart.commands.undo()
+    expect(headingStart.getHTML()).toBe('<h2 data-indent="2">Title</h2>')
+
+    // Splitting at the end of an indented heading converts the new paragraph without leaking `level`.
+    const headingEnd = engine('<h2 data-indent="2">Title</h2>')
+    headingEnd.commands.setTextSelection(textEnd(headingEnd, 'Title'))
+    expect(key(headingEnd, 'Enter').defaultPrevented).toBe(true)
+    expect(headingEnd.getHTML()).toBe('<h2 data-indent="2">Title</h2><p></p>')
+    expect('level' in headingEnd.state.selection.$from.parent.attrs).toBe(false)
+
+    // Inline NodeSelection inside an indented block must not be mis-split or lose indent.
+    const nodeSel = engine('<p data-indent="2">a<img src="cid:a@x.test">b</p>')
+    let imagePos = -1
+    nodeSel.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'inlineImage') {
+        imagePos = pos
+        return false
+      }
+    })
+    expect(imagePos).toBeGreaterThan(0)
+    nodeSel.view.dispatch(nodeSel.state.tr.setSelection(NodeSelection.create(nodeSel.state.doc, imagePos)))
+    key(nodeSel, 'Enter')
+    expect(nodeSel.getHTML()).toContain('data-indent="2"')
+
+    // Empty indented paragraph inside a blockquote exits the blockquote cleanly with indent cleared.
+    const emptyQuote = engine('<blockquote><p data-indent="2"></p></blockquote>')
+    emptyQuote.commands.setTextSelection(2)
+    expect(key(emptyQuote, 'Enter').defaultPrevented).toBe(true)
+    expect(emptyQuote.getHTML()).toBe('<p></p>')
+    expect(emptyQuote.state.selection.$from.depth).toBe(1)
+    expect(emptyQuote.state.selection.$from.parent.attrs.indent).toBeNull()
+    emptyQuote.commands.undo()
+    expect(emptyQuote.getHTML()).toBe('<blockquote><p data-indent="2"></p></blockquote>')
+
+    // Trailing empty indented paragraph in a blockquote exits cleanly without leaving a blank indented block.
+    const trailingQuote = engine('<blockquote><p>Quoted</p><p data-indent="2"></p></blockquote>')
+    trailingQuote.commands.setTextSelection(textEnd(trailingQuote, 'Quoted') + 2)
+    expect(key(trailingQuote, 'Enter').defaultPrevented).toBe(true)
+    expect(trailingQuote.getHTML()).toBe('<blockquote><p>Quoted</p></blockquote><p></p>')
+    trailingQuote.commands.undo()
+    expect(trailingQuote.getHTML()).toBe('<blockquote><p>Quoted</p><p data-indent="2"></p></blockquote>')
+
+    // Top-level empty indented paragraph clears its indent in place in a single undo step.
+    const emptyTop = engine('<p data-indent="2"></p>')
+    emptyTop.commands.setTextSelection(1)
+    expect(key(emptyTop, 'Enter').defaultPrevented).toBe(true)
+    expect(emptyTop.getHTML()).toBe('<p></p>')
+    expect(emptyTop.state.selection.$from.parent.attrs.indent).toBeNull()
+    emptyTop.commands.undo()
+    expect(emptyTop.getHTML()).toBe('<p data-indent="2"></p>')
+
+    // Splitting an indented paragraph preserves active marks and pending storedMarks.
+    const marked = engine('<p data-indent="2"><strong><span data-color="red">Alpha</span></strong></p>')
+    marked.commands.setTextSelection(textEnd(marked, 'Alpha'))
+    expect(key(marked, 'Enter').defaultPrevented).toBe(true)
+    typeText(marked, 'Beta')
+    expect(marked.getHTML()).toBe('<p data-indent="2"><strong><span data-color="red">Alpha</span></strong></p><p><strong><span data-color="red">Beta</span></strong></p>')
+
+    const pendingMarks = engine('<p data-indent="2"></p>')
+    pendingMarks.commands.setTextSelection(1)
+    pendingMarks.commands.setBold()
+    pendingMarks.commands.setMailColor('blue')
+    expect(key(pendingMarks, 'Enter').defaultPrevented).toBe(true)
+    typeText(pendingMarks, 'Typed')
+    expect(pendingMarks.getHTML()).toBe('<p><strong><span data-color="blue">Typed</span></strong></p>')
+  })
+
+  it('keeps list Enter nesting and exits an empty list item into an unindented paragraph', () => {
+    const editor = engine('<ul><li><p>one</p><ul><li><p>two</p></li></ul></li></ul>')
+    editor.commands.setTextSelection(textEnd(editor, 'two'))
+    expect(key(editor, 'Enter').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<ul><li><p>one</p><ul><li><p>two</p></li><li><p></p></li></ul></li></ul>')
+    expect(editor.getHTML()).not.toContain('data-indent')
+    expect(editor.state.selection.$from.parent.type.name).toBe('paragraph')
+
+    editor.commands.setContent('<ul><li><p>one</p></li></ul>')
+    editor.commands.setTextSelection(textEnd(editor, 'one'))
+    expect(key(editor, 'Enter').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<ul><li><p>one</p></li><li><p></p></li></ul>')
+    expect(key(editor, 'Enter').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<ul><li><p>one</p></li></ul><p></p>')
+    expect(editor.state.selection.$from.parent.type.name).toBe('paragraph')
+    expect(editor.state.selection.$from.parent.attrs.indent).toBeNull()
   })
 
   it('does not inject a style element into the strict-CSP page', () => {
@@ -607,14 +773,18 @@ describe('MailBodyEditor', () => {
     expect(body.querySelector<HTMLHRElement>('hr')?.style.width).toBe('')
     expect(editor.getHTML()).not.toContain('data-rule-width')
 
-    // Tab outside a list never traps keyboard navigation; inside a list it nests and Shift+Tab lifts.
-    // On an unindented plain paragraph, Increase indent is enabled (for block indent) while Decrease indent stays disabled.
+    // Tab indents the plain paragraph without moving focus; inside a list it nests and Shift+Tab lifts.
+    // On an unindented plain paragraph, Increase indent is enabled (for block indent) while Decrease indent starts disabled.
     act(() => {
       editor.commands.setContent('<ul><li><p>one</p></li><li><p>two</p></li></ul><p>plain</p>')
       editor.commands.setTextSelection(editor.state.doc.content.size - 2)
     })
-    expect(key(editor, 'Tab').defaultPrevented).toBe(false)
+    expect(press(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toContain('<p data-indent="1">plain</p>')
     expect(screen.getByRole('button', { name: '增加缩进' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '减少缩进' })).toBeEnabled()
+    expect(press(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toContain('<p>plain</p>')
     expect(screen.getByRole('button', { name: '减少缩进' })).toBeDisabled()
 
     // On the first item of a list, sinking is unavailable while lifting out of the list remains available.
@@ -703,6 +873,218 @@ describe('MailBodyEditor', () => {
     })
     await userEvent.click(screen.getByRole('button', { name: '无序列表' }))
     expect(editor.getHTML()).toBe('<ul><li><p>Item</p></li></ul>')
+  })
+
+  it('indents and outdents paragraphs with Tab / Shift+Tab, including multi-paragraph selections and undo/redo', async () => {
+    const { onChange, editorRef, rerender } = renderEditor('<p>First</p><p>Second</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+
+    act(() => editorRef.current?.setSelection({ from: 2, to: 2 }))
+    expect(press(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(onChange).toHaveBeenLastCalledWith('<p data-indent="1">First</p><p>Second</p>')
+    expect(press(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p data-indent="2">First</p><p>Second</p>')
+    expect(press(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p data-indent="1">First</p><p>Second</p>')
+
+    // Each Tab / Shift+Tab is its own history step, so undo and redo move one level at a time.
+    await userEvent.click(screen.getByRole('button', { name: '撤销' }))
+    expect(editor.getHTML()).toBe('<p data-indent="2">First</p><p>Second</p>')
+    await userEvent.click(screen.getByRole('button', { name: '重做' }))
+    expect(editor.getHTML()).toBe('<p data-indent="1">First</p><p>Second</p>')
+
+    // A multi-paragraph selection updates every selected block and clamps at zero.
+    act(() => editorRef.current?.setSelection({ from: 2, to: 11 }))
+    expect(press(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(onChange).toHaveBeenLastCalledWith('<p data-indent="2">First</p><p data-indent="1">Second</p>')
+    expect(press(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p data-indent="1">First</p><p>Second</p>')
+    expect(press(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p>First</p><p>Second</p>')
+    expect(press(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p>First</p><p>Second</p>')
+
+    // Saved draft HTML reopens with the same controlled indentation.
+    rerender('<p data-indent="1">First</p><p data-indent="2">Second</p>')
+    expect(editor.getHTML()).toBe('<p data-indent="1">First</p><p data-indent="2">Second</p>')
+  })
+
+  it('nests and lifts list items with Tab / Shift+Tab without inserting tab characters', async () => {
+    const { onChange, editorRef } = renderEditor('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+
+    // A top-level first item cannot nest further, but Tab still keeps focus in the editor.
+    act(() => editorRef.current?.setSelection({ from: 3, to: 3 }))
+    expect(press(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+
+    act(() => editorRef.current?.setSelection({ from: 10, to: 10 }))
+    expect(press(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<ul><li><p>one</p><ul><li><p>two</p></li></ul></li></ul>')
+    expect(editor.getText()).not.toContain('\t')
+    expect(body.querySelector('li [data-indent]')).toBeNull()
+    expect(press(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+    expect(onChange).toHaveBeenLastCalledWith('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+  })
+
+  it('indents code block lines with spaces instead of tab characters, handles empty lines symmetrically, and spans adjacent code blocks', () => {
+    const editor = engine('<pre><code>alpha\nbeta</code></pre>')
+    editor.commands.setTextSelection({ from: 1, to: 11 })
+    expect(key(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<pre><code>  alpha\n  beta</code></pre>')
+    expect(editor.getText()).not.toContain('\t')
+    expect(key(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<pre><code>alpha\nbeta</code></pre>')
+    editor.commands.setTextSelection(4)
+    expect(key(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<pre><code>alp  ha\nbeta</code></pre>')
+
+    // Single-line Shift+Tab strips 1 space, 2 spaces, or a tab.
+    for (const prefix of [' ', '  ', '\t']) {
+      editor.commands.setContent(`<pre><code>${prefix}line</code></pre>`)
+      editor.commands.setTextSelection(textEnd(editor, 'line'))
+      expect(key(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+      expect(editor.getHTML()).toBe('<pre><code>line</code></pre>')
+    }
+
+    // Single-line partial selection indents the line start without overwriting selected text.
+    editor.commands.setContent('<pre><code>alpha</code></pre>')
+    editor.commands.setTextSelection({ from: 2, to: 5 })
+    expect(key(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<pre><code>  alpha</code></pre>')
+    expect(key(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<pre><code>alpha</code></pre>')
+
+    // Multi-line selection with leading, middle, and trailing empty lines skips empty lines symmetrically.
+    editor.commands.setContent('<pre><code>\nalpha\n\nbeta\n</code></pre>')
+    editor.commands.selectAll()
+    expect(key(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<pre><code>\n  alpha\n\n  beta\n</code></pre>')
+    expect(key(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<pre><code>\nalpha\n\nbeta\n</code></pre>')
+
+    // Cross-adjacent code blocks indent and outdent atomically in one undo step.
+    editor.commands.setContent('<pre><code>alpha\nbeta</code></pre><pre><code>gamma\ndelta</code></pre>')
+    editor.commands.setTextSelection({ from: 7, to: 18 })
+    expect(key(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<pre><code>alpha\n  beta</code></pre><pre><code>  gamma\ndelta</code></pre>')
+    expect(key(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<pre><code>alpha\nbeta</code></pre><pre><code>gamma\ndelta</code></pre>')
+    editor.commands.undo()
+    expect(editor.getHTML()).toBe('<pre><code>alpha\n  beta</code></pre><pre><code>  gamma\ndelta</code></pre>')
+  })
+
+  it('handles mixed list and paragraph selections consistently regardless of nesting depth', () => {
+    const single = engine('<ul><li><p>one</p></li><li><p>two</p></li></ul><p>plain</p>')
+    single.commands.setTextSelection({ from: textEnd(single, 'two') - 1, to: textEnd(single, 'plain') })
+    expect(key(single, 'Tab').defaultPrevented).toBe(true)
+    expect(single.getHTML()).not.toContain('data-indent')
+
+    const nested = engine('<ul><li><p>one</p><ul><li><p>two</p></li></ul></li></ul><p>plain</p>')
+    nested.commands.setTextSelection({ from: textEnd(nested, 'two') - 1, to: textEnd(nested, 'plain') })
+    expect(key(nested, 'Tab').defaultPrevented).toBe(true)
+    expect(nested.getHTML()).not.toContain('data-indent')
+
+    single.commands.setContent('<ul><li><p>one</p></li><li><p>two</p></li></ul><p data-indent="1">plain</p>')
+    single.commands.setTextSelection({ from: textEnd(single, 'two') - 1, to: textEnd(single, 'plain') })
+    expect(key(single, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(single.getHTML()).toContain('<p data-indent="1">plain</p>')
+
+    nested.commands.setContent('<ul><li><p>one</p><ul><li><p>two</p></li></ul></li></ul><p data-indent="1">plain</p>')
+    nested.commands.setTextSelection({ from: textEnd(nested, 'two') - 1, to: textEnd(nested, 'plain') })
+    expect(key(nested, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(nested.getHTML()).toContain('<p data-indent="1">plain</p>')
+  })
+
+  it('ignores Tab during IME composition without calling preventDefault, including inside lists without compositionStart', async () => {
+    const { onChange, editorRef } = renderEditor('<p>composition</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+    act(() => editorRef.current?.setSelection({ from: 3, to: 3 }))
+
+    // Without a preceding compositionStart, neither isComposing nor keyCode 229 may preventDefault().
+    const composingTab = key(editor, 'Tab', { isComposing: true })
+    expect(composingTab.defaultPrevented).toBe(false)
+    const imeKeyCodeTab = key(editor, 'Tab', { keyCode: 229 })
+    expect(imeKeyCodeTab.defaultPrevented).toBe(false)
+
+    fireEvent.compositionStart(body)
+    const midCompTab = key(editor, 'Tab', { isComposing: true, keyCode: 229 })
+    expect(midCompTab.defaultPrevented).toBe(false)
+    fireEvent.compositionEnd(body)
+    expect(onChange).not.toHaveBeenCalled()
+    expect(editor.getHTML()).toBe('<p>composition</p>')
+
+    // Inside a list item, downstream ListItem keymap must also leave IME Tab un-prevented.
+    act(() => {
+      editor.commands.setContent('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+      editor.commands.setTextSelection(textEnd(editor, 'two'))
+    })
+    expect(press(editor, 'Tab', { isComposing: true }).defaultPrevented).toBe(false)
+    expect(press(editor, 'Tab', { keyCode: 229 }).defaultPrevented).toBe(false)
+    expect(editor.getHTML()).toBe('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+  })
+
+  it('ignores modified Tab shortcuts and clamps max indent level 6 without moving focus', async () => {
+    renderEditor('<p data-indent="6">Max</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+    act(() => editor.commands.setTextSelection(2))
+
+    expect(press(editor, 'Tab', { ctrlKey: true }).defaultPrevented).toBe(false)
+    expect(press(editor, 'Tab', { metaKey: true }).defaultPrevented).toBe(false)
+    expect(press(editor, 'Tab', { altKey: true }).defaultPrevented).toBe(false)
+    expect(editor.getHTML()).toBe('<p data-indent="6">Max</p>')
+
+    expect(press(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p data-indent="6">Max</p>')
+  })
+
+  it('keeps table Shift+Tab at cell (0,0) and Tab row append at the last cell inside MailBodyEditor, and shows Tab in the full toolbar tooltip', async () => {
+    renderEditor('<table><tbody><tr><th><p>A</p></th><th><p>B</p></th></tr><tr><td><p>C</p></td><td><p>D</p></td></tr></tbody></table>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+
+    // Cell (0,0): Shift+Tab stays trapped without escaping or altering the table.
+    act(() => editor.commands.setTextSelection(textEnd(editor, 'A')))
+    expect(press(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.state.doc.firstChild?.childCount).toBe(2)
+
+    // Last cell (1,1): Tab appends a third row.
+    act(() => editor.commands.setTextSelection(textEnd(editor, 'D')))
+    expect(press(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.state.doc.firstChild?.childCount).toBe(3)
+
+    // On a plain paragraph in the composer, the Increase indent tooltip includes Tab.
+    act(() => {
+      editor.commands.setContent('<p>Hello</p>')
+      editor.commands.setTextSelection(2)
+    })
+    await userEvent.hover(screen.getByRole('button', { name: '增加缩进' }))
+    expect(await screen.findByText(/Tab/, { selector: '[data-slot=tooltip-content]' })).toBeInTheDocument()
+  })
+
+  it('keeps native Tab focus navigation on toolbar controls, locked drafts and non-composer editors', async () => {
+    const { rerender } = renderEditor('<p>Hello</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+    const toolbarTab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    screen.getByRole('button', { name: '粗体' }).dispatchEvent(toolbarTab)
+    expect(toolbarTab.defaultPrevented).toBe(false)
+
+    rerender('<p>Hello</p>', true)
+    expect(press(editor, 'Tab').defaultPrevented).toBe(false)
+    expect(editor.getHTML()).toBe('<p>Hello</p>')
+
+    const nonComposer = new Editor({ ...mailEditorOptions(null, null, { tabIndent: false }), content: '<p>Hello</p>' })
+    editors.push(nonComposer)
+    nonComposer.commands.setTextSelection(2)
+    expect(key(nonComposer, 'Tab').defaultPrevented).toBe(false)
+    expect(key(nonComposer, 'Tab', { shiftKey: true }).defaultPrevented).toBe(false)
+    expect(nonComposer.getHTML()).toBe('<p>Hello</p>')
   })
 
   it('toggles a first-line indent on paragraphs only, and clears it with Backspace or clear formatting', async () => {

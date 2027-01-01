@@ -1,6 +1,9 @@
 import { Extension, Mark, Node, textblockTypeInputRule, type Command, type Editor } from '@tiptap/core'
+import { liftEmptyBlock, splitBlockAs } from '@tiptap/pm/commands'
+import { closeHistory } from '@tiptap/pm/history'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
-import { Plugin, Selection } from '@tiptap/pm/state'
+import { Plugin, Selection, TextSelection, type EditorState } from '@tiptap/pm/state'
+import { isInTable } from '@tiptap/pm/tables'
 import { fontFamilyCss } from '@/lib/appearance'
 import {
   isMailColor, isMailFirstIndent, isMailFont, isMailFontSize, isMailHighlight, isMailIndent, isMailTextAlign,
@@ -374,6 +377,24 @@ function insideListItem(doc: ProseMirrorNode, pos: number): boolean {
   return false
 }
 
+/** Explicitly detects whether any part of the selection touches a `listItem`. */
+export function selectionHasListItem(state: EditorState): boolean {
+  const { selection, doc } = state
+  for (const range of selection.ranges) {
+    const { $from, $to } = range
+    if (insideListItem(doc, $from.pos) || insideListItem(doc, $to.pos)) return true
+    let found = false
+    doc.nodesBetween($from.pos, $to.pos, (node) => {
+      if (node.type.name === 'listItem') {
+        found = true
+        return false
+      }
+    })
+    if (found) return true
+  }
+  return false
+}
+
 function stepBlockIndent(delta: 1 | -1 | 0): Command {
   return ({ tr, dispatch }) => {
     const storedMarks = tr.storedMarks
@@ -408,7 +429,10 @@ function stepBlockIndent(delta: 1 | -1 | 0): Command {
         }
       })
     }
-    if (changed && tr.selection.empty) tr.setStoredMarks(storedMarks)
+    if (changed) {
+      if (dispatch) closeHistory(tr)
+      if (tr.selection.empty) tr.setStoredMarks(storedMarks)
+    }
     return applicable
   }
 }
@@ -479,50 +503,11 @@ export const MailBlockIndent = Extension.create({
       unsetMailFirstIndent: () => stepFirstIndent('clear'),
     }
   },
-  addProseMirrorPlugins() {
-    return [new Plugin({
-      appendTransaction(transactions, _oldState, newState) {
-        if (!transactions.some((transaction) => transaction.docChanged)) return null
-        let tr: typeof newState.tr | null = null
-        newState.doc.descendants((node, pos) => {
-          if (node.type.name !== 'paragraph' && node.type.name !== 'heading') return
-          if (!insideListItem(newState.doc, pos)) return
-          const indent = isMailIndent(node.attrs.indent) ? node.attrs.indent : null
-          const firstIndent = isMailFirstIndent(node.attrs.firstIndent) ? node.attrs.firstIndent : null
-          if (indent === null && firstIndent === null) return
-          tr ??= newState.tr
-          tr.setNodeMarkup(pos, undefined, { ...node.attrs, indent: null, firstIndent: null })
-        })
-        return tr
-      },
-    })]
-  },
-})
-
-/** Tab / Shift+Tab list nesting (without trapping focus outside lists) plus Mod+]/[ block indent. */
-export const MailListIndent = Extension.create({
-  name: 'mailListIndent',
   addKeyboardShortcuts() {
     return {
-      Tab: () => {
-        if (!this.editor.isActive('listItem')) return false
-        this.editor.commands.sinkListItem('listItem')
-        return true
-      },
-      'Shift-Tab': () => {
-        if (!this.editor.isActive('listItem')) return false
-        this.editor.commands.liftListItem('listItem')
-        return true
-      },
-      'Mod-]': () => this.editor.isActive('listItem')
-        ? this.editor.commands.sinkListItem('listItem')
-        : this.editor.commands.indentMailBlock(),
-      'Mod-[': () => this.editor.isActive('listItem')
-        ? this.editor.commands.liftListItem('listItem')
-        : this.editor.commands.outdentMailBlock(),
       Backspace: () => {
         const { empty, $from } = this.editor.state.selection
-        if (!empty || $from.parentOffset !== 0 || this.editor.isActive('listItem')) return false
+        if (!empty || $from.parentOffset !== 0 || selectionHasListItem(this.editor.state)) return false
         // At the start of a paragraph the first-line indent goes before the block indent,
         // so one Backspace undoes the last thing the author applied.
         if (isMailFirstIndent($from.parent.attrs.firstIndent)) return this.editor.commands.unsetMailFirstIndent()
@@ -530,5 +515,288 @@ export const MailListIndent = Extension.create({
         return this.editor.commands.outdentMailBlock()
       },
     }
+  },
+  addProseMirrorPlugins() {
+    const editor = this.editor
+    return [
+      new Plugin({
+        appendTransaction(transactions, _oldState, newState) {
+          if (!transactions.some((transaction) => transaction.docChanged)) return null
+          let tr: typeof newState.tr | null = null
+          newState.doc.descendants((node, pos) => {
+            if (node.type.name !== 'paragraph' && node.type.name !== 'heading') return
+            if (!insideListItem(newState.doc, pos)) return
+            const indent = isMailIndent(node.attrs.indent) ? node.attrs.indent : null
+            const firstIndent = isMailFirstIndent(node.attrs.firstIndent) ? node.attrs.firstIndent : null
+            if (indent === null && firstIndent === null) return
+            tr ??= newState.tr
+            tr.setNodeMarkup(pos, undefined, { ...node.attrs, indent: null, firstIndent: null })
+          })
+          return tr
+        },
+      }),
+      new Plugin({
+        props: {
+          handleKeyDown(view, event) {
+            if (event.key !== 'Enter') return false
+            if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false
+            if (event.isComposing || event.keyCode === 229 || view.composing) return false
+            if (!view.editable || !editor.isEditable) return false
+            if (selectionHasListItem(view.state)) return false
+            return splitIndentedBlock(editor, view)
+          },
+        },
+      }),
+    ]
+  },
+})
+
+const CODE_BLOCK_INDENT = '  '
+
+type CodeBlockSlice = {
+  blockStart: number
+  content: string
+  from: number
+  to: number
+  empty: boolean
+}
+
+function collectSelectedCodeBlocks(state: EditorState): CodeBlockSlice[] | null {
+  const { selection, doc } = state
+  if (selection.empty) {
+    const { $from } = selection
+    if ($from.parent.type.name !== 'codeBlock') return null
+    return [{
+      blockStart: $from.start(),
+      content: $from.parent.textContent,
+      from: $from.parentOffset,
+      to: $from.parentOffset,
+      empty: true,
+    }]
+  }
+  const byStart = new Map<number, CodeBlockSlice>()
+  let hasOtherTextblock = false
+  for (const range of selection.ranges) {
+    const rangeFrom = range.$from.pos
+    const rangeTo = range.$to.pos
+    doc.nodesBetween(rangeFrom, rangeTo, (node, pos) => {
+      if (hasOtherTextblock) return false
+      if (!node.isTextblock) return
+      if (node.type.name !== 'codeBlock') {
+        hasOtherTextblock = true
+        return false
+      }
+      const blockStart = pos + 1
+      const from = Math.max(0, rangeFrom - blockStart)
+      const to = Math.min(node.content.size, rangeTo - blockStart)
+      const existing = byStart.get(blockStart)
+      if (existing) {
+        existing.from = Math.min(existing.from, from)
+        existing.to = Math.max(existing.to, to)
+      } else {
+        byStart.set(blockStart, {
+          blockStart,
+          content: node.textContent,
+          from,
+          to,
+          empty: false,
+        })
+      }
+    })
+    if (hasOtherTextblock) return null
+  }
+  if (byStart.size === 0) return null
+  return [...byStart.values()].sort((a, b) => a.blockStart - b.blockStart)
+}
+
+function stepCodeBlockIndent(editor: Editor, blocks: readonly CodeBlockSlice[], direction: 1 | -1): void {
+  const tr = editor.state.tr
+  const removeLineIndent = (blockStart: number, content: string, start: number): boolean => {
+    const match = /^(?: {1,2}|\t)/.exec(content.slice(start))
+    if (!match) return false
+    tr.delete(blockStart + start, blockStart + start + match[0].length)
+    return true
+  }
+  // Apply edits in reverse document order so later changes never shift earlier block offsets.
+  for (const block of [...blocks].reverse()) {
+    const { blockStart, content, from, to, empty } = block
+    const starts = [0]
+    for (let index = 0; index < content.length; index += 1) {
+      if (content[index] === '\n') starts.push(index + 1)
+    }
+    const lineEnd = (start: number) => {
+      const next = content.indexOf('\n', start)
+      return next === -1 ? content.length : next
+    }
+    if (empty) {
+      if (direction === 1) {
+        tr.insertText(CODE_BLOCK_INDENT, blockStart + from)
+      } else {
+        let start = 0
+        for (const value of starts) if (value <= from) start = value
+        removeLineIndent(blockStart, content, start)
+      }
+    } else {
+      // Skip empty lines symmetrically so indent/outdent leave blank lines untouched.
+      const lines = starts
+        .filter((start) => {
+          const end = lineEnd(start)
+          return end > start && end > from && start < to
+        })
+        .reverse()
+      for (const start of lines) {
+        if (direction === 1) tr.insertText(CODE_BLOCK_INDENT, blockStart + start)
+        else removeLineIndent(blockStart, content, start)
+      }
+    }
+  }
+  if (!tr.docChanged) return
+  closeHistory(tr)
+  editor.view.dispatch(tr)
+}
+
+export type MailListIndentOptions = {
+  /** Whether Tab / Shift+Tab indent the document instead of moving focus to the next control. */
+  tabIndent: boolean
+}
+
+function splitIndentedBlock(editor: Editor, view: Editor['view']): boolean {
+  const { state } = view
+  const { selection } = state
+  if (!(selection instanceof TextSelection)) return false
+  const { $from, empty } = selection
+  const node = $from.parent
+  if ((node.type.name !== 'paragraph' && node.type.name !== 'heading') || !isMailIndent(node.attrs.indent)) return false
+  const storedMarks = state.storedMarks
+
+  if (empty && node.content.size === 0) {
+    if ($from.depth > 1 && !$from.node($from.depth - 1).type.spec.isolating) {
+      let handled = false
+      liftEmptyBlock(state, (tr) => {
+        const liftedFrom = tr.selection.$from
+        const liftedNode = liftedFrom.parent
+        if ((liftedNode.type.name === 'paragraph' || liftedNode.type.name === 'heading') && isMailIndent(liftedNode.attrs.indent)) {
+          tr.setNodeMarkup(liftedFrom.before(), undefined, { ...liftedNode.attrs, indent: null })
+        }
+        if (storedMarks) tr.setStoredMarks(storedMarks)
+        view.dispatch(tr)
+        handled = true
+      })
+      if (handled) return true
+    }
+    const tr = state.tr.setNodeMarkup($from.before(), undefined, { ...node.attrs, indent: null })
+    if (storedMarks) tr.setStoredMarks(storedMarks)
+    tr.scrollIntoView()
+    view.dispatch(tr)
+    return true
+  }
+
+  if (empty && $from.parentOffset === 0 && node.content.size > 0) {
+    const paragraphType = state.schema.nodes.paragraph
+    if (!paragraphType) return false
+    const parentNode = $from.node($from.depth - 1)
+    const index = $from.index($from.depth - 1)
+    if (!parentNode.canReplaceWith(index, index, paragraphType)) return false
+    const emptyParagraph = paragraphType.create()
+    const tr = state.tr.insert($from.before(), emptyParagraph)
+    tr.setSelection(TextSelection.create(tr.doc, $from.pos + emptyParagraph.nodeSize))
+    if (storedMarks) tr.setStoredMarks(storedMarks)
+    tr.scrollIntoView()
+    view.dispatch(tr)
+    return true
+  }
+
+  const split = splitBlockAs((parent, atEnd) => {
+    if (parent.type.name !== 'paragraph' && parent.type.name !== 'heading') return null
+    const paragraphType = state.schema.nodes.paragraph
+    if (atEnd && parent.type.name === 'heading' && paragraphType) {
+      const validAttrs = paragraphType.create().attrs
+      const attrs: Record<string, unknown> = { indent: null }
+      for (const key of Object.keys(validAttrs)) {
+        if (key !== 'indent' && Object.prototype.hasOwnProperty.call(parent.attrs, key)) {
+          attrs[key] = parent.attrs[key]
+        }
+      }
+      return { type: paragraphType, attrs }
+    }
+    return { type: parent.type, attrs: { ...parent.attrs, indent: null } }
+  })
+  return split(state, (tr) => {
+    const marks = state.storedMarks || (state.selection.$to.parentOffset && state.selection.$from.marks())
+    if (marks) tr.ensureMarks(marks.filter((mark) => editor.extensionManager.splittableMarks.includes(mark.type.name)))
+    view.dispatch(tr)
+  })
+}
+
+/** Tab / Shift+Tab indent blocks or nest list items, without moving focus; Mod+]/[ stays available. */
+export const MailListIndent = Extension.create<MailListIndentOptions>({
+  name: 'mailListIndent',
+  // Keep priority below MailTable (default 100) so table Tab / Shift+Tab cell navigation
+  // and last-cell row append always run first regardless of extension registration order.
+  priority: 50,
+  addOptions() {
+    return { tabIndent: true }
+  },
+  addKeyboardShortcuts() {
+    return {
+      'Mod-]': () => selectionHasListItem(this.editor.state)
+        ? this.editor.commands.sinkListItem('listItem')
+        : this.editor.commands.indentMailBlock(),
+      'Mod-[': () => selectionHasListItem(this.editor.state)
+        ? this.editor.commands.liftListItem('listItem')
+        : this.editor.commands.outdentMailBlock(),
+    }
+  },
+  addProseMirrorPlugins() {
+    const editor = this.editor
+    const tabIndent = this.options.tabIndent
+    return [new Plugin({
+      props: {
+        handleDOMEvents: {
+          keydown(view, event) {
+            // During IME composition (including keydown before view.composing flips),
+            // bypass ProseMirror's keydown/keymap pipeline (ListItem, MailTable, MailListIndent)
+            // without calling preventDefault(), so the IME receives Tab natively.
+            if (event.key === 'Tab' && (event.isComposing || event.keyCode === 229 || view.composing)) {
+              return true
+            }
+            return false
+          },
+        },
+        handleKeyDown(view, event) {
+          if (event.key !== 'Tab' || event.ctrlKey || event.metaKey || event.altKey) return false
+          // Never block the IME from receiving Tab during composition.
+          if (event.isComposing || event.keyCode === 229 || view.composing) return false
+          if (!view.editable || !editor.isEditable) return false
+          const direction = event.shiftKey ? -1 : 1
+          if (!tabIndent) {
+            // Template / signature editors keep native Tab on ordinary blocks, while
+            // preserving pre-PR list-item Tab / Shift+Tab fallback (e.g. first list item
+            // stays inside the editor instead of jumping focus out).
+            if (!selectionHasListItem(view.state)) return false
+            if (direction === 1) editor.commands.sinkListItem('listItem')
+            else editor.commands.liftListItem('listItem')
+            return true
+          }
+          // MailTable (priority 100) runs before MailListIndent (priority 50). Reaching here
+          // inside a table means boundary navigation (e.g. Shift+Tab at cell (0,0)); keep focus
+          // in the composer instead of indenting or escaping.
+          if (isInTable(view.state)) return true
+          if (selectionHasListItem(view.state)) {
+            if (direction === 1) editor.commands.sinkListItem('listItem')
+            else editor.commands.liftListItem('listItem')
+            return true
+          }
+          const codeBlocks = collectSelectedCodeBlocks(view.state)
+          if (codeBlocks) {
+            stepCodeBlockIndent(editor, codeBlocks, direction)
+            return true
+          }
+          if (direction === 1) editor.commands.indentMailBlock()
+          else editor.commands.outdentMailBlock()
+          return true
+        },
+      },
+    })]
   },
 })

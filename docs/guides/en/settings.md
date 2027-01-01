@@ -5,7 +5,7 @@ description: Customize theme and layout, control notifications and background be
 
 Press `Cmd + ,` (macOS) or `Ctrl + ,` (Windows / Linux), or open **Settings** from the app menu, to tailor MailX to your workflow. Click **MailX and the version number** at the bottom left of Settings to see updates and project information.
 
-To find a setting quickly, type a title, description or category into the **Search settings** box at the top of the settings navigation (Pinyin initials work for Chinese, and either language can be searched from the other interface). Results list concrete settings with their category; click a result or press Enter to jump to that section, scroll to the setting and briefly highlight it. Press Esc to clear the search and return to the normal navigation.
+To find a setting quickly, type a title, description or category into the **Search settings** box at the top of the settings navigation (Pinyin initials work for Chinese, and either language can be searched from the other interface). Results list concrete settings with their category; click a result or press Enter to jump to that section, scroll to the setting and briefly highlight it. Your search text stays, so you can go on to the other results; in a narrow window the list folds away first, and clicking the search box brings it back. Press Esc or the clear button in the search box to clear the search and return to the normal navigation.
 
 ## Self-hosted workspace
 

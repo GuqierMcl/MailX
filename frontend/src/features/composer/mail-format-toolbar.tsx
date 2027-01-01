@@ -25,7 +25,7 @@ import {
   parseCustomMailFontFamily,
   type MailColor, type MailFont, type MailFontSize, type MailHighlight, type MailTextAlign,
 } from './mail-body-format'
-import { selectionMarkState } from './mail-body-format-extensions'
+import { selectionHasListItem, selectionMarkState } from './mail-body-format-extensions'
 import { TableGridPicker, TableToolbarMenu } from './mail-table-controls'
 
 export type ToolbarPreset = 'full' | 'template' | 'signature'
@@ -38,6 +38,8 @@ export type MailFormatToolbarHandle = {
 type MailFormatToolbarProps = {
   editor: Editor | null
   preset: ToolbarPreset
+  /** Whether Tab / Shift+Tab indent plain blocks (defaults to `preset === 'full'`). */
+  tabIndent?: boolean
   readOnly?: boolean
   /** Optional host client for loading installed system fonts in the font menu. */
   client?: MailxClient
@@ -175,10 +177,11 @@ function fontLabel(name: string, installedFonts: readonly SystemFont[]): string 
  * and collapses secondary groups into an overflow menu on narrow containers.
  */
 export function MailFormatToolbar({
-  editor, preset, readOnly = false, client, imageDisabled = false,
+  editor, preset, tabIndent, readOnly = false, client, imageDisabled = false,
   onInsertImage, leadingSlot, extraInsertTools, toolbarRef,
 }: MailFormatToolbarProps) {
   useTranslation('composer')
+  const supportsTabIndent = tabIndent ?? (preset === 'full')
   const showBlocks = preset !== 'signature'
   const showParagraph = preset !== 'signature'
   const showHighlight = preset !== 'signature'
@@ -224,7 +227,7 @@ export function MailFormatToolbar({
     editor,
     selector: ({ editor: current }) => {
       if (!current || current.isDestroyed) return null
-      const inList = current.isActive('listItem')
+      const inList = selectionHasListItem(current.state)
       return {
         active: [...markActions, ...listActions, quoteAction, ...codeActions]
           .filter((action) => action.mark && current.isActive(action.mark))
@@ -532,7 +535,11 @@ export function MailFormatToolbar({
       </IconButton>
       <IconButton
         label={t('composer:toolbar.indent')}
-        tip={state?.inList ? t('composer:toolbar.indentListShortcut') : t('composer:toolbar.indentShortcut', { mod: MOD_KEY })}
+        tip={state?.inList
+          ? t('composer:toolbar.indentListShortcut')
+          : supportsTabIndent
+            ? t('composer:toolbar.indentTabShortcut', { mod: MOD_KEY })
+            : t('composer:toolbar.indentShortcut', { mod: MOD_KEY })}
         size="icon-sm"
         disabled={readOnly || !state?.canIndent}
         role={inMenu ? 'menuitem' : undefined}
@@ -542,7 +549,7 @@ export function MailFormatToolbar({
           dismissPopups()
           if (editor?.isEditable) {
             editor.view.focus()
-            if (editor.isActive('listItem')) editor.commands.sinkListItem('listItem')
+            if (selectionHasListItem(editor.state)) editor.commands.sinkListItem('listItem')
             else editor.commands.indentMailBlock()
           }
         }}
@@ -551,7 +558,11 @@ export function MailFormatToolbar({
       </IconButton>
       <IconButton
         label={t('composer:toolbar.outdent')}
-        tip={state?.inList ? t('composer:toolbar.outdentListShortcut') : t('composer:toolbar.outdentShortcut', { mod: MOD_KEY })}
+        tip={state?.inList
+          ? t('composer:toolbar.outdentListShortcut')
+          : supportsTabIndent
+            ? t('composer:toolbar.outdentTabShortcut', { mod: MOD_KEY })
+            : t('composer:toolbar.outdentShortcut', { mod: MOD_KEY })}
         size="icon-sm"
         disabled={readOnly || !state?.canOutdent}
         role={inMenu ? 'menuitem' : undefined}
@@ -561,7 +572,7 @@ export function MailFormatToolbar({
           dismissPopups()
           if (editor?.isEditable) {
             editor.view.focus()
-            if (editor.isActive('listItem')) editor.commands.liftListItem('listItem')
+            if (selectionHasListItem(editor.state)) editor.commands.liftListItem('listItem')
             else editor.commands.outdentMailBlock()
           }
         }}

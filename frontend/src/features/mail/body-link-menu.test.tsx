@@ -858,6 +858,84 @@ describe('body link menu resilience and host script behavior', () => {
     }
   })
 
+  it('reports one settled height per frame width when percentage-width content keeps widening on rescale', () => {
+    const script = loadAutosizeScript()
+    const heights: number[] = []
+    const iframe = document.createElement('iframe')
+    document.body.appendChild(iframe)
+    try {
+      const win = iframe.contentWindow as (Window & typeof globalThis) | null
+      const doc = iframe.contentDocument
+      if (!win || !doc) throw new Error('iframe window/document unavailable')
+
+      // `width:100%` plus 20px side padding always overflows its container by 40px.
+      // The reading pane shows a 15px scrollbar once the reported height exceeds it.
+      const paneHeight = 552
+      const wide = 298
+      const narrow = 283
+      let frameWidth = wide
+      const rootWidth = () => parseFloat(doc.querySelector<HTMLElement>('.mailx-page')?.style.width || '') || frameWidth
+      const rootHeight = () => 118 + Math.round((435 * wide) / rootWidth())
+
+      Object.defineProperty(win, 'parent', {
+        configurable: true,
+        value: {
+          postMessage(msg: Record<string, unknown>) {
+            if (msg.type === 'mailx:body-height') heights.push(msg.height as number)
+          },
+        },
+      })
+      const define = (name: string, get: (this: Element) => number) => {
+        Object.defineProperty(win.Element.prototype, name, { configurable: true, get })
+      }
+      define('clientWidth', function () { return this === doc.documentElement ? frameWidth : rootWidth() })
+      define('scrollWidth', () => rootWidth() + 40)
+      define('scrollHeight', function () { return this === doc.documentElement ? 0 : rootHeight() })
+      define('clientHeight', () => 0)
+      win.Element.prototype.getBoundingClientRect = function () {
+        const height = rootHeight() * (frameWidth / rootWidth())
+        return { left: 0, top: 0, right: frameWidth, bottom: height, width: frameWidth, height, x: 0, y: 0, toJSON: () => ({}) }
+      }
+      const frames: FrameRequestCallback[] = []
+      win.requestAnimationFrame = (callback) => frames.push(callback)
+      let notifyResize = () => undefined as void
+      win.ResizeObserver = class {
+        constructor(callback: ResizeObserverCallback) { notifyResize = () => callback([], this as unknown as ResizeObserver) }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver
+
+      doc.body.style.margin = '0'
+      doc.body.innerHTML = '<div class="mailx-page"><div style="width:100%;padding:0 20px">Body</div></div>'
+      win.eval(script)
+
+      const reportedAt = new Map<number, Set<number>>()
+      const collect = () => {
+        const reports = heights.splice(0)
+        if (reports.length === 0) return false
+        const seen = reportedAt.get(frameWidth) ?? new Set<number>()
+        reports.forEach((height) => seen.add(height))
+        reportedAt.set(frameWidth, seen)
+        frameWidth = reports[reports.length - 1] > paneHeight ? narrow : wide
+        return true
+      }
+      collect()
+      let lastChange = 0
+      for (let frame = 1; frame <= 60; frame += 1) {
+        notifyResize()
+        frames.splice(0).forEach((callback) => callback(0))
+        if (collect()) lastChange = frame
+      }
+
+      expect([...reportedAt].map(([width, seen]) => [width, seen.size])).toEqual([[wide, 1], [narrow, 1]])
+      expect(frameWidth).toBe(narrow)
+      expect(lastChange).toBeLessThan(5)
+    } finally {
+      iframe.remove()
+    }
+  })
+
   it('intercepts Ctrl+P and Cmd+P inside the body frame and forwards mailx:body-key to parent', () => {
     const script = loadLinkMenuScript()
     const posted: { msg: Record<string, unknown>; target: string }[] = []
