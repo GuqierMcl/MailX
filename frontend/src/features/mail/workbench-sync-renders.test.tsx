@@ -4,7 +4,7 @@ import type { AccountSyncState, Folder } from '@/generated/accounts'
 import { exampleAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { withTitleBar } from '@/test/title-bar'
 import { Workbench } from './workbench'
-import { workbenchRenderStats } from './workbench-render-stats'
+import { sidebarRenderStats, workbenchRenderStats } from './workbench-render-stats'
 
 const account = exampleAccount({ emailAddress: 'work@example.com' })
 const inbox: Folder = {
@@ -35,6 +35,7 @@ describe('workbench — sync round render count', () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)) })
 
     workbenchRenderStats.renders = 0
+    sidebarRenderStats.renders = 0
     // One round of 30 folders: each folder goes waiting -> syncing -> idle as a
     // single-folder delta (90 events), the way the core publishes them.
     await act(async () => {
@@ -51,5 +52,9 @@ describe('workbench — sync round render count', () => {
 
     // Observed 0 with the scoped/selective subscriptions; the bar is the plan's 5.
     expect(workbenchRenderStats.renders).toBeLessThanOrEqual(5)
+    // The sidebar shows sync state, so it redraws on the store publishes — but
+    // once per publish at most, never doubled by a Workbench re-render cascade.
+    expect(sidebarRenderStats.renders).toBeGreaterThan(0)
+    expect(sidebarRenderStats.renders).toBeLessThanOrEqual(90)
   })
 })

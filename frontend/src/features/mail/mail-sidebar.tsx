@@ -113,6 +113,7 @@ import { syncFailureHint, syncFailureHintText } from '@/features/accounts/sync-g
 import { formatFullTime } from './format'
 import { useManualSync } from './use-manual-sync'
 import { useAccountSyncState } from './mail-sync-store'
+import { noteSidebarRender } from './workbench-render-stats'
 import { removeAsUser } from './own-removals'
 import { openIntent } from '@/features/outbox/use-compose'
 import { AccountContextMenu } from './account-context-menu'
@@ -347,6 +348,7 @@ function specialRoleLabel(role: SpecialRoleOption): string {
 }
 
 function MailSidebarImpl(props: MailSidebarProps) {
+  if (import.meta.env.MODE === 'test') noteSidebarRender()
   const { hasProvider } = useMailDnd()
   if (hasProvider) {
     return <MailSidebarInner {...props} />

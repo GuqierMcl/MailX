@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
 import { useTranslation } from 'react-i18next'
-import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { DragDropProvider, DragOverlay } from '@dnd-kit/react'
 import { Accessibility } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -216,14 +216,40 @@ function readerFoldWidth(share: number, groupWidth: number) {
   if (min > max) return 0
   return Math.round(Math.min(Math.max(share / 100 * groupWidth, min), max))
 }
+type SidebarSlotProps = Omit<ComponentProps<typeof MailSidebar>, 'syncStates' | 'loading'>
+type RailSlotProps = Omit<ComponentProps<typeof MailRail>, 'syncStates'>
+
 /**
- * Re-renders only the region that shows account sync state when the sync store
- * publishes, instead of re-rendering the whole workbench on every event.
+ * The sidebar, the icon rail and the refresh-all button show per-account sync
+ * state. Each slot subscribes to the sync store itself and is memoized on the
+ * `sidebarProps` object: a Workbench re-render that left sidebarProps untouched
+ * does not redraw them, while a sync publish redraws only these slots.
  */
-function SyncScope({ children }: { children: (states: Record<string, AccountSyncState>) => ReactNode }) {
-  const states = useSyncStates()
-  return <>{children(states)}</>
-}
+const SidebarSlot = memo(function SidebarSlot({ sidebarProps, accounts, loading }: {
+  sidebarProps: SidebarSlotProps
+  accounts: Account[]
+  loading: boolean
+}) {
+  const syncStates = useSyncStates()
+  return <MailSidebar {...sidebarProps} syncStates={filterSyncStates(syncStates, accounts)} loading={loading} />
+})
+
+const RailSlot = memo(function RailSlot({ sidebarProps, accounts }: {
+  sidebarProps: RailSlotProps
+  accounts: Account[]
+}) {
+  const syncStates = useSyncStates()
+  return <MailRail {...sidebarProps} syncStates={filterSyncStates(syncStates, accounts)} />
+})
+
+const RefreshSlot = memo(function RefreshSlot({ accounts, onRefresh, menuBlocked }: {
+  accounts: Pick<Account, 'id' | 'mailboxSourceId'>[]
+  onRefresh: (accountId: string) => Promise<void>
+  menuBlocked: boolean
+}) {
+  const syncStates = useSyncStates()
+  return <RefreshAllButton accounts={accounts} syncStates={filterSyncStates(syncStates, accounts)} onRefresh={onRefresh} menuBlocked={menuBlocked} />
+})
 
 /** Compares the small list-status value so unrelated sync events never re-render the workbench. */
 function sameListSyncStatus(a: ReturnType<typeof folderSyncStatus>, b: ReturnType<typeof folderSyncStatus>) {
@@ -4345,25 +4371,26 @@ export function Workbench({ client }: { client: MailxClient }) {
   const updateSidebarSettings = useStableCallback((sidebar: SidebarSettings) => updateLayout.mutate({ sidebar }))
   const customizeSidebar = useStableCallback(() => setSettings({ section: 'appearance', appearanceSection: 'sidebar' }))
 
-  if (activeOnboarding) {
-    return (
-      <>
-        <OnboardingStage
-          client={client}
-          initialAct={activeOnboarding.initialAct}
-          mode={activeOnboarding.mode}
-          accounts={displayAccounts}
-          syncStates={currentSyncStates}
-          leaving={onboardingLeaving}
-          webInstanceId={webInstanceId}
-          onAccountCreated={() => { refreshAccounts() }}
-          onOpenSettings={openSettings}
-          onComplete={finishOnboarding}
-        />
-        {dialog}
-      </>
-    )
-  }
+  // Rendered instead of the workbench when onboarding is active. Kept as a
+  // value (not an early return) so every hook below still runs in the same
+  // order on both paths.
+  const onboardingStage = activeOnboarding ? (
+    <>
+      <OnboardingStage
+        client={client}
+        initialAct={activeOnboarding.initialAct}
+        mode={activeOnboarding.mode}
+        accounts={displayAccounts}
+        syncStates={currentSyncStates}
+        leaving={onboardingLeaving}
+        webInstanceId={webInstanceId}
+        onAccountCreated={() => { refreshAccounts() }}
+        onOpenSettings={openSettings}
+        onComplete={finishOnboarding}
+      />
+      {dialog}
+    </>
+  ) : null
   const showAccountBadges = (!selectedAccountId || globalSearchActive) && mailView && profileAccounts.length > 1
   // Drafts and outbox are not searched; the title-bar search then speaks for the inbox.
   const searchMailbox = !mailView ? mailboxTitle(INITIAL_MAILBOX) : contactView
@@ -4703,7 +4730,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (next !== listWidth) saveLayout({ listWidth: next })
   }
 
-  const changeAccountColor = async (account: Account, color: string | null) => {
+  const changeAccountColor = useStableCallback(async (account: Account, color: string | null) => {
     if (account.color === color) return
     try {
       await client.updateProfile({
@@ -4722,17 +4749,25 @@ export function Workbench({ client }: { client: MailxClient }) {
     } catch (cause) {
       toast.error(t('mail:accountMenu.colorUpdateFailed'), { description: errorText(cause) })
     }
-  }
+  })
 
-  // What the full sidebar and its icon rail both show.
-  const sidebarProps = {
+  // Stable wrappers so the sidebarProps memo below is not defeated by closures
+  // that are rebuilt on every Workbench render.
+  const sidebarSelectMailbox = useStableCallback((...args: Parameters<typeof selectMailbox>) => selectMailbox(...args))
+  const sidebarRefreshAccounts = useStableCallback(() => refreshAccounts())
+  const sidebarMarkScopeRead = useStableCallback((request: Parameters<typeof requestScopedMarkRead>[0]) => requestScopedMarkRead(request))
+  const refreshAnyAccount = useStableCallback((accountId: string) => client.refreshSync(accountId))
+
+  // What the full sidebar and its icon rail both show. Memoized: MailSidebar and
+  // MailRail are memo() boundaries, so the object must keep its identity while
+  // none of its values changed.
+  const sidebarProps = useMemo(() => ({
     profileScopeKey: activeProfileId ?? 'all',
     accounts: navAccounts,
     folders: navFolders,
-    syncStates: currentSyncStates,
     defaultNetworkRoute: settingsQuery.data?.settings.network.route,
     mailbox: activeMailbox,
-    onSelect: selectMailbox,
+    onSelect: sidebarSelectMailbox,
     onOpenAccounts: openAccountsMenu,
     onOpenSettings: openSidebarSettings,
     onOpenWebAccount: openWebAccountSettings,
@@ -4748,10 +4783,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     onChangeAccountColor: changeAccountColor,
     notificationsEnabled: settingsQuery.data?.settings.notifications.enabled ?? false,
     mutedAccountIds: settingsQuery.data?.settings.notifications.mutedAccounts,
-    onToggleAccountMute: settingsQuery.data ? toggleAccountMute : undefined,
+    onToggleAccountMute: toggleAccountMute,
     client,
-    onFoldersChanged: refreshAccounts,
-    onMarkScopeRead: requestScopedMarkRead,
+    onFoldersChanged: sidebarRefreshAccounts,
+    onMarkScopeRead: sidebarMarkScopeRead,
     tags: mailTags.tags,
     onCreateTag: mailTags.createTag,
     onUpdateTag: mailTags.updateTag,
@@ -4765,9 +4800,17 @@ export function Workbench({ client }: { client: MailxClient }) {
     onCustomizeSidebar: customizeSidebar,
     sidebarMotion,
     sidebarFolderStyle,
-  }
+  }), [
+    activeProfileId, navAccounts, navFolders, settingsQuery.data, activeMailbox, sidebarSelectMailbox,
+    openAccountsMenu, openSidebarSettings, openWebAccountSettings, composeFromSidebar, compose.busy,
+    draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, reminders.snapshot,
+    senderRules.blockedCount, blockedView, refreshAccountFromSidebar, changeAccountColor, toggleAccountMute,
+    client, sidebarRefreshAccounts, sidebarMarkScopeRead, mailTags.tags, mailTags.createTag, mailTags.updateTag,
+    mailTags.deleteTag, reorderSidebarTags, createRuleFromSidebarTag, offlineStatuses, updateSidebarSettings,
+    customizeSidebar, sidebarMotion, sidebarFolderStyle,
+  ])
 
-  return (
+  return onboardingStage ?? (
     <>
       {/* The assistant conversation lives here, above the views, so it survives leaving the Now page. */}
       <AssistantChatProvider client={client}>
@@ -4923,13 +4966,11 @@ export function Workbench({ client }: { client: MailxClient }) {
         leadingBrand={({ folded }) => <WebWorkbenchTitleBarBrand folded={folded} />}
         navActions={<>
           {switcher}
-          <SyncScope>{(syncStates) => (
-            <RefreshAllButton accounts={remoteAccounts} syncStates={filterSyncStates(syncStates, accounts)} onRefresh={(accountId) => client.refreshSync(accountId)} menuBlocked={menuBlocked} />
-          )}</SyncScope>
+          <RefreshSlot accounts={remoteAccounts} onRefresh={refreshAnyAccount} menuBlocked={menuBlocked} />
         </>}
         onNavChange={saveLayout}
-        nav={<SyncScope>{(syncStates) => <MailSidebar {...sidebarProps} syncStates={filterSyncStates(syncStates, accounts)} loading={treeLoading} />}</SyncScope>}
-        rail={<SyncScope>{(syncStates) => <MailRail {...{ ...sidebarProps, syncStates: filterSyncStates(syncStates, accounts) }} />}</SyncScope>}
+        nav={<SidebarSlot sidebarProps={sidebarProps} accounts={accounts} loading={treeLoading} />}
+        rail={<RailSlot sidebarProps={sidebarProps} accounts={accounts} />}
         asideRoom={assistantShown ? { aside: assistantWidth, content: mailView ? READER_MIN : LIST_MIN + READER_MIN } : undefined}
         aside={assistantShown ? (overlay) => (
           <FailureBoundary area="assistant" onFailure={reportFailureTo(client)}>
