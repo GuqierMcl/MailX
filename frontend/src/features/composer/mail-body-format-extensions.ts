@@ -800,3 +800,145 @@ export const MailListIndent = Extension.create<MailListIndentOptions>({
     })]
   },
 })
+
+type ComposingEditorView = Editor['view'] & {
+  markCursor?: unknown
+  domSel?: {
+    sync: (force?: boolean) => void
+    ignore?: () => void
+    ensureListener?: () => void
+    synced?: boolean
+  }
+}
+
+/**
+ * Protects active IME compositions (especially Windows WebView2 + TSF inline
+ * preedit IMEs such as Weasel/Rime) from two ProseMirror failure modes:
+ * 1. Letting keydown events during or closing composition reach ProseMirror's
+ *    keymaps or `captureKeyDown`, which can preventDefault Backspace/Enter/Esc.
+ * 2. Calling `domSel.sync()` (`Selection.collapse` / `extend`) while
+ *    `view.composing` is true, which causes Chromium's Windows TSF bridge to
+ *    terminate composition mid-edit and duplicate the preedit text.
+ */
+export const MailImeCompositionGuard = Extension.create({
+  name: 'mailImeCompositionGuard',
+  priority: 1000,
+  addProseMirrorPlugins() {
+    const releaseDeferred = new WeakMap<Editor['view'], () => void>()
+    return [new Plugin({
+      props: {
+        handleDOMEvents: {
+          keydown(view, event) {
+            // During IME composition (including pre-compositionstart keydown and
+            // WebView composition-ending keyCode 229 events), bypass ProseMirror's
+            // keydown/keymap/captureKeyDown pipeline without calling preventDefault().
+            if (event.isComposing || event.keyCode === 229 || view.composing) {
+              return true
+            }
+            releaseDeferred.get(view)?.()
+            return false
+          },
+          beforeinput(view, event) {
+            if (!(event as InputEvent).isComposing && !view.composing) {
+              releaseDeferred.get(view)?.()
+            }
+            return false
+          },
+          compositionend(view) {
+            releaseDeferred.get(view)?.()
+            // Must return false so prosemirror-view's own compositionend handler runs.
+            return false
+          },
+          blur(view) {
+            releaseDeferred.get(view)?.()
+            return false
+          },
+          mousedown(view) {
+            releaseDeferred.get(view)?.()
+            return false
+          },
+          touchstart(view) {
+            releaseDeferred.get(view)?.()
+            return false
+          },
+          contextmenu(view) {
+            releaseDeferred.get(view)?.()
+            return false
+          },
+        },
+      },
+      view(editorView) {
+        const internal = editorView as ComposingEditorView
+        const domSel = internal.domSel
+        if (!domSel || typeof domSel.sync !== 'function') {
+          if (import.meta.env.DEV) {
+            console.warn('MailImeCompositionGuard: EditorView.domSel.sync unavailable; mid-composition selection guard disabled.')
+          }
+          return {}
+        }
+        const hadOwnSync = Object.prototype.hasOwnProperty.call(domSel, 'sync')
+        const previousSync = domSel.sync
+        const originalSync = previousSync.bind(domSel)
+        let deferredSync = false
+        const release = () => {
+          if (!deferredSync) return
+          deferredSync = false
+          domSel.synced = false
+        }
+        releaseDeferred.set(editorView, release)
+
+        // Capture-phase listeners run before prosemirror-view's bubble-phase
+        // initInput handlers, which invoke leaveComposition/endComposition on
+        // missed compositionend or pointer/contextmenu exits before handleDOMEvents.
+        const onCapturePointerExit = () => { release() }
+        const onCaptureKeyOrBeforeInput = (event: Event) => {
+          if (!deferredSync) return
+          if ((event as KeyboardEvent | InputEvent).isComposing === false) {
+            release()
+          }
+        }
+        const dom = editorView.dom
+        dom.addEventListener('keydown', onCaptureKeyOrBeforeInput, true)
+        dom.addEventListener('beforeinput', onCaptureKeyOrBeforeInput, true)
+        dom.addEventListener('mousedown', onCapturePointerExit, true)
+        dom.addEventListener('touchstart', onCapturePointerExit, true)
+        dom.addEventListener('contextmenu', onCapturePointerExit, true)
+
+        const guardedSync = (force?: boolean) => {
+          // `markCursor` is only set before composition begins (`!composing`).
+          // Once `composing` is true, never overwrite browser DOM selection.
+          if (internal.composing && !internal.markCursor) {
+            deferredSync = true
+            domSel.ensureListener?.()
+            domSel.ignore?.()
+            return
+          }
+          deferredSync = false
+          originalSync(force)
+        }
+        domSel.sync = guardedSync
+        return {
+          update(view) {
+            if (deferredSync && !view.composing) {
+              release()
+              originalSync()
+            }
+          },
+          destroy() {
+            release()
+            releaseDeferred.delete(editorView)
+            dom.removeEventListener('keydown', onCaptureKeyOrBeforeInput, true)
+            dom.removeEventListener('beforeinput', onCaptureKeyOrBeforeInput, true)
+            dom.removeEventListener('mousedown', onCapturePointerExit, true)
+            dom.removeEventListener('touchstart', onCapturePointerExit, true)
+            dom.removeEventListener('contextmenu', onCapturePointerExit, true)
+            if (domSel.sync === guardedSync) {
+              if (hadOwnSync) domSel.sync = previousSync
+              else delete (domSel as { sync?: unknown }).sync
+            }
+          },
+        }
+      },
+    })]
+  },
+})

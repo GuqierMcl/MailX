@@ -85,6 +85,10 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
   // Variables a template left waiting (no recipient yet): picking one opens a small fill-in box.
   const [activeVariable, setActiveVariable] = useState<ActiveVariable | null>(null)
   const [variableHost] = useState<VariableHost>(() => ({ mode: 'draft', onActivate: (active) => setActiveVariable(active) }))
+  const deferredExternalValue = useRef<string | null>(null)
+  const deferredFilledClear = useRef(false)
+  const [deferredSyncTick, setDeferredSyncTick] = useState(0)
+  const [deferredFilledTick, setDeferredFilledTick] = useState(0)
   const options = mailEditorOptions(images, variableHost)
   const editor = useEditor({
     ...options,
@@ -93,7 +97,12 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
     editable: !readOnly,
     autofocus: false,
     // Tiptap's hook updates callbacks without recreating the editor.
-    onUpdate: ({ editor: current }) => onChange(current.getHTML()),
+    onUpdate: ({ editor: current }) => {
+      // When an authoritative external reload arrived while composing, let it
+      // apply after composition exits instead of echoing superseded local text.
+      if (deferredExternalValue.current !== null) return
+      onChange(current.getHTML())
+    },
     editorProps: {
       ...options.editorProps,
       handlePaste(view, event) {
@@ -198,8 +207,19 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return
+    if (readOnly && editor.view.composing) {
+      // Cleanly end any active composition before locking contenteditable so
+      // view.composing never stays stuck if the browser drops compositionend.
+      editor.view.dispatch(editor.state.tr.setStoredMarks(editor.state.storedMarks ?? []).setMeta('addToHistory', false))
+    }
     editor.setEditable(!readOnly, false)
     editor.view.dom.setAttribute('aria-readonly', String(readOnly))
+    if (readOnly && deferredExternalValue.current !== null) {
+      setDeferredSyncTick((tick) => tick + 1)
+    }
+    if (!readOnly && deferredFilledClear.current) {
+      setDeferredFilledTick((tick) => tick + 1)
+    }
   }, [editor, readOnly])
 
   useEffect(() => {
@@ -207,36 +227,106 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
   }, [editor, i18n.resolvedLanguage])
 
   useEffect(() => {
-    if (!editor || editor.isDestroyed || editor.getHTML() === value) return
+    if (!editor || editor.isDestroyed) return
+    let settleTimer: ReturnType<typeof setTimeout> | undefined
+    let waitingForCompositionEndSettle = false
+    const dom = editor.view.dom
+    const scheduleFlush = (delayMs: number, fromCompositionEnd = false) => {
+      if (deferredExternalValue.current === null && !deferredFilledClear.current) return
+      if (!fromCompositionEnd && waitingForCompositionEndSettle) return
+      clearTimeout(settleTimer)
+      waitingForCompositionEndSettle = fromCompositionEnd
+      settleTimer = setTimeout(() => {
+        waitingForCompositionEndSettle = false
+        if (editor.isDestroyed || editor.view.composing) return
+        if (deferredExternalValue.current !== null) setDeferredSyncTick((tick) => tick + 1)
+        if (deferredFilledClear.current) setDeferredFilledTick((tick) => tick + 1)
+      }, delayMs)
+    }
+    // Wait past prosemirror-view's 20ms scheduleComposeEnd window on compositionend.
+    const onCompositionEnd = () => { scheduleFlush(35, true) }
+    // Also re-check after non-compositionend exits (mousedown, touchstart, contextmenu,
+    // blur, missed compositionend followed by non-composing keydown/beforeinput,
+    // storedMarks clearing composition, or Android composition timeout).
+    const onPossibleExit = () => { scheduleFlush(0) }
+    const onTransaction = () => {
+      if (!editor.view.composing) scheduleFlush(0)
+    }
+    dom.addEventListener('compositionend', onCompositionEnd)
+    dom.addEventListener('mousedown', onPossibleExit)
+    dom.addEventListener('touchstart', onPossibleExit)
+    dom.addEventListener('contextmenu', onPossibleExit)
+    dom.addEventListener('blur', onPossibleExit)
+    dom.addEventListener('keydown', onPossibleExit)
+    dom.addEventListener('beforeinput', onPossibleExit)
+    editor.on('transaction', onTransaction)
+    return () => {
+      clearTimeout(settleTimer)
+      dom.removeEventListener('compositionend', onCompositionEnd)
+      dom.removeEventListener('mousedown', onPossibleExit)
+      dom.removeEventListener('touchstart', onPossibleExit)
+      dom.removeEventListener('contextmenu', onPossibleExit)
+      dom.removeEventListener('blur', onPossibleExit)
+      dom.removeEventListener('keydown', onPossibleExit)
+      dom.removeEventListener('beforeinput', onPossibleExit)
+      editor.off('transaction', onTransaction)
+    }
+  }, [editor])
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || editor.getHTML() === value) {
+      deferredExternalValue.current = null
+      return
+    }
     const template = document.createElement('template')
     template.innerHTML = value
     const incoming = ProseMirrorDOMParser.fromSchema(editor.schema).parse(template.content, { preserveWhitespace: 'full' })
     // The core may canonicalize equivalent tags (b/strong, i/em). A successful
-    // autosave must not move the cursor, break IME input, or erase undo history.
-    if (!incoming.eq(editor.state.doc)) {
-      editor.commands.setContent(incoming.toJSON(), { emitUpdate: false })
-      // Reinitializing the plugins clears history as well as stored marks. A
-      // conflict reload must not let Undo resurrect discarded local changes.
-      editor.view.updateState(EditorState.create({
-        doc: incoming,
-        plugins: editor.state.plugins,
-        selection: Selection.atStart(incoming),
-      }))
-      // Let toolbar subscribers observe the reset, without producing an edit.
-      editor.view.dispatch(editor.state.tr.setMeta('addToHistory', false))
+    // autosave must not move the cursor, break IME input, suppress onChange, or erase undo history.
+    if (incoming.eq(editor.state.doc)) {
+      deferredExternalValue.current = null
+      return
     }
-  }, [editor, value])
+    if (editor.view.composing && editor.isEditable) {
+      deferredExternalValue.current = value
+      return
+    }
+    deferredExternalValue.current = null
+    editor.commands.setContent(incoming.toJSON(), { emitUpdate: false })
+    // Reinitializing the plugins clears history as well as stored marks. A
+    // conflict reload must not let Undo resurrect discarded local changes.
+    editor.view.updateState(EditorState.create({
+      doc: incoming,
+      plugins: editor.state.plugins,
+      selection: Selection.atStart(incoming),
+    }))
+    // Let toolbar subscribers observe the reset, without producing an edit.
+    editor.view.dispatch(editor.state.tr.setMeta('addToHistory', false))
+  }, [editor, value, deferredSyncTick])
 
   // A value the core just filled in shows a short highlight (CSS), then the mark goes so it is not saved again.
   useEffect(() => {
-    if (!editor || editor.isDestroyed || !hasFilledMarks(editor.state.doc)) return
-    const timer = setTimeout(() => {
-      if (editor.isDestroyed || !editor.isEditable) return
+    if (!editor || editor.isDestroyed || !hasFilledMarks(editor.state.doc)) {
+      deferredFilledClear.current = false
+      return
+    }
+    const clearMark = () => {
+      if (editor.isDestroyed) return
+      if (!editor.isEditable || editor.view.composing) {
+        deferredFilledClear.current = true
+        return
+      }
+      deferredFilledClear.current = false
       const type = editor.schema.marks.filledVariable
       editor.view.dispatch(editor.state.tr.removeMark(0, editor.state.doc.content.size, type).setMeta('addToHistory', false))
-    }, FILLED_HIGHLIGHT_MS)
+    }
+    if (deferredFilledClear.current) {
+      clearMark()
+      return
+    }
+    const timer = setTimeout(clearMark, FILLED_HIGHLIGHT_MS)
     return () => clearTimeout(timer)
-  }, [editor, value])
+  }, [editor, value, deferredFilledTick])
 
   return (
     <div ref={root} className="mail-body-editor">

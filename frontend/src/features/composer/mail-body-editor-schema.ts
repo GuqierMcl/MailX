@@ -15,7 +15,7 @@ import {
   normalizeMailRuleColor, normalizeMailRuleHeight, normalizeMailRuleWidth,
   parseMailColwidth, parseMailIndent, parseMailSpan,
 } from './mail-body-format'
-import { MailBlockIndent, MailCodeBlock, MailListIndent, MailTextAlignment, MailTextColor, MailTextFont, MailTextHighlight, MailTextSize } from './mail-body-format-extensions'
+import { MailBlockIndent, MailCodeBlock, MailImeCompositionGuard, MailListIndent, MailTextAlignment, MailTextColor, MailTextFont, MailTextHighlight, MailTextSize } from './mail-body-format-extensions'
 import { MAIL_INNER_BLOCK_CONTENT, MAIL_TABLE_EXTENSIONS } from './mail-table'
 import { FilledVariableMark, LinkedVariableMark, TemplateVariableNode, type VariableHost } from './template-variable-node'
 import { cleanFallback, isTemplateVariable } from './template-variables'
@@ -747,6 +747,7 @@ export function mailEditorOptions(
     // meaningful text. Do not collapse them when reopening a core-owned draft.
     parseOptions: { preserveWhitespace: 'full' },
     extensions: [
+      MailImeCompositionGuard,
       StarterKit.configure({
         heading: { levels: [1, 2, 3] },
         code: {},
