@@ -1,4 +1,4 @@
-import { currentHost, isMac, mockTransport, onDesktopShell } from './env'
+import { currentHost, isMac, mockTransport, onDesktopShell, os } from './env'
 
 /**
  * What the current shell can do, independent of which backend answers.
@@ -7,6 +7,7 @@ import { currentHost, isMac, mockTransport, onDesktopShell } from './env'
 export type Capability =
   | 'windowChrome'
   | 'windowTranslucency'
+  | 'linuxGraphicsCompatibility'
   | 'nativeMenu'
   | 'appLifecycle'
   | 'tray'
@@ -40,6 +41,7 @@ export type CapabilityState = 'full' | 'partial' | 'none'
 const DESKTOP: Record<Capability, CapabilityState> = {
   windowChrome: 'full',
   windowTranslucency: onDesktopShell() && isMac ? 'full' : 'none',
+  linuxGraphicsCompatibility: os === 'linux' ? 'full' : 'none',
   nativeMenu: 'full',
   appLifecycle: 'full',
   tray: 'full',
@@ -69,6 +71,7 @@ const DESKTOP: Record<Capability, CapabilityState> = {
 const BROWSER: Record<Capability, CapabilityState> = {
   windowChrome: 'none',
   windowTranslucency: 'none',
+  linuxGraphicsCompatibility: 'none',
   nativeMenu: 'none',
   appLifecycle: 'none',
   tray: 'none',

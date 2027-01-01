@@ -21,7 +21,7 @@ use crate::commands::{authorize, parse, respond};
 use crate::rpc_bridge::desktop_rpc_commands;
 use crate::state::DesktopState;
 use crate::window_access::{self, WindowKind, composer_label, parse_draft_id};
-use crate::window_chrome::{self, MAIN_WINDOW};
+use crate::window_chrome::{self, CLOSE_SETTLE, MAIN_WINDOW};
 
 /// Pushed to every composer for an explicit application quit: save, then acknowledge
 /// the generation with `composer_close`, or cancel with `composer_cancel_close`.
@@ -33,11 +33,6 @@ const CLOSE_REQUESTED_EVENT: &str = "mailx://composer-close-requested";
 const CLOSE_CANCELLED_EVENT: &str = "mailx://app-close-cancelled";
 /// A slow draft or SMTP transaction cancels quitting; it never forces data loss.
 const QUIT_WAIT_LIMIT: Duration = Duration::from_secs(30);
-/// How long a closing composer stays off screen before its webview is destroyed.
-/// Tearing down a webview that is still the visible content of a window crashed
-/// macOS WebKit mid-refresh; two frames let the display callbacks already queued
-/// drain against a page that is no longer being refreshed.
-const CLOSE_SETTLE: Duration = Duration::from_millis(32);
 const WINDOW_WIDTH: f64 = 760.0;
 const WINDOW_HEIGHT: f64 = 680.0;
 const MIN_WIDTH: f64 = 520.0;

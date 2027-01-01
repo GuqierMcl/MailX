@@ -237,7 +237,60 @@ pub(crate) fn resolve_storage(
     temp_dir: &Path,
     override_dir: Option<&OsStr>,
 ) -> ResolvedStorage {
+    resolve_location(
+        portable_build,
+        app_data_dir.ok().and_then(Path::parent),
+        exe_path,
+        temp_dir,
+        override_dir,
+        false,
+    )
+}
+
+/// 图形库初始化前仅定位配置，避免提前打开数据库或创建数据目录。
+/// 返回 `None` 表示存在待处理迁移（保留当前继承环境）；否则返回已解析的偏好（缺失或损坏按默认处理）。
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_startup_graphics_compatibility() -> Option<bool> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| std::env::home_dir().map(|home| home.join(".local/share")));
+    let storage = resolve_location(
+        PORTABLE_BUILD,
+        base.as_deref(),
+        std::env::current_exe().ok().as_deref(),
+        &std::env::temp_dir(),
+        std::env::var_os(DATA_DIR_OVERRIDE).as_deref(),
+        true,
+    );
+    if storage.pending_migration.is_some() {
+        return None;
+    }
+    Some(
+        storage
+            .data_dir
+            .ok()
+            .and_then(|dir| mailx_core::SettingsStore::startup_general(&dir))
+            .is_some_and(|general| general.linux_graphics_compatibility),
+    )
+}
+
+fn resolve_location(
+    portable_build: bool,
+    data_root: Option<&Path>,
+    exe_path: Option<&Path>,
+    temp_dir: &Path,
+    override_dir: Option<&OsStr>,
+    read_only_precheck: bool,
+) -> ResolvedStorage {
     let unavailable = || AppError::new(ErrorCode::StorageUnavailable);
+    let profile = |dir: &Path| {
+        if read_only_precheck {
+            Ok(dir.to_owned())
+        } else {
+            checked_profile(dir)
+        }
+    };
 
     // Tier 1: Explicit environment variable override (dev / isolated smoke profiles).
     if let Some(dir) = override_dir.filter(|dir| !dir.is_empty()) {
@@ -250,7 +303,7 @@ pub(crate) fn resolve_storage(
         return match valid {
             Some(name) => ResolvedStorage {
                 mode: StorageMode::EnvOverride,
-                data_dir: checked_profile(&data_dir),
+                data_dir: profile(&data_dir),
                 display_dir: data_dir.clone(),
                 default_data_dir: data_dir,
                 bootstrap_path: None,
@@ -318,7 +371,26 @@ pub(crate) fn resolve_storage(
         }
 
         // Guard B: Verify `<exe_dir>/data` is writable (reject Program Files, read-only media).
-        if let Err(err) = probe_portable_data_dir(&data_dir) {
+        // Startup precheck stays read-only so it never creates directories, writes probes, or opens SQLite.
+        if read_only_precheck {
+            let readable = fs::symlink_metadata(&data_dir)
+                .ok()
+                .is_some_and(|meta| meta.is_dir() && !is_reparse_or_symlink(&meta));
+            if !readable {
+                return ResolvedStorage {
+                    mode: StorageMode::Portable,
+                    data_dir: Err(unavailable()),
+                    display_dir: data_dir.clone(),
+                    default_data_dir: data_dir,
+                    bootstrap_path: None,
+                    secret_service: PORTABLE_SECRET_SERVICE.to_owned(),
+                    webview_data_dir: None,
+                    pending_cleanup_dir: None,
+                    pending_migration: None,
+                    corrupt_bootstrap: false,
+                };
+            }
+        } else if let Err(err) = probe_portable_data_dir(&data_dir) {
             let error = if matches!(
                 err.code,
                 ErrorCode::StorageIncompatible | ErrorCode::StorageCorrupt
@@ -361,7 +433,7 @@ pub(crate) fn resolve_storage(
     }
 
     // Tier 3 & 4: Normal installed build.
-    let default_data_dir = match app_data_dir.ok().and_then(|dir| dir.parent()) {
+    let default_data_dir = match data_root {
         Some(base) if !base.as_os_str().is_empty() => base.join(DATA_DIR_NAME),
         _ => {
             return ResolvedStorage {
@@ -407,7 +479,7 @@ pub(crate) fn resolve_storage(
         Ok(None) => {
             return ResolvedStorage {
                 mode: StorageMode::Default,
-                data_dir: checked_profile(&default_data_dir),
+                data_dir: profile(&default_data_dir),
                 display_dir: default_data_dir.clone(),
                 default_data_dir,
                 bootstrap_path: Some(bootstrap_path),
@@ -538,7 +610,7 @@ pub(crate) fn resolve_storage(
             }
             ResolvedStorage {
                 mode: StorageMode::Custom,
-                data_dir: checked_profile(&custom),
+                data_dir: profile(&custom),
                 display_dir: custom,
                 default_data_dir,
                 bootstrap_path: Some(bootstrap_path),
@@ -551,7 +623,7 @@ pub(crate) fn resolve_storage(
         }
         _ => ResolvedStorage {
             mode: StorageMode::Default,
-            data_dir: checked_profile(&default_data_dir),
+            data_dir: profile(&default_data_dir),
             display_dir: default_data_dir.clone(),
             default_data_dir,
             bootstrap_path: Some(bootstrap_path),
@@ -2398,5 +2470,27 @@ mod tests {
             PathBuf::from(&err.message),
             dunce::simplified(&corrupt).to_path_buf()
         );
+    }
+
+    #[test]
+    fn read_only_portable_precheck_never_creates_data_dir_or_probe_files() {
+        let root = tempfile::tempdir().unwrap();
+        let exe_dir = root.path().join("PortableApp");
+        fs::create_dir_all(&exe_dir).unwrap();
+        let exe = exe_dir.join("mailx");
+        let data_dir = exe_dir.join(PORTABLE_DATA_DIR_NAME);
+        let temp_dir = root.path().join("Temp");
+
+        let missing = resolve_location(true, None, Some(&exe), &temp_dir, None, true);
+        assert!(missing.data_dir.is_err());
+        assert!(!data_dir.exists());
+
+        fs::create_dir_all(&data_dir).unwrap();
+        let existing = resolve_location(true, None, Some(&exe), &temp_dir, None, true);
+        assert_eq!(
+            existing.data_dir.unwrap(),
+            dunce::simplified(&data_dir).to_path_buf()
+        );
+        assert_eq!(fs::read_dir(&data_dir).unwrap().count(), 0);
     }
 }

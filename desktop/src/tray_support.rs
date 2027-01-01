@@ -7,6 +7,7 @@ use std::{
     sync::OnceLock,
     time::Duration,
 };
+use tokio::time::{Instant, timeout_at};
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(750);
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
@@ -63,31 +64,43 @@ impl DesktopStatus {
 /// The timeout covers opening/authenticating the session bus and all requests.
 /// Missing, unresponsive, and malformed tray hosts fail closed.
 pub fn desktop_status() -> DesktopStatus {
-    tauri::async_runtime::block_on(async {
-        tokio::time::timeout(PROBE_TIMEOUT, probe_session())
-            .await
-            .unwrap_or(DesktopStatus::UNAVAILABLE)
-    })
+    tauri::async_runtime::block_on(probe_session())
 }
 
 async fn probe_session() -> DesktopStatus {
-    let Ok(connection) = zbus::Connection::session().await else {
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let Ok(Ok(connection)) = timeout_at(deadline, zbus::Connection::session()).await else {
         return DesktopStatus::UNAVAILABLE;
     };
-    let (host, freedesktop_lock, gnome_lock) = tokio::join!(
+    probe_status(
+        deadline,
         registered_host(&connection),
-        screen_saver_active(&connection, "org.freedesktop.ScreenSaver", "/ScreenSaver",),
+        screen_saver_active(&connection, "org.freedesktop.ScreenSaver", "/ScreenSaver"),
         screen_saver_active(
             &connection,
             "org.gnome.ScreenSaver",
             "/org/gnome/ScreenSaver",
         ),
+    )
+    .await
+}
+
+// 共用截止时间，但锁屏接口超时不应抹掉已确认的托盘状态。
+async fn probe_status(
+    deadline: Instant,
+    host: impl Future<Output = zbus::Result<bool>>,
+    freedesktop: impl Future<Output = zbus::Result<bool>>,
+    gnome: impl Future<Output = zbus::Result<bool>>,
+) -> DesktopStatus {
+    let (host, freedesktop_lock, gnome_lock) = tokio::join!(
+        timeout_at(deadline, host),
+        timeout_at(deadline, freedesktop),
+        timeout_at(deadline, gnome),
     );
     DesktopStatus {
-        host_available: host.unwrap_or(false),
-        // Unsupported APIs return false. Transport/protocol failures stay
-        // conservative; either supported screensaver reporting active wins.
-        session_locked: freedesktop_lock.unwrap_or(true) || gnome_lock.unwrap_or(true),
+        host_available: matches!(host, Ok(Ok(true))),
+        session_locked: !matches!(freedesktop_lock, Ok(Ok(false)))
+            || !matches!(gnome_lock, Ok(Ok(false))),
     }
 }
 
@@ -108,9 +121,17 @@ async fn screen_saver_active(
     path: &str,
 ) -> zbus::Result<bool> {
     let proxy = zbus::Proxy::new(connection, service, path, service).await?;
-    match proxy.call("GetActive", &()).await {
+    // 双桌面系统可能安装了另一桌面的屏保服务，仅查询当前已运行的服务。
+    match proxy
+        .call_with_flags(
+            "GetActive",
+            zbus::proxy::MethodFlags::NoAutoStart.into(),
+            &(),
+        )
+        .await
+    {
         Err(error) if unsupported_api(&error) => Ok(false),
-        result => result,
+        result => result.map(|active| active.unwrap_or(true)),
     }
 }
 
@@ -137,6 +158,32 @@ fn unsupported_api(error: &zbus::Error) -> bool {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn screen_saver_timeout_keeps_confirmed_tray_but_defers_window_recovery() {
+        let status = probe_status(
+            Instant::now() + Duration::from_millis(10),
+            async { Ok(true) },
+            async { Ok(false) },
+            std::future::pending(),
+        )
+        .await;
+        assert!(status.host_available);
+        assert!(status.session_locked);
+    }
+
+    #[tokio::test]
+    async fn tray_timeout_preserves_known_unlocked_session_for_window_recovery() {
+        let status = probe_status(
+            Instant::now() + Duration::from_millis(10),
+            std::future::pending(),
+            async { Ok(false) },
+            async { Ok(false) },
+        )
+        .await;
+        assert!(!status.host_available);
+        assert!(!status.session_locked);
+    }
 
     #[test]
     fn a_missing_appindicator_library_does_not_escape_or_retry_the_poisoned_loader() {

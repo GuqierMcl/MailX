@@ -1524,13 +1524,15 @@ type AccountRemoval = { accountId: string; draftIds: string[]; credentialsPendin
 | `app_quit` | 空对象 | `null`；发起真正退出，不询问关窗偏好，立即隐藏可见窗口与托盘并在后台完成收尾 |
 | `app_cancel_quit` | `{ generation?: number \| null }` | `null`；指定代际时仅取消该轮，否则取消当前尚未提交的退出（主窗口保存失败回滚时使用，并恢复隐藏窗口与聚焦主窗口） |
 | `app_confirm_quit` | `{ generation: number }` | `null`；主窗口确认该轮设置写入完成，不销毁主窗口 |
-| `app_confirm_background_release` | `{ generation: number }` | `null`。隐藏的主窗口确认保存及待处理任务已完成。重开窗口会撤销本轮编号，迟到的确认不能释放窗口。 |
+| `app_confirm_background_release` | `{ generation: number }` | `null`。隐藏的主窗口确认保存及待处理任务已完成，缓冲后在主线程复核编号、窗口可见性和后台入口。重开窗口会撤销本轮编号，迟到的确认不能释放窗口。 |
 | `app_cancel_background_release` | `{ generation?: number \| null }` | `null`。保存失败时撤销本轮释放，保留原窗口和编辑内容。 |
 | `app_desktop_ready` | `{ ready: boolean }` | `null`；工作台已注册托盘动作监听 |
 
 `mailx://lifecycle` 向 main 推送同形快照；先订阅再读快照，按 revision 丢弃旧结果。closeRequestId 为 null 或当前待处理请求的编号，重复关窗不建立第二个弹窗。过期或重复提交返回 conflict。后台不可用时不能选择 background；能力在保存期间消失也保留窗口。取消不写偏好；勾选记住后选择后台或退出才原子更新 `general.closeBehavior`，并发送既有 settings-changed 事件。保存失败保留弹窗，不隐藏也不退出。
 
 `general.closeBehavior` 为 `ask`（默认）、`background`、`quit`；`general.showMenuBarIcon` 与 `general.showMenuBarUnreadCount` 均默认 true，均仅 macOS 使用（后者开启且菜单栏图标可见、存在未读角标数时，在保留 Dock 图标的同时于菜单栏图标旁常显未读数）。旧文件自动补默认值，已经保存的 `false` 仍保留，设置仅影响下一次关窗。macOS 默认通过 Dock 恢复。`general.hideDockInBackground` 默认 false，开启后仅在菜单栏入口可用时隐藏 Dock；Windows/Linux 需要托盘入口，Linux 还检查 AppIndicator 运行库与当前桌面宿主。运行库加载失败时主窗口仍可使用，`backgroundAvailable` 为 false。已记住 background 但当前不可用时重新询问，保留原偏好，不静默退出。
+
+`general.linuxGraphicsCompatibility` 为本机图形兼容模式，默认 false，关闭时可省略。仅 Linux 桌面显示，在完全退出并重启后生效。开启时请求 WebKit 避开 DMA-BUF 渲染路径，显式设置的 WebKit 渲染环境变量优先。该偏好不随跨设备同步传输。
 
 `mailx://desktop-action` 定向发送给主工作台。托盘动作载荷为 `"settings"` 或 `"compose"`，应用菜单跨窗口转发的载荷为 `{ menuCommand: id }`，两者复用同一订阅和 ready 确认。主窗口收到转发后按当前界面状态执行命令，操作不可用时给出提示。托盘的打开窗口、立即同步和退出由 Rust 宿主执行。普通最小化保留平台原生行为，关窗隐藏不暂停收发任务。
 

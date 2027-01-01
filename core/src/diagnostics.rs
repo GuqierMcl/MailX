@@ -255,6 +255,17 @@ pub enum WindowLoadStage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum WindowReleaseStage {
+    Hidden,
+    Confirmed,
+    DestroyQueued,
+    Destroyed,
+    Cancelled,
+    DestroyFailed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ImapDiagnosticOutcome {
     Complete,
     Incomplete,
@@ -492,6 +503,11 @@ pub enum DiagnosticEvent {
     WindowLoad {
         stage: WindowLoadStage,
         elapsed_ms: u64,
+    },
+    /// 后台释放的本次编号仅在当前进程内有效。
+    WindowRelease {
+        generation: u64,
+        stage: WindowReleaseStage,
     },
     /// The main window's WebView could not be built at all.
     WindowBuildFailed {
@@ -794,6 +810,14 @@ mod tests {
 
     #[test]
     fn window_events_stay_typed_and_named() {
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::WindowRelease {
+                generation: 7,
+                stage: WindowReleaseStage::DestroyQueued,
+            })
+            .unwrap(),
+            serde_json::json!({"event": "window_release", "stage": "destroy_queued", "generation": 7})
+        );
         assert_eq!(
             serde_json::to_value(DiagnosticEvent::WindowBuild { elapsed_ms: 12 }).unwrap(),
             serde_json::json!({"event": "window_build", "elapsed_ms": 12})

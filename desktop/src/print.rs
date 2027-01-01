@@ -6,7 +6,6 @@
 //! capabilities, and uses standard OS window decorations.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use mailx_core::mail::print::PrintEmailItemRequest;
 use mailx_core::{ApiResult, AppError, ErrorCode};
@@ -19,7 +18,7 @@ use crate::body_protocol::{BODY_ORIGIN, BodyProtocol};
 use crate::commands::{authorize, parse, respond};
 use crate::compose::{centered_position, centered_size};
 use crate::state::DesktopState;
-use crate::window_chrome::{self, MAIN_WINDOW};
+use crate::window_chrome::{self, CLOSE_SETTLE, MAIN_WINDOW};
 
 pub(crate) const PRINT_WINDOW_PREFIX: &str = "print-";
 
@@ -29,9 +28,6 @@ const PRINT_MIN_WIDTH: f64 = 520.0;
 const PRINT_MIN_HEIGHT: f64 = 420.0;
 const PRINT_CENTER_MARGIN: f64 = 24.0;
 const PRINT_CASCADE_STEP: f64 = 24.0;
-/// Same two-frame teardown settle used by composers so macOS WebKit finishes
-/// queued display callbacks before a hidden webview is destroyed.
-const CLOSE_SETTLE: Duration = Duration::from_millis(32);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -1108,6 +1108,7 @@ pub(super) fn collect_local_records(
             general.update_source = UpdateSource::Github;
             general.close_behavior = CloseBehavior::Ask;
             general.release_ui_in_background = false;
+            general.linux_graphics_compatibility = false;
             general.show_menu_bar_icon = true;
             general.show_menu_bar_unread_count = true;
             general.hide_dock_in_background = false;

@@ -90,6 +90,7 @@ describe('host capabilities', () => {
     expect(supports('nativeMenu')).toBe(false)
     expect(supports('downloadDirectory')).toBe(false)
     expect(supports('appLifecycle')).toBe(false)
+    expect(supports('linuxGraphicsCompatibility')).toBe(false)
     expect(supports('localFolders')).toBe(true)
     expect(supports('dispatchCopyVerificationCode')).toBe(true)
     expect(capabilities.dispatchCopyVerificationCode).toBe('partial')
@@ -109,13 +110,14 @@ describe('host capabilities', () => {
     vi.stubGlobal('navigator', { platform })
     const { supports } = await loadCapabilities('desktop')
     expect(supports('windowTranslucency')).toBe(false)
+    expect(supports('linuxGraphicsCompatibility')).toBe(platform === 'Linux x86_64')
   })
 
-  it('gives the macOS desktop shell every capability', async () => {
+  it('excludes Linux graphics compatibility from macOS desktop capabilities', async () => {
     vi.stubGlobal('navigator', { platform: 'MacIntel' })
     const { capabilities, supports } = await loadCapabilities('desktop', { VITE_MAILX_SEED: '', VITE_MAILX_BACKEND: '' })
     for (const name of Object.keys(capabilities) as Capability[]) {
-      expect(supports(name), name).toBe(true)
+      expect(supports(name), name).toBe(name !== 'linuxGraphicsCompatibility')
     }
     expect(capabilities.nativeMenu).toBe('full')
     expect(capabilities.downloadDirectory).toBe('full')

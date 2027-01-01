@@ -2453,6 +2453,7 @@ fn saved_background_preferences_recover_independently() {
                 update_source: UpdateSource::Github,
                 close_behavior,
                 release_ui_in_background: false,
+                linux_graphics_compatibility: false,
                 show_menu_bar_icon,
                 show_menu_bar_unread_count: true,
                 hide_dock_in_background: false,
@@ -2474,6 +2475,7 @@ fn saved_background_preferences_recover_independently() {
             update_source: UpdateSource::Github,
             close_behavior: CloseBehavior::Quit,
             release_ui_in_background: true,
+            linux_graphics_compatibility: true,
             show_menu_bar_icon: true,
             show_menu_bar_unread_count: false,
             hide_dock_in_background: false,
@@ -2490,6 +2492,7 @@ fn saved_background_preferences_recover_independently() {
     assert!(!settings.general.auto_update);
     assert_eq!(settings.general.close_behavior, CloseBehavior::Quit);
     assert!(settings.general.release_ui_in_background);
+    assert!(settings.general.linux_graphics_compatibility);
     assert!(settings.general.show_menu_bar_icon);
     assert!(!settings.general.show_menu_bar_unread_count);
     assert!(settings.general.silent_start);
@@ -2567,6 +2570,57 @@ fn silent_login_preference_defaults_recovers_and_persists_without_changing_other
         assert!(restored.settings.general.silent_start);
         assert_eq!(restored.settings.appearance.theme, ThemeMode::Dark);
     }
+}
+
+#[test]
+fn graphics_compatibility_is_opt_in_and_stays_on_this_device() {
+    let directory = TempDir::new().unwrap();
+    let dir = directory.path();
+    let file = dir.join(SETTINGS_FILE_NAME);
+    assert!(SettingsStore::startup_general(dir).is_none());
+    assert!(!file.exists());
+    for general in [
+        serde_json::json!({}),
+        serde_json::json!({"linuxGraphicsCompatibility": "yes"}),
+    ] {
+        let contents = serde_json::json!({"version":1,"settings":{"general":general}}).to_string();
+        fs::write(&file, &contents).unwrap();
+        assert!(
+            !SettingsStore::startup_general(dir)
+                .unwrap()
+                .linux_graphics_compatibility
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), contents);
+    }
+    let store = SettingsStore::open(dir).unwrap();
+    for enabled in [true, false] {
+        let mut general = store.get().unwrap().settings.general;
+        general.linux_graphics_compatibility = enabled;
+        store
+            .patch(SettingsPatch {
+                general: Some(general),
+                ..Default::default()
+            })
+            .unwrap();
+        let restored = store
+            .apply_synced_settings(false, None, |next| {
+                next.general.linux_graphics_compatibility = !enabled;
+            })
+            .unwrap();
+        assert_eq!(
+            restored.settings.general.linux_graphics_compatibility,
+            enabled
+        );
+        assert_eq!(
+            SettingsStore::startup_general(dir)
+                .unwrap()
+                .linux_graphics_compatibility,
+            enabled
+        );
+    }
+    fs::write(&file, "not json").unwrap();
+    assert!(SettingsStore::startup_general(dir).is_none());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "not json");
 }
 
 #[test]

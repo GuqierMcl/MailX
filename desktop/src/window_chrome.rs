@@ -26,6 +26,8 @@ use tauri::{
 use tauri_plugin_window_state::StateFlags;
 
 pub(crate) const MAIN_WINDOW: &str = "main";
+/// 隐藏后给 WebView 已排队的显示回调留出约两帧时间，避免在刷新中销毁窗口。
+pub(crate) const CLOSE_SETTLE: Duration = Duration::from_millis(32);
 const STATE_EVENT: &str = "mailx://window-state";
 
 /// What the window-state plugin saves and restores. Two flags are left out on

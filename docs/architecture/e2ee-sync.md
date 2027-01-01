@@ -43,7 +43,7 @@
 1. **邮件协议缓存与派生数据**：`messages`、`message_bodies`、`message_parts`、`folders`、`folder_sync_cursors`、`ews_items`、`ews_folder_state`、`pop3_uidl_state`、`search_docs`、`search_index_state`、`message_translations`、`message_summaries`、`message_action_extractions`、`import_batches`、`blob_retirements`。
 2. **未完成副作用队列**：`outbox`（**严禁跨机同步，防止重复发信或破坏 `unknown` 状态**）、`flag_changes`、`message_deletions`、`message_moves`、`create_requests`、`account_removals`、`credential_journal`、`secret_gc`。
 3. **本机宿主与机器绑定状态**：
-   - 窗口尺寸与分栏像素宽度（`layout.{nav_width, nav_collapsed, list_width, reader_collapsed, reading_mode, assistant_width, contacts_list_width, context_inspector_open}`、`sidebar.collapsed_sections`）、桌面生命周期偏好（`general.{auto_update, update_source, close_behavior, release_ui_in_background, show_menu_bar_icon, show_menu_bar_unread_count, hide_dock_in_background, silent_start}`）、宿主通知与角标投放方式（`notifications.{enabled, show_preview, when_focused, sound, tray_flash, actions, reminders_*}`、`badge.enabled`）、开机自启动；
+   - 窗口尺寸与分栏像素宽度（`layout.{nav_width, nav_collapsed, list_width, reader_collapsed, reading_mode, assistant_width, contacts_list_width, context_inspector_open}`、`sidebar.collapsed_sections`）、桌面生命周期偏好（`general.{auto_update, update_source, close_behavior, release_ui_in_background, linux_graphics_compatibility, show_menu_bar_icon, show_menu_bar_unread_count, hide_dock_in_background, silent_start}`）、宿主通知与角标投放方式（`notifications.{enabled, show_preview, when_focused, sound, tray_flash, actions, reminders_*}`、`badge.enabled`）、开机自启动；
    - `settings.mcp`（MCP 总开关、`allowTrash` 与发现路径——遵循本机显式授权边界）；
    - 云同步后端自身配置、云端 Token/密码、同步口令/DEK、同步专用网络路由；
    - 本机文件路径（导出目录、附件保存目录等）与 AI 助手历史对话（`assistant_conversations`）。

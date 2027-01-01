@@ -1839,6 +1839,10 @@ closeBehavior: CloseBehavior,
  */
 releaseUiInBackground: boolean,
 /**
+ * Linux 桌面端启动时选择兼容渲染路径，仅保存在本机。
+ */
+linuxGraphicsCompatibility?: boolean,
+/**
  * Optional macOS menu bar shortcut.
  */
 showMenuBarIcon: boolean,

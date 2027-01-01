@@ -79,6 +79,9 @@ impl mailx_core::EventSink for DesktopEvents {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    webview_runtime::apply_linux_compatibility_renderer();
+
     // A copy or undo action reaching a fresh process has nothing to act on;
     // an open action starts MailX normally.
     #[cfg(windows)]

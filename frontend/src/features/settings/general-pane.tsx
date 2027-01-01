@@ -76,6 +76,11 @@ export function GeneralPane({ client }: { client: MailxClient }) {
           disabled={!settings.data || snapshot.quitting || !snapshot.backgroundAvailable || (settings.data.settings.general.closeBehavior === 'quit' && !settings.data.settings.general.silentStart)}
           onCheckedChange={(releaseUiInBackground) => update.mutate({ releaseUiInBackground })} />
       </SettingsRow>
+      {snapshot.platform === 'linux' && supports('linuxGraphicsCompatibility') && <SettingsRow label={t('linuxGraphicsCompatibility')} description={t('linuxGraphicsCompatibilityHint')} htmlFor="general.linuxGraphicsCompatibility" anchor="general.linuxGraphicsCompatibility">
+        <Switch id="general.linuxGraphicsCompatibility" checked={settings.data?.settings.general.linuxGraphicsCompatibility ?? false}
+          disabled={!settings.data || snapshot.quitting}
+          onCheckedChange={linuxGraphicsCompatibility => update.mutate({ linuxGraphicsCompatibility })} />
+      </SettingsRow>}
       {snapshot.platform === 'macos' && <SettingsRow label={t('showMenuBarIcon')} description={t('showMenuBarIconHint')} htmlFor="general.showMenuBarIcon" anchor="general.showMenuBarIcon">
         <Switch id="general.showMenuBarIcon" checked={settings.data?.settings.general.showMenuBarIcon ?? true}
           disabled={!settings.data || snapshot.quitting}
@@ -91,7 +96,7 @@ export function GeneralPane({ client }: { client: MailxClient }) {
           disabled={!settings.data?.settings.general.showMenuBarIcon || snapshot.quitting}
           onCheckedChange={hideDockInBackground => update.mutate({ hideDockInBackground })} />
       </SettingsRow>}
-      <SettingsSaveError update={update} fields={['closeBehavior', 'releaseUiInBackground', 'showMenuBarIcon', 'showMenuBarUnreadCount', 'hideDockInBackground']} />
+      <SettingsSaveError update={update} fields={['closeBehavior', 'releaseUiInBackground', 'linuxGraphicsCompatibility', 'showMenuBarIcon', 'showMenuBarUnreadCount', 'hideDockInBackground']} />
       <SettingsRow label={t('quitMailx')} description={t('quitMailxHint')} anchor="general.quitMailx">
         <Button variant="outline" size="sm" disabled={quitPending || snapshot.quitting} onClick={() => void quit()}>{t('quitMailx')}</Button>
       </SettingsRow>
