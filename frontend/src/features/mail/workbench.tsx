@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
 import { useTranslation } from 'react-i18next'
-import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { DragDropProvider, DragOverlay } from '@dnd-kit/react'
 import { Accessibility } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -153,7 +153,7 @@ import { useSenderRules } from './use-sender-rules'
 import { type AddressActions } from './address-popover'
 import { parseMailtoUrl, sanitizeDraftRecipient } from './mailto'
 import { useMailStateChanges } from './use-mail-state-changes'
-import { publishSyncStates, useSyncStates } from './mail-sync-store'
+import { filterSyncStates, liveSyncStates, publishSyncStates, subscribeSyncStates, useSyncSelector, useSyncStates } from './mail-sync-store'
 import { refreshEmailListFirstPage, trimInactiveEmailLists } from './mail-list-cache'
 import { forgetUserRemovals, removeAsUser, removedByUser } from './own-removals'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
@@ -214,6 +214,20 @@ function readerFoldWidth(share: number, groupWidth: number) {
   if (min > max) return 0
   return Math.round(Math.min(Math.max(share / 100 * groupWidth, min), max))
 }
+/**
+ * Re-renders only the region that shows account sync state when the sync store
+ * publishes, instead of re-rendering the whole workbench on every event.
+ */
+function SyncScope({ children }: { children: (states: Record<string, AccountSyncState>) => ReactNode }) {
+  const states = useSyncStates()
+  return <>{children(states)}</>
+}
+
+/** Compares the small list-status value so unrelated sync events never re-render the workbench. */
+function sameListSyncStatus(a: ReturnType<typeof folderSyncStatus>, b: ReturnType<typeof folderSyncStatus>) {
+  return a.phase === b.phase && a.failure === b.failure && a.windowCapped === b.windowCapped
+}
+
 const PAGE_SIZE = 100
 /** The core's limit on kept ids (`MAX_KEEP_IDS`); the oldest drop out first. */
 const MAX_KEPT = 500
@@ -376,7 +390,6 @@ export function Workbench({ client }: { client: MailxClient }) {
   const [assistantFocus, setAssistantFocus] = useState(0)
   // Set when the island gave its conversation to the Now page, so that page opens on it.
   const [nowHandoff, setNowHandoff] = useState(false)
-  const syncStates = useSyncStates()
   const syncSnapshots = useRef<Record<string, AccountSyncState>>({})
   const removedAccounts = useRef(new Set<string>())
   const { tasks: backfillTasks, setTasks: setBackfillTasks } = useBackfillTasks(client)
@@ -1086,18 +1099,27 @@ export function Workbench({ client }: { client: MailxClient }) {
     contactOpenSeq.current += 1
     if (archiveScope) liveScroll.current = 0
   }, [archiveScope])
-  const currentSyncStates = useMemo(() => Object.fromEntries(accounts.flatMap((account) => {
-    const state = syncStates[account.id]
-    return state?.mailboxSourceId === account.mailboxSourceId ? [[account.id, state]] : []
-  })), [accounts, syncStates])
-  // Suggestions count synced Sent rows. A role change can add or remove a whole folder.
-  const sentRevision = JSON.stringify(folders.filter((folder) => folder.role === 'sent' && folder.selectable).map((folder) => {
-    const sync = currentSyncStates[folder.accountId]
-    return [folder.id, sync?.mailboxSourceId, sync?.generation, sync?.folders.find((row) => row.folderId === folder.id)?.dataRevision ?? 0]
-  }).sort())
+  // Sync snapshots are read live from the store instead of sitting in workbench
+  // state: a round touching 30 folders used to re-render the whole workbench on
+  // every event. Regions that show sync state sit inside `<SyncScope>`; values
+  // workbench itself derives go through a selector or a store subscription.
+  const currentSyncStates = useMemo(() => liveSyncStates(accounts), [accounts])
+  // Suggestions count synced Sent rows. A role change can add or remove a whole
+  // folder; revision bumps arrive through the store without a re-render.
   useEffect(() => {
+    const sentRevision = () => JSON.stringify(folders.filter((folder) => folder.role === 'sent' && folder.selectable).map((folder) => {
+      const sync = currentSyncStates[folder.accountId]
+      return [folder.id, sync?.mailboxSourceId, sync?.generation, sync?.folders.find((row) => row.folderId === folder.id)?.dataRevision ?? 0]
+    }).sort())
+    let current = sentRevision()
     void queryClient.invalidateQueries({ queryKey: identityKeys.suggestions() })
-  }, [queryClient, sentRevision])
+    return subscribeSyncStates(() => {
+      const next = sentRevision()
+      if (next === current) return
+      current = next
+      void queryClient.invalidateQueries({ queryKey: identityKeys.suggestions() })
+    })
+  }, [queryClient, folders, currentSyncStates])
   const rawSentView = mailView && (folderRole === 'sent' || (activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'sent'))
   const sentView = !globalSearchActive && rawSentView
   const rawTrashView = mailView && (folderRole === 'trash' || (activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'trash'))
@@ -1144,12 +1166,6 @@ export function Workbench({ client }: { client: MailxClient }) {
         : (starredView || blockedView) ? !STARRED_EXCLUDED_ROLES.includes(folder.role) && (!selectedAccountId || folder.accountId === selectedAccountId)
           : tagView ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
             : folder.role === folderRole && (!(archivedView || snoozedView || setAsideView) || !selectedAccountId || folder.accountId === selectedAccountId))))
-  const scopeRevision = JSON.stringify(scopedFolders.map((folder) => [
-    folder.id,
-    accounts.find((account) => account.id === folder.accountId)?.mailboxSourceId,
-    currentSyncStates[folder.accountId]?.generation ?? 0,
-    currentSyncStates[folder.accountId]?.folders.find((state) => state.folderId === folder.id)?.dataRevision ?? 0,
-  ]).sort())
   const { receivedAfter, receivedBefore } = resolveDateSearch(search.date, now, weekStartsOn)
   const effectiveFilter: ListFilter = globalSearchActive
     ? filter
@@ -1395,9 +1411,14 @@ export function Workbench({ client }: { client: MailxClient }) {
   // landed while this view (e.g. a category sub-view or base Inbox) was inactive.
   useLayoutEffect(() => {
     if (!mailView || treeLoading) return
-    const previous = listedRevisions.current.get(viewKey)
-    listedRevisions.current.set(viewKey, scopeRevision)
-    if (previous !== undefined && previous !== scopeRevision) {
+    const scopeRevision = () => JSON.stringify(scopedFolders.map((folder) => [
+      folder.id,
+      accounts.find((account) => account.id === folder.accountId)?.mailboxSourceId,
+      currentSyncStates[folder.accountId]?.generation ?? 0,
+      currentSyncStates[folder.accountId]?.folders.find((state) => state.folderId === folder.id)?.dataRevision ?? 0,
+    ]).sort())
+    const refreshIfChanged = (previous: string | undefined, next: string) => {
+      if (previous === undefined || previous === next) return
       const target = { queryKey: listKey, exact: true }
       // A live SSE update can overtake the first page requested on open.
       // Invalidation alone would reuse that pending read until it has data.
@@ -1412,7 +1433,21 @@ export function Workbench({ client }: { client: MailxClient }) {
         cursor: null,
       }))
     }
-  }, [queryClient, listKey, viewKey, scopeRevision, mailView, treeLoading, client, listQuery])
+    let current = scopeRevision()
+    const previous = listedRevisions.current.get(viewKey)
+    listedRevisions.current.set(viewKey, current)
+    refreshIfChanged(previous, current)
+    // Sync deltas arrive through the store: recompute here instead of
+    // re-rendering the workbench to notice a revision change.
+    return subscribeSyncStates(() => {
+      const next = scopeRevision()
+      if (next === current) return
+      const before = listedRevisions.current.get(viewKey) ?? current
+      current = next
+      listedRevisions.current.set(viewKey, next)
+      refreshIfChanged(before, next)
+    })
+  }, [queryClient, listKey, viewKey, mailView, treeLoading, client, listQuery, scopedFolders, accounts, currentSyncStates])
 
   // Background refresh failures keep already-loaded rows visible; report each
   // distinct error occurrence once with a non-blocking retry toast and log.
@@ -1465,6 +1500,12 @@ export function Workbench({ client }: { client: MailxClient }) {
   useRefetchErrorNotice(client, activeMailbox.kind === 'outbox', outbox, 'composer:list.outboxFailed')
 
   const pages = list.data?.pages
+  // Recomputed from the store on every sync event; the workbench re-renders only
+  // when the resulting status actually differs (syncing/idle, failure, cap).
+  const listSyncStatus = useSyncSelector(
+    (states) => folderSyncStatus(scopedFolders, filterSyncStates(states, accounts), list.data?.pages?.at(-1)?.coverage.windowCapped ?? false),
+    sameListSyncStatus,
+  )
   // A refetched page parses into new summary objects; reuse the previous object
   // for every row whose content is unchanged so its memoized card can bail out.
   const lastEmailsRef = useRef<EmailSummary[]>([])
@@ -4867,11 +4908,13 @@ export function Workbench({ client }: { client: MailxClient }) {
         leadingBrand={({ folded }) => <WebWorkbenchTitleBarBrand folded={folded} />}
         navActions={<>
           {switcher}
-          <RefreshAllButton accounts={remoteAccounts} syncStates={currentSyncStates} onRefresh={(accountId) => client.refreshSync(accountId)} menuBlocked={menuBlocked} />
+          <SyncScope>{(syncStates) => (
+            <RefreshAllButton accounts={remoteAccounts} syncStates={filterSyncStates(syncStates, accounts)} onRefresh={(accountId) => client.refreshSync(accountId)} menuBlocked={menuBlocked} />
+          )}</SyncScope>
         </>}
         onNavChange={saveLayout}
-        nav={<MailSidebar {...sidebarProps} loading={treeLoading} />}
-        rail={<MailRail {...sidebarProps} />}
+        nav={<SyncScope>{(syncStates) => <MailSidebar {...sidebarProps} syncStates={filterSyncStates(syncStates, accounts)} loading={treeLoading} />}</SyncScope>}
+        rail={<SyncScope>{(syncStates) => <MailRail {...{ ...sidebarProps, syncStates: filterSyncStates(syncStates, accounts) }} />}</SyncScope>}
         asideRoom={assistantShown ? { aside: assistantWidth, content: mailView ? READER_MIN : LIST_MIN + READER_MIN } : undefined}
         aside={assistantShown ? (overlay) => (
           <FailureBoundary area="assistant" onFailure={reportFailureTo(client)}>
@@ -5526,7 +5569,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               emails={emails}
               accounts={showAccountBadges ? accounts : null}
               loading={treeLoading || (!listLoadError && list.isPending)}
-              syncStatus={folderSyncStatus(scopedFolders, currentSyncStates, pages?.at(-1)?.coverage.windowCapped ?? false)}
+              syncStatus={listSyncStatus}
               localFolderRole={localFolderRole}
               emptyProfile={(globalSearchActive ? profileAccountIds : workspaceAccountIds)?.length === 0}
               hasMore={list.hasNextPage}

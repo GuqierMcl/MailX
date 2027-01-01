@@ -1,5 +1,5 @@
-import { useSyncExternalStore } from 'react'
-import type { AccountSyncState } from '@/generated/accounts'
+import { useRef, useSyncExternalStore } from 'react'
+import type { Account, AccountSyncState } from '@/generated/accounts'
 
 /**
  * Account sync snapshots live outside React. A sync event used to sit in
@@ -64,4 +64,64 @@ export function useAccountSyncState(accountId: string | null | undefined): Accou
     (listener) => subscribeAccount(accountId ?? '', listener),
     () => (accountId ? snapshot[accountId] : undefined),
   )
+}
+
+/** Every sync-state change wakes this listener; use inside effects to react without re-rendering. */
+export function subscribeSyncStates(listener: () => void): () => void {
+  allListeners.add(listener)
+  return () => { allListeners.delete(listener) }
+}
+
+/**
+ * Re-renders the caller only when `select(snapshot)` changes according to
+ * `isEqual`. A sync round publishes per-folder deltas, so selecting a small
+ * derived value (a status, a revision string) keeps a big component from
+ * re-rendering on every folder transition.
+ */
+export function useSyncSelector<T>(
+  select: (states: Record<string, AccountSyncState>) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const cache = useRef<{ value: T } | null>(null)
+  const getSelected = () => {
+    const next = select(snapshot)
+    if (cache.current !== null && isEqual(cache.current.value, next)) return cache.current.value
+    cache.current = { value: next }
+    return next
+  }
+  return useSyncExternalStore(subscribeAll, getSelected)
+}
+
+/** Keeps only the accounts that exist now and match the account's mailbox source. */
+export function filterSyncStates(
+  states: Record<string, AccountSyncState>,
+  accounts: readonly Pick<Account, 'id' | 'mailboxSourceId'>[],
+): Record<string, AccountSyncState> {
+  return Object.fromEntries(accounts.flatMap((account) => {
+    const state = states[account.id]
+    return state?.mailboxSourceId === account.mailboxSourceId ? [[account.id, state]] : []
+  })) as Record<string, AccountSyncState>
+}
+
+/**
+ * A live, stable-identity view over the store for one account list: reading a
+ * property returns that account's current snapshot. The workbench hands this
+ * to children instead of holding the map in its own state, so sync events do
+ * not re-render it; regions that display sync state subscribe with
+ * `<SyncScope>` (or `useAccountSyncState` / `useSyncSelector`).
+ */
+export function liveSyncStates(
+  accounts: readonly Pick<Account, 'id' | 'mailboxSourceId'>[],
+): Record<string, AccountSyncState> {
+  const view: Record<string, AccountSyncState> = {}
+  for (const account of accounts) {
+    Object.defineProperty(view, account.id, {
+      enumerable: true,
+      get(): AccountSyncState {
+        const state = snapshot[account.id]
+        return (state?.mailboxSourceId === account.mailboxSourceId ? state : undefined) as AccountSyncState
+      },
+    })
+  }
+  return view
 }
