@@ -1,9 +1,14 @@
 import { render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import type { Account, Template, TemplatesState } from '@/generated/accounts'
 import { SettingsDialog } from './settings-dialog'
+
+afterEach(() => {
+  vi.doUnmock('./template-dialog')
+  vi.restoreAllMocks()
+})
 
 const weekly: Template = {
   id: '11111111-1111-4111-8111-111111111111', name: '周报', subject: '本周进展', to: [], cc: [], bcc: [], bodyHtml: '<p>本周完成：</p>', bodyText: '本周完成：',
@@ -114,5 +119,36 @@ describe('templates settings', () => {
     await userEvent.click(within(editor).getByRole('combobox', { name: '转发' }))
     await userEvent.click(await screen.findByRole('option', { name: '周报' }))
     await waitFor(() => expect(client.setAccountDefaultTemplate).toHaveBeenCalledWith(expect.objectContaining({ kind: 'forward', selection: { mode: 'specific', templateId: weekly.id } })))
+  })
+
+  it('isolates a TemplateDialog chunk load failure inside TemplatesSection and retries on recovery', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.resetModules()
+    vi.doMock('./template-dialog', () => {
+      throw new Error('Template editor chunk unavailable')
+    })
+    const { SettingsDialog: FreshSettingsDialog } = await import('./settings-dialog')
+
+    const client = testClient([exampleAccount()])
+    client.listTemplates.mockResolvedValue({ templates: [weekly], defaults: [], accountDefaults: [] })
+
+    render(<FreshSettingsDialog client={client} target={{ section: 'compose' }} onClose={vi.fn()} />)
+    const settingsDialog = screen.getByRole('dialog', { name: '设置' })
+    expect(await within(settingsDialog).findByText('周报')).toBeInTheDocument()
+
+    await userEvent.click(within(settingsDialog).getByRole('button', { name: '新建模板' }))
+
+    expect(await within(settingsDialog).findByRole('alert')).toHaveTextContent('编辑器加载失败')
+    expect(client.reportUiFailure).toHaveBeenCalledWith('app')
+    expect(within(settingsDialog).getByText('周报')).toBeInTheDocument()
+    expect(within(settingsDialog).queryByText('无法显示此设置页')).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: '新建模板' })).not.toBeInTheDocument()
+
+    vi.doUnmock('./template-dialog')
+    await userEvent.click(within(settingsDialog).getByRole('button', { name: '新建模板' }))
+
+    const editorDialog = await screen.findByRole('dialog', { name: '新建模板' })
+    expect(within(editorDialog).getByRole('textbox', { name: '名称' })).toBeInTheDocument()
+    expect(within(settingsDialog).queryByText('编辑器加载失败')).not.toBeInTheDocument()
   })
 })

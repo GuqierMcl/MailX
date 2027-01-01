@@ -20,7 +20,7 @@ const bodyHandle = vi.hoisted(() => ({
 }))
 vi.mock('./mail-body-editor', async () => {
   const { useImperativeHandle } = await import('react')
-  const { clipboardMayContainFiles } = await import('./mail-body-editor-schema')
+  const { clipboardMayContainFiles } = await import('./clipboard-paste')
   return {
     default: function MockBodyEditor({ value, onChange, readOnly, editorRef, onPasteClipboard }: { value: string; onChange: (html: string) => void; readOnly?: boolean; editorRef?: React.Ref<unknown>; onPasteClipboard?: (files: File[]) => void }) {
       useImperativeHandle(editorRef, () => ({ focus: () => undefined, getSelection: () => null, setSelection: () => undefined, ...bodyHandle }), [])

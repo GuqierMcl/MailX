@@ -5,7 +5,7 @@ import { mockBackend } from '@/lib/dev-mock'
 import { BodySession, BodySkeleton } from '@/features/mail/body-document'
 import { useBodyEnvironment } from '@/features/mail/use-body-environment'
 
-const DevelopmentDraftBody = mockBackend ? lazy(() => import('./development-draft-body')) : null
+const DevelopmentDraftBody = import.meta.env.DEV && mockBackend ? lazy(() => import('./development-draft-body')) : null
 
 export function DraftBodyPreview({ client, draft, onRefresh, onMailto }: { client: MailxClient; draft: Draft; onRefresh: () => void; onMailto?: (mailtoUrl: string) => void }) {
   const { visible, settings, dark } = useBodyEnvironment(client)

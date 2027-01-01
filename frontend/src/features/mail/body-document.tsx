@@ -63,7 +63,7 @@ import {
 } from './body-height'
 import { bodyTokenKey, claimBodyToken, dropBodyToken, parkBodyToken } from './body-document-tokens'
 
-const DevelopmentBody = mockBackend ? lazy(() => import('./development-body')) : null
+const DevelopmentBody = import.meta.env.DEV && mockBackend ? lazy(() => import('./development-body')) : null
 const PREPARE_AUTO_RETRY_DELAY_MS = 120
 const HYDRATION_CONCURRENCY = 4
 const WEBVIEW2_DOWNLOAD_URL = 'https://developer.microsoft.com/microsoft-edge/webview2/'
