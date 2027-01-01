@@ -1303,17 +1303,23 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
     const row = index === undefined ? undefined : rows[index]
     return row && 'email' in row ? swipeAction(row.email, side) : undefined
   })
+  const [overscanBudget, setOverscanBudget] = useState(OVERSCAN)
   // The selected, the focused and the menu's row stay mounted however far they
   // scroll away, so the open message keeps its highlight, keyboard focus is never
   // dropped and the menu never loses its row.
   const pinned = useMemo(() => {
     const indexes: number[] = []
-    for (const id of [selectedId, focusedId, menuOpenId]) {
+    // While a jump commit is degraded (overscan budget 0) the selected row is
+    // left unmounted as well: it comes back with the same highlight when
+    // scrolled into view, and the jump mounts one card less. Keyboard focus and
+    // an open menu keep their rows mounted regardless.
+    const ids = overscanBudget === 0 ? [focusedId, menuOpenId] : [selectedId, focusedId, menuOpenId]
+    for (const id of ids) {
       const index = id === null ? undefined : rowIndexes.get(id)
       if (index !== undefined) indexes.push(index)
     }
     return indexes
-  }, [rowIndexes, selectedId, focusedId, menuOpenId])
+  }, [rowIndexes, selectedId, focusedId, menuOpenId, overscanBudget])
   const rangeExtractor = useCallback(
     (range: Range) => [...new Set([...defaultRangeExtractor(range), ...pinned])].sort((a, b) => a - b),
     [pinned],
@@ -1357,7 +1363,6 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
   // visible rows and the overscan widens back in steps over the next animation frames.
   // This listener is registered before the virtualizer mounts its own scroll observer,
   // so the reduced budget is part of the jump commit itself.
-  const [overscanBudget, setOverscanBudget] = useState(OVERSCAN)
   useLayoutEffect(() => {
     const viewport = viewportRef.current
     if (!viewport) return

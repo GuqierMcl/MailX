@@ -112,6 +112,7 @@ import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
 import { syncFailureHint, syncFailureHintText } from '@/features/accounts/sync-guidance'
 import { formatFullTime } from './format'
 import { useManualSync } from './use-manual-sync'
+import { useAccountSyncState } from './mail-sync-store'
 import { removeAsUser } from './own-removals'
 import { openIntent } from '@/features/outbox/use-compose'
 import { AccountContextMenu } from './account-context-menu'
@@ -1825,6 +1826,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                       key={account.mailboxSourceId}
                       unread={unread}
                       countsKnown={countsKnown}
+                      accountId={account.id}
                       sync={sync}
                       label={account.displayName}
                       onRefresh={() => onRefresh(account.id)}
@@ -3235,15 +3237,24 @@ function SyncIcon({ spinning, className }: { spinning: boolean; className?: stri
  * `--show` is local to this row because the account's `li` also contains its
  * whole folder subtree.
  */
-function AccountSyncSlot({ unread, countsKnown, sync, label, onRefresh, className }: {
+function AccountSyncSlot({ unread, countsKnown, sync: syncProp, accountId, label, onRefresh, className }: {
   unread: number
   countsKnown: boolean
-  sync: AccountSyncState | undefined
+  /** Resolved snapshot passed by tests; production subscribes with `accountId`. */
+  sync?: AccountSyncState | undefined
+  /** The one account this slot shows; subscribes to its own sync snapshot. */
+  accountId?: string
   label: string
   onRefresh: () => Promise<void>
   className?: string
 }) {
   useTranslation()
+  // Per-account subscription: a sync delta for another account never re-renders
+  // this slot, and this slot stays live even when its parent did not re-render.
+  const subscribed = useAccountSyncState(accountId)
+  // The store snapshot wins when it has one (it is the live source); callers
+  // that render the slot with an explicit snapshot (tests) still work.
+  const sync = subscribed ?? syncProp
   const { refreshing, refresh } = useManualSync(sync, onRefresh)
   const turning = useDelayedFlag(refreshing, 400, 700)
   const busy = sync?.phase === 'syncing' || refreshing || turning
