@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Folder } from '@/generated/accounts'
 import { exampleAccount, exampleFolderSyncState, exampleSyncState } from '@/features/accounts/test-fixtures'
-import { acceptsSyncState, folderSyncStatus } from './folder-sync-state'
+import { acceptsSyncState, folderSyncStatus, mergeSyncState } from './folder-sync-state'
 
 const account = exampleAccount()
 /** Old enough that a retryable failure is past the quiet window. */
@@ -79,5 +79,39 @@ describe('folder sync state snapshots', () => {
     })
     expect(folderSyncStatus([inbox], { [account.id]: state }, false)).toEqual({ phase: 'idle', failure: null, windowCapped: false })
     expect(folderSyncStatus([shared], { [account.id]: state }, false)).toEqual({ phase: 'failed', failure: '邮箱服务器拒绝访问此文件夹。', windowCapped: false })
+  })
+})
+
+describe('mergeSyncState', () => {
+  it('folds a single-folder delta onto the snapshot the window holds', () => {
+    const previous = exampleSyncState({
+      generation: 2, sequence: 5, folderRevision: 3,
+      folders: [exampleFolderSyncState('inbox', { dataRevision: 4 }), exampleFolderSyncState('sent', { dataRevision: 1 })],
+    })
+    const delta = exampleSyncState({
+      generation: 2, sequence: 6, folderRevision: 3,
+      folders: [exampleFolderSyncState('inbox', { dataRevision: 5, phase: 'syncing' })],
+    })
+    const merged = mergeSyncState(previous, delta)
+    expect(merged.sequence).toBe(6)
+    expect(merged.folders).toEqual([
+      exampleFolderSyncState('inbox', { dataRevision: 5, phase: 'syncing' }),
+      exampleFolderSyncState('sent', { dataRevision: 1 }),
+    ])
+  })
+
+  it('appends folders the snapshot has not seen yet', () => {
+    const previous = exampleSyncState({ generation: 2, sequence: 5, folders: [exampleFolderSyncState('inbox')] })
+    const merged = mergeSyncState(previous, exampleSyncState({ generation: 2, sequence: 6, folders: [exampleFolderSyncState('sent')] }))
+    expect(merged.folders.map((folder) => folder.folderId)).toEqual(['inbox', 'sent'])
+  })
+
+  it('starts from the new state when there is no previous snapshot or the generation changed', () => {
+    const previous = exampleSyncState({ generation: 2, sequence: 5, folders: [exampleFolderSyncState('inbox')] })
+    expect(mergeSyncState(undefined, previous)).toBe(previous)
+    const nextGeneration = exampleSyncState({ generation: 3, sequence: 1, folders: [exampleFolderSyncState('archive')] })
+    expect(mergeSyncState(previous, nextGeneration)).toBe(nextGeneration)
+    const otherSource = exampleSyncState({ mailboxSourceId: 'source-b', generation: 2, sequence: 6, folders: [] })
+    expect(mergeSyncState(previous, otherSource)).toBe(otherSource)
   })
 })

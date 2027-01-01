@@ -77,7 +77,7 @@ import { useBackfillTasks } from './use-backfill-tasks'
 import { useOfflineDownload } from './use-offline-download'
 import { UNCOUNTED_ROLES, partitionFolderTree } from './folder-tree'
 import { folderLabel, mailboxAccountId, mailboxTitle, STARRED_EXCLUDED_ROLES, totalSetAsideCount, totalSnoozedCount, type Mailbox } from './mailbox'
-import { acceptsSyncState, folderSyncStatus } from './folder-sync-state'
+import { acceptsSyncState, folderSyncStatus, mergeSyncState } from './folder-sync-state'
 import { useEmailBody, usePrefetchEmail, type OpenedEmail } from './use-email-body'
 import { normalizeAutoMarkAsReadDelay } from './mail-defaults'
 import { useMarkOpenedAsRead, useMessageFlags } from './use-message-flags'
@@ -851,7 +851,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       if (!source || !acceptsSyncState({ mailboxSourceId: source }, previous, state)) return
       const previousGeneration = previous?.mailboxSourceId === state.mailboxSourceId && previous.generation === state.generation
         ? previous : undefined
-      syncSnapshots.current = { ...syncSnapshots.current, [state.accountId]: state }
+      syncSnapshots.current = { ...syncSnapshots.current, [state.accountId]: mergeSyncState(previous, state) }
       publishSyncStates(syncSnapshots.current)
       // The stream gap already triggered a reload for the new baseline.
       if (afterGap && !previous) return

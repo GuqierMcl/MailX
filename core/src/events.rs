@@ -26,7 +26,12 @@ pub enum CoreEvent {
     /// A local account and its data were removed; every account picker refetches.
     AccountRemoved(crate::accounts::types::AccountRemoval),
     /// An account's sync state changed; readers refetch on new revisions.
+    /// Carries the account's complete folder list.
     Sync(AccountSyncState),
+    /// One folder's sync state changed (progress, failure, data revision).
+    /// Same shape as [`Self::Sync`], but `folders` holds only the folder that
+    /// changed; readers merge it by `folder_id` onto the snapshot they hold.
+    SyncDelta(AccountSyncState),
     /// Historical backfill task list changed (started, progressed, paused, failed, or finished).
     Backfill(Vec<AccountBackfillTask>),
     /// A read / starred write-back round finished.
@@ -83,6 +88,7 @@ impl CoreEvent {
         match self {
             Self::AccountRemoved(_) => "mailx://account-removed",
             Self::Sync(_) => "mailx://sync-state",
+            Self::SyncDelta(_) => "mailx://sync-delta",
             Self::Backfill(_) => "mailx://backfill",
             Self::FlagWriteBack(_) => "mailx://flags",
             Self::MailStateChanged(_) => "mailx://mail-state-changed",

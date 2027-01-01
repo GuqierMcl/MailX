@@ -321,9 +321,12 @@ describe('createCoreRpcMethods', () => {
     const stopOutbox = rpc.onOutbox(onOutbox)
 
     expect(subscribe).toHaveBeenCalledWith(HOST_EVENTS.syncState, onSync)
+    expect(subscribe).toHaveBeenCalledWith(HOST_EVENTS.syncDelta, onSync)
     expect(subscribe).toHaveBeenCalledWith(HOST_EVENTS.outbox, onOutbox)
 
     emit(HOST_EVENTS.syncState, { accountId: 'acc-1' })
+    emit(HOST_EVENTS.syncDelta, { accountId: 'acc-3' })
+    expect(onSync).toHaveBeenLastCalledWith({ accountId: 'acc-3' })
     emit(HOST_EVENTS.outbox, { id: 'o-1', state: 'queued' })
     expect(onSync).toHaveBeenCalledWith({ accountId: 'acc-1' })
     expect(onOutbox).toHaveBeenCalledWith({ id: 'o-1', state: 'queued' })
@@ -332,7 +335,8 @@ describe('createCoreRpcMethods', () => {
     stopOutbox()
     emit(HOST_EVENTS.syncState, { accountId: 'acc-2' })
     emit(HOST_EVENTS.outbox, { id: 'o-2', state: 'accepted' })
-    expect(onSync).toHaveBeenCalledTimes(1)
+    emit(HOST_EVENTS.syncDelta, { accountId: 'acc-4' })
+    expect(onSync).toHaveBeenCalledTimes(2)
     expect(onOutbox).toHaveBeenCalledTimes(1)
   })
 })

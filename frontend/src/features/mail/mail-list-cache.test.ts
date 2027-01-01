@@ -75,15 +75,17 @@ describe('refreshEmailListFirstPage', () => {
     expect(invalidate).toHaveBeenCalledTimes(1)
   })
 
-  it('leaves single-page lists on the existing refetch path and skips uncached lists', async () => {
+  it('keeps uncached and single-page lists on the existing refetch path', async () => {
     const queryClient = new QueryClient()
     const key = mailKeys.emails('s1', query)
     const fetchFirstPage = vi.fn()
-    expect(await refreshEmailListFirstPage(queryClient, key, fetchFirstPage)).toBe('skipped')
-    queryClient.setQueryData(key, { pages: [page(0)], pageParams: [null] })
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined)
+    // No cached page yet (or a first page still in flight): invalidate so the pending read is replaced.
     expect(await refreshEmailListFirstPage(queryClient, key, fetchFirstPage)).toBe('invalidated')
     expect(invalidate).toHaveBeenCalledTimes(1)
+    queryClient.setQueryData(key, { pages: [page(0)], pageParams: [null] })
+    expect(await refreshEmailListFirstPage(queryClient, key, fetchFirstPage)).toBe('invalidated')
+    expect(invalidate).toHaveBeenCalledTimes(2)
     expect(fetchFirstPage).not.toHaveBeenCalled()
   })
 

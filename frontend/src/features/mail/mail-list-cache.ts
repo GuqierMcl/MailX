@@ -55,7 +55,12 @@ export async function refreshEmailListFirstPage(
 ): Promise<FirstPageRefreshOutcome> {
   const query = queryClient.getQueryCache().find({ queryKey, exact: true })
   const cached = query?.state.data as InfiniteData<EmailPage> | undefined
-  if (!cached || cached.pages.length === 0) return 'skipped'
+  if (!cached || cached.pages.length === 0) {
+    // Nothing cached yet, or a first page is still in flight: keep the old
+    // refetch path so the pending read is replaced instead of left stale.
+    await queryClient.invalidateQueries({ queryKey, exact: true })
+    return 'invalidated'
+  }
   if (cached.pages.length <= 1) {
     await queryClient.invalidateQueries({ queryKey, exact: true })
     return 'invalidated'
