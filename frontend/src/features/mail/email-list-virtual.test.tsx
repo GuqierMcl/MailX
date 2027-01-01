@@ -648,9 +648,10 @@ describe('scroll performance optimizations', () => {
     const drag0After = managerRef.current?.registry.draggables.get('mail-drag:m0')
     expect((drag0After?.data as MailDragData | undefined)?.items.map((x) => x.id)).toEqual(['m0', 'm2'])
 
-    // 3. Selection containing only localOnly items disables drag on the picked row.
+    // 3. Selection containing only localOnly items has no payload, so the picked row
+    // registers no draggable at all (drag stays off, registration is lazy).
     const selLocalOnly = mkSelection(['m0'], [{ id: 'm0', accountId: 'work', folderId: 'inbox', localOnly: true }])
     rerender(renderWithSelection(selLocalOnly))
-    expect(managerRef.current?.registry.draggables.get('mail-drag:m0')?.disabled).toBe(true)
+    expect(managerRef.current?.registry.draggables.get('mail-drag:m0')).toBeUndefined()
   })
 })

@@ -11,6 +11,25 @@ export function acceptsSyncState(account: Pick<Account, 'mailboxSourceId'>, prev
     (next.generation === previous.generation && next.sequence > previous.sequence)
 }
 
+/**
+ * Folds a sync event onto the snapshot this window holds. A delta event
+ * (`mailx://sync-delta`) carries only the folder(s) that changed, so folders
+ * are merged by id instead of replacing the list; whole-snapshot events simply
+ * overwrite every folder they mention and keep the rest. A different mailbox
+ * source or worker generation starts from the new state as-is.
+ */
+export function mergeSyncState(previous: AccountSyncState | undefined, next: AccountSyncState): AccountSyncState {
+  if (!previous || previous.mailboxSourceId !== next.mailboxSourceId || previous.generation !== next.generation) {
+    return next
+  }
+  const incoming = new Map(next.folders.map((folder) => [folder.folderId, folder]))
+  const folders = previous.folders.map((folder) => incoming.get(folder.folderId) ?? folder)
+  for (const folder of next.folders) {
+    if (!previous.folders.some((known) => known.folderId === folder.folderId)) folders.push(folder)
+  }
+  return { ...next, folders }
+}
+
 export function folderSyncStatus(folders: Folder[], states: Record<string, AccountSyncState>, windowCapped: boolean): ListSyncStatus {
   if (folders.length === 0) {
     const accounts = Object.values(states)

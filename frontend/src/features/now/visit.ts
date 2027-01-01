@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { instanceStorageKey } from '@/lib/instance-storage'
 import { localDay, nextBoundary } from './greeting'
 
@@ -68,35 +68,61 @@ export function useFirstVisitToday(): boolean {
 /**
  * The page's one clock for relative times ("5 minutes ago"): ticks once a
  * minute while the document is visible, stops while it is hidden, and ticks
- * at once on return.
+ * at once on return. One shared ticker feeds every subscriber, so each list
+ * row label can subscribe on its own instead of re-rendering the whole list.
  */
+let minuteTick = Date.now()
+let minuteTimer: ReturnType<typeof setInterval> | undefined
+const minuteListeners = new Set<() => void>()
+
+function stopMinuteTicker() {
+  if (minuteTimer !== undefined) {
+    clearInterval(minuteTimer)
+    minuteTimer = undefined
+  }
+}
+
+function tickMinuteClock() {
+  minuteTick = Date.now()
+  for (const listener of [...minuteListeners]) listener()
+}
+
+function startMinuteTicker() {
+  stopMinuteTicker()
+  minuteTimer = setInterval(tickMinuteClock, 60_000)
+}
+
+function onMinuteVisibility() {
+  if (minuteListeners.size === 0) return
+  if (document.visibilityState === 'hidden') stopMinuteTicker()
+  else {
+    tickMinuteClock()
+    startMinuteTicker()
+  }
+}
+
+function subscribeMinuteClock(listener: () => void) {
+  if (minuteListeners.size === 0) {
+    minuteTick = Date.now()
+    if (document.visibilityState !== 'hidden') startMinuteTicker()
+    document.addEventListener('visibilitychange', onMinuteVisibility)
+  }
+  minuteListeners.add(listener)
+  return () => {
+    minuteListeners.delete(listener)
+    if (minuteListeners.size === 0) {
+      stopMinuteTicker()
+      document.removeEventListener('visibilitychange', onMinuteVisibility)
+    }
+  }
+}
+
+function readMinuteClock(): number {
+  return minuteTick
+}
+
 export function useMinuteClock(): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    let timer: ReturnType<typeof setInterval> | undefined
-    const stop = () => {
-      clearInterval(timer)
-      timer = undefined
-    }
-    const start = () => {
-      stop()
-      timer = setInterval(() => setNow(Date.now()), 60_000)
-    }
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') stop()
-      else {
-        setNow(Date.now())
-        start()
-      }
-    }
-    if (document.visibilityState !== 'hidden') start()
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => {
-      stop()
-      document.removeEventListener('visibilitychange', onVisibility)
-    }
-  }, [])
-  return now
+  return useSyncExternalStore(subscribeMinuteClock, readMinuteClock)
 }
 
 /**

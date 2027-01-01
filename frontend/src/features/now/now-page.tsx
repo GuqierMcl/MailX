@@ -62,6 +62,7 @@ import { moduleById } from './modules/registry'
 import { useSnoozed } from './modules/snooze'
 import type { AttentionItem, NowContext, NowData, NowModule, NowModuleId, NowRenderEnv, ShownCode } from './modules/types'
 import { useModuleOrder } from './modules/use-module-order'
+import { filterSyncStates, useSyncStates } from '../mail/mail-sync-store'
 
 /** The unified inbox with the Unread filter, newest first, as the workbench asks for it. */
 const UNREAD_QUERY = emailQuery({ folderRole: 'inbox', archive: 'exclude', unread: true, limit: UNREAD_ROWS })
@@ -128,7 +129,11 @@ function readAiPromptDismissed(): boolean {
   try { return localStorage.getItem(instanceStorageKey(NOW_AI_PROMPT_DISMISSED_KEY)) === '1' } catch { return false }
 }
 
-export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, folders, syncStates, draftCount, drafts, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenSavedContact, onOpenAccount, onOpenEmail, onReplyEmail, onOpenDraft, onOpenSettings, onMailto, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
+export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, folders, syncStates: syncStatesProp, draftCount, drafts, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenSavedContact, onOpenAccount, onOpenEmail, onReplyEmail, onOpenDraft, onOpenSettings, onMailto, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
+  // Keep the page's sync indicators live between workbench renders: the store
+  // is the source when it holds snapshots (filtered to the accounts shown).
+  const subscribedSyncStates = useSyncStates()
+  const syncStates = Object.keys(subscribedSyncStates).length > 0 ? filterSyncStates(subscribedSyncStates, accounts) : syncStatesProp
   const ambientContext = useAmbientContext()
   const { now, language, segment } = ambientContext
   const minute = useMinuteClock()

@@ -520,21 +520,41 @@ impl Shared {
         });
     }
 
+    /// Records one folder's progress or result. Emits [`CoreEvent::SyncDelta`]
+    /// carrying only that folder: a round touching every folder no longer
+    /// re-sends the whole account folder list on each folder transition.
     pub(super) fn folder_update(
         &self,
         token: &WorkerToken,
         folder_id: &str,
         change: impl FnOnce(&mut FolderSyncState),
     ) {
-        self.update(token, |state| {
-            if let Some(folder) = state
+        let delta = {
+            let Ok(mut states) = self.states.lock() else {
+                return;
+            };
+            let Some(state) = states.get_mut(&token.account_id) else {
+                return;
+            };
+            if !Self::active(state, token) {
+                return;
+            }
+            let Some(folder) = state
                 .folders
                 .iter_mut()
                 .find(|folder| folder.folder_id == folder_id)
-            {
-                change(folder);
-            }
-        });
+            else {
+                return;
+            };
+            change(folder);
+            let folder = folder.clone();
+            state.sequence = state.sequence.saturating_add(1);
+            let mut delta = state.clone();
+            delta.folders = vec![folder];
+            delta
+        };
+        // The monotonic token lets consumers reject any reordered delivery.
+        self.events.emit(&CoreEvent::SyncDelta(delta));
     }
 
     pub(super) fn writeback_done(&self, token: &WorkerToken, report: &writeback::WriteBackReport) {
@@ -1046,9 +1066,12 @@ impl SyncManager {
             }
             state.folder_revision = state.folder_revision.saturating_add(1);
             state.sequence = state.sequence.saturating_add(1);
-            state.clone()
+            let mut delta = state.clone();
+            // Only the folder whose data revision moved; the rest stay as readers know them.
+            delta.folders.retain(|folder| folder.folder_id == folder_id);
+            delta
         };
-        self.shared.events.emit(&CoreEvent::Sync(snapshot));
+        self.shared.events.emit(&CoreEvent::SyncDelta(snapshot));
     }
 
     /// Tells the account's write-back worker that a local change is waiting.

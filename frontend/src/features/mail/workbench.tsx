@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
 import { useTranslation } from 'react-i18next'
-import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { DragDropProvider, DragOverlay } from '@dnd-kit/react'
 import { Accessibility } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -39,6 +39,7 @@ import { MailSearch } from './mail-search'
 import { localDateFromKey, readSavedSearchScope, resolveDateSearch, writeSavedSearchScope, type MailSearchQuery, type SearchScopeMode } from './date-search'
 import { buildFieldQueryParams, hasActiveMailSearch } from './search-operators'
 import { useLocalDate } from './use-local-date'
+import { reuseUnchanged } from './mail-data-reuse'
 import { neighborAfterRemoval, type SavedThreadUiState, type ThreadMode } from './conversation-state'
 import { useBodyDownloadQueue } from './body-download-queue'
 import { RemoveLocalCopyDialog } from './email-view'
@@ -76,7 +77,7 @@ import { useBackfillTasks } from './use-backfill-tasks'
 import { useOfflineDownload } from './use-offline-download'
 import { UNCOUNTED_ROLES, partitionFolderTree } from './folder-tree'
 import { folderLabel, mailboxAccountId, mailboxTitle, STARRED_EXCLUDED_ROLES, totalSetAsideCount, totalSnoozedCount, type Mailbox } from './mailbox'
-import { acceptsSyncState, folderSyncStatus } from './folder-sync-state'
+import { acceptsSyncState, folderSyncStatus, mergeSyncState } from './folder-sync-state'
 import { useEmailBody, usePrefetchEmail, type OpenedEmail } from './use-email-body'
 import { normalizeAutoMarkAsReadDelay } from './mail-defaults'
 import { useMarkOpenedAsRead, useMessageFlags } from './use-message-flags'
@@ -152,6 +153,10 @@ import { useSenderRules } from './use-sender-rules'
 import { type AddressActions } from './address-popover'
 import { parseMailtoUrl, sanitizeDraftRecipient } from './mailto'
 import { useMailStateChanges } from './use-mail-state-changes'
+import { filterSyncStates, liveSyncStates, publishSyncStates, subscribeSyncStates, useSyncSelector, useSyncStates } from './mail-sync-store'
+import { useStableCallback } from '@/hooks/use-stable-callback'
+import { noteWorkbenchRender } from './workbench-render-stats'
+import { refreshEmailListFirstPage, trimInactiveEmailLists } from './mail-list-cache'
 import { forgetUserRemovals, removeAsUser, removedByUser } from './own-removals'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
 import { NO_VERIFICATION_CODES, useReaderAddonSlots } from './reader-addon-slots'
@@ -211,6 +216,46 @@ function readerFoldWidth(share: number, groupWidth: number) {
   if (min > max) return 0
   return Math.round(Math.min(Math.max(share / 100 * groupWidth, min), max))
 }
+type SidebarSlotProps = Omit<ComponentProps<typeof MailSidebar>, 'syncStates' | 'loading'>
+type RailSlotProps = Omit<ComponentProps<typeof MailRail>, 'syncStates'>
+
+/**
+ * The sidebar, the icon rail and the refresh-all button show per-account sync
+ * state. Each slot subscribes to the sync store itself and is memoized on the
+ * `sidebarProps` object: a Workbench re-render that left sidebarProps untouched
+ * does not redraw them, while a sync publish redraws only these slots.
+ */
+const SidebarSlot = memo(function SidebarSlot({ sidebarProps, accounts, loading }: {
+  sidebarProps: SidebarSlotProps
+  accounts: Account[]
+  loading: boolean
+}) {
+  const syncStates = useSyncStates()
+  return <MailSidebar {...sidebarProps} syncStates={filterSyncStates(syncStates, accounts)} loading={loading} />
+})
+
+const RailSlot = memo(function RailSlot({ sidebarProps, accounts }: {
+  sidebarProps: RailSlotProps
+  accounts: Account[]
+}) {
+  const syncStates = useSyncStates()
+  return <MailRail {...sidebarProps} syncStates={filterSyncStates(syncStates, accounts)} />
+})
+
+const RefreshSlot = memo(function RefreshSlot({ accounts, onRefresh, menuBlocked }: {
+  accounts: Pick<Account, 'id' | 'mailboxSourceId'>[]
+  onRefresh: (accountId: string) => Promise<void>
+  menuBlocked: boolean
+}) {
+  const syncStates = useSyncStates()
+  return <RefreshAllButton accounts={accounts} syncStates={filterSyncStates(syncStates, accounts)} onRefresh={onRefresh} menuBlocked={menuBlocked} />
+})
+
+/** Compares the small list-status value so unrelated sync events never re-render the workbench. */
+function sameListSyncStatus(a: ReturnType<typeof folderSyncStatus>, b: ReturnType<typeof folderSyncStatus>) {
+  return a.phase === b.phase && a.failure === b.failure && a.windowCapped === b.windowCapped
+}
+
 const PAGE_SIZE = 100
 /** The core's limit on kept ids (`MAX_KEEP_IDS`); the oldest drop out first. */
 const MAX_KEPT = 500
@@ -285,6 +330,7 @@ type OpenedState = OpenedEmail & { source: string | null; swipeAction?: SwipeRea
 type ContactView = NavigationContact
 
 export function Workbench({ client }: { client: MailxClient }) {
+  if (import.meta.env.MODE === 'test') noteWorkbenchRender()
   useTranslation()
   const queryClient = useQueryClient()
   // Shares the cache with `ContactDirectoryProvider`; used here to widen the
@@ -373,7 +419,6 @@ export function Workbench({ client }: { client: MailxClient }) {
   const [assistantFocus, setAssistantFocus] = useState(0)
   // Set when the island gave its conversation to the Now page, so that page opens on it.
   const [nowHandoff, setNowHandoff] = useState(false)
-  const [syncStates, setSyncStates] = useState<Record<string, AccountSyncState>>({})
   const syncSnapshots = useRef<Record<string, AccountSyncState>>({})
   const removedAccounts = useRef(new Set<string>())
   const { tasks: backfillTasks, setTasks: setBackfillTasks } = useBackfillTasks(client)
@@ -616,7 +661,15 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (readerChoice !== null) saveLayout({ readerCollapsed: readerChoice })
   }, [readerChoice, saveLayout])
   const treeLoading = tree.isPending
-  const accounts = useMemo(() => tree.data?.accounts ?? [], [tree.data])
+  // A refetched tree parses into new account objects; reuse the old ones for
+  // accounts whose content is unchanged so memoized rows keep their identity.
+  const lastAccountsRef = useRef<Account[]>([])
+  const accounts = useMemo(
+    // eslint-disable-next-line react-hooks/refs -- the previous list is kept in a ref on purpose: reusing unchanged rows happens during render
+    () => reuseUnchanged(lastAccountsRef.current, tree.data?.accounts ?? []),
+    [tree.data],
+  )
+  useLayoutEffect(() => { lastAccountsRef.current = accounts }, [accounts])
   if (!treeLoading && !tree.isError && accounts.length > 0 && !hadAccounts) {
     setHadAccounts(true)
   }
@@ -648,9 +701,15 @@ export function Workbench({ client }: { client: MailxClient }) {
     ? displayAccounts.filter((account) => activeProfile.accountIds.includes(account.id) && account.authentication.kind !== 'local')
     : displayAccounts, [activeProfile, displayAccounts])
   const profileAccountIds = useMemo(() => activeProfile ? profileAccounts.map(({ id }) => id).sort() : null, [activeProfile, profileAccounts])
-  const navAccounts = activeProfile ? [...profileAccounts, ...displayAccounts.filter((account) => account.authentication.kind === 'local')] : displayAccounts
+  const navAccounts = useMemo(
+    () => (activeProfile ? [...profileAccounts, ...displayAccounts.filter((account) => account.authentication.kind === 'local')] : displayAccounts),
+    [activeProfile, profileAccounts, displayAccounts],
+  )
   const profileFolders = useMemo(() => profileAccountIds === null ? folders : folders.filter((folder) => profileAccountIds.includes(folder.accountId)), [folders, profileAccountIds])
-  const navFolders = activeProfile ? [...profileFolders, ...folders.filter((folder) => folder.origin === 'local')] : folders
+  const navFolders = useMemo(
+    () => (activeProfile ? [...profileFolders, ...folders.filter((folder) => folder.origin === 'local')] : folders),
+    [activeProfile, profileFolders, folders],
+  )
   const activeProfileId = activeProfile?.id ?? null
   const openOutsideProfile = useCallback((accountId: string, open: () => void) => {
     if (profileAccountIds === null || profileAccountIds.includes(accountId)) return open()
@@ -814,7 +873,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     const nextSync = { ...syncSnapshots.current }
     delete nextSync[report.accountId]
     syncSnapshots.current = nextSync
-    setSyncStates(nextSync)
+    publishSyncStates(nextSync)
     setOpened((opened) => opened?.accountId === report.accountId ? null : opened)
     setContact((current) => current?.accountId === report.accountId ? null : current)
     setMailbox((current) => {
@@ -840,8 +899,8 @@ export function Workbench({ client }: { client: MailxClient }) {
       if (!source || !acceptsSyncState({ mailboxSourceId: source }, previous, state)) return
       const previousGeneration = previous?.mailboxSourceId === state.mailboxSourceId && previous.generation === state.generation
         ? previous : undefined
-      syncSnapshots.current = { ...syncSnapshots.current, [state.accountId]: state }
-      setSyncStates(syncSnapshots.current)
+      syncSnapshots.current = { ...syncSnapshots.current, [state.accountId]: mergeSyncState(previous, state) }
+      publishSyncStates(syncSnapshots.current)
       // The stream gap already triggered a reload for the new baseline.
       if (afterGap && !previous) return
       // A queried snapshot also recovers notifications missed while the tree was loading.
@@ -862,7 +921,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       void client.listSyncStates().then((states) => {
         if (!active || request !== snapshotRequest) return
         states.forEach((state) => apply(state, afterGap))
-        if (afterGap && states.length === 0) setSyncStates(syncSnapshots.current)
+        if (afterGap && states.length === 0) publishSyncStates(syncSnapshots.current)
       }, () => undefined)
     }
     const refreshMailAfterGap = () => {
@@ -902,6 +961,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       stopInitialOpen?.()
       stopResync()
       stop()
+      publishSyncStates({})
     }
   }, [client, accountIdentity, scheduleTreeReload, queryClient])
 
@@ -958,11 +1018,14 @@ export function Workbench({ client }: { client: MailxClient }) {
   if (excludedMailbox || accountMissing || folderGone || outboxGone || snoozedGone || setAsideGone || blockedGone || tagGone) {
     setMailbox({ kind: 'unified', role: 'inbox' })
   }
-  const activeMailbox: Mailbox = excludedMailbox || accountMissing || folderGone || outboxGone || snoozedGone || setAsideGone || blockedGone || tagGone
-    ? { kind: 'unified', role: 'inbox' }
-    : mailbox.kind === 'folder' && !treeLoading && currentFolder
-      ? { kind: 'folder', folder: currentFolder }
-      : mailbox
+  const activeMailbox: Mailbox = useMemo(
+    () => (excludedMailbox || accountMissing || folderGone || outboxGone || snoozedGone || setAsideGone || blockedGone || tagGone
+      ? { kind: 'unified', role: 'inbox' }
+      : mailbox.kind === 'folder' && !treeLoading && currentFolder
+        ? { kind: 'folder', folder: currentFolder }
+        : mailbox),
+    [excludedMailbox, accountMissing, folderGone, outboxGone, snoozedGone, setAsideGone, blockedGone, tagGone, mailbox, treeLoading, currentFolder],
+  )
   const mailView = isMailView(activeMailbox)
   const globalSearchActive = mailView && hasActiveSearch && search.scope === 'all'
   const folderId = activeMailbox.kind === 'folder' ? activeMailbox.folder.id : null
@@ -1074,18 +1137,27 @@ export function Workbench({ client }: { client: MailxClient }) {
     contactOpenSeq.current += 1
     if (archiveScope) liveScroll.current = 0
   }, [archiveScope])
-  const currentSyncStates = Object.fromEntries(accounts.flatMap((account) => {
-    const state = syncStates[account.id]
-    return state?.mailboxSourceId === account.mailboxSourceId ? [[account.id, state]] : []
-  }))
-  // Suggestions count synced Sent rows. A role change can add or remove a whole folder.
-  const sentRevision = JSON.stringify(folders.filter((folder) => folder.role === 'sent' && folder.selectable).map((folder) => {
-    const sync = currentSyncStates[folder.accountId]
-    return [folder.id, sync?.mailboxSourceId, sync?.generation, sync?.folders.find((row) => row.folderId === folder.id)?.dataRevision ?? 0]
-  }).sort())
+  // Sync snapshots are read live from the store instead of sitting in workbench
+  // state: a round touching 30 folders used to re-render the whole workbench on
+  // every event. Regions that show sync state sit inside `<SyncScope>`; values
+  // workbench itself derives go through a selector or a store subscription.
+  const currentSyncStates = useMemo(() => liveSyncStates(accounts), [accounts])
+  // Suggestions count synced Sent rows. A role change can add or remove a whole
+  // folder; revision bumps arrive through the store without a re-render.
   useEffect(() => {
+    const sentRevision = () => JSON.stringify(folders.filter((folder) => folder.role === 'sent' && folder.selectable).map((folder) => {
+      const sync = currentSyncStates[folder.accountId]
+      return [folder.id, sync?.mailboxSourceId, sync?.generation, sync?.folders.find((row) => row.folderId === folder.id)?.dataRevision ?? 0]
+    }).sort())
+    let current = sentRevision()
     void queryClient.invalidateQueries({ queryKey: identityKeys.suggestions() })
-  }, [queryClient, sentRevision])
+    return subscribeSyncStates(() => {
+      const next = sentRevision()
+      if (next === current) return
+      current = next
+      void queryClient.invalidateQueries({ queryKey: identityKeys.suggestions() })
+    })
+  }, [queryClient, folders, currentSyncStates])
   const rawSentView = mailView && (folderRole === 'sent' || (activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'sent'))
   const sentView = !globalSearchActive && rawSentView
   const rawTrashView = mailView && (folderRole === 'trash' || (activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'trash'))
@@ -1132,12 +1204,6 @@ export function Workbench({ client }: { client: MailxClient }) {
         : (starredView || blockedView) ? !STARRED_EXCLUDED_ROLES.includes(folder.role) && (!selectedAccountId || folder.accountId === selectedAccountId)
           : tagView ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
             : folder.role === folderRole && (!(archivedView || snoozedView || setAsideView) || !selectedAccountId || folder.accountId === selectedAccountId))))
-  const scopeRevision = JSON.stringify(scopedFolders.map((folder) => [
-    folder.id,
-    accounts.find((account) => account.id === folder.accountId)?.mailboxSourceId,
-    currentSyncStates[folder.accountId]?.generation ?? 0,
-    currentSyncStates[folder.accountId]?.folders.find((state) => state.folderId === folder.id)?.dataRevision ?? 0,
-  ]).sort())
   const { receivedAfter, receivedBefore } = resolveDateSearch(search.date, now, weekStartsOn)
   const effectiveFilter: ListFilter = globalSearchActive
     ? filter
@@ -1329,6 +1395,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
   }, [hasKept, viewKey, queryClient])
   const selectQuery = useMemo(() => (keptIds.length > 0 ? { ...listQuery, keepIds: keptIds } : listQuery), [listQuery, keptIds])
+  // Cache bound: keep the list on screen and a few recently visited ones.
+  useEffect(() => {
+    trimInactiveEmailLists(queryClient, viewKey)
+  }, [queryClient, viewKey])
 
   const list = useInfiniteQuery({
     queryKey: listKey,
@@ -1379,18 +1449,43 @@ export function Workbench({ client }: { client: MailxClient }) {
   // landed while this view (e.g. a category sub-view or base Inbox) was inactive.
   useLayoutEffect(() => {
     if (!mailView || treeLoading) return
-    const previous = listedRevisions.current.get(viewKey)
-    listedRevisions.current.set(viewKey, scopeRevision)
-    if (previous !== undefined && previous !== scopeRevision) {
+    const scopeRevision = () => JSON.stringify(scopedFolders.map((folder) => [
+      folder.id,
+      accounts.find((account) => account.id === folder.accountId)?.mailboxSourceId,
+      currentSyncStates[folder.accountId]?.generation ?? 0,
+      currentSyncStates[folder.accountId]?.folders.find((state) => state.folderId === folder.id)?.dataRevision ?? 0,
+    ]).sort())
+    const refreshIfChanged = (previous: string | undefined, next: string) => {
+      if (previous === undefined || previous === next) return
       const target = { queryKey: listKey, exact: true }
       // A live SSE update can overtake the first page requested on open.
       // Invalidation alone would reuse that pending read until it has data.
       if (transport === 'http' && queryClient.getQueryData(listKey) === undefined) {
         void queryClient.cancelQueries(target)
       }
-      void queryClient.invalidateQueries(target)
+      // Only page one is re-read; the loaded tail stays while its seam lines up
+      // (see refreshEmailListFirstPage for the fallback when the top moved).
+      void refreshEmailListFirstPage(queryClient, listKey, () => client.listEmails({
+        ...listQuery,
+        keepIds: keptRef.current.view === viewKey ? keptRef.current.ids : NO_IDS,
+        cursor: null,
+      }))
     }
-  }, [queryClient, listKey, viewKey, scopeRevision, mailView, treeLoading])
+    let current = scopeRevision()
+    const previous = listedRevisions.current.get(viewKey)
+    listedRevisions.current.set(viewKey, current)
+    refreshIfChanged(previous, current)
+    // Sync deltas arrive through the store: recompute here instead of
+    // re-rendering the workbench to notice a revision change.
+    return subscribeSyncStates(() => {
+      const next = scopeRevision()
+      if (next === current) return
+      const before = listedRevisions.current.get(viewKey) ?? current
+      current = next
+      listedRevisions.current.set(viewKey, next)
+      refreshIfChanged(before, next)
+    })
+  }, [queryClient, listKey, viewKey, mailView, treeLoading, client, listQuery, scopedFolders, accounts, currentSyncStates])
 
   // Background refresh failures keep already-loaded rows visible; report each
   // distinct error occurrence once with a non-blocking retry toast and log.
@@ -1443,10 +1538,21 @@ export function Workbench({ client }: { client: MailxClient }) {
   useRefetchErrorNotice(client, activeMailbox.kind === 'outbox', outbox, 'composer:list.outboxFailed')
 
   const pages = list.data?.pages
+  // Recomputed from the store on every sync event; the workbench re-renders only
+  // when the resulting status actually differs (syncing/idle, failure, cap).
+  const listSyncStatus = useSyncSelector(
+    (states) => folderSyncStatus(scopedFolders, filterSyncStates(states, accounts), list.data?.pages?.at(-1)?.coverage.windowCapped ?? false),
+    sameListSyncStatus,
+  )
+  // A refetched page parses into new summary objects; reuse the previous object
+  // for every row whose content is unchanged so its memoized card can bail out.
+  const lastEmailsRef = useRef<EmailSummary[]>([])
   const emails = useMemo(
-    () => [...new Map((pages ?? []).flatMap((page) => page.items).map((email) => [email.id, email])).values()],
+    // eslint-disable-next-line react-hooks/refs -- the previous rows are kept in a ref on purpose: reusing unchanged rows happens during render
+    () => reuseUnchanged(lastEmailsRef.current, [...new Map((pages ?? []).flatMap((page) => page.items).map((email) => [email.id, email])).values()]),
     [pages],
   )
+  useLayoutEffect(() => { lastEmailsRef.current = emails }, [emails])
   // Picking messages: any change of mailbox, search or filter starts over.
   const selection = useListSelection(emails, JSON.stringify([activeMailbox.kind, listKey]))
   const selecting = mailView && selection.active
@@ -4235,25 +4341,65 @@ export function Workbench({ client }: { client: MailxClient }) {
         return { mode, initialAct: (mode === 'firstRun' && !skipWelcome ? 'welcome' : 'account') as OnboardingAct }
       })()
     : null)
-  if (activeOnboarding) {
-    return (
-      <>
-        <OnboardingStage
-          client={client}
-          initialAct={activeOnboarding.initialAct}
-          mode={activeOnboarding.mode}
-          accounts={displayAccounts}
-          syncStates={currentSyncStates}
-          leaving={onboardingLeaving}
-          webInstanceId={webInstanceId}
-          onAccountCreated={() => { refreshAccounts() }}
-          onOpenSettings={openSettings}
-          onComplete={finishOnboarding}
-        />
-        {dialog}
-      </>
+  // Stable identities for the sidebar's inline callbacks: MailSidebar and
+  // MailRail are memo() boundaries, and rebuilding these closures on every
+  // workbench render used to defeat the memo and redraw the whole sidebar.
+  const openAccountsMenu = useStableCallback((accountId?: string) => setAccountsTarget(accountId ? { accountId } : {}))
+  const openSidebarSettings = useStableCallback(() => openSettings())
+  const openWebAccountSettings = useStableCallback(() => setSettings({ section: 'webAccount' }))
+  const composeFromSidebar = useStableCallback((intent?: OpenIntent) => void compose.compose(intent))
+  const refreshAccountFromSidebar = useStableCallback((accountId: string) => client.refreshSync(accountId))
+  const toggleAccountMute = useStableCallback((account: Account, muted: boolean) => {
+    const current = settingsQuery.data?.settings.notifications.mutedAccounts
+    if (!current) return
+    const next = new Set(current)
+    if (muted) next.add(account.id)
+    else next.delete(account.id)
+    updateNotifications.mutate(
+      { mutedAccounts: [...next].sort() },
+      {
+        onSuccess: () => {
+          toast.success(
+            muted
+              ? t('mail:accountMenu.notificationsMuted', { name: account.displayName })
+              : t('mail:accountMenu.notificationsUnmuted', { name: account.displayName }),
+          )
+        },
+        onError: (cause) => {
+          toast.error(t('mail:accountMenu.notificationsUpdateFailed'), { description: errorText(cause) })
+        },
+      },
     )
-  }
+  })
+  const reorderSidebarTags = useStableCallback(async (tagIds: string[]) => { await mailTags.reorderTags(tagIds) })
+  const createRuleFromSidebarTag = useStableCallback((tag: MailTag) => setSettings({
+    section: 'contacts',
+    contactsTab: 'incoming',
+    ruleDraft: { addTagIds: [tag.id], nameSuggestion: tag.name },
+  }))
+  const updateSidebarSettings = useStableCallback((sidebar: SidebarSettings) => updateLayout.mutate({ sidebar }))
+  const customizeSidebar = useStableCallback(() => setSettings({ section: 'appearance', appearanceSection: 'sidebar' }))
+
+  // Rendered instead of the workbench when onboarding is active. Kept as a
+  // value (not an early return) so every hook below still runs in the same
+  // order on both paths.
+  const onboardingStage = activeOnboarding ? (
+    <>
+      <OnboardingStage
+        client={client}
+        initialAct={activeOnboarding.initialAct}
+        mode={activeOnboarding.mode}
+        accounts={displayAccounts}
+        syncStates={currentSyncStates}
+        leaving={onboardingLeaving}
+        webInstanceId={webInstanceId}
+        onAccountCreated={() => { refreshAccounts() }}
+        onOpenSettings={openSettings}
+        onComplete={finishOnboarding}
+      />
+      {dialog}
+    </>
+  ) : null
   const showAccountBadges = (!selectedAccountId || globalSearchActive) && mailView && profileAccounts.length > 1
   // Drafts and outbox are not searched; the title-bar search then speaks for the inbox.
   const searchMailbox = !mailView ? mailboxTitle(INITIAL_MAILBOX) : contactView
@@ -4593,7 +4739,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (next !== listWidth) saveLayout({ listWidth: next })
   }
 
-  const changeAccountColor = async (account: Account, color: string | null) => {
+  const changeAccountColor = useStableCallback(async (account: Account, color: string | null) => {
     if (account.color === color) return
     try {
       await client.updateProfile({
@@ -4612,21 +4758,29 @@ export function Workbench({ client }: { client: MailxClient }) {
     } catch (cause) {
       toast.error(t('mail:accountMenu.colorUpdateFailed'), { description: errorText(cause) })
     }
-  }
+  })
 
-  // What the full sidebar and its icon rail both show.
-  const sidebarProps = {
+  // Stable wrappers so the sidebarProps memo below is not defeated by closures
+  // that are rebuilt on every Workbench render.
+  const sidebarSelectMailbox = useStableCallback((...args: Parameters<typeof selectMailbox>) => selectMailbox(...args))
+  const sidebarRefreshAccounts = useStableCallback(() => refreshAccounts())
+  const sidebarMarkScopeRead = useStableCallback((request: Parameters<typeof requestScopedMarkRead>[0]) => requestScopedMarkRead(request))
+  const refreshAnyAccount = useStableCallback((accountId: string) => client.refreshSync(accountId))
+
+  // What the full sidebar and its icon rail both show. Memoized: MailSidebar and
+  // MailRail are memo() boundaries, so the object must keep its identity while
+  // none of its values changed.
+  const sidebarProps = useMemo(() => ({
     profileScopeKey: activeProfileId ?? 'all',
     accounts: navAccounts,
     folders: navFolders,
-    syncStates: currentSyncStates,
     defaultNetworkRoute: settingsQuery.data?.settings.network.route,
     mailbox: activeMailbox,
-    onSelect: selectMailbox,
-    onOpenAccounts: (accountId?: string) => setAccountsTarget(accountId ? { accountId } : {}),
-    onOpenSettings: () => openSettings(),
-    onOpenWebAccount: () => setSettings({ section: 'webAccount' }),
-    onCompose: (intent?: OpenIntent) => void compose.compose(intent),
+    onSelect: sidebarSelectMailbox,
+    onOpenAccounts: openAccountsMenu,
+    onOpenSettings: openSidebarSettings,
+    onOpenWebAccount: openWebAccountSettings,
+    onCompose: composeFromSidebar,
     composing: compose.busy,
     draftCount,
     draftCountsByAccount,
@@ -4634,57 +4788,38 @@ export function Workbench({ client }: { client: MailxClient }) {
     outboxCountsByAccount,
     reminders: reminders.snapshot,
     showBlocked: senderRules.blockedCount > 0 || blockedView,
-    onRefresh: (accountId: string) => client.refreshSync(accountId),
+    onRefresh: refreshAccountFromSidebar,
     onChangeAccountColor: changeAccountColor,
     notificationsEnabled: settingsQuery.data?.settings.notifications.enabled ?? false,
     mutedAccountIds: settingsQuery.data?.settings.notifications.mutedAccounts,
-    onToggleAccountMute: settingsQuery.data
-      ? (account: Account, muted: boolean) => {
-          const current = settingsQuery.data?.settings.notifications.mutedAccounts
-          if (!current) return
-          const next = new Set(current)
-          if (muted) next.add(account.id)
-          else next.delete(account.id)
-          updateNotifications.mutate(
-            { mutedAccounts: [...next].sort() },
-            {
-              onSuccess: () => {
-                toast.success(
-                  muted
-                    ? t('mail:accountMenu.notificationsMuted', { name: account.displayName })
-                    : t('mail:accountMenu.notificationsUnmuted', { name: account.displayName }),
-                )
-              },
-              onError: (cause) => {
-                toast.error(t('mail:accountMenu.notificationsUpdateFailed'), { description: errorText(cause) })
-              },
-            },
-          )
-        }
-      : undefined,
+    onToggleAccountMute: toggleAccountMute,
     client,
-    onFoldersChanged: refreshAccounts,
-    onMarkScopeRead: requestScopedMarkRead,
+    onFoldersChanged: sidebarRefreshAccounts,
+    onMarkScopeRead: sidebarMarkScopeRead,
     tags: mailTags.tags,
     onCreateTag: mailTags.createTag,
     onUpdateTag: mailTags.updateTag,
     onDeleteTag: mailTags.deleteTag,
-    onReorderTags: async (tagIds: string[]) => { await mailTags.reorderTags(tagIds) },
-    onCreateRuleFromTag: (tag: MailTag) => setSettings({
-      section: 'contacts',
-      contactsTab: 'incoming',
-      ruleDraft: { addTagIds: [tag.id], nameSuggestion: tag.name },
-    }),
+    onReorderTags: reorderSidebarTags,
+    onCreateRuleFromTag: createRuleFromSidebarTag,
     offlineStatuses,
     globalOfflineActive: (settingsQuery.data?.settings.mail.offlineWindow ?? 'off') !== 'off',
     sidebar: settingsQuery.data?.settings.layout.sidebar,
-    onUpdateSidebar: (sidebar: SidebarSettings) => updateLayout.mutate({ sidebar }),
-    onCustomizeSidebar: () => setSettings({ section: 'appearance', appearanceSection: 'sidebar' }),
+    onUpdateSidebar: updateSidebarSettings,
+    onCustomizeSidebar: customizeSidebar,
     sidebarMotion,
     sidebarFolderStyle,
-  }
+  }), [
+    activeProfileId, navAccounts, navFolders, settingsQuery.data, activeMailbox, sidebarSelectMailbox,
+    openAccountsMenu, openSidebarSettings, openWebAccountSettings, composeFromSidebar, compose.busy,
+    draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, reminders.snapshot,
+    senderRules.blockedCount, blockedView, refreshAccountFromSidebar, changeAccountColor, toggleAccountMute,
+    client, sidebarRefreshAccounts, sidebarMarkScopeRead, mailTags.tags, mailTags.createTag, mailTags.updateTag,
+    mailTags.deleteTag, reorderSidebarTags, createRuleFromSidebarTag, offlineStatuses, updateSidebarSettings,
+    customizeSidebar, sidebarMotion, sidebarFolderStyle,
+  ])
 
-  return (
+  return onboardingStage ?? (
     <>
       {/* The assistant conversation lives here, above the views, so it survives leaving the Now page. */}
       <AssistantChatProvider client={client}>
@@ -4840,11 +4975,11 @@ export function Workbench({ client }: { client: MailxClient }) {
         leadingBrand={({ folded }) => <WebWorkbenchTitleBarBrand folded={folded} />}
         navActions={<>
           {switcher}
-          <RefreshAllButton accounts={remoteAccounts} syncStates={currentSyncStates} onRefresh={(accountId) => client.refreshSync(accountId)} menuBlocked={menuBlocked} />
+          <RefreshSlot accounts={remoteAccounts} onRefresh={refreshAnyAccount} menuBlocked={menuBlocked} />
         </>}
         onNavChange={saveLayout}
-        nav={<MailSidebar {...sidebarProps} loading={treeLoading} />}
-        rail={<MailRail {...sidebarProps} />}
+        nav={<SidebarSlot sidebarProps={sidebarProps} accounts={accounts} loading={treeLoading} />}
+        rail={<RailSlot sidebarProps={sidebarProps} accounts={accounts} />}
         asideRoom={assistantShown ? { aside: assistantWidth, content: mailView ? READER_MIN : LIST_MIN + READER_MIN } : undefined}
         aside={assistantShown ? (overlay) => (
           <FailureBoundary area="assistant" onFailure={reportFailureTo(client)}>
@@ -5499,7 +5634,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               emails={emails}
               accounts={showAccountBadges ? accounts : null}
               loading={treeLoading || (!listLoadError && list.isPending)}
-              syncStatus={folderSyncStatus(scopedFolders, currentSyncStates, pages?.at(-1)?.coverage.windowCapped ?? false)}
+              syncStatus={listSyncStatus}
               localFolderRole={localFolderRole}
               emptyProfile={(globalSearchActive ? profileAccountIds : workspaceAccountIds)?.length === 0}
               hasMore={list.hasNextPage}

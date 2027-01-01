@@ -253,6 +253,8 @@ export const HOST_EVENTS = {
   /** The event stream resumed after a gap; cached state may be stale. */
   resync: 'mailx://resync',
   syncState: 'mailx://sync-state',
+  /** One folder's sync state changed; the payload's folders hold only that folder. */
+  syncDelta: 'mailx://sync-delta',
   accountRemoved: 'mailx://account-removed',
   flags: 'mailx://flags',
   verificationCodeCopied: 'mailx://verification-code-copied',
@@ -432,8 +434,16 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
     notifyNetworkOnline: () => call<void>('sync_network_online'),
     onBackfill: (listener: (tasks: AccountBackfillTask[]) => void) =>
       subscribe<AccountBackfillTask[]>(HOST_EVENTS.backfill, listener),
-    onSyncState: (listener: (state: AccountSyncState) => void) =>
-      subscribe<AccountSyncState>(HOST_EVENTS.syncState, listener),
+    onSyncState: (listener: (state: AccountSyncState) => void) => {
+      // Whole-account snapshots and single-folder deltas reach the same listener;
+      // the workbench merges a delta onto the snapshot it holds by folder id.
+      const stopFull = subscribe<AccountSyncState>(HOST_EVENTS.syncState, listener)
+      const stopDelta = subscribe<AccountSyncState>(HOST_EVENTS.syncDelta, listener)
+      return () => {
+        stopFull()
+        stopDelta()
+      }
+    },
 
     // --- Emails & Flags ---
     listEmails: (query: EmailListQuery) => call<EmailPage>('emails_list', { query }),

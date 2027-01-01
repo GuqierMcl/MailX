@@ -45,6 +45,7 @@ import { OnboardingBackupImportDialog } from './onboarding-backup-import-dialog'
 import { OnboardingFinale } from './onboarding-finale'
 import { clearPendingWebPostSetupOnboarding, markOnboardingCompleted } from './onboarding-storage'
 import { WelcomeStep } from './welcome-step'
+import { filterSyncStates, useSyncStates } from '../mail/mail-sync-store'
 
 export type OnboardingAct = 'welcome' | 'account' | 'ai'
 export type OnboardingMode = 'firstRun' | 'readd' | 'replay'
@@ -83,13 +84,17 @@ export function OnboardingStage({
   initialAct,
   mode,
   accounts,
-  syncStates,
+  syncStates: syncStatesProp,
   leaving = false,
   webInstanceId = null,
   onAccountCreated,
   onOpenSettings,
   onComplete,
 }: OnboardingStageProps) {
+  // Live sync snapshots from the store; the prop (a live view in production)
+  // only covers callers that render this stage without the store populated.
+  const subscribedSyncStates = useSyncStates()
+  const syncStates = Object.keys(subscribedSyncStates).length > 0 ? filterSyncStates(subscribedSyncStates, accounts) : syncStatesProp
   const { i18n } = useTranslation()
   const webSecurity = useContext(WebInstanceSecurityContext)
   const selfHosted = webSecurity !== null

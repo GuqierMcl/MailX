@@ -131,14 +131,16 @@ describe('read and starred changes', () => {
     expect(toasts()).toHaveLength(0)
   })
 
-  it('refreshes the list when the host confirms a write-back and mentions kept-local stars', async () => {
+  it('clears waiting markers in place when the host confirms a write-back and mentions kept-local stars', async () => {
     let emit: (written: FlagWriteBack) => void = () => undefined
-    const { queryClient } = setup(email(), (client) => {
+    const { queryClient, listed } = setup(email({ pendingChanges: true }), (client) => {
       client.onFlagWriteBack.mockImplementation((listener) => { emit = listener; return () => undefined })
     })
     const spy = vi.spyOn(queryClient, 'invalidateQueries')
     act(() => emit({ accountId: 'account-1', sent: 2, localOnlyStars: 0 }))
-    expect(spy).toHaveBeenCalled()
+    // Patched in place: no list invalidation that would re-read every loaded page.
+    expect(listed().pendingChanges).toBe(false)
+    expect(spy).not.toHaveBeenCalled()
     expect(toasts()).toHaveLength(0)
     act(() => emit({ accountId: 'account-1', sent: 0, localOnlyStars: 1 }))
     await waitFor(() => expect(toasts()).toHaveLength(1))

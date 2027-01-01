@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import type {
   Account,
@@ -146,7 +146,7 @@ export type MailReaderPaneProps = {
  * never flashes overflow button recalculations, and renders Frame 0 headers
  * immediately from cached `EmailSummary`.
  */
-export function MailReaderPane({
+function MailReaderPaneImpl({
   client,
   opened,
   fallbackSummary,
@@ -634,3 +634,6 @@ export function MailReaderPane({
     </div>
   )
 }
+
+/** Memoized so a Workbench re-render caused by unrelated state does not redraw this component. */
+export const MailReaderPane = memo(MailReaderPaneImpl)

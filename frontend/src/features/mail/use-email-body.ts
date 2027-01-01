@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useIsMutating, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { toast } from '@/components/ui/toast'
 import type { Account, AccountSyncState, BodyFailureCode, EmailDetail, EmailSummary, Folder } from '@/generated/accounts'
@@ -8,6 +8,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { isGraphAccount } from '@/features/accounts/account-status'
 import type { BodyDownloadQueue } from './body-download-queue'
+import { subscribeSyncStates } from './mail-sync-store'
 
 export function bodyFailureMessage(code: BodyFailureCode): string {
   switch (code) {
@@ -97,6 +98,11 @@ async function readEmail(client: MailxClient, queryClient: QueryClient, key: rea
 export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
   accounts: Account[], states: Record<string, AccountSyncState>) {
   const queryClient = useQueryClient()
+  // The opened message's query key carries its account's sync identity, so this
+  // hook must re-render when that one account's snapshot changes — not when any
+  // other account syncs (the workbench no longer re-renders on sync events).
+  const openedAccount = opened ? accounts.find((account) => account.id === opened.accountId) : undefined
+  useSyncExternalStore(subscribeSyncStates, () => (openedAccount ? bodyIdentity(openedAccount, states[openedAccount.id]) : ''))
   const [removedAccounts, setRemovedAccounts] = useState(() => new Set<string>())
   const identities = new Map(accounts.filter((account) => !removedAccounts.has(account.id))
     .map((account) => [account.id, bodyIdentity(account, states[account.id])]))

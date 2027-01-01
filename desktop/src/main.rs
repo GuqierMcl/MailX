@@ -209,6 +209,14 @@ fn main() {
                             sync_state,
                         );
                     }
+                    mailx_core::CoreEvent::SyncDelta(delta) => {
+                        // One folder changed; the window merges it onto the snapshot it holds.
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            event.wire_name(),
+                            delta,
+                        );
+                    }
                     mailx_core::CoreEvent::FlagWriteBack(written) => {
                         badge::refresh(&handle);
                         let _ = handle.emit_to(

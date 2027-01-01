@@ -391,6 +391,7 @@ impl InstanceRuntime {
 fn serialize_core_event(event: &CoreEvent) -> Option<(&'static str, Value)> {
     let payload = match event {
         CoreEvent::Sync(state) => serde_json::to_value(state).ok()?,
+        CoreEvent::SyncDelta(delta) => serde_json::to_value(delta).ok()?,
         CoreEvent::FlagWriteBack(written) => serde_json::to_value(written).ok()?,
         CoreEvent::MailStateChanged(change) => serde_json::to_value(change).ok()?,
         CoreEvent::Deletions(deleted) => serde_json::to_value(deleted).ok()?,
