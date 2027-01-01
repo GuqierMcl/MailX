@@ -476,6 +476,44 @@ describe('settings dialog', () => {
       mail: { ...DEFAULT_MAIL_SETTINGS, syncWindow: 'days90' },
     }))
   })
+
+  it('resets detail scrollTop to zero when switching sections from sidebar', async () => {
+    const { dialog } = renderDialog(testClient(), { section: 'appearance' })
+    await within(dialog).findByText('强调色')
+    const scroller = dialog.querySelector<HTMLElement>('[data-slot="settings-detail-scroll"]')!
+    scroller.scrollTop = 320
+    expect(scroller.scrollTop).toBe(320)
+
+    await userEvent.click(within(dialog).getByRole('button', { name: '通用' }))
+    expect(within(dialog).getByRole('heading', { name: '通用' })).toBeInTheDocument()
+    expect(scroller.scrollTop).toBe(0)
+  })
+
+  it('does not reset scrollTop to zero during a search anchor jump', async () => {
+    const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView')
+    const { dialog } = renderDialog(testClient(), { section: 'general' })
+    const scroller = dialog.querySelector<HTMLElement>('[data-slot="settings-detail-scroll"]')!
+    scroller.scrollTop = 240
+
+    const input = within(dialog).getByRole('combobox', { name: '搜索设置' })
+    await userEvent.type(input, '邮件字号')
+    await userEvent.click(dialog.querySelector<HTMLElement>('[data-settings-search-option="appearance.mailFontSize"]')!)
+    expect(within(dialog).getByRole('heading', { name: '外观' })).toBeInTheDocument()
+    const target = await waitFor(() => {
+      const element = dialog.querySelector<HTMLElement>('[data-settings-anchor="appearance.mailFontSize"]')
+      expect(element).not.toBeNull()
+      return element!
+    })
+    await waitFor(() => expect(target).toHaveClass('settings-anchor-flash'))
+    expect(scrollIntoView.mock.contexts).toContain(target)
+    expect(scroller.scrollTop).toBe(240)
+
+    await userEvent.keyboard('{Escape}')
+    expect(scroller.scrollTop).toBe(240)
+
+    await userEvent.click(within(dialog).getByRole('button', { name: '通用' }))
+    expect(scroller.scrollTop).toBe(0)
+  })
 })
 
 describe('settings search', () => {

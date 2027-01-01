@@ -26,6 +26,10 @@ export const SETTINGS_CARD_CLASS =
  * otherwise loses ClearType. Other systems have no ClearType to keep, and the
  * element outlives every page switch: a layer WebKit stopped painting would stay
  * blank until the dialog closes (#983).
+ *
+ * Because non-Windows builds do not apply `transform-gpu` (and therefore do not
+ * create an isolated stacking context), settings and accounts subpages must not
+ * use local z-index values `>= z-30`.
  */
 export function SettingsSurface({ className, children }: { className?: string; children: ReactNode }) {
   return (

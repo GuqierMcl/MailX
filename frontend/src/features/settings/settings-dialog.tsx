@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
-import { useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { ArrowLeft01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { ErrorNotice } from '@/components/error-notice'
@@ -119,12 +119,14 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
 
   // Reset the view whenever the dialog is opened with a new target.
   const [openedFor, setOpenedFor] = useState<SettingsTarget | null>(null)
+  const [openNonce, setOpenNonce] = useState(0)
   if (target !== openedFor) {
     setOpenedFor(target)
     if (target?.section === 'server' && target.exportTasks && webTransport && webSession) {
       exportsNav.setPage({ tab: 'jobs', jobId: target.exportTasks.jobId })
     } else exportsNav.reset()
     if (target) {
+      setOpenNonce((nonce) => nonce + 1)
       setSection(target.section)
       setContactsTabRequest((prev) => (
         target.contactsTab || target.ruleDraft
@@ -148,6 +150,15 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
       search.clear()
     }
   }
+  const prevSectionRef = useRef(section)
+  useLayoutEffect(() => {
+    const sectionChanged = prevSectionRef.current !== section
+    prevSectionRef.current = section
+    if (!sectionChanged || anchorJump || appearanceFocusRequest || exportsNav.page) return
+    if (mainRef.current) mainRef.current.scrollTop = 0
+  }, [section, anchorJump, appearanceFocusRequest, exportsNav.page])
+  const exportPageKey = exportsNav.page ? `${exportsNav.page.tab}:${exportsNav.page.jobId ?? ''}` : ''
+  const paneResetKey = `${openNonce}|${section}|${exportPageKey}|${contactsTabRequest?.nonce ?? 0}`
   const selectSection = (next: SettingsSection) => {
     if (next === 'server' && exportsNav.page) exportsNav.back()
     else exportsNav.reset()
@@ -337,7 +348,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
                 clipped surface around it, and jumping to a setting scrolls the whole page out of view. */}
             <div ref={mainRef} data-slot="settings-detail-scroll" className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
               {/* A page that fails to render must not take the dialog, or the way to the other pages, with it. */}
-              <FailureBoundary area="app" onFailure={reportFailureTo(client)} resetKey={section} fallback={(retry) => (
+              <FailureBoundary area="app" onFailure={reportFailureTo(client)} resetKey={paneResetKey} fallback={(retry) => (
                 <ErrorNotice layout="centered" message={t('settings:pageFailed')} detail={t('settings:pageFailedDetail')}
                   actionLabel={t('settings:retry')} onAction={retry} />
               )}>

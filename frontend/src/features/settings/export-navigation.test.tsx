@@ -104,6 +104,7 @@ describe('server attachment export navigation', () => {
     fireEvent.change(field, { target: { value: 'https://draft.example.test' } })
     await userEvent.click(configure)
     expect(await screen.findByText('无法显示附件转存设置。')).toBeVisible()
+    expect(screen.queryByText('无法显示此设置页')).toBeNull()
     expect(screen.queryByText(/再刷新页面/)).toBeNull()
     expect(client.reportUiFailure).toHaveBeenCalledExactlyOnceWith('app')
     failure.mockRestore()
@@ -196,12 +197,15 @@ describe('server attachment export navigation', () => {
     expect(calls.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toHaveLength(1)
   })
 
-  it('clears the nested page when switching sections', async () => {
+  it('clears the nested page and resets scroll when switching sections', async () => {
     const { calls } = setup()
     await userEvent.click(await summary())
     await detail()
+    const scroll = screen.getByRole('main').lastElementChild!
+    scroll.scrollTop = 182
     await userEvent.click(button('通用'))
     expect(screen.queryByRole('button', { name: '返回服务端' })).toBeNull()
+    expect(scroll.scrollTop).toBe(0)
     await userEvent.click(button('服务端'))
     expect(await summary()).toBeVisible()
     expect(calls.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false)
@@ -212,6 +216,7 @@ describe('server attachment export navigation', () => {
     const failure = vi.spyOn(exportSummary, 'ExportSettingsSummary').mockImplementation(() => { throw new Error('summary failed') })
     const { client } = setup()
     expect(await screen.findByText('无法显示附件转存设置。')).toBeVisible()
+    expect(screen.queryByText('无法显示此设置页')).toBeNull()
     expect(screen.queryByText(/再刷新页面/)).toBeNull()
     expect(client.reportUiFailure).toHaveBeenCalledExactlyOnceWith('app')
     const field = screen.getByLabelText('主站地址')
