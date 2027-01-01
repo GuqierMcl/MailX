@@ -190,8 +190,10 @@
     "outdent": "减少缩进",
     "firstIndent": "首行缩进",
     "firstIndentTip": "首行缩进（两字符）",
-    "indentShortcut": "增加缩进（Tab / {{mod}}+]）",
-    "outdentShortcut": "减少缩进（Shift+Tab / {{mod}}+[）",
+    "indentShortcut": "增加缩进（{{mod}}+]）",
+    "outdentShortcut": "减少缩进（{{mod}}+[）",
+    "indentTabShortcut": "增加缩进（Tab / {{mod}}+]）",
+    "outdentTabShortcut": "减少缩进（Shift+Tab / {{mod}}+[）",
     "indentListShortcut": "增加缩进（Tab）",
     "outdentListShortcut": "减少缩进（Shift+Tab）"
   },

@@ -1,8 +1,11 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import type { Editor } from '@tiptap/core'
 import userEvent from '@testing-library/user-event'
-import { render, screen, waitFor, within } from '@/test/render'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { act, render, screen, waitFor, within } from '@/test/render'
 import { testClient } from '@/features/accounts/test-fixtures'
 import type { Template } from '@/generated/accounts'
+import { RichFragmentEditor } from './rich-fragment-editor'
 import { TemplateDialog } from './template-dialog'
 
 beforeAll(() => {
@@ -109,5 +112,81 @@ describe('template dialog', () => {
     await userEvent.keyboard('{Escape}')
     expect(screen.queryByRole('menu', { name: '字体' })).not.toBeInTheDocument()
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('omits Tab from template indent tooltips, preserves native Tab on paragraphs, and traps Tab on the first list item', async () => {
+    const client = testClient([])
+    const handleRef = { current: null as { html: () => string; stagedImages: () => unknown[] } | null }
+    render(
+      <TooltipProvider>
+        <RichFragmentEditor
+          client={client}
+          initialHtml="<p>Hello</p>"
+          savedImages={[]}
+          loadImage={vi.fn()}
+          ariaLabel="模板正文"
+          onProblem={vi.fn()}
+          handleRef={handleRef as never}
+          variables
+        />
+      </TooltipProvider>,
+    )
+    const body = await screen.findByRole('textbox', { name: '模板正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+
+    // Plain paragraph tooltip must not advertise Tab.
+    const increase = screen.getByRole('button', { name: '增加缩进' })
+    await userEvent.hover(increase)
+    const increaseTip = await screen.findByText(/增加缩进/, { selector: '[data-slot=tooltip-content]' })
+    expect(increaseTip.textContent).not.toContain('Tab')
+    await userEvent.unhover(increase)
+
+    // Indent once via Mod+] so Decrease indent is enabled, then verify its tooltip omits Tab too.
+    act(() => {
+      editor.commands.setTextSelection(2)
+      editor.view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: ']', ctrlKey: true, bubbles: true, cancelable: true }))
+    })
+    expect(editor.getHTML()).toBe('<p data-indent="1">Hello</p>')
+    const decrease = screen.getByRole('button', { name: '减少缩进' })
+    await userEvent.hover(decrease)
+    const decreaseTip = await screen.findByText(/减少缩进/, { selector: '[data-slot=tooltip-content]' })
+    expect(decreaseTip.textContent).not.toContain('Tab')
+    await userEvent.unhover(decrease)
+
+    // Ordinary paragraph keeps native Tab / Shift+Tab focus navigation.
+    const tabEvent = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    const shiftTabEvent = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    act(() => {
+      editor.view.dom.dispatchEvent(tabEvent)
+      editor.view.dom.dispatchEvent(shiftTabEvent)
+    })
+    expect(tabEvent.defaultPrevented).toBe(false)
+    expect(shiftTabEvent.defaultPrevented).toBe(false)
+    expect(editor.getHTML()).toBe('<p data-indent="1">Hello</p>')
+
+    // Inside a list, item 1 keeps focus inside the editor on Tab, and item 2 nests/lifts with Tab/Shift+Tab.
+    act(() => {
+      editor.commands.setContent('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+      editor.commands.setTextSelection(3)
+    })
+    const firstItemTab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { editor.view.dom.dispatchEvent(firstItemTab) })
+    expect(firstItemTab.defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+
+    act(() => editor.commands.setTextSelection(10))
+    const sinkTab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { editor.view.dom.dispatchEvent(sinkTab) })
+    expect(sinkTab.defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<ul><li><p>one</p><ul><li><p>two</p></li></ul></li></ul>')
+
+    // List tooltip shows Tab.
+    await userEvent.hover(screen.getByRole('button', { name: '增加缩进' }))
+    expect(await screen.findByText(/Tab/, { selector: '[data-slot=tooltip-content]' })).toBeInTheDocument()
+
+    const liftTab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    act(() => { editor.view.dom.dispatchEvent(liftTab) })
+    expect(liftTab.defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
   })
 })

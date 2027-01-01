@@ -763,8 +763,10 @@ export function mailEditorOptions(
       MailHardBreak,
       MailHorizontalRule,
       MailCodeBlock,
-      MailListIndent.configure({ tabIndent }),
+      // Register MailTable before MailListIndent; MailListIndent also sets explicit priority: 50
+      // so table Tab / Shift+Tab navigation and row append always take precedence.
       ...(tables ? MAIL_TABLE_EXTENSIONS : []),
+      MailListIndent.configure({ tabIndent }),
       MailLink,
       // Before SignatureBlock: the source rule must win for its own blocks.
       SourceSignatureBlock.configure({ controller: images }),

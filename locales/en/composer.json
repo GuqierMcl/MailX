@@ -194,8 +194,10 @@
     "outdent": "Decrease indent",
     "firstIndent": "First-line indent",
     "firstIndentTip": "Indent the first line (two characters)",
-    "indentShortcut": "Increase indent (Tab / {{mod}}+])",
-    "outdentShortcut": "Decrease indent (Shift+Tab / {{mod}}+[)",
+    "indentShortcut": "Increase indent ({{mod}}+])",
+    "outdentShortcut": "Decrease indent ({{mod}}+[)",
+    "indentTabShortcut": "Increase indent (Tab / {{mod}}+])",
+    "outdentTabShortcut": "Decrease indent (Shift+Tab / {{mod}}+[)",
     "indentListShortcut": "Increase indent (Tab)",
     "outdentListShortcut": "Decrease indent (Shift+Tab)"
   },
