@@ -2,9 +2,15 @@
  * Words on the site's own pages. The guide's words live in docs/guides.
  * Write for everyone: no protocol names or jargon; details go to the guide.
  */
+export interface FaqItem {
+  q: string
+  a: string
+  link?: { label: string; path: string }
+}
+
 const strings = {
   siteName: 'MailX',
-  description: '本地优先的 AI 原生邮件客户端，极速轻量，优雅聚合你的所有邮箱。适用于 macOS、Windows 和 Linux，免费开源。',
+  description: '本地优先的 AI 原生邮件客户端，极速轻量，优雅聚合你的所有邮箱。适用于 macOS、Windows 和 Linux，也支持在自己的服务器或 NAS 上自托管，免费开源。',
   nav: { home: '首页', download: '下载', docs: '文档', changelog: '更新日志', github: 'GitHub', darkMode: '深色模式' },
   home: {
     title: 'MailX：本地优先的 AI 原生邮件客户端',
@@ -12,7 +18,7 @@ const strings = {
     tagline: '极速轻量，优雅聚合你的所有邮箱。',
     download: '免费下载',
     docs: '使用指南',
-    platforms: '适用于 macOS、Windows 和 Linux · 免费开源',
+    platforms: '适用于 macOS、Windows 和 Linux · 支持服务器与 NAS 自托管 · 免费开源',
     screenshotAlt: 'MailX 主窗口：左侧是邮箱，中间是收件箱，右侧是 AI 助手',
     providersTitle: '你的邮箱，多半已经支持',
     providers: ['Gmail', 'iCloud 邮箱', 'Outlook', 'Microsoft 365', 'Exchange', 'QQ 邮箱', '163 邮箱', '126 邮箱', 'Yeah 邮箱', 'LINUX DO 邮箱', '139 邮箱', '189 邮箱', '新浪邮箱', '飞书邮箱', 'Lark 邮箱', '阿里云邮箱', '阿里企业邮箱', 'Yahoo 邮箱', 'Yandex 邮箱'],
@@ -45,8 +51,9 @@ const strings = {
       { q: '一定要用 AI 吗？', a: '不用。不添加 AI 服务商，AI 就不会工作，其他功能不受影响。' },
       { q: '收件箱里的个人、通知、订阅是怎么分的？', a: 'MailX 会在你的电脑上根据发件地址、主题和邮件自带的信息自动判断，不需要联网，也不使用 AI。验证码邮件归入「通知」，明显的订阅邮件归入「订阅」，账单、回执这类自动通知归入「通知」，其余的留在「个人」；分错了可以右键邮件，选择「分类为」手动改。' },
       { q: '怎么更新？', a: 'macOS、Windows 和 Linux 的 AppImage 版可以在应用内更新。deb 和 rpm 版会提醒你，需要手动安装新版本。' },
-      { q: '手机上能用吗？', a: '目前还不支持，手机版在后续规划中。现在可以在 macOS、Windows 和 Linux 电脑上使用。' },
-    ],
+      { q: '可以在自己的服务器或 NAS 上部署吗？', a: '可以。你可以把 MailX 部署在自己的服务器或 NAS 上持续收信，在任意浏览器打开同一个收件箱，邮件和密码同样只保存在你自己的设备里。', link: { label: '查看自托管指南', path: '/docs/self-hosting/' } },
+      { q: '手机上能用吗？', a: '独立手机应用还在测试与完善中。现在可以在 macOS、Windows 和 Linux 电脑上安装使用，或者部署在自己的服务器与 NAS 上通过浏览器访问。' },
+    ] as FaqItem[],
     closingTitle: '现在就试试 MailX',
     closingBody: '免费、开源，没有广告，也不收集你的使用数据。',
   },
@@ -63,6 +70,14 @@ const strings = {
     macos: { name: 'macOS', note: '适用于 macOS 11 或更新版本，已通过 Apple 公证，下载后可以直接打开。', arm: 'Apple 芯片（M 系列）', intel: 'Intel 芯片', which: '不确定是哪种？点左上角苹果菜单 →“关于本机”，看“芯片”或“处理器”一栏。', homebrew: '也可以用 Homebrew 安装：', copy: '复制', copied: '已复制' },
     windows: { name: 'Windows', note: '适用于 64 位 Windows。第一次打开时如果出现蓝色提示，点“更多信息”→“仍要运行”。', x64: 'x64（Intel / AMD）', arm64: 'ARM64（骁龙等）', portableGroup: '免安装便携版（ZIP）', which: '不确定是哪种？打开“设置”→“系统”→“系统信息”，看“系统类型”一栏。' },
     linux: { name: 'Linux', note: 'AppImage 可以在应用内自动更新；deb、rpm 需要手动安装新版本。', minimum: '支持 Ubuntu 22.04、Debian 12、Deepin 23、openKylin 2.0 或更新版本。', x64: 'x64（Intel / AMD）', arm64: 'ARM64', appimage: 'AppImage', deb: 'deb（Debian / Ubuntu / Deepin）', rpm: 'rpm（Fedora / openSUSE）' },
+    selfHost: {
+      title: '在自己的服务器或 NAS 上自托管（Docker）',
+      note: '在自有设备上持续收信，从任意浏览器打开同一工作台。推荐使用指南中的 compose.yml，或直接运行：',
+      commandLabel: '一行命令启动（8080 端口）：',
+      guide: '查看自托管指南',
+      copy: '复制',
+      copied: '已复制',
+    },
     fallback: '暂时无法读取最新版本，请前往 GitHub 下载。',
     allReleases: '全部版本',
     checksums: '校验文件（SHA-256）',

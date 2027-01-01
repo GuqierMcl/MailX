@@ -13,7 +13,7 @@ export function SettingsSearchField({ state, inputRef, statusText }: {
   statusText: string
 }) {
   const { t } = useTranslation('settings')
-  const { query, setQuery, clear, expanded, active, hits, onKeyDown, listboxId, optionId } = state
+  const { query, setQuery, clear, reopen, expanded, active, hits, onKeyDown, listboxId, optionId } = state
   const hasList = expanded && hits.length > 0
   return (
     <div className="min-w-0 flex-1 md:w-full">
@@ -40,6 +40,7 @@ export function SettingsSearchField({ state, inputRef, statusText }: {
           enterKeyHint="go"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          onClick={reopen}
           onKeyDown={onKeyDown}
           className="h-8 pr-7 pl-7 text-[0.8125rem]"
         />

@@ -1812,6 +1812,29 @@ fn auto_group_senders_and_contact_conversations_stay_indexed_without_analyze() {
 }
 
 #[test]
+fn header_backfill_pages_through_the_primary_key_without_temp_btree() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::open(dir.path()).unwrap();
+    let plan = eqp(
+        &storage.db,
+        &super::category_backfill::PAGE_SQL
+            .replace("?1", "'row-1'")
+            .replace("?2", "200"),
+    );
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("SEARCH messages") && line.contains("(id>?)")),
+        "{plan:?}"
+    );
+    assert!(
+        !plan
+            .iter()
+            .any(|line| line.contains("SCAN messages") || line.contains("TEMP B-TREE")),
+        "{plan:?}"
+    );
+}
+
+#[test]
 fn calendar_items_candidate_query_uses_messages_by_account_without_temp_btree() {
     let dir = tempfile::tempdir().unwrap();
     let storage = Storage::open(dir.path()).unwrap();

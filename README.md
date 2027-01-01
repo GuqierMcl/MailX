@@ -8,7 +8,7 @@ The local-first, AI-native email client—lightweight, fast, and built to unite 
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square&labelColor=1f1f22)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/GuqierMcl/MailX?include_prereleases&sort=semver&style=flat-square&labelColor=1f1f22)](https://github.com/GuqierMcl/MailX/releases)
-[![Platform: Windows | macOS | Linux](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey?style=flat-square&labelColor=1f1f22)](https://github.com/GuqierMcl/MailX/releases)
+[![Platform: Windows | macOS | Linux | Docker](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Docker-lightgrey?style=flat-square&labelColor=1f1f22)](https://github.com/GuqierMcl/MailX/releases)
 <br />
 [![QQ Group: 1138217299](https://img.shields.io/badge/QQ%20Group-1138217299-EB1923?style=flat-square&labelColor=1f1f22&logo=qq&logoColor=white)](https://qm.qq.com/cgi-bin/qm/qr?k=JfCPgFID_a8pNhHt0PzKquApQippCvja&jump_from=webapi&authKey=KOzWMJX8g6iKKoSgEgH45G/JN0qgKW7bV8xAlxIugNcCjFHvV9oYyBrDXG09Wa2n)
 [![Discord: Join](https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&labelColor=1f1f22&logo=discord&logoColor=white)](https://discord.gg/QqDvZ4yDGV)
@@ -153,9 +153,16 @@ See [docs/development/README.md](docs/development/README.md) for the full list o
 
 ## Self-host MailX Server
 
-MailX Server is in pre-release testing.
+Run your personal MailX workspace continuously on your own server or NAS, access the same unified inbox from any browser, and share mailbox settings with Desktop via end-to-end encrypted sync.
 
-Run a personal workspace with one image, one data volume and port `8080`. Register the owner in your browser, connect multiple mailboxes and organize them with Spaces. You can enable two-factor authentication, link one OIDC identity and configure remote MCP while keeping local password sign-in. Choose an image that supports single-owner setup. See the [self-hosting guide](docs/guides/en/self-hosting.md) for image selection, Compose and backups. For an older test installation, start fresh on an empty volume and configure the new instance. You can reuse mailbox settings through Sync & Backup. Follow the [migration guide](docs/guides/en/self-hosting-migration.md) to preserve local mail.
+Download [`compose.yml`](compose.yml) into a dedicated folder and start in one step (in mainland China, set `MAILX_IMAGE=docker.cnb.cool/nieex/mailx/mailx-server:latest` in `.env` for faster pulls):
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/GuqierMcl/MailX/main/compose.yml
+docker compose up -d
+```
+
+Open `http://localhost:8080` in your browser to create the owner account. For HTTPS reverse proxies, NAS permissions, server attachment exports, remote MCP, and backups, see the [Self-hosting guide](https://mailxapp.com/en/docs/self-hosting/) ([markdown source](docs/guides/en/self-hosting.md)); for server architecture and running from source, see [`server/README.md`](server/README.md).
 
 ## Privacy & Data
 

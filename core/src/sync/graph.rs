@@ -880,13 +880,19 @@ fn identifier(value: &str) -> Option<String> {
 
 fn to_mail_address(recipient: &GraphRecipient) -> MailAddress {
     MailAddress {
-        name: recipient.name.clone(),
+        name: recipient
+            .name
+            .as_deref()
+            .and_then(crate::mail::encoded_word::decode_display_name),
         address: recipient.address.clone(),
     }
 }
 
 pub(super) fn message_record(uid: u32, item: &GraphMessage, now: DateTime<Utc>) -> MessageRecord {
-    let from_name = item.from.as_ref().and_then(|from| from.name.clone());
+    let from_name = item
+        .from
+        .as_ref()
+        .and_then(|from| to_mail_address(from).name);
     let from_address = item
         .from
         .as_ref()
@@ -1062,6 +1068,23 @@ mod tests {
         atomic::{AtomicU32, Ordering},
     };
     use tempfile::TempDir;
+
+    #[test]
+    fn names_left_undecoded_by_the_server_are_decoded() {
+        let recipient = |name: Option<&str>| GraphRecipient {
+            name: name.map(str::to_owned),
+            address: "a@example.com".into(),
+        };
+        for (sent, expected) in [
+            (Some("Example=?UTF-8?B?5a6i5pyN?="), Some("Example客服")),
+            (Some("Lin"), Some("Lin")),
+            (None, None),
+        ] {
+            let address = to_mail_address(&recipient(sent));
+            assert_eq!(address.name.as_deref(), expected);
+            assert_eq!(address.address, "a@example.com");
+        }
+    }
 
     struct GraphFixture {
         _dir: TempDir,
