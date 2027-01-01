@@ -1039,6 +1039,8 @@ const OVERSCAN = 8
 const LOAD_MORE_THRESHOLD = 10
 /** Quiet time after the last scroll event before pointer hover resumes. */
 const SCROLL_IDLE_MS = 120
+/** Quiet time after a full-viewport jump before the overscan widens back in steps. */
+const JUMP_RAMP_DELAY_MS = 90
 /** Trailing debounce for verification-code requests while actively scrolling. */
 const CODE_REQUEST_SCROLL_DEBOUNCE_MS = 150
 const EMPTY_DRAG_ITEMS: MailDragItem[] = []
@@ -1345,6 +1347,60 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
     },
     [rows, dateHeadingPx, emailPx],
   )
+  // A jump larger than the viewport (PageDown, scrollbar drag, reveal, a swapped list)
+  // replaces every rendered row at once. Mounting the visible rows plus the full
+  // overscan in one commit costs more than a frame, so a jump commit renders only the
+  // visible rows and the overscan widens back in steps over the next animation frames.
+  // This listener is registered before the virtualizer mounts its own scroll observer,
+  // so the reduced budget is part of the jump commit itself.
+  const [overscanBudget, setOverscanBudget] = useState(OVERSCAN)
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current
+    if (!viewport) return
+    let lastTop = viewport.scrollTop
+    let frame = 0
+    let idleTimer: ReturnType<typeof setTimeout> | undefined
+    let step = 0
+    const rampSteps = [2, 4, OVERSCAN] as const
+    const stopRamp = () => {
+      if (frame !== 0) {
+        cancelAnimationFrame(frame)
+        frame = 0
+      }
+      if (idleTimer !== undefined) {
+        clearTimeout(idleTimer)
+        idleTimer = undefined
+      }
+    }
+    const ramp = () => {
+      frame = 0
+      const next = rampSteps[step]
+      step += 1
+      if (next === undefined) return
+      setOverscanBudget(next)
+      if (step < rampSteps.length) frame = requestAnimationFrame(ramp)
+    }
+    const onScroll = () => {
+      const top = viewport.scrollTop
+      const delta = Math.abs(top - lastTop)
+      lastTop = top
+      if (delta <= viewport.clientHeight) return
+      stopRamp()
+      step = 0
+      setOverscanBudget(0)
+      // Widen the overscan again once the jump burst stops, so a continuous
+      // scrollbar drag keeps every commit at the visible-row budget.
+      idleTimer = setTimeout(() => {
+        idleTimer = undefined
+        frame = requestAnimationFrame(ramp)
+      }, JUMP_RAMP_DELAY_MS)
+    }
+    viewport.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      viewport.removeEventListener('scroll', onScroll)
+      stopRamp()
+    }
+  }, [])
   // The React Compiler cannot memoize the virtualizer, which is fine: nothing here relies on it.
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
@@ -1357,7 +1413,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
     gap: metrics.rowGap,
     paddingStart: LIST_PADDING,
     paddingEnd: LIST_PADDING,
-    overscan: OVERSCAN,
+    overscan: overscanBudget,
     rangeExtractor,
     // Coming back to a list: start where the user left it.
     initialOffset: initialScrollTop,
