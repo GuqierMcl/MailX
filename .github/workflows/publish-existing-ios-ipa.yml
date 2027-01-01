@@ -38,6 +38,8 @@ jobs:
           import plistlib
           import re
           import subprocess
+          import urllib.parse
+          import urllib.request
           import zipfile
           from pathlib import Path
 
@@ -48,11 +50,12 @@ jobs:
           expected = '1bbe83b1c5332d7cd30845548c34737e8aed5ba445c64bfcbc8698b2b3398b68'
           package = Path('ipa/MailClient_unsigned-ios.ipa')
 
-          def command(*args):
-              subprocess.run(['gh', *args], check=True)
-
-          def api(path, missing_ok=False):
-              result = subprocess.run(['gh', 'api', path], capture_output=True, text=True, check=False)
+          def api(path, missing_ok=False, method='GET', body=None):
+              args = ['gh', 'api', path, '--method', method]
+              if body is not None:
+                  args += ['--input', '-']
+              result = subprocess.run(args, input=json.dumps(body) if body is not None else None,
+                                      capture_output=True, text=True, check=False)
               if result.returncode:
                   if missing_ok and re.search(r'HTTP 404', result.stderr):
                       return None
@@ -95,19 +98,33 @@ jobs:
           '''
           Path('release-notes.md').write_text(notes, encoding='utf-8')
 
-          release = api(f'repos/{repo}/releases/tags/{tag}', missing_ok=True)
+          releases = [release for release in api(f'repos/{repo}/releases?per_page=100')
+                      if release['tag_name'] == tag]
+          assert len(releases) <= 1
+          release = releases[0] if releases else None
           if release is None:
-              command('release', 'create', tag, '--repo', repo, '--target', source,
-                      '--title', 'MailX iOS 0.1.0-beta.1 未签名 IPA', '--draft',
-                      '--prerelease', '--latest=false', '--notes-file', 'release-notes.md')
-              release = api(f'repos/{repo}/releases/tags/{tag}')
+              release = api(f'repos/{repo}/releases', method='POST', body={
+                  'tag_name': tag, 'target_commitish': source,
+                  'name': 'MailX iOS 0.1.0-beta.1 未签名 IPA', 'body': notes,
+                  'draft': True, 'prerelease': True, 'make_latest': 'false'})
           assert release['prerelease'] and release['target_commitish'] == source
           matches = [asset for asset in release['assets'] if asset['name'] == package.name]
           assert len(release['assets']) == len(matches) and len(matches) <= 1
           if not matches:
               assert release['draft'], 'Refusing to change a published release without the expected asset'
-              command('release', 'upload', tag, str(package), '--repo', repo)
-              release = api(f'repos/{repo}/releases/tags/{tag}')
+              upload_url = release['upload_url'].split('{', 1)[0]
+              parsed = urllib.parse.urlsplit(upload_url)
+              assert parsed.scheme == 'https' and parsed.hostname == 'uploads.github.com'
+              assert parsed.path == f'/repos/{repo}/releases/{release["id"]}/assets'
+              upload_url += '?' + urllib.parse.urlencode({'name': package.name})
+              request = urllib.request.Request(upload_url, data=package.read_bytes(),
+                  headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                           'Content-Type': 'application/octet-stream',
+                           'Accept': 'application/vnd.github+json'}, method='POST')
+              with urllib.request.urlopen(request, timeout=120) as response:
+                  uploaded = json.load(response)
+                  assert uploaded['name'] == package.name and uploaded['size'] == package.stat().st_size
+              release = api(f'repos/{repo}/releases/{release["id"]}')
               matches = [asset for asset in release['assets'] if asset['name'] == package.name]
           assert len(matches) == 1
           asset = matches[0]
@@ -115,10 +132,13 @@ jobs:
           if asset.get('digest'):
               assert asset['digest'] == 'sha256:' + expected
           if release['draft']:
-              command('release', 'edit', tag, '--repo', repo, '--draft=false',
-                      '--prerelease', '--latest=false')
-          release = api(f'repos/{repo}/releases/tags/{tag}')
+              release = api(f'repos/{repo}/releases/{release["id"]}', method='PATCH',
+                            body={'draft': False, 'prerelease': True, 'make_latest': 'false'})
+          release = api(f'repos/{repo}/releases/{release["id"]}')
           assert not release['draft'] and release['prerelease']
+          asset = next(asset for asset in release['assets'] if asset['name'] == package.name)
+          ref = api(f'repos/{repo}/git/ref/tags/{tag}')
+          assert ref['object']['type'] == 'commit' and ref['object']['sha'] == source
           print(json.dumps({'release_url': release['html_url'],
                             'download_url': asset['browser_download_url'],
                             'ipa_sha256': expected, 'published': True}))
