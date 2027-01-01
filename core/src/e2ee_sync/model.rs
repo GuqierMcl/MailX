@@ -748,7 +748,9 @@ pub struct E2eeSyncStatus {
     pub pending_changes: u32,
     pub last_sync_at: Option<String>,
     pub last_error: Option<AppError>,
+    /// Account IDs of OAuth accounts whose tokens are not present on this device.
     pub accounts_needing_oauth: Vec<String>,
+    /// Account IDs whose receive/send credentials need local security confirmation.
     pub accounts_needing_security_confirmation: Vec<String>,
     #[ts(type = "number")]
     pub skipped_attachments_count: u32,
@@ -923,7 +925,9 @@ pub struct E2eeBackupImportRequest {
 pub struct E2eeBackupImportOutcome {
     #[ts(type = "number")]
     pub applied_records: u32,
+    /// Account IDs of OAuth accounts whose tokens are not present on this device.
     pub accounts_needing_oauth: Vec<String>,
+    /// Account IDs whose receive/send credentials need local security confirmation.
     pub accounts_needing_security_confirmation: Vec<String>,
 }
 

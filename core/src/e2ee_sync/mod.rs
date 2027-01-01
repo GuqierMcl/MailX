@@ -4461,7 +4461,7 @@ mod integration_tests {
             outcome
                 .accounts_needing_security_confirmation
                 .iter()
-                .any(|n| n.contains("plain@example.test"))
+                .any(|n| n == &plain.id)
         );
 
         // Safe account password must NOT have been copied when include_secrets=false.
@@ -7715,9 +7715,7 @@ mod integration_tests {
             .account_attention_lists(&*dst_secrets)
             .unwrap();
         assert!(
-            needing_security
-                .iter()
-                .any(|n| n == "Acct corp-imap@example.test"),
+            needing_security.iter().any(|n| n == &imap_acct.id),
             "plaintext SMTP endpoint must stay in accounts_needing_security_confirmation: {needing_security:?}"
         );
 

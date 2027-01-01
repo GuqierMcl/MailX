@@ -7,6 +7,7 @@ import {
   backendUsesHttpUrl,
   buildBackendConfigInput,
   classifyAccountAttention,
+  classifySyncedOauthAttention,
   createBackendFormFromSummary,
   formatBackendShortSummary,
   formatRecoveryKeyDocument,
@@ -392,5 +393,47 @@ describe("e2ee-sync-helpers", () => {
       kind: "oauthReauth",
       protocolBadge: "Graph",
     });
+  });
+
+  test("classifies synced accounts needing OAuth by account id", () => {
+    const accounts = [
+      { id: "acc-outlook", providerId: "microsoft-personal" },
+      { id: "acc-work", providerId: "microsoft-work" },
+      { id: "acc-custom", providerId: "gmail" },
+      { id: "acc-password", providerId: null },
+    ];
+
+    expect(
+      classifySyncedOauthAttention(
+        ["acc-outlook", "acc-work", "acc-custom"],
+        accounts,
+      ),
+    ).toEqual({ reauthMobileOauthCount: 2, unsupportedCustomOauthCount: 1 });
+
+    expect(classifySyncedOauthAttention([], accounts)).toEqual({
+      reauthMobileOauthCount: 0,
+      unsupportedCustomOauthCount: 0,
+    });
+  });
+
+  test("ignores legacy display names and unknown ids instead of reporting Microsoft accounts", () => {
+    const accounts = [
+      { id: "acc-outlook", providerId: "microsoft-personal" },
+      { id: "acc-custom", providerId: "gmail" },
+    ];
+
+    expect(
+      classifySyncedOauthAttention(
+        ["Outlook", "work@example.com", "", "missing-account-id"],
+        accounts,
+      ),
+    ).toEqual({ reauthMobileOauthCount: 0, unsupportedCustomOauthCount: 0 });
+
+    expect(
+      classifySyncedOauthAttention(
+        ["acc-outlook", "Outlook", "acc-custom", "stale-label"],
+        accounts,
+      ),
+    ).toEqual({ reauthMobileOauthCount: 1, unsupportedCustomOauthCount: 1 });
   });
 });

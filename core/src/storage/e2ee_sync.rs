@@ -4209,8 +4209,8 @@ impl Storage {
         Ok(rows)
     }
 
-    /// Returns `(accounts_needing_oauth, accounts_needing_security_confirmation)`
-    /// for display in「设置 → 同步与备份」.
+    /// Returns `(accounts_needing_oauth, accounts_needing_security_confirmation)` as
+    /// **account IDs** for display in「设置 → 同步与备份」; hosts resolve labels.
     pub(crate) fn account_attention_lists(
         &self,
         secrets: &dyn crate::secrets::SecretStore,
@@ -4224,11 +4224,6 @@ impl Storage {
             let Ok(snap) = self.load(&id) else {
                 continue;
             };
-            let label = if snap.account.display_name.trim().is_empty() {
-                snap.account.email_address.clone()
-            } else {
-                snap.account.display_name.clone()
-            };
             match &snap.account.authentication {
                 crate::accounts::types::AccountAuthenticationSummary::OAuth2(_) => {
                     let has_token = snap
@@ -4237,7 +4232,7 @@ impl Storage {
                         .filter(|p| p.oauth.is_some())
                         .all(|p| secrets.get(&p.secret_ref).ok().flatten().is_some());
                     if !has_token {
-                        needing_oauth.push(label);
+                        needing_oauth.push(id);
                     }
                 }
                 crate::accounts::types::AccountAuthenticationSummary::Password(p) => {
@@ -4245,14 +4240,14 @@ impl Storage {
                         || p.smtp.trust
                             == crate::accounts::types::CredentialTrust::NeedsConfirmation
                     {
-                        needing_security.push(label);
+                        needing_security.push(id);
                     }
                 }
                 crate::accounts::types::AccountAuthenticationSummary::EwsNtlm(e) => {
                     if e.credential.trust
                         == crate::accounts::types::CredentialTrust::NeedsConfirmation
                     {
-                        needing_security.push(label);
+                        needing_security.push(id);
                     }
                 }
                 crate::accounts::types::AccountAuthenticationSummary::Pop3(p) => {
@@ -4261,7 +4256,7 @@ impl Storage {
                             s.trust == crate::accounts::types::CredentialTrust::NeedsConfirmation
                         })
                     {
-                        needing_security.push(label);
+                        needing_security.push(id);
                     }
                 }
                 crate::accounts::types::AccountAuthenticationSummary::Local => {}

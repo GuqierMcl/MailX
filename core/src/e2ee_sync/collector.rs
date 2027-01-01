@@ -24,8 +24,8 @@ use crate::secrets::{SecretStore, SecretValue};
 use crate::settings::{
     AppearanceSettings, AssistantSettings, CloseBehavior, ComposeSettings, GeneralSettings,
     MailProfile, MailSettings, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings, NotificationScope,
-    NowSettings, OfflineWindow, ProfilesSettings, SecuritySettings, ServiceRoute, SettingsStore,
-    SidebarSettings, TranslationProviderId, TranslationSettings, UpdateSource,
+    NowSettings, OfflineWindow, ProfilesSettings, QuoteFoldMode, SecuritySettings, ServiceRoute,
+    SettingsStore, SidebarSettings, TranslationProviderId, TranslationSettings, UpdateSource,
 };
 use crate::storage::bodies::StoredBlob;
 use crate::storage::e2ee_sync::{
@@ -181,6 +181,76 @@ fn decode_profile_bytes(bytes: &[u8]) -> Result<ProfilesSettings, AppError> {
         .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?
         .normalized()
         .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))
+}
+
+/// Serializes `AppearanceSettings` for sync/backup in a wire format older clients can read.
+///
+/// Clients up to `mobile-v0.1.0-beta.1` deserialize `foldQuotedReplies` as a boolean, so the
+/// field stays boolean on the wire (`true` folds, `false` never folds) and the three-state
+/// mode travels in the additive `quoteFoldMode` field, which older clients ignore.
+fn encode_synced_appearance(appearance: &AppearanceSettings) -> Result<Vec<u8>, AppError> {
+    let mode = match appearance.fold_quoted_replies {
+        QuoteFoldMode::Invalid => QuoteFoldMode::default(),
+        valid => valid,
+    };
+    let normalized = AppearanceSettings {
+        fold_quoted_replies: mode,
+        ..appearance.clone()
+    };
+    let mut value =
+        serde_json::to_value(&normalized).map_err(|_| AppError::new(ErrorCode::Internal))?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "foldQuotedReplies".to_owned(),
+            serde_json::Value::Bool(mode != QuoteFoldMode::Never),
+        );
+        if mode == QuoteFoldMode::ConversationOnly {
+            object.insert(
+                "quoteFoldMode".to_owned(),
+                serde_json::to_value(mode).map_err(|_| AppError::new(ErrorCode::Internal))?,
+            );
+        } else {
+            object.remove("quoteFoldMode");
+        }
+    }
+    serde_json::to_vec(&value).map_err(|_| AppError::new(ErrorCode::Internal))
+}
+
+/// Decodes a synced `pref_appearance` payload.
+///
+/// Accepts legacy boolean payloads, new boolean + `quoteFoldMode` payloads and the
+/// intermediate string-only payloads some desktop builds already wrote. The record
+/// plaintext is AEAD-authenticated, so a decode failure means format incompatibility
+/// with a newer writer rather than corruption or tampering.
+fn decode_synced_appearance(plain: &[u8]) -> Result<AppearanceSettings, AppError> {
+    let value = serde_json::from_slice::<serde_json::Value>(plain)
+        .map_err(|_| AppError::new(ErrorCode::SyncVaultIncompatible))?;
+    let wire_mode = value
+        .get("quoteFoldMode")
+        .cloned()
+        .and_then(|raw| serde_json::from_value::<QuoteFoldMode>(raw).ok())
+        .filter(|mode| *mode != QuoteFoldMode::Invalid);
+    let mut appearance = serde_json::from_value::<AppearanceSettings>(value)
+        .map_err(|_| AppError::new(ErrorCode::SyncVaultIncompatible))?;
+    if let Some(mode) = wire_mode {
+        appearance.fold_quoted_replies = mode;
+    }
+    Ok(appearance)
+}
+
+/// Whether two synced `pref_appearance` payloads decode to the same settings.
+///
+/// Clients of different versions encode the same settings to different bytes
+/// (boolean vs string `foldQuotedReplies`, struct field order vs sorted JSON keys),
+/// so unchanged appearance must be compared semantically instead of by hash.
+fn appearance_wire_matches(local_plain: &[u8], remote_plain: &[u8]) -> bool {
+    match (
+        decode_synced_appearance(local_plain),
+        decode_synced_appearance(remote_plain),
+    ) {
+        (Ok(local), Ok(remote)) => local == remote,
+        _ => false,
+    }
 }
 
 fn profile_mailboxes(service: &AccountService) -> Result<HashMap<Uuid, bool>, AppError> {
@@ -1215,8 +1285,7 @@ pub(super) fn collect_local_records(
                 ),
                 (
                     record_kinds::PREF_APPEARANCE,
-                    serde_json::to_vec(&s.appearance)
-                        .map_err(|_| AppError::new(ErrorCode::Internal))?,
+                    encode_synced_appearance(&s.appearance)?,
                 ),
                 (
                     record_kinds::PREF_MAIL,
@@ -1457,6 +1526,32 @@ pub(super) fn collect_local_records(
             && row.payload_hash.as_deref() == Some(p_hash.as_str())
         {
             records.insert(record_key, remote.clone());
+            continue;
+        }
+
+        // Preserve the remote `pref_appearance` envelope verbatim when both sides decode
+        // to the same settings. A different wire encoding across client versions must not
+        // look like a local edit, or mixed-version devices re-tick and re-push forever.
+        if matches!(transfer, ProfileTransfer::Cloud(_))
+            && kind == record_kinds::PREF_APPEARANCE
+            && let Some(remote_env) = transfer.manifest().and_then(|m| m.get(&record_key))
+            && !remote_env.deleted
+            && let Ok(remote_plain) = decrypt_record(
+                dek,
+                vault_id,
+                &record_key,
+                &remote_env.kind,
+                &remote_env.id,
+                &remote_env.hlc,
+                false,
+                remote_env.schema_version,
+                &remote_env.nonce_b64,
+                &remote_env.ciphertext_b64,
+            )
+            && appearance_wire_matches(plaintext.as_slice(), remote_plain.as_slice())
+        {
+            payload_hashes.insert(record_key.clone(), sha256_hex(&remote_plain));
+            records.insert(record_key, remote_env.clone());
             continue;
         }
 
@@ -2817,10 +2912,7 @@ fn apply_remote_winners_inner(
                 report.applied_records += 1;
             }
             record_kinds::PREF_APPEARANCE if !env.deleted => {
-                pref_appearance = Some(
-                    serde_json::from_slice(plain)
-                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?,
-                );
+                pref_appearance = Some(decode_synced_appearance(plain)?);
                 report.applied_records += 1;
             }
             record_kinds::PREF_MAIL if !env.deleted => {
@@ -3350,4 +3442,153 @@ fn apply_remote_winners_inner(
     }
 
     Ok(report)
+}
+
+#[cfg(test)]
+mod appearance_wire_tests {
+    use super::{appearance_wire_matches, decode_synced_appearance, encode_synced_appearance};
+    use crate::error::ErrorCode;
+    use crate::settings::{AppearanceSettings, QuoteFoldMode};
+
+    #[test]
+    fn synced_appearance_keeps_boolean_fold_flag_for_legacy_clients() {
+        let conversation_only = AppearanceSettings {
+            fold_quoted_replies: QuoteFoldMode::ConversationOnly,
+            ..AppearanceSettings::default()
+        };
+        let bytes = encode_synced_appearance(&conversation_only).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["foldQuotedReplies"], serde_json::Value::Bool(true));
+        assert_eq!(value["quoteFoldMode"], "conversationOnly");
+        assert_eq!(decode_synced_appearance(&bytes).unwrap(), conversation_only);
+
+        let never = AppearanceSettings {
+            fold_quoted_replies: QuoteFoldMode::Never,
+            ..AppearanceSettings::default()
+        };
+        let bytes = encode_synced_appearance(&never).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["foldQuotedReplies"], serde_json::Value::Bool(false));
+        assert!(value.get("quoteFoldMode").is_none());
+        assert_eq!(decode_synced_appearance(&bytes).unwrap(), never);
+    }
+
+    #[test]
+    fn synced_appearance_decodes_legacy_boolean_payloads() {
+        let decode = |bytes: &[u8]| decode_synced_appearance(bytes).unwrap().fold_quoted_replies;
+        assert_eq!(
+            decode(br#"{"foldQuotedReplies":true}"#),
+            QuoteFoldMode::Always
+        );
+        assert_eq!(
+            decode(br#"{"foldQuotedReplies":false}"#),
+            QuoteFoldMode::Never
+        );
+    }
+
+    #[test]
+    fn synced_appearance_decodes_intermediate_string_payloads() {
+        let decode = |bytes: &[u8]| decode_synced_appearance(bytes).unwrap().fold_quoted_replies;
+        assert_eq!(
+            decode(br#"{"foldQuotedReplies":"always"}"#),
+            QuoteFoldMode::Always
+        );
+        assert_eq!(
+            decode(br#"{"foldQuotedReplies":"conversationOnly"}"#),
+            QuoteFoldMode::ConversationOnly
+        );
+        assert_eq!(
+            decode(br#"{"foldQuotedReplies":"never"}"#),
+            QuoteFoldMode::Never
+        );
+        assert_eq!(
+            decode(br#"{"foldQuotedReplies":false,"quoteFoldMode":"futureMode"}"#),
+            QuoteFoldMode::Never
+        );
+    }
+
+    #[test]
+    fn synced_appearance_encode_normalizes_always_and_invalid() {
+        let always = AppearanceSettings {
+            fold_quoted_replies: QuoteFoldMode::Always,
+            ..AppearanceSettings::default()
+        };
+        let value: serde_json::Value =
+            serde_json::from_slice(&encode_synced_appearance(&always).unwrap()).unwrap();
+        assert_eq!(value["foldQuotedReplies"], serde_json::Value::Bool(true));
+        assert!(value.get("quoteFoldMode").is_none());
+
+        let invalid = AppearanceSettings {
+            fold_quoted_replies: QuoteFoldMode::Invalid,
+            ..AppearanceSettings::default()
+        };
+        let bytes = encode_synced_appearance(&invalid).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["foldQuotedReplies"], serde_json::Value::Bool(true));
+        assert!(value.get("quoteFoldMode").is_none());
+        assert_eq!(
+            decode_synced_appearance(&bytes)
+                .unwrap()
+                .fold_quoted_replies,
+            QuoteFoldMode::Always
+        );
+    }
+
+    #[test]
+    fn synced_appearance_matches_semantically_across_wire_encodings() {
+        let local_conversation_only = encode_synced_appearance(&AppearanceSettings {
+            fold_quoted_replies: QuoteFoldMode::ConversationOnly,
+            ..AppearanceSettings::default()
+        })
+        .unwrap();
+        let local_always = encode_synced_appearance(&AppearanceSettings {
+            fold_quoted_replies: QuoteFoldMode::Always,
+            ..AppearanceSettings::default()
+        })
+        .unwrap();
+        let local_never = encode_synced_appearance(&AppearanceSettings {
+            fold_quoted_replies: QuoteFoldMode::Never,
+            ..AppearanceSettings::default()
+        })
+        .unwrap();
+
+        let legacy_true = br#"{"foldQuotedReplies":true}"#;
+        let legacy_false = br#"{"foldQuotedReplies":false}"#;
+        let legacy_conversation_only = br#"{"foldQuotedReplies":"conversationOnly"}"#;
+        let legacy_string_never = br#"{"foldQuotedReplies":"never"}"#;
+        let legacy_string_always = br#"{"foldQuotedReplies":"always"}"#;
+
+        // Different bytes for the same settings must be treated as unchanged so the
+        // remote envelope is preserved and no HLC tick/push happens.
+        assert_ne!(
+            local_conversation_only.as_slice(),
+            legacy_conversation_only.as_slice()
+        );
+        assert!(appearance_wire_matches(
+            &local_conversation_only,
+            legacy_conversation_only
+        ));
+        assert!(appearance_wire_matches(&local_always, legacy_true));
+        assert!(appearance_wire_matches(&local_never, legacy_false));
+
+        // Different settings stay a real local edit.
+        assert!(appearance_wire_matches(&local_never, legacy_string_never));
+        assert!(!appearance_wire_matches(
+            &local_always,
+            legacy_conversation_only
+        ));
+        assert!(!appearance_wire_matches(
+            &local_conversation_only,
+            legacy_true
+        ));
+        assert!(!appearance_wire_matches(&local_never, legacy_string_always));
+        assert!(!appearance_wire_matches(&local_never, legacy_true));
+        assert!(!appearance_wire_matches(&local_always, b"not-json"));
+    }
+
+    #[test]
+    fn synced_appearance_decode_failure_reports_format_incompatibility() {
+        let err = decode_synced_appearance(b"not-json").unwrap_err();
+        assert_eq!(err.code, ErrorCode::SyncVaultIncompatible);
+    }
 }

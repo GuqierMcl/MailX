@@ -3904,7 +3904,15 @@ export type E2eeResetPassphraseRequest = { recoveryKey: string, newPassphrase: s
 
 export type E2eeSyncPhase = "unconfigured" | "locked" | "idle" | "debouncing" | "syncing" | "error";
 
-export type E2eeSyncStatus = { phase: E2eeSyncPhase, autoSync: boolean, categories: E2eeSyncCategories, backend: E2eeBackendSummary | null, route: ServiceRoute, routePasswordConfigured: boolean, deviceId: string | null, vaultId: string | null, remoteAppVersion: string | null, remoteUpdatedByDevice: string | null, remoteUpdatedAtMs?: number, pendingChanges: number, lastSyncAt: string | null, lastError: AppError | null, accountsNeedingOauth: Array<string>, accountsNeedingSecurityConfirmation: Array<string>, skippedAttachmentsCount: number, };
+export type E2eeSyncStatus = { phase: E2eeSyncPhase, autoSync: boolean, categories: E2eeSyncCategories, backend: E2eeBackendSummary | null, route: ServiceRoute, routePasswordConfigured: boolean, deviceId: string | null, vaultId: string | null, remoteAppVersion: string | null, remoteUpdatedByDevice: string | null, remoteUpdatedAtMs?: number, pendingChanges: number, lastSyncAt: string | null, lastError: AppError | null,
+/**
+ * Account IDs of OAuth accounts whose tokens are not present on this device.
+ */
+accountsNeedingOauth: Array<string>,
+/**
+ * Account IDs whose receive/send credentials need local security confirmation.
+ */
+accountsNeedingSecurityConfirmation: Array<string>, skippedAttachmentsCount: number, };
 
 export type E2eeBackupExportRequest = { passphrase: string, includeSecrets: boolean, };
 
@@ -3922,7 +3930,15 @@ recoveryKey?: string, };
 
 export type E2eeBackupImportRequest = { backupToken: string, passphrase?: string, recoveryKey?: string, strategy: E2eeMergeStrategy, };
 
-export type E2eeBackupImportOutcome = { appliedRecords: number, accountsNeedingOauth: Array<string>, accountsNeedingSecurityConfirmation: Array<string>, };
+export type E2eeBackupImportOutcome = { appliedRecords: number,
+/**
+ * Account IDs of OAuth accounts whose tokens are not present on this device.
+ */
+accountsNeedingOauth: Array<string>,
+/**
+ * Account IDs whose receive/send credentials need local security confirmation.
+ */
+accountsNeedingSecurityConfirmation: Array<string>, };
 
 export type E2eeSyncChanged = { status: E2eeSyncStatus, appliedRecords: number, settingsRevision?: number, };
 

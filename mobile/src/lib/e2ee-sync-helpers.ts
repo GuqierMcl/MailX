@@ -569,3 +569,32 @@ export function classifyAccountAttention(account: Account): AccountAttention {
 
   return { kind: "ok", protocolBadge: null };
 }
+
+export interface SyncedOauthAttentionCounts {
+  reauthMobileOauthCount: number;
+  unsupportedCustomOauthCount: number;
+}
+
+/**
+ * Splits `E2eeSyncStatus.accountsNeedingOauth` (account IDs) into accounts that
+ * can reauthorize on mobile and desktop custom OAuth accounts that stay paused.
+ * IDs that no longer match a local account are ignored.
+ */
+export function classifySyncedOauthAttention(
+  accountsNeedingOauth: readonly string[],
+  accounts: ReadonlyArray<Pick<Account, "id" | "providerId">>,
+): SyncedOauthAttentionCounts {
+  const byId = new Map(accounts.map((account) => [account.id, account]));
+  let reauthMobileOauthCount = 0;
+  let unsupportedCustomOauthCount = 0;
+  for (const accountId of accountsNeedingOauth) {
+    const matched = byId.get(accountId);
+    if (!matched) continue;
+    if (isMobileOAuthProviderId(matched.providerId)) {
+      reauthMobileOauthCount += 1;
+    } else {
+      unsupportedCustomOauthCount += 1;
+    }
+  }
+  return { reauthMobileOauthCount, unsupportedCustomOauthCount };
+}

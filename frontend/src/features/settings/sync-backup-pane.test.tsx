@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMockClient } from '@/lib/mock-client'
 import { MailxClientError } from '@/lib/mailx-client'
+import type { Account } from '@/generated/accounts'
+import { exampleAccount } from '@/features/accounts/test-fixtures'
 import { SyncBackupPane } from './sync-backup-pane'
 
 const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
@@ -22,6 +24,12 @@ async function dismissFirstRecoveryDialog() {
   const firstRecoveryDialog = screen.getByTestId('e2ee-recovery-words').closest<HTMLElement>('[role="dialog"]')
   if (!firstRecoveryDialog) throw new Error('first setup recovery dialog missing')
   await userEvent.click(within(firstRecoveryDialog).getByRole('button', { name: '完成' }))
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((yes) => { resolve = yes })
+  return { promise, resolve }
 }
 
 describe('SyncBackupPane', () => {
@@ -621,6 +629,55 @@ describe('SyncBackupPane', () => {
       confirmMerge: 'merge',
     })
     expect(await screen.findByText('同步密码已重设，本机保持解锁。')).toBeInTheDocument()
+  })
+
+  it('shows account display names for synced account IDs and falls back to email or the raw ID', async () => {
+    const client = createMockClient()
+    const baseStatus = await client.e2eeSyncStatus()
+    vi.spyOn(client, 'listAccounts').mockResolvedValue([
+      exampleAccount({ id: 'acct-outlook', displayName: 'Outlook 工作邮箱', emailAddress: 'outlook@example.com' }),
+      exampleAccount({ id: 'acct-noname', displayName: '  ', emailAddress: 'noname@example.com' }),
+    ])
+    vi.spyOn(client, 'e2eeSyncStatus').mockResolvedValue({
+      ...baseStatus,
+      accountsNeedingOauth: ['acct-outlook', 'acct-missing'],
+      accountsNeedingSecurityConfirmation: ['acct-noname'],
+    })
+    render(<SyncBackupPane client={client} />)
+
+    expect(
+      await screen.findByText('以下 OAuth 账号已同步配置，请在本机重新登录授权：Outlook 工作邮箱、acct-missing'),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByText(
+        '以下账号使用了不加密连接（或连接安全待确认），已暂停自动连接，请在账号设置中确认：noname@example.com',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/acct-outlook/)).not.toBeInTheDocument()
+  })
+
+  it('holds synced account attention notices until account names are resolved', async () => {
+    const client = createMockClient()
+    const baseStatus = await client.e2eeSyncStatus()
+    vi.spyOn(client, 'e2eeSyncStatus').mockResolvedValue({
+      ...baseStatus,
+      accountsNeedingOauth: ['acct-outlook'],
+    })
+    const { promise: accountsPromise, resolve: resolveAccounts } = deferred<Account[]>()
+    vi.spyOn(client, 'listAccounts').mockReturnValue(accountsPromise)
+    render(<SyncBackupPane client={client} />)
+
+    expect(await screen.findByTestId('e2ee-sync-phase-badge')).toHaveTextContent('未配置')
+    expect(screen.queryByText(/acct-outlook/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/请在本机重新登录授权/)).not.toBeInTheDocument()
+
+    resolveAccounts([
+      exampleAccount({ id: 'acct-outlook', displayName: 'Outlook 工作邮箱', emailAddress: 'outlook@example.com' }),
+    ])
+    expect(
+      await screen.findByText('以下 OAuth 账号已同步配置，请在本机重新登录授权：Outlook 工作邮箱'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/acct-outlook/)).not.toBeInTheDocument()
   })
 
   it('exposes recovery-key reset directly in unlocked security controls and inside the change-passphrase dialog', async () => {

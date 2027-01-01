@@ -29,6 +29,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import type {
+  Account,
   E2eeBackendConfigInput,
   E2eeBackendKind,
   E2eeBackendSummary,
@@ -63,6 +64,14 @@ import {
 
 const DEFAULT_GIST_FILENAME = 'mailx-sync.v1.json'
 const DEFAULT_REPO_FILE_PATH = 'mailx/mailx-sync.v1.json'
+
+/** Resolve a synced account ID to its display name; fall back to address, then the raw ID. */
+function accountLabel(accounts: Account[] | undefined, accountId: string): string {
+  const account = accounts?.find((item) => item.id === accountId)
+  if (!account) return accountId
+  const displayName = account.displayName.trim()
+  return displayName || account.emailAddress || accountId
+}
 
 function isOfficialManagedUrl(kind: E2eeBackendKind, rawUrl: string): boolean {
   if (kind === 'webdav' || kind === 's3') return false
@@ -498,6 +507,12 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
     queryFn: () => client.e2eeSyncStatus(),
     retry: false,
   })
+  const accountsQuery = useQuery({
+    queryKey: ['accounts'],
+    queryFn: () => client.listAccounts(),
+  })
+  const accounts = accountsQuery.data
+  const accountsSettled = !accountsQuery.isPending
 
   useEffect(() => {
     return client.onE2eeSync((changed) => {
@@ -1969,18 +1984,24 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             (importOutcome.accountsNeedingOauth.length > 0 ||
               importOutcome.accountsNeedingSecurityConfirmation.length > 0))) && (
           <div className="flex flex-col gap-2 py-3 text-xs">
-            {status.accountsNeedingOauth.length > 0 && (
+            {accountsSettled && status.accountsNeedingOauth.length > 0 && (
               <div className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-200">
                 <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="mt-0.5 size-4 shrink-0" />
-                <span className="select-text">{t('syncBackup.oauthAttention', { accounts: status.accountsNeedingOauth.join('、') })}</span>
+                <span className="select-text">
+                  {t('syncBackup.oauthAttention', {
+                    accounts: status.accountsNeedingOauth.map((accountId) => accountLabel(accounts, accountId)).join('、'),
+                  })}
+                </span>
               </div>
             )}
-            {status.accountsNeedingSecurityConfirmation.length > 0 && (
+            {accountsSettled && status.accountsNeedingSecurityConfirmation.length > 0 && (
               <div className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-200">
                 <HugeiconsIcon icon={Shield01Icon} strokeWidth={2} className="mt-0.5 size-4 shrink-0" />
                 <span className="select-text">
                   {t('syncBackup.securityAttention', {
-                    accounts: status.accountsNeedingSecurityConfirmation.join('、'),
+                    accounts: status.accountsNeedingSecurityConfirmation
+                      .map((accountId) => accountLabel(accounts, accountId))
+                      .join('、'),
                   })}
                 </span>
               </div>
