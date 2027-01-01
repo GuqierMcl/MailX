@@ -45,6 +45,8 @@ struct Inner {
     /// Generation waiting for the main window to flush inline drafts before
     /// destroying the WebView to enter background.
     releasing: Option<u64>,
+    /// Generation already confirmed by the page and waiting out `CLOSE_SETTLE`.
+    release_confirmed: Option<u64>,
     /// True while the main window has been intentionally destroyed (or skipped
     /// on a silent login start) so only the Rust core stays resident.
     main_released: bool,
@@ -73,6 +75,19 @@ impl Inner {
         self.releasing == Some(generation) && self.background_available && !self.main_released
     }
 
+    fn clear_releasing(&mut self) -> Option<u64> {
+        self.release_confirmed = None;
+        self.releasing.take()
+    }
+
+    fn confirm_release(&mut self, generation: u64) -> bool {
+        if !self.can_release(generation) || self.release_confirmed == Some(generation) {
+            return false;
+        }
+        self.release_confirmed = Some(generation);
+        true
+    }
+
     fn update_background(&mut self, available: bool, checked: bool) -> Option<u64> {
         let lost = self.background_available && !available;
         if lost {
@@ -82,7 +97,7 @@ impl Inner {
         }
         self.background_available = available;
         self.background_checked = checked;
-        if lost { self.releasing.take() } else { None }
+        if lost { self.clear_releasing() } else { None }
     }
 }
 
@@ -110,6 +125,7 @@ impl Default for LifecycleState {
             pending: None,
             resolving: false,
             releasing: None,
+            release_confirmed: None,
             main_released: false,
             reopen_after_destroy: false,
             login_deferred: false,
@@ -169,15 +185,20 @@ pub(crate) fn publish(app: &AppHandle) {
     let Some(state) = app.try_state::<LifecycleState>() else {
         return;
     };
-    {
+    let cancelled = {
         let mut inner = state.lock();
         inner.revision += 1;
         if crate::compose::is_quitting(app) {
             inner.quit_timed_out = false;
             inner.pending = None;
             inner.resolving = false;
-            inner.releasing = None;
+            inner.clear_releasing()
+        } else {
+            None
         }
+    };
+    if let Some(generation) = cancelled {
+        record_release(app, generation, WindowReleaseStage::Cancelled);
     }
     let _ = app.emit_to(
         EventTarget::webview_window(MAIN_WINDOW),
@@ -275,7 +296,7 @@ fn ask_again(app: &AppHandle) {
         inner.generation += 1;
         inner.pending = Some(inner.generation);
         inner.resolving = false;
-        inner.releasing = None;
+        inner.clear_releasing();
         drop(inner);
         window_chrome::focus_main_window(app);
         publish(app);
@@ -305,6 +326,7 @@ fn enter_background(app: &AppHandle) -> Result<(), AppError> {
         if inner.release_ui_in_background {
             inner.generation += 1;
             inner.releasing = Some(inner.generation);
+            inner.release_confirmed = None;
         }
         inner.releasing
     };
@@ -316,6 +338,22 @@ fn enter_background(app: &AppHandle) -> Result<(), AppError> {
     Ok(())
 }
 
+fn abort_failed_release(app: &AppHandle, generation: u64) {
+    let cleared = app.try_state::<LifecycleState>().is_some_and(|state| {
+        let mut inner = state.lock();
+        if inner.releasing == Some(generation) {
+            inner.clear_releasing();
+            true
+        } else {
+            false
+        }
+    });
+    record_release(app, generation, WindowReleaseStage::DestroyFailed);
+    if cleared {
+        publish(app);
+    }
+}
+
 fn destroy_main_for_background(app: &AppHandle, generation: u64) -> Result<(), AppError> {
     let state = app.state::<LifecycleState>();
     if !state.lock().can_release(generation)
@@ -324,25 +362,31 @@ fn destroy_main_for_background(app: &AppHandle, generation: u64) -> Result<(), A
     {
         return Err(AppError::new(ErrorCode::Conflict));
     }
-    let window = app
-        .get_webview_window(MAIN_WINDOW)
-        .ok_or_else(|| AppError::new(ErrorCode::Internal))?;
-    if window
-        .is_visible()
-        .map_err(|_| AppError::new(ErrorCode::Internal))?
-    {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+        abort_failed_release(app, generation);
+        return Err(AppError::new(ErrorCode::Internal));
+    };
+    let Ok(visible) = window.is_visible() else {
+        abort_failed_release(app, generation);
+        return Err(AppError::new(ErrorCode::Internal));
+    };
+    if visible {
         cancel_releasing(app);
         return Ok(());
     }
     let (prev_main_ready, prev_desktop_ready) = {
         let mut inner = state.lock();
-        if !inner.can_release(generation) {
+        if !inner.can_release(generation)
+            || crate::compose::is_quitting(app)
+            || crate::compose::is_exiting(app)
+        {
             return Err(AppError::new(ErrorCode::Conflict));
         }
         let previous = (inner.main_ready, inner.desktop_ready);
         inner.main_ready = false;
         inner.desktop_ready = false;
         inner.releasing = None;
+        inner.release_confirmed = None;
         inner.pending = None;
         inner.resolving = false;
         inner.main_released = true;
@@ -355,6 +399,7 @@ fn destroy_main_for_background(app: &AppHandle, generation: u64) -> Result<(), A
         inner.main_released = false;
         drop(inner);
         record_release(app, generation, WindowReleaseStage::DestroyFailed);
+        publish(app);
         return Err(AppError::new(ErrorCode::Internal));
     }
     record_release(app, generation, WindowReleaseStage::DestroyQueued);
@@ -443,7 +488,7 @@ pub(crate) fn mark_main_created(app: &AppHandle) {
         let mut inner = state.lock();
         inner.main_released = false;
         inner.login_deferred = false;
-        inner.releasing = None;
+        inner.clear_releasing();
         inner.expect_empty_exit = false;
         inner.main_created_at = Some(Instant::now());
     }
@@ -452,7 +497,7 @@ pub(crate) fn mark_main_created(app: &AppHandle) {
 pub(crate) fn cancel_releasing(app: &AppHandle) {
     let cancelled = app
         .try_state::<LifecycleState>()
-        .and_then(|state| state.lock().releasing.take());
+        .and_then(|state| state.lock().clear_releasing());
     if let Some(generation) = cancelled {
         record_release(app, generation, WindowReleaseStage::Cancelled);
         publish(app);
@@ -861,29 +906,40 @@ pub(crate) fn app_confirm_quit(
 }
 
 #[tauri::command]
-pub(crate) async fn app_confirm_background_release(
+pub(crate) fn app_confirm_background_release(
     window: WebviewWindow,
     request: tauri::ipc::Request<'_>,
 ) -> Result<ApiResult<()>, ()> {
-    let result = async {
-        authorize(&window, "app_confirm_background_release")?;
-        let generation = parse::<ConfirmQuitArgs>(request.body())?.generation;
-        let app = window.app_handle();
-        if !app.state::<LifecycleState>().lock().can_release(generation) {
-            return Err(AppError::new(ErrorCode::Conflict));
-        }
-        record_release(app, generation, WindowReleaseStage::Confirmed);
-        tokio::time::sleep(window_chrome::CLOSE_SETTLE).await;
-        // 主线程串行处理重开和释放。等待期间可能已重开甚至又关闭了新窗口。
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let handle = app.clone();
-        app.run_on_main_thread(move || {
-            let _ = tx.send(destroy_main_for_background(&handle, generation));
-        })
-        .map_err(|_| AppError::new(ErrorCode::Internal))?;
-        rx.await.map_err(|_| AppError::new(ErrorCode::Internal))?
-    }
-    .await;
+    let result = authorize(&window, "app_confirm_background_release")
+        .and_then(|_| parse::<ConfirmQuitArgs>(request.body()))
+        .map(|args| {
+            let app = window.app_handle();
+            if crate::compose::is_quitting(app) || crate::compose::is_exiting(app) {
+                return;
+            }
+            let generation = args.generation;
+            if !app
+                .state::<LifecycleState>()
+                .lock()
+                .confirm_release(generation)
+            {
+                // A reopen, tray loss, or duplicate confirmation already resolved
+                // this generation; treat it as a no-op so the page does not report
+                // a save failure after drafts have already been persisted.
+                return;
+            }
+            record_release(app, generation, WindowReleaseStage::Confirmed);
+            // Return before sleeping so the IPC callback completes while the hidden
+            // WebView is still alive, then verify on the UI thread after CLOSE_SETTLE.
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(window_chrome::CLOSE_SETTLE).await;
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let _ = destroy_main_for_background(&handle, generation);
+                });
+            });
+        });
     Ok(respond(result))
 }
 
@@ -904,7 +960,7 @@ pub(crate) fn app_cancel_background_release(
                     None => inner.releasing.is_some(),
                 };
                 if matches {
-                    inner.releasing.take()
+                    inner.clear_releasing()
                 } else {
                     None
                 }
@@ -1006,6 +1062,29 @@ mod tests {
         inner.update_background(true, true);
         assert!(!inner.recovery_pending);
         assert!(!inner.can_release(42));
+    }
+
+    #[test]
+    fn confirm_release_accepts_each_active_generation_at_most_once() {
+        let state = LifecycleState::default();
+        let mut inner = state.lock();
+        inner.update_background(true, true);
+        inner.releasing = Some(41);
+        assert!(!inner.confirm_release(40));
+        assert!(inner.confirm_release(41));
+        assert!(!inner.confirm_release(41));
+        assert!(inner.can_release(41));
+
+        assert_eq!(inner.clear_releasing(), Some(41));
+        assert!(!inner.confirm_release(41));
+
+        inner.releasing = Some(42);
+        assert!(inner.confirm_release(42));
+        assert_eq!(inner.update_background(false, true), Some(42));
+        assert!(!inner.confirm_release(42));
+        inner.update_background(true, true);
+        inner.releasing = Some(42);
+        assert!(inner.confirm_release(42));
     }
 
     #[test]
