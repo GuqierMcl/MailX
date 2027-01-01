@@ -701,9 +701,15 @@ export function Workbench({ client }: { client: MailxClient }) {
     ? displayAccounts.filter((account) => activeProfile.accountIds.includes(account.id) && account.authentication.kind !== 'local')
     : displayAccounts, [activeProfile, displayAccounts])
   const profileAccountIds = useMemo(() => activeProfile ? profileAccounts.map(({ id }) => id).sort() : null, [activeProfile, profileAccounts])
-  const navAccounts = activeProfile ? [...profileAccounts, ...displayAccounts.filter((account) => account.authentication.kind === 'local')] : displayAccounts
+  const navAccounts = useMemo(
+    () => (activeProfile ? [...profileAccounts, ...displayAccounts.filter((account) => account.authentication.kind === 'local')] : displayAccounts),
+    [activeProfile, profileAccounts, displayAccounts],
+  )
   const profileFolders = useMemo(() => profileAccountIds === null ? folders : folders.filter((folder) => profileAccountIds.includes(folder.accountId)), [folders, profileAccountIds])
-  const navFolders = activeProfile ? [...profileFolders, ...folders.filter((folder) => folder.origin === 'local')] : folders
+  const navFolders = useMemo(
+    () => (activeProfile ? [...profileFolders, ...folders.filter((folder) => folder.origin === 'local')] : folders),
+    [activeProfile, profileFolders, folders],
+  )
   const activeProfileId = activeProfile?.id ?? null
   const openOutsideProfile = useCallback((accountId: string, open: () => void) => {
     if (profileAccountIds === null || profileAccountIds.includes(accountId)) return open()
@@ -1012,11 +1018,14 @@ export function Workbench({ client }: { client: MailxClient }) {
   if (excludedMailbox || accountMissing || folderGone || outboxGone || snoozedGone || setAsideGone || blockedGone || tagGone) {
     setMailbox({ kind: 'unified', role: 'inbox' })
   }
-  const activeMailbox: Mailbox = excludedMailbox || accountMissing || folderGone || outboxGone || snoozedGone || setAsideGone || blockedGone || tagGone
-    ? { kind: 'unified', role: 'inbox' }
-    : mailbox.kind === 'folder' && !treeLoading && currentFolder
-      ? { kind: 'folder', folder: currentFolder }
-      : mailbox
+  const activeMailbox: Mailbox = useMemo(
+    () => (excludedMailbox || accountMissing || folderGone || outboxGone || snoozedGone || setAsideGone || blockedGone || tagGone
+      ? { kind: 'unified', role: 'inbox' }
+      : mailbox.kind === 'folder' && !treeLoading && currentFolder
+        ? { kind: 'folder', folder: currentFolder }
+        : mailbox),
+    [excludedMailbox, accountMissing, folderGone, outboxGone, snoozedGone, setAsideGone, blockedGone, tagGone, mailbox, treeLoading, currentFolder],
+  )
   const mailView = isMailView(activeMailbox)
   const globalSearchActive = mailView && hasActiveSearch && search.scope === 'all'
   const folderId = activeMailbox.kind === 'folder' ? activeMailbox.folder.id : null
