@@ -39,7 +39,6 @@ import {
   SettingsValueRow,
   type SettingsPickerOption,
 } from "@/components/settings/SettingsPrimitives";
-import { isMobileOAuthProviderId } from "@/features/accounts/oauth-helpers";
 import { parseProxyPort } from "@/features/settings/settings-helpers";
 import { formatBytes } from "@/lib/date-groups";
 import {
@@ -47,6 +46,7 @@ import {
   backendSummaryToKeepInput,
   backendUsesHttpUrl,
   buildBackendConfigInput,
+  classifyAccountsNeedingOauth,
   createBackendFormFromSummary,
   defaultManagedSyncUrl,
   formatBackendShortSummary,
@@ -2086,17 +2086,14 @@ export function SyncBackupSection() {
         ) : null}
 
         {(() => {
-          if (status.accountsNeedingOauth.length === 0) return null;
-          const byId = new Map(accounts.map((acc) => [acc.id, acc]));
-          let reauthMobileOauthCount = 0;
-          let unsupportedCustomOauthCount = 0;
-          for (const accountId of status.accountsNeedingOauth) {
-            const matched = byId.get(accountId);
-            if (!matched || isMobileOAuthProviderId(matched.providerId)) {
-              reauthMobileOauthCount += 1;
-            } else {
-              unsupportedCustomOauthCount += 1;
-            }
+          const { reauthMobileOauthCount, unsupportedCustomOauthCount } =
+            classifyAccountsNeedingOauth(
+              accounts,
+              status.accountsNeedingOauth,
+              status.accountsNeedingOauthIds,
+            );
+          if (reauthMobileOauthCount === 0 && unsupportedCustomOauthCount === 0) {
+            return null;
           }
           return (
             <>

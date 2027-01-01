@@ -263,6 +263,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     lastSyncAt: null,
     lastError: null,
     accountsNeedingOauth: [],
+    accountsNeedingOauthIds: [],
     accountsNeedingSecurityConfirmation: [],
     skippedAttachmentsCount: 0,
   }
@@ -6175,6 +6176,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       return {
         appliedRecords: 5,
         accountsNeedingOauth: [],
+        accountsNeedingOauthIds: [],
         accountsNeedingSecurityConfirmation: [],
       }
     },

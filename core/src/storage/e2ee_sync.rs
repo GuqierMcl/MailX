@@ -50,6 +50,8 @@ pub(crate) struct E2eeSyncRecordRow {
 
 // --- Serialized Layer 1 Entity Payloads (decrypted inside AEAD records) ---
 
+pub(crate) type AccountAttentionLists = (Vec<String>, Vec<String>, Vec<String>);
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SyncedAccountPayload {
@@ -4209,15 +4211,59 @@ impl Storage {
         Ok(rows)
     }
 
-    /// Returns `(accounts_needing_oauth, accounts_needing_security_confirmation)`
+    /// Returns `(accounts_needing_oauth_labels, accounts_needing_oauth_ids, accounts_needing_security_confirmation)`
     /// for display in「设置 → 同步与备份」.
+    ///
+    /// When `exclude_remotely_tombstoned` is `true`, local accounts that were deleted on
+    /// another device (kept locally only to preserve cached mail) are omitted so they do
+    /// not leave stale OAuth/security banners in sync status.
     pub(crate) fn account_attention_lists(
         &self,
         secrets: &dyn crate::secrets::SecretStore,
-    ) -> Result<(Vec<String>, Vec<String>), AppError> {
+        exclude_remotely_tombstoned: bool,
+    ) -> Result<AccountAttentionLists, AppError> {
+        let mut tombstoned_local_ids: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        if exclude_remotely_tombstoned && let Some(state_row) = self.load_e2ee_sync_state()? {
+            let records = self.list_e2ee_sync_records()?;
+            let mut tombstoned_record_ids: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            let mut live_record_ids: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            for row in records {
+                if row.kind != record_kinds::ACCOUNT {
+                    continue;
+                }
+                if row.deleted && !row.dirty {
+                    tombstoned_record_ids.insert(row.record_id);
+                } else if !row.deleted {
+                    live_record_ids.insert(row.record_id);
+                }
+            }
+            for id in self.account_ids()? {
+                let mapped = state_row
+                    .config
+                    .account_id_aliases
+                    .get(&id)
+                    .map(String::as_str)
+                    .unwrap_or(id.as_str());
+                if !live_record_ids.contains(mapped)
+                    && (tombstoned_record_ids.contains(mapped)
+                        || tombstoned_record_ids.contains(&id)
+                        || state_row.config.pending_rebound_accounts.contains(mapped))
+                {
+                    tombstoned_local_ids.insert(id);
+                }
+            }
+        }
+
         let mut needing_oauth = Vec::new();
+        let mut needing_oauth_ids = Vec::new();
         let mut needing_security = Vec::new();
         for id in self.account_ids()? {
+            if tombstoned_local_ids.contains(&id) {
+                continue;
+            }
             if self.account_backend(&id)?.backend == MailBackend::Local {
                 continue;
             }
@@ -4238,6 +4284,7 @@ impl Storage {
                         .all(|p| secrets.get(&p.secret_ref).ok().flatten().is_some());
                     if !has_token {
                         needing_oauth.push(label);
+                        needing_oauth_ids.push(id);
                     }
                 }
                 crate::accounts::types::AccountAuthenticationSummary::Password(p) => {
@@ -4267,7 +4314,7 @@ impl Storage {
                 crate::accounts::types::AccountAuthenticationSummary::Local => {}
             }
         }
-        Ok((needing_oauth, needing_security))
+        Ok((needing_oauth, needing_oauth_ids, needing_security))
     }
 }
 

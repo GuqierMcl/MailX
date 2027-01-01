@@ -14,6 +14,7 @@
 //!   and fetches auto-detect ZIP vs plain JSON.
 
 use std::io::{Cursor, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -25,7 +26,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 use crate::net::{CertificatePin, NetRoute};
 use crate::secrets::SecretValue;
 
-use super::http::{self, DEFAULT_TIMEOUT, MAX_SYNC_RESPONSE_BYTES, SyncHttpRequest};
+use super::http::{self, DEFAULT_TIMEOUT, MAX_SYNC_RESPONSE_BYTES, SyncHttpPool, SyncHttpRequest};
 use super::{
     BoxFuture, PutCondition, PutOutcome, RemoteDocument, RemoteProbe, SyncTransport,
     SyncTransportError,
@@ -43,6 +44,9 @@ pub struct WebDavTransport {
     route: NetRoute,
     allow_insecure_http: bool,
     certificate_pin: Option<CertificatePin>,
+    pool: SyncHttpPool,
+    dirs_ensured: AtomicBool,
+    blobs_dir_ensured: AtomicBool,
 }
 
 impl WebDavTransport {
@@ -115,6 +119,9 @@ impl WebDavTransport {
             route,
             allow_insecure_http,
             certificate_pin,
+            pool: SyncHttpPool::new(),
+            dirs_ensured: AtomicBool::new(false),
+            blobs_dir_ensured: AtomicBool::new(false),
         })
     }
 
@@ -141,18 +148,20 @@ impl WebDavTransport {
     ) -> Result<http::SyncHttpReply, SyncTransportError> {
         let mut headers = self.auth_headers();
         headers.extend(extra_headers);
-        let (reply, final_url) = http::send_following_same_origin(SyncHttpRequest {
-            method,
-            url,
-            route: &self.route,
-            allow_insecure_http: self.allow_insecure_http,
-            certificate_pin: self.certificate_pin.clone(),
-            headers,
-            body,
-            timeout: DEFAULT_TIMEOUT,
-            max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
-        })
-        .await?;
+        let (reply, final_url) = self
+            .pool
+            .send_following_same_origin(SyncHttpRequest {
+                method,
+                url,
+                route: &self.route,
+                allow_insecure_http: self.allow_insecure_http,
+                certificate_pin: self.certificate_pin.clone(),
+                headers,
+                body,
+                timeout: DEFAULT_TIMEOUT,
+                max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+            })
+            .await?;
         if http::is_redirect_status(reply.status)
             && let Some(dest) = http::resolve_redirect_url(&final_url, &reply.headers)
             && !http::same_origin(&final_url, &dest)
@@ -168,18 +177,20 @@ impl WebDavTransport {
         probe_url: Option<&Url>,
     ) -> Result<(http::SyncHttpReply, Option<String>), SyncTransportError> {
         let headers = self.auth_headers();
-        let (reply, final_url) = http::send_following_same_origin(SyncHttpRequest {
-            method: Method::GET,
-            url,
-            route: &self.route,
-            allow_insecure_http: self.allow_insecure_http,
-            certificate_pin: self.certificate_pin.clone(),
-            headers: headers.clone(),
-            body: None,
-            timeout: DEFAULT_TIMEOUT,
-            max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
-        })
-        .await?;
+        let (reply, final_url) = self
+            .pool
+            .send_following_same_origin(SyncHttpRequest {
+                method: Method::GET,
+                url,
+                route: &self.route,
+                allow_insecure_http: self.allow_insecure_http,
+                certificate_pin: self.certificate_pin.clone(),
+                headers: headers.clone(),
+                body: None,
+                timeout: DEFAULT_TIMEOUT,
+                max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+            })
+            .await?;
 
         if !http::is_redirect_status(reply.status) {
             let etag = Self::extract_etag(&reply.headers);
@@ -253,6 +264,9 @@ impl WebDavTransport {
     async fn try_mkcol(&self, dir_url: &Url) -> Result<bool, SyncTransportError> {
         let mkcol = Method::from_bytes(b"MKCOL").expect("valid method");
         let reply = self.send_req(mkcol, dir_url, Vec::new(), None).await?;
+        if let Some(err) = http::rate_limit_error(&reply) {
+            return Err(err);
+        }
         match reply.status {
             200..=299 | 301 | 405 => Ok(true),
             401 | 403 => Err(SyncTransportError::AuthFailed),
@@ -283,6 +297,9 @@ impl WebDavTransport {
             HeaderValue::from_static("0"),
         )];
         let pf = self.send_req(propfind, url, headers, None).await?;
+        if let Some(err) = http::rate_limit_error(&pf) {
+            return Err(err);
+        }
         match pf.status {
             200..=299 => Ok(RemoteProbe {
                 exists: true,
@@ -476,6 +493,9 @@ impl SyncTransport for WebDavTransport {
             let base_reply = self
                 .send_req(propfind, &self.base_url, headers, None)
                 .await?;
+            if let Some(err) = http::rate_limit_error(&base_reply) {
+                return Err(err);
+            }
             match base_reply.status {
                 200..=299 => {}
                 404 | 409 => {
@@ -496,6 +516,7 @@ impl SyncTransport for WebDavTransport {
                     return Err(SyncTransportError::DirectoryMissing);
                 }
             }
+            self.dirs_ensured.store(true, Ordering::Relaxed);
             Ok(())
         })
     }
@@ -505,6 +526,9 @@ impl SyncTransport for WebDavTransport {
             let reply = self
                 .send_req(Method::HEAD, &self.document_url, Vec::new(), None)
                 .await?;
+            if let Some(err) = http::rate_limit_error(&reply) {
+                return Err(err);
+            }
             match reply.status {
                 200..=299 => {
                     let etag = Self::extract_etag(&reply.headers);
@@ -546,8 +570,12 @@ impl SyncTransport for WebDavTransport {
             let (reply, etag_from_redirect) = self
                 .send_get_allowing_cdn_redirect(&self.document_url, Some(&self.document_url))
                 .await?;
+            if let Some(err) = http::rate_limit_error(&reply) {
+                return Err(err);
+            }
             match reply.status {
                 200..=299 => {
+                    self.dirs_ensured.store(true, Ordering::Relaxed);
                     let mut etag =
                         etag_from_redirect.or_else(|| Self::extract_etag(&reply.headers));
                     let updated_at = Self::extract_last_modified(&reply.headers);
@@ -580,19 +608,51 @@ impl SyncTransport for WebDavTransport {
             if Self::is_jianguoyun_root_dir(target_dir) {
                 return Err(SyncTransportError::DirectoryMissing);
             }
-            let refused_dir = self.make_folders(false).await?;
+            // Skip redundant parent `MKCOL` bursts when updating an existing file (`IfMatch`)
+            // or when this transport instance has already verified the parent collection.
+            let mut ensured_upfront = false;
+            if !matches!(condition, PutCondition::IfMatch(_))
+                && !self.dirs_ensured.load(Ordering::Relaxed)
+            {
+                let _ = self.make_folders(false).await?;
+                ensured_upfront = true;
+            }
             let (payload, content_type) = self.encode_payload(bytes)?;
-            let mut headers = Self::conditional_headers(condition);
-            headers.push((header::CONTENT_TYPE, HeaderValue::from_static(content_type)));
+            let build_headers = |cond: PutCondition<'a>| {
+                let mut h = Self::conditional_headers(cond);
+                h.push((header::CONTENT_TYPE, HeaderValue::from_static(content_type)));
+                h
+            };
 
             let mut reply = self
                 .send_req(
                     Method::PUT,
                     &self.document_url,
-                    headers,
+                    build_headers(condition),
                     Some(payload.clone()),
                 )
                 .await?;
+
+            // If we skipped upfront `MKCOL` and the parent folder was removed externally,
+            // create folders lazily and retry `PUT` once (preserving `condition`).
+            if matches!(reply.status, 404 | 409) && !ensured_upfront {
+                let dir_probe = self.propfind_item(target_dir).await?;
+                if !dir_probe.exists {
+                    let _ = self.make_folders(false).await?;
+                    let after_probe = self.propfind_item(target_dir).await?;
+                    if !after_probe.exists {
+                        return Err(SyncTransportError::DirectoryMissing);
+                    }
+                    reply = self
+                        .send_req(
+                            Method::PUT,
+                            &self.document_url,
+                            build_headers(condition),
+                            Some(payload.clone()),
+                        )
+                        .await?;
+                }
+            }
 
             // Some WebDAV servers reject `If-None-Match: *` with 412 even when the file
             // does not exist yet. Disambiguate via PROPFIND/HEAD before treating as Conflict.
@@ -613,18 +673,15 @@ impl SyncTransport for WebDavTransport {
                     .await?;
             }
 
+            if let Some(err) = http::rate_limit_error(&reply) {
+                return Err(err);
+            }
+
             match reply.status {
                 200..=299 => {
-                    let mut etag = Self::extract_etag(&reply.headers);
-                    let mut updated_at = Self::extract_last_modified(&reply.headers);
-                    if etag.is_none()
-                        && let Ok(probe) = self.probe().await
-                    {
-                        etag = probe.etag;
-                        if updated_at.is_none() {
-                            updated_at = probe.updated_at;
-                        }
-                    }
+                    self.dirs_ensured.store(true, Ordering::Relaxed);
+                    let etag = Self::extract_etag(&reply.headers);
+                    let updated_at = Self::extract_last_modified(&reply.headers);
                     Ok(PutOutcome {
                         etag,
                         updated_at,
@@ -634,13 +691,15 @@ impl SyncTransport for WebDavTransport {
                 412 => Err(SyncTransportError::Conflict),
                 401 | 403 => Err(SyncTransportError::AuthFailed),
                 404 | 409 => {
-                    if refused_dir.is_some() {
+                    // Always verify parent directory existence via `PROPFIND` instead of
+                    // assuming a prior `MKCOL 409` (e.g. Jianguoyun on existing folders)
+                    // meant the folder was missing.
+                    let dir_probe = self.propfind_item(target_dir).await?;
+                    if !dir_probe.exists {
                         return Err(SyncTransportError::DirectoryMissing);
                     }
-                    if let Ok(probe) = self.propfind_item(target_dir).await
-                        && !probe.exists
-                    {
-                        return Err(SyncTransportError::DirectoryMissing);
+                    if reply.status == 404 && matches!(condition, PutCondition::IfMatch(_)) {
+                        return Err(SyncTransportError::Conflict);
                     }
                     Err(SyncTransportError::Unavailable)
                 }
@@ -659,6 +718,9 @@ impl SyncTransport for WebDavTransport {
                 .join(&format!("{blob_id}.enc"))
                 .map_err(|_| SyncTransportError::InvalidConfig)?;
             let (reply, _) = self.send_get_allowing_cdn_redirect(&url, None).await?;
+            if let Some(err) = http::rate_limit_error(&reply) {
+                return Err(err);
+            }
             match reply.status {
                 200..=299 => Ok(Some(reply.body)),
                 404 | 409 => Ok(None),
@@ -674,22 +736,53 @@ impl SyncTransport for WebDavTransport {
         bytes: Vec<u8>,
     ) -> BoxFuture<'a, Result<(), SyncTransportError>> {
         Box::pin(async move {
-            let refused_dir = self.make_folders(true).await?;
+            let mut ensured_upfront = false;
+            if !self.blobs_dir_ensured.load(Ordering::Relaxed) {
+                let _ = self.make_folders(true).await?;
+                ensured_upfront = true;
+            }
             let url = self
                 .blobs_dir_url
                 .join(&format!("{blob_id}.enc"))
                 .map_err(|_| SyncTransportError::InvalidConfig)?;
-            let headers = vec![(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/octet-stream"),
-            )];
-            let reply = self
-                .send_req(Method::PUT, &url, headers, Some(bytes))
+            let make_headers = || {
+                vec![(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/octet-stream"),
+                )]
+            };
+            let mut reply = self
+                .send_req(Method::PUT, &url, make_headers(), Some(bytes.clone()))
                 .await?;
+            if matches!(reply.status, 404 | 409) && !ensured_upfront {
+                let dir_probe = self.propfind_item(&self.blobs_dir_url).await?;
+                if !dir_probe.exists {
+                    let _ = self.make_folders(true).await?;
+                    let after_probe = self.propfind_item(&self.blobs_dir_url).await?;
+                    if !after_probe.exists {
+                        return Err(SyncTransportError::DirectoryMissing);
+                    }
+                    reply = self
+                        .send_req(Method::PUT, &url, make_headers(), Some(bytes))
+                        .await?;
+                }
+            }
+            if let Some(err) = http::rate_limit_error(&reply) {
+                return Err(err);
+            }
             match reply.status {
-                200..=299 => Ok(()),
+                200..=299 => {
+                    self.blobs_dir_ensured.store(true, Ordering::Relaxed);
+                    Ok(())
+                }
                 401 | 403 => Err(SyncTransportError::AuthFailed),
-                404 | 409 if refused_dir.is_some() => Err(SyncTransportError::DirectoryMissing),
+                404 | 409 => {
+                    let dir_probe = self.propfind_item(&self.blobs_dir_url).await?;
+                    if !dir_probe.exists {
+                        return Err(SyncTransportError::DirectoryMissing);
+                    }
+                    Err(SyncTransportError::Unavailable)
+                }
                 _ => Err(SyncTransportError::Unavailable),
             }
         })
@@ -1053,6 +1146,136 @@ mod tests {
         assert_eq!(
             jgy_root.test_access().await.unwrap_err(),
             SyncTransportError::DirectoryMissing
+        );
+    }
+
+    #[tokio::test]
+    async fn webdav_skips_mkcol_on_if_match_and_classifies_409_404_and_429() {
+        #[derive(Default)]
+        struct ServerState {
+            mkcol_count: usize,
+            put_status: u16,
+            put_retry_after: Option<&'static str>,
+            parent_exists: bool,
+        }
+        let state = Arc::new(Mutex::new(ServerState {
+            mkcol_count: 0,
+            put_status: 204,
+            put_retry_after: None,
+            parent_exists: true,
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state_bg = state.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let state = state_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 32 * 1024];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or("");
+                    let method = first.split_whitespace().next().unwrap_or("");
+                    let resp = {
+                        let mut st = state.lock().unwrap();
+                        match method {
+                            "MKCOL" => {
+                                st.mkcol_count += 1;
+                                "HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                                    .to_owned()
+                            }
+                            "PROPFIND" => {
+                                if st.parent_exists {
+                                    let xml = r#"<?xml version="1.0"?><D:multistatus xmlns:D="DAV:"><D:response><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#;
+                                    format!(
+                                        "HTTP/1.1 207 Multi-Status\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{xml}",
+                                        xml.len()
+                                    )
+                                } else {
+                                    "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                                        .to_owned()
+                                }
+                            }
+                            "PUT" => {
+                                let extra = st
+                                    .put_retry_after
+                                    .map(|ra| format!("Retry-After: {ra}\r\n"))
+                                    .unwrap_or_default();
+                                match st.put_status {
+                                    204 => "HTTP/1.1 204 No Content\r\nETag: \"v2\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_owned(),
+                                    404 => "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_owned(),
+                                    409 => "HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_owned(),
+                                    429 => format!("HTTP/1.1 429 Too Many Requests\r\n{extra}Connection: close\r\nContent-Length: 0\r\n\r\n"),
+                                    _ => "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_owned(),
+                                }
+                            }
+                            _ => {
+                                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                                    .to_owned()
+                            }
+                        }
+                    };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let transport = WebDavTransport::new(
+            &format!("http://{addr}/dav/"),
+            "mailx/mailx-sync.v1.json",
+            "alice".into(),
+            Some(SecretValue::new("pw".into())),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+
+        // 1. IfMatch update skips upfront MKCOL completely.
+        let out = transport
+            .put_document(br#"{"v":2}"#.to_vec(), PutCondition::IfMatch("\"v1\""))
+            .await
+            .unwrap();
+        assert_eq!(out.etag.as_deref(), Some("\"v2\""));
+        assert_eq!(state.lock().unwrap().mkcol_count, 0);
+
+        // 2. Transient PUT 409 while parent directory exists -> Unavailable (NOT DirectoryMissing).
+        state.lock().unwrap().put_status = 409;
+        assert_eq!(
+            transport
+                .put_document(br#"{"v":3}"#.to_vec(), PutCondition::IfMatch("\"v2\""))
+                .await
+                .unwrap_err(),
+            SyncTransportError::Unavailable
+        );
+
+        // 3. PUT 404 on IfMatch while parent directory exists -> Conflict.
+        state.lock().unwrap().put_status = 404;
+        assert_eq!(
+            transport
+                .put_document(br#"{"v":3}"#.to_vec(), PutCondition::IfMatch("\"v2\""))
+                .await
+                .unwrap_err(),
+            SyncTransportError::Conflict
+        );
+
+        // 4. PUT 429 with Retry-After -> RateLimited with parsed retry_after_secs.
+        {
+            let mut st = state.lock().unwrap();
+            st.put_status = 429;
+            st.put_retry_after = Some("45");
+        }
+        assert_eq!(
+            transport
+                .put_document(br#"{"v":3}"#.to_vec(), PutCondition::IfMatch("\"v2\""))
+                .await
+                .unwrap_err(),
+            SyncTransportError::RateLimited {
+                retry_after_secs: Some(45)
+            }
         );
     }
 }

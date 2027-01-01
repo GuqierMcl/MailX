@@ -1750,7 +1750,18 @@ impl Storage {
             })
             .collect())
     }
+}
 
+pub(crate) fn validate_synced_mail_rule(
+    payload: &crate::storage::e2ee_sync::SyncedMailRulePayload,
+) -> Result<(String, String, Vec<MailRuleCondition>), AppError> {
+    let id = parse_canonical_uuid(&payload.id, "id")?;
+    let name = validate_name(&payload.name)?;
+    let conditions = validate_conditions(&payload.conditions)?;
+    Ok((id, name, conditions))
+}
+
+impl Storage {
     /// Applies one synced incoming mail rule from E2EE sync or `.mailxbak` backup,
     /// preserving local `hit_count` / `last_hit_at` and resolving remote folders via
     /// `(account_id, remote_name)`.
@@ -1758,9 +1769,7 @@ impl Storage {
         &mut self,
         payload: &crate::storage::e2ee_sync::SyncedMailRulePayload,
     ) -> Result<(), AppError> {
-        let id = parse_canonical_uuid(&payload.id, "id")?;
-        let name = validate_name(&payload.name)?;
-        let conditions = validate_conditions(&payload.conditions)?;
+        let (id, name, conditions) = validate_synced_mail_rule(payload)?;
         let conditions_json =
             serde_json::to_string(&conditions).map_err(|_| AppError::new(ErrorCode::Internal))?;
 

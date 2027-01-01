@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Read, Write};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -26,7 +27,8 @@ use crate::net::{CertificatePin, NetRoute};
 use crate::secrets::SecretValue;
 
 use super::http::{
-    self, DEFAULT_TIMEOUT, MAX_GIT_PACK_RESPONSE_BYTES, MAX_SYNC_RESPONSE_BYTES, SyncHttpRequest,
+    self, DEFAULT_TIMEOUT, MAX_GIT_PACK_RESPONSE_BYTES, MAX_SYNC_RESPONSE_BYTES, SyncHttpPool,
+    SyncHttpRequest,
 };
 use super::{
     BoxFuture, PutCondition, PutOutcome, RemoteDocument, RemoteProbe, SyncTransport,
@@ -810,6 +812,8 @@ pub struct GitSmartHttpTransport {
     route: NetRoute,
     allow_insecure_http: bool,
     certificate_pin: Option<CertificatePin>,
+    pool: SyncHttpPool,
+    last_snapshot: Mutex<Option<RepoSnapshot>>,
 }
 
 struct RepoSnapshot {
@@ -873,6 +877,8 @@ impl GitSmartHttpTransport {
             route,
             allow_insecure_http,
             certificate_pin,
+            pool: SyncHttpPool::new(),
+            last_snapshot: Mutex::new(None),
         })
     }
 
@@ -917,18 +923,23 @@ impl GitSmartHttpTransport {
 
     async fn discover_refs(&self, service: &str) -> Result<DiscoveredRefs, SyncTransportError> {
         let url = self.endpoint_url(&format!("info/refs?service={service}"))?;
-        let reply = http::send(SyncHttpRequest {
-            method: Method::GET,
-            url: &url,
-            route: &self.route,
-            allow_insecure_http: self.allow_insecure_http,
-            certificate_pin: self.certificate_pin.clone(),
-            headers: self.auth_headers(),
-            body: None,
-            timeout: DEFAULT_TIMEOUT,
-            max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
-        })
-        .await?;
+        let reply = self
+            .pool
+            .send(SyncHttpRequest {
+                method: Method::GET,
+                url: &url,
+                route: &self.route,
+                allow_insecure_http: self.allow_insecure_http,
+                certificate_pin: self.certificate_pin.clone(),
+                headers: self.auth_headers(),
+                body: None,
+                timeout: DEFAULT_TIMEOUT,
+                max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+            })
+            .await?;
+        if let Some(err) = http::rate_limit_error(&reply) {
+            return Err(err);
+        }
         match reply.status {
             200..=299 => parse_ref_discovery(&reply.body),
             401 | 403 => Err(SyncTransportError::AuthFailed),
@@ -980,18 +991,23 @@ impl GitSmartHttpTransport {
             header::ACCEPT,
             HeaderValue::from_static("application/x-git-upload-pack-result"),
         ));
-        let reply = http::send(SyncHttpRequest {
-            method: Method::POST,
-            url: &url,
-            route: &self.route,
-            allow_insecure_http: self.allow_insecure_http,
-            certificate_pin: self.certificate_pin.clone(),
-            headers,
-            body: Some(req_body),
-            timeout: DEFAULT_TIMEOUT,
-            max_response_bytes: MAX_GIT_PACK_RESPONSE_BYTES,
-        })
-        .await?;
+        let reply = self
+            .pool
+            .send(SyncHttpRequest {
+                method: Method::POST,
+                url: &url,
+                route: &self.route,
+                allow_insecure_http: self.allow_insecure_http,
+                certificate_pin: self.certificate_pin.clone(),
+                headers,
+                body: Some(req_body),
+                timeout: DEFAULT_TIMEOUT,
+                max_response_bytes: MAX_GIT_PACK_RESPONSE_BYTES,
+            })
+            .await?;
+        if let Some(err) = http::rate_limit_error(&reply) {
+            return Err(err);
+        }
         match reply.status {
             200..=299 => {}
             401 | 403 => return Err(SyncTransportError::AuthFailed),
@@ -1089,13 +1105,25 @@ impl GitSmartHttpTransport {
         for idx in (0..segments.len()).rev() {
             let seg = &segments[idx];
             let mut entries = std::mem::take(&mut level_entries[idx]);
+            let leaf_mode = if !child_is_dir {
+                if let Some(existing) = entries.iter().find(|e| e.name == *seg) {
+                    if existing.is_dir() {
+                        return Err(SyncTransportError::InvalidConfig);
+                    }
+                    if existing.mode == "100755" {
+                        "100755"
+                    } else {
+                        "100644"
+                    }
+                } else {
+                    "100644"
+                }
+            } else {
+                "40000"
+            };
             entries.retain(|e| e.name != *seg);
             entries.push(TreeEntry {
-                mode: if child_is_dir {
-                    "40000".to_owned()
-                } else {
-                    "100644".to_owned()
-                },
+                mode: leaf_mode.to_owned(),
                 name: seg.clone(),
                 oid: child_oid,
             });
@@ -1149,6 +1177,10 @@ impl SyncTransport for GitSmartHttpTransport {
         false
     }
 
+    fn probe_updated_at_is_strong_version(&self) -> bool {
+        true
+    }
+
     fn test_access(&self) -> BoxFuture<'_, Result<(), SyncTransportError>> {
         Box::pin(async move {
             // Query `git-receive-pack` so read-only tokens (e.g. `repo-code:r`) fail immediately.
@@ -1171,14 +1203,20 @@ impl SyncTransport for GitSmartHttpTransport {
 
     fn fetch_document(&self) -> BoxFuture<'_, Result<Option<RemoteDocument>, SyncTransportError>> {
         Box::pin(async move {
-            let snap = self.fetch_snapshot().await?;
-            let Some(bytes) = snap.file_bytes else {
+            let mut snap = self.fetch_snapshot().await?;
+            let file_bytes = snap.file_bytes.take();
+            let etag = snap.file_blob_oid.map(hex::encode);
+            let updated_at = snap.head_oid.map(hex::encode);
+            if let Ok(mut guard) = self.last_snapshot.lock() {
+                *guard = Some(snap);
+            }
+            let Some(bytes) = file_bytes else {
                 return Ok(None);
             };
             Ok(Some(RemoteDocument {
                 bytes,
-                etag: snap.file_blob_oid.map(hex::encode),
-                updated_at: snap.head_oid.map(hex::encode),
+                etag,
+                updated_at,
             }))
         })
     }
@@ -1191,9 +1229,39 @@ impl SyncTransport for GitSmartHttpTransport {
         Box::pin(async move {
             let blob_oid = git_object_oid(GitObjKind::Blob, &bytes);
             let new_blob_hex = hex::encode(blob_oid);
+            let mut cached_snap = self.last_snapshot.lock().ok().and_then(|mut g| g.take());
 
             for attempt in 0..MAX_BRANCH_MOVE_RETRIES {
-                let snap = self.fetch_snapshot().await?;
+                // `git-receive-pack` does NOT advertise `HEAD` or `symref=HEAD:...`;
+                // always look up `snap.target_ref` directly in the advertised refs map.
+                let (snap, recv_refs) = if let Some(cached) = cached_snap.take() {
+                    let recv_refs = self.discover_refs("git-receive-pack").await?;
+                    let recv_tip_oid = recv_refs.refs_map.get(&cached.target_ref).copied();
+                    if recv_tip_oid == cached.head_oid {
+                        (cached, recv_refs)
+                    } else {
+                        let fresh = self.fetch_snapshot().await?;
+                        let fresh_recv = self.discover_refs("git-receive-pack").await?;
+                        if fresh_recv.refs_map.get(&fresh.target_ref).copied() != fresh.head_oid {
+                            if attempt + 1 < MAX_BRANCH_MOVE_RETRIES {
+                                continue;
+                            }
+                            return Err(SyncTransportError::Conflict);
+                        }
+                        (fresh, fresh_recv)
+                    }
+                } else {
+                    let fresh = self.fetch_snapshot().await?;
+                    let recv_refs = self.discover_refs("git-receive-pack").await?;
+                    if recv_refs.refs_map.get(&fresh.target_ref).copied() != fresh.head_oid {
+                        if attempt + 1 < MAX_BRANCH_MOVE_RETRIES {
+                            continue;
+                        }
+                        return Err(SyncTransportError::Conflict);
+                    }
+                    (fresh, recv_refs)
+                };
+
                 let current_blob_hex = snap.file_blob_oid.map(hex::encode);
 
                 match condition {
@@ -1210,15 +1278,14 @@ impl SyncTransport for GitSmartHttpTransport {
                     PutCondition::Unconditional => {}
                 }
 
-                // `git-receive-pack` does NOT advertise `HEAD` or `symref=HEAD:...`;
-                // always look up `snap.target_ref` directly in the advertised refs map.
-                let recv_refs = self.discover_refs("git-receive-pack").await?;
-                let recv_tip_oid = recv_refs.refs_map.get(&snap.target_ref).copied();
-                if recv_tip_oid != snap.head_oid {
-                    if attempt + 1 < MAX_BRANCH_MOVE_RETRIES {
-                        continue;
-                    }
-                    return Err(SyncTransportError::Conflict);
+                // Skip pushing a no-op empty commit when the remote file already holds
+                // the exact same blob bytes (after `PutCondition` has been enforced).
+                if current_blob_hex.as_deref() == Some(new_blob_hex.as_str()) {
+                    return Ok(PutOutcome {
+                        etag: Some(new_blob_hex),
+                        updated_at: snap.head_oid.map(hex::encode),
+                        created_gist_id: None,
+                    });
                 }
 
                 let (new_root_tree_oid, mut new_objects) = Self::build_updated_trees(
@@ -1273,18 +1340,23 @@ impl SyncTransport for GitSmartHttpTransport {
                     header::ACCEPT,
                     HeaderValue::from_static("application/x-git-receive-pack-result"),
                 ));
-                let reply = http::send(SyncHttpRequest {
-                    method: Method::POST,
-                    url: &url,
-                    route: &self.route,
-                    allow_insecure_http: self.allow_insecure_http,
-                    certificate_pin: self.certificate_pin.clone(),
-                    headers,
-                    body: Some(req_body),
-                    timeout: DEFAULT_TIMEOUT,
-                    max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
-                })
-                .await?;
+                let reply = self
+                    .pool
+                    .send(SyncHttpRequest {
+                        method: Method::POST,
+                        url: &url,
+                        route: &self.route,
+                        allow_insecure_http: self.allow_insecure_http,
+                        certificate_pin: self.certificate_pin.clone(),
+                        headers,
+                        body: Some(req_body),
+                        timeout: DEFAULT_TIMEOUT,
+                        max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+                    })
+                    .await?;
+                if let Some(err) = http::rate_limit_error(&reply) {
+                    return Err(err);
+                }
                 match reply.status {
                     200..=299 => match parse_receive_pack_status(&reply.body, &snap.target_ref)? {
                         ReceivePackResult::Ok => {
@@ -1654,5 +1726,227 @@ mod tests {
             build_receive_pack_command_line(ZERO_OID_HEX, ZERO_OID_HEX, "refs/heads/main", true);
         assert!(cmd.contains("\0 report-status agent=MailX side-band-64k"));
         assert!(!cmd.ends_with('\n'));
+    }
+
+    #[tokio::test]
+    async fn git_http_reuses_snapshot_enforces_create_new_and_preserves_exec_mode() {
+        struct MockRepo {
+            head: [u8; 20],
+            objects: HashMap<[u8; 20], (GitObjKind, Vec<u8>)>,
+            upload_pack_posts: usize,
+        }
+        let initial_bytes = br#"{"vault":"exec-mode"}"#.to_vec();
+        let initial_blob_oid = git_object_oid(GitObjKind::Blob, &initial_bytes);
+        let mailx_tree = serialize_tree(vec![TreeEntry {
+            mode: "100755".into(),
+            name: "mailx-sync.v1.json".into(),
+            oid: initial_blob_oid,
+        }]);
+        let mailx_tree_oid = git_object_oid(GitObjKind::Tree, &mailx_tree);
+        let root_tree = serialize_tree(vec![TreeEntry {
+            mode: "40000".into(),
+            name: "mailx".into(),
+            oid: mailx_tree_oid,
+        }]);
+        let root_tree_oid = git_object_oid(GitObjKind::Tree, &root_tree);
+        let init_commit = format!(
+            "tree {}\nauthor Alice <a@example.test> 1700000000 +0000\ncommitter Alice <a@example.test> 1700000000 +0000\n\ninit\n",
+            hex::encode(root_tree_oid)
+        )
+        .into_bytes();
+        let init_commit_oid = git_object_oid(GitObjKind::Commit, &init_commit);
+
+        let mut objects = HashMap::new();
+        objects.insert(initial_blob_oid, (GitObjKind::Blob, initial_bytes.clone()));
+        objects.insert(mailx_tree_oid, (GitObjKind::Tree, mailx_tree));
+        objects.insert(root_tree_oid, (GitObjKind::Tree, root_tree));
+        objects.insert(init_commit_oid, (GitObjKind::Commit, init_commit));
+
+        let repo = Arc::new(Mutex::new(MockRepo {
+            head: init_commit_oid,
+            objects,
+            upload_pack_posts: 0,
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let repo_bg = repo.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let repo = repo_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 8192];
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    loop {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            let h = String::from_utf8_lossy(&buf[..pos]);
+                            for line in h.lines() {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.eq_ignore_ascii_case("content-length")
+                                {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end
+                            && buf.len() >= end + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let Some(end) = header_end else { return };
+                    let h = String::from_utf8_lossy(&buf[..end]);
+                    let first = h.lines().next().unwrap_or("");
+                    let mut parts = first.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("");
+                    let body = &buf[end..buf.len().min(end + content_len)];
+
+                    let (status, resp_body) = match (method, path) {
+                        ("GET", "/alice/cache.git/info/refs?service=git-upload-pack") => {
+                            let g = repo.lock().unwrap();
+                            let mut out = encode_pkt_line(b"# service=git-upload-pack\n");
+                            out.extend_from_slice(b"0000");
+                            let line = format!(
+                                "{} HEAD\0symref=HEAD:refs/heads/main shallow ofs-delta side-band-64k\n",
+                                hex::encode(g.head)
+                            );
+                            out.extend_from_slice(&encode_pkt_line(line.as_bytes()));
+                            out.extend_from_slice(&encode_pkt_line(
+                                format!("{} refs/heads/main\n", hex::encode(g.head)).as_bytes(),
+                            ));
+                            out.extend_from_slice(b"0000");
+                            ("200 OK", out)
+                        }
+                        ("GET", "/alice/cache.git/info/refs?service=git-receive-pack") => {
+                            let g = repo.lock().unwrap();
+                            let mut out = encode_pkt_line(b"# service=git-receive-pack\n");
+                            out.extend_from_slice(b"0000");
+                            let line = format!(
+                                "{} refs/heads/main\0report-status side-band-64k\n",
+                                hex::encode(g.head)
+                            );
+                            out.extend_from_slice(&encode_pkt_line(line.as_bytes()));
+                            out.extend_from_slice(b"0000");
+                            ("200 OK", out)
+                        }
+                        ("POST", "/alice/cache.git/git-upload-pack") => {
+                            let mut g = repo.lock().unwrap();
+                            g.upload_pack_posts += 1;
+                            let objs: Vec<(GitObjKind, Vec<u8>)> =
+                                g.objects.values().cloned().collect();
+                            let pack = build_packfile(&objs).unwrap();
+                            let mut out = encode_pkt_line(b"NAK\n");
+                            let mut frame = vec![1u8];
+                            frame.extend_from_slice(&pack);
+                            out.extend_from_slice(&encode_pkt_line(&frame));
+                            out.extend_from_slice(b"0000");
+                            ("200 OK", out)
+                        }
+                        ("POST", "/alice/cache.git/git-receive-pack") => {
+                            let (items, consumed) = parse_pkt_lines(body).unwrap();
+                            let cmd_text = match &items[0] {
+                                PktItem::Data(d) => String::from_utf8_lossy(d).into_owned(),
+                                _ => panic!("expected command line"),
+                            };
+                            let mut toks = cmd_text.split_whitespace();
+                            let _old = toks.next().unwrap();
+                            let new_hex = toks.next().unwrap();
+                            let new_oid: [u8; 20] =
+                                hex::decode(new_hex).unwrap().try_into().unwrap();
+                            let new_objs = parse_packfile(&body[consumed..]).unwrap();
+                            let mut g = repo.lock().unwrap();
+                            for (oid, obj) in new_objs {
+                                g.objects.insert(oid, obj);
+                            }
+                            g.head = new_oid;
+                            let mut inner = encode_pkt_line(b"unpack ok\n");
+                            inner.extend_from_slice(&encode_pkt_line(b"ok refs/heads/main\n"));
+                            inner.extend_from_slice(b"0000");
+                            let mut frame = vec![1u8];
+                            frame.extend_from_slice(&inner);
+                            let mut out = encode_pkt_line(&frame);
+                            out.extend_from_slice(b"0000");
+                            ("200 OK", out)
+                        }
+                        _ => ("404 Not Found", Vec::new()),
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                        resp_body.len()
+                    );
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(&resp_body).await;
+                });
+            }
+        });
+
+        let transport = GitSmartHttpTransport::new_cnb(
+            &format!("http://{addr}"),
+            "alice/cache",
+            "mailx/mailx-sync.v1.json",
+            SecretValue::new("cnb_tok".into()),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+
+        // 1. Fetch populates cached RepoSnapshot (1st git-upload-pack).
+        let fetched = transport.fetch_document().await.unwrap().unwrap();
+        assert_eq!(fetched.bytes, initial_bytes);
+        let blob1 = fetched.etag.clone().unwrap();
+        assert_eq!(repo.lock().unwrap().upload_pack_posts, 1);
+
+        // 2. CreateNew with IDENTICAL bytes must still return Conflict (checked before no-op short-circuit).
+        assert_eq!(
+            transport
+                .put_document(initial_bytes.clone(), PutCondition::CreateNew)
+                .await
+                .unwrap_err(),
+            SyncTransportError::Conflict
+        );
+
+        // 3. Re-fetch to refresh snapshot, then put_document with IfMatch reuses cached snapshot (zero extra upload-pack)
+        //    and preserves the existing 100755 executable leaf mode.
+        let _ = transport.fetch_document().await.unwrap().unwrap();
+        let posts_before_put = repo.lock().unwrap().upload_pack_posts;
+        let out = transport
+            .put_document(
+                br#"{"vault":"exec-mode-v2"}"#.to_vec(),
+                PutCondition::IfMatch(&blob1),
+            )
+            .await
+            .unwrap();
+        assert!(out.etag.is_some());
+        assert_eq!(
+            repo.lock().unwrap().upload_pack_posts,
+            posts_before_put,
+            "put_document must reuse cached RepoSnapshot when remote tip is unchanged"
+        );
+
+        // Verify new tree preserved mode `100755` on `mailx-sync.v1.json`.
+        let g = repo.lock().unwrap();
+        let (_, commit_bytes) = g.objects.get(&g.head).unwrap();
+        let root_oid = parse_commit_tree_oid(commit_bytes).unwrap();
+        let (_, root_bytes) = g.objects.get(&root_oid).unwrap();
+        let root_entries = parse_tree(root_bytes).unwrap();
+        let mailx_entry = root_entries.iter().find(|e| e.name == "mailx").unwrap();
+        let (_, mailx_bytes) = g.objects.get(&mailx_entry.oid).unwrap();
+        let mailx_entries = parse_tree(mailx_bytes).unwrap();
+        let file_entry = mailx_entries
+            .iter()
+            .find(|e| e.name == "mailx-sync.v1.json")
+            .unwrap();
+        assert_eq!(file_entry.mode, "100755");
     }
 }

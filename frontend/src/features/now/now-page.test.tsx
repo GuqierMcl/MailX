@@ -1007,6 +1007,7 @@ describe('Now page', () => {
             lastSyncAt: null,
             lastError: { code: 'network', field: null, message: 'offline' },
             accountsNeedingOauth: [],
+            accountsNeedingOauthIds: [],
             accountsNeedingSecurityConfirmation: [],
             skippedAttachmentsCount: 0,
           })
@@ -1037,6 +1038,7 @@ describe('Now page', () => {
             lastSyncAt: null,
             lastError: null,
             accountsNeedingOauth: [],
+            accountsNeedingOauthIds: [],
             accountsNeedingSecurityConfirmation: [],
             skippedAttachmentsCount: 0,
           })

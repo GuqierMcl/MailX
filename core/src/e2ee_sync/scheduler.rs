@@ -47,7 +47,7 @@ pub enum SyncRunKind {
 pub enum SyncRunOutcome {
     Succeeded,
     Skipped,
-    TransientFailure,
+    TransientFailure { retry_after: Option<Duration> },
     FatalFailure,
 }
 
@@ -375,9 +375,15 @@ async fn run_loop(
                 backoff_index = 0;
                 fatal_paused = false;
             }
-            SyncRunOutcome::TransientFailure => {
-                let wait = BACKOFF_STEPS[backoff_index.min(BACKOFF_STEPS.len() - 1)];
+            SyncRunOutcome::TransientFailure { retry_after } => {
+                let normal_wait = BACKOFF_STEPS[backoff_index.min(BACKOFF_STEPS.len() - 1)];
                 backoff_index = (backoff_index + 1).min(BACKOFF_STEPS.len() - 1);
+                let wait = retry_after
+                    .map(|ra| {
+                        ra.clamp(Duration::from_secs(30), Duration::from_secs(3600))
+                            .max(normal_wait)
+                    })
+                    .unwrap_or(normal_wait);
                 backoff_deadline = Some(now + wait);
             }
             SyncRunOutcome::FatalFailure => {
@@ -491,6 +497,54 @@ mod tests {
         tokio::task::yield_now().await;
         sched.flush_on_exit(Duration::from_secs(3)).await;
         assert_eq!(flushes.load(Ordering::SeqCst), 1);
+        sched.shutdown();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rate_limited_transient_failure_honours_retry_after_without_pausing_fatally() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let runs_bg = runs.clone();
+        let runner: SyncRunner = Arc::new(move |_kind| {
+            let runs = runs_bg.clone();
+            Box::pin(async move {
+                let n = runs.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    SyncRunOutcome::TransientFailure {
+                        retry_after: Some(Duration::from_secs(120)),
+                    }
+                } else {
+                    SyncRunOutcome::Succeeded
+                }
+            })
+        });
+        let timings = SchedulerTimings {
+            cold_start: Duration::from_secs(5),
+            debounce: Duration::from_secs(10),
+            max_wait: Duration::from_secs(30),
+            foreground_probe: Duration::from_secs(3600),
+            wakeup_min_gap: Duration::from_secs(120),
+        };
+        let sched = CloudSyncScheduler::spawn(
+            &tokio::runtime::Handle::current(),
+            timings,
+            runner,
+            Arc::new(|_| {}),
+        );
+
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        // Must wait for the full 120s Retry-After (longer than the 30s initial backoff step).
+        tokio::time::advance(Duration::from_secs(60)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        tokio::time::advance(Duration::from_secs(60)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+
         sched.shutdown();
     }
 }

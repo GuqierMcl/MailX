@@ -494,6 +494,23 @@ pub(crate) fn unlock_secret_bytes(
     Ok(Zeroizing::new(secret_to_bytes(&key)?))
 }
 
+/// Validates an unlocked OpenPGP secret key from an E2EE sync `secret_openpgp`
+/// record without re-protecting or writing any state, checking parsing, public
+/// key cleaning, and exact fingerprint match.
+pub(crate) fn validate_synced_secret(
+    unlocked_bytes: &[u8],
+    expected_fingerprint: &str,
+) -> Result<(), AppError> {
+    let key =
+        secret_from_bytes(unlocked_bytes).map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+    let public =
+        clean(key.to_public_key()).ok_or_else(|| AppError::new(ErrorCode::SyncCorruptData))?;
+    if fingerprint_hex(&public) != expected_fingerprint {
+        return Err(AppError::new(ErrorCode::SyncCorruptData));
+    }
+    Ok(())
+}
+
 /// Parses an unlocked OpenPGP secret key from an E2EE sync `secret_openpgp`
 /// record, verifies its fingerprint matches `expected_fingerprint`, cleans its
 /// public component, and re-locks the secret key under a fresh device-local

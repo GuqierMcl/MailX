@@ -13,7 +13,7 @@ use url::Url;
 use crate::net::{CertificatePin, NetRoute};
 use crate::secrets::SecretValue;
 
-use super::http::{self, DEFAULT_TIMEOUT, MAX_SYNC_RESPONSE_BYTES, SyncHttpRequest};
+use super::http::{self, DEFAULT_TIMEOUT, MAX_SYNC_RESPONSE_BYTES, SyncHttpPool, SyncHttpRequest};
 use super::{
     BoxFuture, PutCondition, PutOutcome, RemoteDocument, RemoteProbe, SyncTransport,
     SyncTransportError,
@@ -35,6 +35,7 @@ pub struct GistTransport {
     route: NetRoute,
     allow_insecure_http: bool,
     certificate_pin: Option<CertificatePin>,
+    pool: SyncHttpPool,
 }
 
 #[cfg(test)]
@@ -80,6 +81,10 @@ pub fn normalize_gist_id(raw: &str) -> String {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
+}
+
+fn is_commit_sha_hex(raw: &str) -> bool {
+    raw.len() == 40 && raw.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Parses a GitHub Gist or Gitee Snippet JSON response, handling Gitee quirks:
@@ -268,6 +273,7 @@ impl GistTransport {
             route,
             allow_insecure_http,
             certificate_pin,
+            pool: SyncHttpPool::new(),
         })
     }
 
@@ -282,7 +288,7 @@ impl GistTransport {
             s.push_str(id);
         }
         let mut url = Url::parse(&s).map_err(|_| SyncTransportError::InvalidConfig)?;
-        {
+        if !extra_query.is_empty() || self.provider == GistProvider::Gitee {
             let mut pairs = url.query_pairs_mut();
             for (k, v) in extra_query {
                 pairs.append_pair(k, v);
@@ -350,18 +356,23 @@ impl GistTransport {
             return Ok(None);
         }
         let url = self.gist_url(&self.gist_id, &[])?;
-        let reply = http::send(SyncHttpRequest {
-            method: Method::GET,
-            url: &url,
-            route: &self.route,
-            allow_insecure_http: self.allow_http(),
-            certificate_pin: self.certificate_pin.clone(),
-            headers: self.auth_headers(),
-            body: None,
-            timeout: DEFAULT_TIMEOUT,
-            max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
-        })
-        .await?;
+        let reply = self
+            .pool
+            .send(SyncHttpRequest {
+                method: Method::GET,
+                url: &url,
+                route: &self.route,
+                allow_insecure_http: self.allow_http(),
+                certificate_pin: self.certificate_pin.clone(),
+                headers: self.auth_headers(),
+                body: None,
+                timeout: DEFAULT_TIMEOUT,
+                max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+            })
+            .await?;
+        if let Some(err) = http::rate_limit_error(&reply) {
+            return Err(err);
+        }
         match reply.status {
             200..=299 => {
                 let etag = reply
@@ -377,6 +388,65 @@ impl GistTransport {
             404 => Err(SyncTransportError::NotFound),
             401 | 403 => Err(SyncTransportError::AuthFailed),
             _ => Err(SyncTransportError::Unavailable),
+        }
+    }
+
+    /// Lightweight GitHub Gist revision check via `GET /gists/{id}/commits?per_page=1`
+    /// (~300 bytes, zero inline file contents). Returns `Ok(None)` when the endpoint is
+    /// unavailable (e.g. minimal mock test servers) so callers can fall back cleanly.
+    async fn fetch_github_latest_commit(
+        &self,
+    ) -> Result<Option<(String, Option<String>)>, SyncTransportError> {
+        if self.provider != GistProvider::GitHub || self.gist_id.is_empty() {
+            return Ok(None);
+        }
+        let route_id = format!("{}/commits", self.gist_id);
+        let url = self.gist_url(&route_id, &[("per_page", "1")])?;
+        let reply = self
+            .pool
+            .send(SyncHttpRequest {
+                method: Method::GET,
+                url: &url,
+                route: &self.route,
+                allow_insecure_http: self.allow_http(),
+                certificate_pin: self.certificate_pin.clone(),
+                headers: self.auth_headers(),
+                body: None,
+                timeout: DEFAULT_TIMEOUT,
+                max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+            })
+            .await?;
+        if let Some(err) = http::rate_limit_error(&reply) {
+            return Err(err);
+        }
+        match reply.status {
+            200..=299 => {
+                let parsed: Value = match serde_json::from_slice(&reply.body) {
+                    Ok(v) => v,
+                    Err(_) => return Ok(None),
+                };
+                let Some(first) = parsed.as_array().and_then(|arr| arr.first()) else {
+                    return Ok(None);
+                };
+                let Some(version) = first
+                    .get("version")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                else {
+                    return Ok(None);
+                };
+                let committed_at = first
+                    .get("committed_at")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                Ok(Some((version, committed_at)))
+            }
+            401 | 403 => Err(SyncTransportError::AuthFailed),
+            _ => Ok(None),
         }
     }
 
@@ -418,6 +488,9 @@ impl GistTransport {
                 max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
             })
             .await?;
+            if let Some(err) = http::rate_limit_error(&raw_reply) {
+                return Err(err);
+            }
             if (200..=299).contains(&raw_reply.status) {
                 return Ok(raw_reply.body);
             }
@@ -443,18 +516,23 @@ impl SyncTransport for GistTransport {
         Box::pin(async move {
             if self.gist_id.is_empty() {
                 let url = self.gist_url("", &[("per_page", "1")])?;
-                let reply = http::send(SyncHttpRequest {
-                    method: Method::GET,
-                    url: &url,
-                    route: &self.route,
-                    allow_insecure_http: self.allow_http(),
-                    certificate_pin: self.certificate_pin.clone(),
-                    headers: self.auth_headers(),
-                    body: None,
-                    timeout: DEFAULT_TIMEOUT,
-                    max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
-                })
-                .await?;
+                let reply = self
+                    .pool
+                    .send(SyncHttpRequest {
+                        method: Method::GET,
+                        url: &url,
+                        route: &self.route,
+                        allow_insecure_http: self.allow_http(),
+                        certificate_pin: self.certificate_pin.clone(),
+                        headers: self.auth_headers(),
+                        body: None,
+                        timeout: DEFAULT_TIMEOUT,
+                        max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+                    })
+                    .await?;
+                if let Some(err) = http::rate_limit_error(&reply) {
+                    return Err(err);
+                }
                 return match reply.status {
                     200..=299 => Ok(()),
                     401 | 403 => Err(SyncTransportError::AuthFailed),
@@ -501,6 +579,28 @@ impl SyncTransport for GistTransport {
         })
     }
 
+    fn probe_with_hint<'a>(
+        &'a self,
+        known_etag: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<RemoteProbe, SyncTransportError>> {
+        Box::pin(async move {
+            if self.provider == GistProvider::GitHub
+                && !self.gist_id.is_empty()
+                && let Some(known) = known_etag
+                && is_commit_sha_hex(known)
+                && let Some((version, updated_at)) = self.fetch_github_latest_commit().await?
+                && version == known
+            {
+                return Ok(RemoteProbe {
+                    exists: true,
+                    etag: Some(version),
+                    updated_at,
+                });
+            }
+            self.probe().await
+        })
+    }
+
     fn fetch_document(&self) -> BoxFuture<'_, Result<Option<RemoteDocument>, SyncTransportError>> {
         Box::pin(async move {
             let Some((json, http_etag)) = self.fetch_gist_json().await? else {
@@ -534,29 +634,48 @@ impl SyncTransport for GistTransport {
                 String::from_utf8(bytes).map_err(|_| SyncTransportError::InvalidConfig)?;
 
             // Enforce optimistic CAS when updating an existing Gist/Snippet.
-            if !self.gist_id.is_empty()
-                && !matches!(condition, PutCondition::Unconditional)
-                && let Some((current_json, current_http_etag)) = self.fetch_gist_json().await?
-                && let Some(file_obj) = current_json
-                    .get("files")
-                    .and_then(|f| f.get(&self.filename))
-            {
-                let existing_bytes = self.extract_file_bytes(file_obj).await?;
-                match condition {
-                    PutCondition::CreateNew => {
-                        if !existing_bytes.is_empty() {
-                            return Err(SyncTransportError::Conflict);
-                        }
+            if !self.gist_id.is_empty() && !matches!(condition, PutCondition::Unconditional) {
+                let verified_via_commits = if self.provider == GistProvider::GitHub
+                    && let PutCondition::IfMatch(expected) = condition
+                    && is_commit_sha_hex(expected)
+                    && let Some((latest_ver, _)) = self.fetch_github_latest_commit().await?
+                {
+                    if latest_ver != expected {
+                        return Err(SyncTransportError::Conflict);
                     }
-                    PutCondition::IfMatch(expected) => {
-                        let current_tag = self
-                            .revision_tag(&current_json, Some(&existing_bytes))
-                            .or(current_http_etag);
-                        if current_tag.as_deref() != Some(expected) {
-                            return Err(SyncTransportError::Conflict);
+                    true
+                } else {
+                    false
+                };
+
+                if !verified_via_commits
+                    && let Some((current_json, current_http_etag)) = self.fetch_gist_json().await?
+                {
+                    if let Some(file_obj) = current_json
+                        .get("files")
+                        .and_then(|f| f.get(&self.filename))
+                    {
+                        let existing_bytes = self.extract_file_bytes(file_obj).await?;
+                        match condition {
+                            PutCondition::CreateNew => {
+                                if !existing_bytes.is_empty() {
+                                    return Err(SyncTransportError::Conflict);
+                                }
+                            }
+                            PutCondition::IfMatch(expected) => {
+                                let current_tag = self
+                                    .revision_tag(&current_json, Some(&existing_bytes))
+                                    .or(current_http_etag);
+                                if current_tag.as_deref() != Some(expected) {
+                                    return Err(SyncTransportError::Conflict);
+                                }
+                            }
+                            PutCondition::Unconditional => {}
                         }
+                    } else if matches!(condition, PutCondition::IfMatch(_)) {
+                        // Target file was deleted externally from the gist while we expected an existing version.
+                        return Err(SyncTransportError::Conflict);
                     }
-                    PutCondition::Unconditional => {}
                 }
             }
 
@@ -599,18 +718,23 @@ impl SyncTransport for GistTransport {
                 HeaderValue::from_static("application/json; charset=utf-8"),
             ));
 
-            let reply = http::send(SyncHttpRequest {
-                method,
-                url: &url,
-                route: &self.route,
-                allow_insecure_http: self.allow_http(),
-                certificate_pin: self.certificate_pin.clone(),
-                headers,
-                body: Some(body_bytes),
-                timeout: DEFAULT_TIMEOUT,
-                max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
-            })
-            .await?;
+            let reply = self
+                .pool
+                .send(SyncHttpRequest {
+                    method,
+                    url: &url,
+                    route: &self.route,
+                    allow_insecure_http: self.allow_http(),
+                    certificate_pin: self.certificate_pin.clone(),
+                    headers,
+                    body: Some(body_bytes),
+                    timeout: DEFAULT_TIMEOUT,
+                    max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+                })
+                .await?;
+            if let Some(err) = http::rate_limit_error(&reply) {
+                return Err(err);
+            }
 
             match reply.status {
                 200..=299 => {
@@ -942,5 +1066,180 @@ mod tests {
             .unwrap();
         assert!(*saw_query_token.lock().unwrap());
         assert!(*saw_patch_description.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn github_gist_uses_lightweight_commits_probe_and_detects_403_rate_limit() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let full_gist_gets = Arc::new(Mutex::new(0usize));
+        let commits_gets = Arc::new(Mutex::new(0usize));
+        let rate_limit_mode = Arc::new(Mutex::new(false));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let full_bg = full_gist_gets.clone();
+        let commits_bg = commits_gets.clone();
+        let rl_bg = rate_limit_mode.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let full_bg = full_bg.clone();
+                let commits_bg = commits_bg.clone();
+                let rl_bg = rl_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 32 * 1024];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or("");
+                    let mut parts = first.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("");
+                    let resp = if *rl_bg.lock().unwrap() {
+                        let body = r#"{"message":"API rate limit exceeded"}"#;
+                        format!(
+                            "HTTP/1.1 403 Forbidden\r\nX-RateLimit-Remaining: 0\r\nRetry-After: 50\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        )
+                    } else if method == "GET" && path == "/gists/gist-fast/commits?per_page=1" {
+                        *commits_bg.lock().unwrap() += 1;
+                        let body = serde_json::json!([{
+                            "version": sha,
+                            "committed_at": "2027-01-01T00:00:00Z"
+                        }])
+                        .to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        )
+                    } else if method == "GET" && path == "/gists/gist-fast" {
+                        *full_bg.lock().unwrap() += 1;
+                        let body = serde_json::json!({
+                            "id": "gist-fast",
+                            "updated_at": "2027-01-01T00:00:00Z",
+                            "files": { "mailx-sync.v1.json": { "content": "{}", "truncated": false } }
+                        })
+                        .to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        )
+                    } else if method == "PATCH" && path == "/gists/gist-fast" {
+                        let body = serde_json::json!({
+                            "id": "gist-fast",
+                            "updated_at": "2027-01-01T00:01:00Z",
+                            "history": [{ "version": "fedcba9876543210fedcba9876543210fedcba98" }]
+                        })
+                        .to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        )
+                    } else {
+                        "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                            .to_owned()
+                    };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let transport = GistTransport::with_api_base(
+            GistProvider::GitHub,
+            &format!("http://{addr}/gists"),
+            "gist-fast".into(),
+            String::new(),
+            SecretValue::new("ghp_tok".into()),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+
+        let probed = transport.probe_with_hint(Some(sha)).await.unwrap();
+        assert!(probed.exists);
+        assert_eq!(probed.etag.as_deref(), Some(sha));
+        assert_eq!(*full_gist_gets.lock().unwrap(), 0);
+        assert_eq!(*commits_gets.lock().unwrap(), 1);
+
+        let put = transport
+            .put_document(br#"{"v":2}"#.to_vec(), PutCondition::IfMatch(sha))
+            .await
+            .unwrap();
+        assert_eq!(
+            put.etag.as_deref(),
+            Some("fedcba9876543210fedcba9876543210fedcba98")
+        );
+        assert_eq!(*full_gist_gets.lock().unwrap(), 0);
+        assert_eq!(*commits_gets.lock().unwrap(), 2);
+
+        *rate_limit_mode.lock().unwrap() = true;
+        assert_eq!(
+            transport.probe().await.unwrap_err(),
+            SyncTransportError::RateLimited {
+                retry_after_secs: Some(50)
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn gist_if_match_put_on_externally_deleted_file_returns_conflict() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 32 * 1024];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or("");
+                    let mut parts = first.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("");
+                    let resp = if method == "GET" && path == "/gists/gist-missing-file" {
+                        let body = serde_json::json!({
+                            "id": "gist-missing-file",
+                            "updated_at": "2027-01-01T00:05:00Z",
+                            "files": {}
+                        })
+                        .to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\nETag: \"etag-1\"\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        )
+                    } else {
+                        "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                            .to_owned()
+                    };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let transport = GistTransport::with_api_base(
+            GistProvider::GitHub,
+            &format!("http://{addr}/gists"),
+            "gist-missing-file".into(),
+            String::new(),
+            SecretValue::new("ghp_tok".into()),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+
+        let err = transport
+            .put_document(br#"{"v":2}"#.to_vec(), PutCondition::IfMatch("\"etag-1\""))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            SyncTransportError::Conflict,
+            "externally deleted target file in gist under IfMatch must return Conflict"
+        );
     }
 }

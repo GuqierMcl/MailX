@@ -569,3 +569,87 @@ export function classifyAccountAttention(account: Account): AccountAttention {
 
   return { kind: "ok", protocolBadge: null };
 }
+
+export interface MobileOAuthAttentionCounts {
+  reauthMobileOauthCount: number;
+  unsupportedCustomOauthCount: number;
+}
+
+/**
+ * Classifies synced accounts needing OAuth re-authorization into mobile-supported
+ * OAuth accounts (e.g. Microsoft) vs custom/unsupported OAuth providers.
+ *
+ * Prefers exact account IDs (`accountsNeedingOauthIds`) and falls back to matching
+ * legacy display labels (`accountsNeedingOauth`) by ID, email address, or
+ * `"DisplayName (email)"` when older backends do not populate the ID list.
+ */
+export function classifyAccountsNeedingOauth(
+  accounts: readonly Pick<Account, "id" | "providerId" | "emailAddress" | "displayName">[],
+  accountsNeedingOauth: readonly string[],
+  accountsNeedingOauthIds?: readonly string[],
+): MobileOAuthAttentionCounts {
+  const ids =
+    accountsNeedingOauthIds && accountsNeedingOauthIds.length > 0
+      ? accountsNeedingOauthIds
+      : null;
+  if (!ids && accountsNeedingOauth.length === 0) {
+    return { reauthMobileOauthCount: 0, unsupportedCustomOauthCount: 0 };
+  }
+
+  const byId = new Map(accounts.map((acc) => [acc.id, acc]));
+  let reauthMobileOauthCount = 0;
+  let unsupportedCustomOauthCount = 0;
+
+  if (ids) {
+    for (const accountId of ids) {
+      const matched = byId.get(accountId);
+      if (!matched || isMobileOAuthProviderId(matched.providerId)) {
+        reauthMobileOauthCount += 1;
+      } else {
+        unsupportedCustomOauthCount += 1;
+      }
+    }
+    return { reauthMobileOauthCount, unsupportedCustomOauthCount };
+  }
+
+  const byEmailLower = new Map(
+    accounts.map((acc) => [acc.emailAddress.trim().toLowerCase(), acc]),
+  );
+  const byFormattedLabel = new Map(
+    accounts.map((acc) => [
+      `${acc.displayName} (${acc.emailAddress})`.trim().toLowerCase(),
+      acc,
+    ]),
+  );
+  // Core populates `accountsNeedingOauth` with `displayName` (when non-empty) or `emailAddress`.
+  // Only use `displayName` matching when unambiguous (1:1) across local accounts.
+  const displayNameCounts = new Map<string, number>();
+  for (const acc of accounts) {
+    const key = acc.displayName.trim().toLowerCase();
+    if (key) {
+      displayNameCounts.set(key, (displayNameCounts.get(key) ?? 0) + 1);
+    }
+  }
+  const byDisplayNameLower = new Map(
+    accounts
+      .filter((acc) => {
+        const key = acc.displayName.trim().toLowerCase();
+        return Boolean(key) && displayNameCounts.get(key) === 1;
+      })
+      .map((acc) => [acc.displayName.trim().toLowerCase(), acc]),
+  );
+  for (const label of accountsNeedingOauth) {
+    const normalized = label.trim().toLowerCase();
+    const matched =
+      byId.get(label) ??
+      byEmailLower.get(normalized) ??
+      byFormattedLabel.get(normalized) ??
+      byDisplayNameLower.get(normalized);
+    if (!matched || isMobileOAuthProviderId(matched.providerId)) {
+      reauthMobileOauthCount += 1;
+    } else {
+      unsupportedCustomOauthCount += 1;
+    }
+  }
+  return { reauthMobileOauthCount, unsupportedCustomOauthCount };
+}

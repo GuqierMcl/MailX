@@ -115,6 +115,7 @@
   "syncCertificate": "The sync backend's certificate is not trusted by the system. Test the connection to inspect its fingerprint.",
   "syncTimeout": "The sync backend took too long to respond. Try again later.",
   "syncUnavailable": "The sync backend is temporarily unavailable or over quota. Try again later.",
+  "syncRateLimited": "The sync backend rate limit was reached. MailX will retry automatically later.",
   "openPgpNoKeys": "No usable OpenPGP key was found.",
   "openPgpKeyTooLarge": "This key file is too large to import.",
   "openPgpPassphraseRequired": "This secret key is password protected. Enter its password.",

@@ -67,6 +67,33 @@ pub enum BodyFetchStage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum E2eeDiagnosticBackend {
+    Webdav,
+    S3,
+    GithubGist,
+    Gitee,
+    Gitea,
+    Gitlab,
+    Cnb,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum E2eeSyncOperation {
+    TestConnection,
+    SetupOrUnlock,
+    ManualSync,
+    ScheduledSync,
+    Probe,
+    RestoreFromRemote,
+    ChangePassphrase,
+    ResetPassphrase,
+    ClearRemoteSecrets,
+    BackupImport,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DiagnosticBackend {
     Imap,
     Exchange,
@@ -512,6 +539,23 @@ pub enum DiagnosticEvent {
     /// The main window's WebView could not be built at all.
     WindowBuildFailed {
         code: crate::ErrorCode,
+    },
+    /// An E2EE sync or encrypted backup operation failed. Contains only fixed
+    /// enum tags and elapsed duration — never URLs, buckets, paths, emails,
+    /// certificates, or ETags.
+    E2eeSyncFailure {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        backend: Option<E2eeDiagnosticBackend>,
+        operation: E2eeSyncOperation,
+        code: crate::ErrorCode,
+        elapsed_ms: u64,
+    },
+    /// E2EE sync succeeded after a previously recorded failure.
+    E2eeSyncRecovery {
+        backend: E2eeDiagnosticBackend,
+        operation: E2eeSyncOperation,
+        applied_records: u32,
+        elapsed_ms: u64,
     },
     /// The document never began loading within the grace period, so the window
     /// is rebuilt from scratch; `attempt` counts rebuilds already made.
@@ -1060,6 +1104,38 @@ mod tests {
                 "operation": "empty",
                 "code": "protocol",
                 "command": "UID EXPUNGE",
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::E2eeSyncFailure {
+                backend: Some(E2eeDiagnosticBackend::Webdav),
+                operation: E2eeSyncOperation::ChangePassphrase,
+                code: crate::ErrorCode::SyncRateLimited,
+                elapsed_ms: 142,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "e2ee_sync_failure",
+                "backend": "webdav",
+                "operation": "change_passphrase",
+                "code": "syncRateLimited",
+                "elapsed_ms": 142,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::E2eeSyncRecovery {
+                backend: E2eeDiagnosticBackend::Cnb,
+                operation: E2eeSyncOperation::ManualSync,
+                applied_records: 3,
+                elapsed_ms: 88,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "e2ee_sync_recovery",
+                "backend": "cnb",
+                "operation": "manual_sync",
+                "applied_records": 3,
+                "elapsed_ms": 88,
             })
         );
     }

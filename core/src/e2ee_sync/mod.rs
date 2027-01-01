@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -23,6 +23,7 @@ use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use crate::accounts::{AccountService, lock_service, types::SecretUpdate};
+use crate::diagnostics::{DiagnosticEvent, E2eeDiagnosticBackend, E2eeSyncOperation};
 use crate::error::{AppError, ErrorCode};
 use crate::events::{CoreEvent, Events};
 use crate::net::{CertificatePin, NetRoute};
@@ -114,6 +115,20 @@ struct RuntimeStatus {
     syncing: bool,
     debouncing: bool,
     last_error: Option<AppError>,
+    last_rate_limit_retry_after: Option<Duration>,
+    had_sync_failure: bool,
+}
+
+fn diag_backend(backend: &StoredBackendConfig) -> E2eeDiagnosticBackend {
+    match backend {
+        StoredBackendConfig::Webdav { .. } => E2eeDiagnosticBackend::Webdav,
+        StoredBackendConfig::S3 { .. } => E2eeDiagnosticBackend::S3,
+        StoredBackendConfig::GithubGist { .. } => E2eeDiagnosticBackend::GithubGist,
+        StoredBackendConfig::Gitee { .. } => E2eeDiagnosticBackend::Gitee,
+        StoredBackendConfig::Gitea { .. } => E2eeDiagnosticBackend::Gitea,
+        StoredBackendConfig::Gitlab { .. } => E2eeDiagnosticBackend::Gitlab,
+        StoredBackendConfig::Cnb { .. } => E2eeDiagnosticBackend::Cnb,
+    }
 }
 
 /// The diagnostic metadata of a document that was just pushed after re-wrapping
@@ -124,6 +139,7 @@ struct RepackedDocument {
     updated_by_device: String,
     updated_at_ms: u64,
     key_slots: Vec<crypto::KeySlot>,
+    can_advance_remote_watermark: bool,
 }
 
 struct SyncingGuard<'a>(&'a Mutex<RuntimeStatus>);
@@ -260,6 +276,23 @@ impl CloudSyncManager {
         self.service
             .upgrade()
             .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))
+    }
+
+    fn map_transport_err(&self, err: SyncTransportError) -> AppError {
+        if matches!(err, SyncTransportError::RateLimited { .. })
+            && let Ok(mut rt) = self.runtime_status.lock()
+        {
+            rt.last_rate_limit_retry_after =
+                Some(Duration::from_secs(err.retry_after_secs().unwrap_or(60)));
+        }
+        err.to_app_error()
+    }
+
+    fn emit_sync_diagnostic(&self, event: DiagnosticEvent) {
+        if let Some(service) = self.service.upgrade() {
+            let svc = lock_service(&service);
+            svc.storage().emit_diagnostic(event);
+        }
     }
 
     pub(crate) fn notify_local_dirty(&self, kind: &str, record_id: &str, deleted: bool) {
@@ -458,7 +491,12 @@ impl CloudSyncManager {
         if should_flush {
             let _ = tokio::time::timeout(
                 budget,
-                self.run_sync_internal(false, E2eeMergeStrategy::Merge, false),
+                self.run_sync_internal(
+                    false,
+                    E2eeMergeStrategy::Merge,
+                    false,
+                    E2eeSyncOperation::ScheduledSync,
+                ),
             )
             .await;
         }
@@ -1224,7 +1262,7 @@ impl CloudSyncManager {
     }
 
     pub fn status(&self) -> Result<E2eeSyncStatus, AppError> {
-        let (state_row, pending_changes, needing_oauth, needing_security) = {
+        let (state_row, pending_changes, needing_oauth, needing_oauth_ids, needing_security) = {
             let service = self.upgrade_service()?;
             let svc = lock_service(&service);
             let st = svc.storage().load_e2ee_sync_state()?;
@@ -1233,8 +1271,10 @@ impl CloudSyncManager {
             } else {
                 0
             };
-            let (oauth, sec) = svc.storage().account_attention_lists(&*self.secrets)?;
-            (st, dirty, oauth, sec)
+            let (oauth, oauth_ids, sec) = svc
+                .storage()
+                .account_attention_lists(&*self.secrets, true)?;
+            (st, dirty, oauth, oauth_ids, sec)
         };
         let Some(state_row) = state_row else {
             return Ok(E2eeSyncStatus {
@@ -1253,6 +1293,7 @@ impl CloudSyncManager {
                 last_sync_at: None,
                 last_error: None,
                 accounts_needing_oauth: needing_oauth,
+                accounts_needing_oauth_ids: needing_oauth_ids,
                 accounts_needing_security_confirmation: needing_security,
                 skipped_attachments_count: 0,
             });
@@ -1315,6 +1356,7 @@ impl CloudSyncManager {
             last_sync_at: state_row.last_sync_at,
             last_error,
             accounts_needing_oauth: needing_oauth,
+            accounts_needing_oauth_ids: needing_oauth_ids,
             accounts_needing_security_confirmation: needing_security,
             skipped_attachments_count: state_row.skipped_attachments_count,
         })
@@ -1433,12 +1475,27 @@ impl CloudSyncManager {
                 account_id_aliases: if location_changed {
                     BTreeMap::new()
                 } else {
-                    previous.config.account_id_aliases.clone()
+                    row.config.account_id_aliases.clone()
                 },
                 profiles_projection: if location_changed {
                     None
                 } else {
                     row.config.profiles_projection.clone()
+                },
+                pref_opaque_fields: if location_changed {
+                    BTreeMap::new()
+                } else {
+                    row.config.pref_opaque_fields.clone()
+                },
+                ai_opaque: if location_changed {
+                    None
+                } else {
+                    row.config.ai_opaque.clone()
+                },
+                pending_rebound_accounts: if location_changed {
+                    std::collections::BTreeSet::new()
+                } else {
+                    row.config.pending_rebound_accounts.clone()
                 },
             };
             if location_changed {
@@ -1507,6 +1564,8 @@ impl CloudSyncManager {
 
         if let Ok(mut rt) = self.runtime_status.lock() {
             rt.last_error = None;
+            rt.last_rate_limit_retry_after = None;
+            rt.had_sync_failure = false;
         }
         if let Ok(guard) = self.scheduler.lock()
             && let Some(sched) = guard.as_ref()
@@ -1522,6 +1581,7 @@ impl CloudSyncManager {
         &self,
         input: E2eeConnectionTestInput,
     ) -> Result<E2eeConnectionTestResult, AppError> {
+        let started = Instant::now();
         input.route.validate("e2eeSync.route")?;
         let previous = {
             let service = self.upgrade_service()?;
@@ -1530,6 +1590,7 @@ impl CloudSyncManager {
         };
         let (backend, secret_update) =
             Self::stored_backend_from_input(&input.backend, previous.config.backend.as_ref())?;
+        let backend_diag = diag_backend(&backend);
 
         let same_cred_scope = previous
             .config
@@ -1580,6 +1641,12 @@ impl CloudSyncManager {
         {
             Ok(t) => t,
             Err(err) => {
+                self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                    backend: Some(backend_diag),
+                    operation: E2eeSyncOperation::TestConnection,
+                    code: err.code,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                });
                 return Ok(E2eeConnectionTestResult {
                     reachable: false,
                     remote_vault_exists: false,
@@ -1597,8 +1664,8 @@ impl CloudSyncManager {
         // Verify credentials, write permissions, target bucket/repo/snippet, and
         // required parent folders before probing vault contents.
         if let Err(err) = transport.test_access().await {
-            return match err {
-                SyncTransportError::Certificate(details) => Ok(E2eeConnectionTestResult {
+            let res = match err {
+                SyncTransportError::Certificate(details) => E2eeConnectionTestResult {
                     reachable: false,
                     remote_vault_exists: false,
                     remote_vault_id: None,
@@ -1608,8 +1675,8 @@ impl CloudSyncManager {
                     remote_incompatible_format: false,
                     certificate_rejected: Some(*details),
                     error: Some(AppError::new(ErrorCode::SyncCertificate)),
-                }),
-                other => Ok(E2eeConnectionTestResult {
+                },
+                other => E2eeConnectionTestResult {
                     reachable: false,
                     remote_vault_exists: false,
                     remote_vault_id: None,
@@ -1619,8 +1686,17 @@ impl CloudSyncManager {
                     remote_incompatible_format: false,
                     certificate_rejected: None,
                     error: Some(other.to_app_error()),
-                }),
+                },
             };
+            if let Some(ref app_err) = res.error {
+                self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                    backend: Some(backend_diag),
+                    operation: E2eeSyncOperation::TestConnection,
+                    code: app_err.code,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                });
+            }
+            return Ok(res);
         }
 
         #[derive(serde::Deserialize)]
@@ -1677,28 +1753,46 @@ impl CloudSyncManager {
                 certificate_rejected: None,
                 error: None,
             }),
-            Err(SyncTransportError::Certificate(details)) => Ok(E2eeConnectionTestResult {
-                reachable: false,
-                remote_vault_exists: false,
-                remote_vault_id: None,
-                remote_format_version: None,
-                remote_app_version: None,
-                remote_updated_at_ms: None,
-                remote_incompatible_format: false,
-                certificate_rejected: Some(*details),
-                error: Some(AppError::new(ErrorCode::SyncCertificate)),
-            }),
-            Err(other) => Ok(E2eeConnectionTestResult {
-                reachable: false,
-                remote_vault_exists: false,
-                remote_vault_id: None,
-                remote_format_version: None,
-                remote_app_version: None,
-                remote_updated_at_ms: None,
-                remote_incompatible_format: false,
-                certificate_rejected: None,
-                error: Some(other.to_app_error()),
-            }),
+            Err(SyncTransportError::Certificate(details)) => {
+                let err = AppError::new(ErrorCode::SyncCertificate);
+                self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                    backend: Some(backend_diag),
+                    operation: E2eeSyncOperation::TestConnection,
+                    code: err.code,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                });
+                Ok(E2eeConnectionTestResult {
+                    reachable: false,
+                    remote_vault_exists: false,
+                    remote_vault_id: None,
+                    remote_format_version: None,
+                    remote_app_version: None,
+                    remote_updated_at_ms: None,
+                    remote_incompatible_format: false,
+                    certificate_rejected: Some(*details),
+                    error: Some(err),
+                })
+            }
+            Err(other) => {
+                let err = other.to_app_error();
+                self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                    backend: Some(backend_diag),
+                    operation: E2eeSyncOperation::TestConnection,
+                    code: err.code,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                });
+                Ok(E2eeConnectionTestResult {
+                    reachable: false,
+                    remote_vault_exists: false,
+                    remote_vault_id: None,
+                    remote_format_version: None,
+                    remote_app_version: None,
+                    remote_updated_at_ms: None,
+                    remote_incompatible_format: false,
+                    certificate_rejected: None,
+                    error: Some(err),
+                })
+            }
         }
     }
 
@@ -1706,6 +1800,7 @@ impl CloudSyncManager {
         &self,
         req: E2eeSetupOrUnlockRequest,
     ) -> Result<E2eeSetupOrUnlockOutcome, AppError> {
+        let started = Instant::now();
         let passphrase = req.passphrase.expose_secret();
         if passphrase.is_empty() {
             return Err(AppError::validation("passphrase"));
@@ -1732,20 +1827,52 @@ impl CloudSyncManager {
             .backend
             .clone()
             .ok_or_else(|| AppError::new(ErrorCode::SyncNotConfigured))?;
+        let backend_diag = diag_backend(&backend);
         let route = self.build_route(&state_row.config.route, None)?;
-        let transport = self
+        let transport = match self
             .build_transport(&backend, &route, CredentialSource::Stored)
-            .await?;
+            .await
+        {
+            Ok(t) => t,
+            Err(err) => {
+                self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                    backend: Some(backend_diag),
+                    operation: E2eeSyncOperation::SetupOrUnlock,
+                    code: err.code,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                });
+                return Err(err);
+            }
+        };
 
-        let remote_opt = transport
+        let remote_opt = match transport
             .fetch_document()
             .await
-            .map_err(|e| e.to_app_error())?;
+            .map_err(|e| self.map_transport_err(e))
+        {
+            Ok(opt) => opt,
+            Err(err) => {
+                self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                    backend: Some(backend_diag),
+                    operation: E2eeSyncOperation::SetupOrUnlock,
+                    code: err.code,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                });
+                return Err(err);
+            }
+        };
 
         match remote_opt {
             None => {
                 if recovery_key.is_some() {
-                    return Err(AppError::new(ErrorCode::NotFound));
+                    let err = AppError::new(ErrorCode::NotFound);
+                    self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                        backend: Some(backend_diag),
+                        operation: E2eeSyncOperation::SetupOrUnlock,
+                        code: err.code,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    });
+                    return Err(err);
                 }
                 // Remote is empty: initialize a brand-new Vault DEK, wrap it, push while
                 // holding `sync_lock`, and only persist `vault_id` + DEK once the remote
@@ -1771,7 +1898,17 @@ impl CloudSyncManager {
                     svc.storage().reset_e2ee_vault_tracking()?;
                 }
 
-                Box::pin(self.push_initial_vault_locked(&dek, &vault_id, vec![slot])).await?;
+                if let Err(err) =
+                    Box::pin(self.push_initial_vault_locked(&dek, &vault_id, vec![slot])).await
+                {
+                    self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                        backend: Some(backend_diag),
+                        operation: E2eeSyncOperation::SetupOrUnlock,
+                        code: err.code,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    });
+                    return Err(err);
+                }
 
                 self.secrets.set(
                     &dek_secret_key(&vault_id),
@@ -1798,19 +1935,39 @@ impl CloudSyncManager {
                 })
             }
             Some(remote_raw) => {
-                let doc: SyncDocument = serde_json::from_slice(&remote_raw.bytes)
-                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
-                if doc.format_version > SUPPORTED_FORMAT_VERSION {
-                    return Err(AppError::new(ErrorCode::SyncVaultIncompatible));
-                }
+                let doc = match parse_remote_document(&remote_raw.bytes) {
+                    Ok(doc) => doc,
+                    Err(err) => {
+                        self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                            backend: Some(backend_diag),
+                            operation: E2eeSyncOperation::SetupOrUnlock,
+                            code: err.code,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                        });
+                        return Err(err);
+                    }
+                };
                 let dek = if let Some(phrase) = recovery_key {
-                    let dek = decode_recovery_key(phrase)
-                        .map_err(|_| AppError::new(ErrorCode::SyncRecoveryKeyInvalid))?;
-                    validate_remote_document(&doc, &dek)
-                        .map_err(|_| AppError::new(ErrorCode::SyncRecoveryKeyInvalid))?;
-                    dek
+                    match decode_recovery_key(phrase)
+                        .map_err(|_| AppError::new(ErrorCode::SyncRecoveryKeyInvalid))
+                        .and_then(|dek| {
+                            validate_remote_document(&doc, &dek)
+                                .map_err(|_| AppError::new(ErrorCode::SyncRecoveryKeyInvalid))?;
+                            Ok(dek)
+                        }) {
+                        Ok(dek) => dek,
+                        Err(err) => {
+                            self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                                backend: Some(backend_diag),
+                                operation: E2eeSyncOperation::SetupOrUnlock,
+                                code: err.code,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                            });
+                            return Err(err);
+                        }
+                    }
                 } else {
-                    let dek = unwrap_dek_with_passphrase(
+                    match unwrap_dek_with_passphrase(
                         &doc.vault_id,
                         doc.format_version,
                         &doc.key_slots,
@@ -1821,9 +1978,22 @@ impl CloudSyncManager {
                             AppError::new(ErrorCode::SyncPassphraseInvalid)
                         }
                         _ => AppError::new(ErrorCode::SyncCorruptData),
-                    })?;
-                    validate_remote_document(&doc, &dek)?;
-                    dek
+                    })
+                    .and_then(|dek| {
+                        validate_remote_document(&doc, &dek)?;
+                        Ok(dek)
+                    }) {
+                        Ok(dek) => dek,
+                        Err(err) => {
+                            self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                                backend: Some(backend_diag),
+                                operation: E2eeSyncOperation::SetupOrUnlock,
+                                code: err.code,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                            });
+                            return Err(err);
+                        }
+                    }
                 };
 
                 let already_bound_same_vault =
@@ -1853,16 +2023,28 @@ impl CloudSyncManager {
                 let repacked_after_recovery = if recovery_key.is_some() {
                     // Push the re-wrapped passphrase slot first: if the backend rejects the
                     // update, local binding and accounts remain completely untouched.
-                    Some(
-                        self.push_rewrapped_slot(
+                    match self
+                        .push_rewrapped_slot(
                             &*transport,
                             doc.clone(),
-                            remote_raw.etag.as_deref(),
+                            remote_raw.etag.clone(),
+                            remote_raw.updated_at.clone(),
                             &dek,
                             passphrase,
                         )
-                        .await?,
-                    )
+                        .await
+                    {
+                        Ok(res) => Some(res),
+                        Err(err) => {
+                            self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                                backend: Some(backend_diag),
+                                operation: E2eeSyncOperation::SetupOrUnlock,
+                                code: err.code,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                            });
+                            return Err(err);
+                        }
+                    }
                 } else {
                     None
                 };
@@ -1902,7 +2084,10 @@ impl CloudSyncManager {
                             let _ = self.secrets.delete(&dek_secret_key(&old_vid));
                         }
                         row.config.account_id_aliases.clear();
+                        row.config.pending_rebound_accounts.clear();
                         row.config.profiles_projection = None;
+                        row.config.pref_opaque_fields.clear();
+                        row.config.ai_opaque = None;
                         row.last_remote_etag = None;
                         row.last_remote_updated_at = None;
                         row.last_synced_hlc = None;
@@ -1917,8 +2102,13 @@ impl CloudSyncManager {
                 // if `run_sync_internal_locked` fails transiently. `execute_sync_loop` records
                 // the final ETag/timestamp once remote records have actually been pulled.
                 let strategy = req.confirm_merge.unwrap_or(E2eeMergeStrategy::Merge);
-                Box::pin(self.run_sync_internal_locked(true, strategy, !already_bound_same_vault))
-                    .await?;
+                Box::pin(self.run_sync_internal_locked(
+                    true,
+                    strategy,
+                    !already_bound_same_vault,
+                    E2eeSyncOperation::SetupOrUnlock,
+                ))
+                .await?;
                 let status = self.status()?;
                 Ok(E2eeSetupOrUnlockOutcome::Ready {
                     status: Box::new(status),
@@ -1989,7 +2179,7 @@ impl CloudSyncManager {
         let outcome = transport
             .put_document(bytes, PutCondition::CreateNew)
             .await
-            .map_err(|e| e.to_app_error())?;
+            .map_err(|e| self.map_transport_err(e))?;
 
         let no_applied = std::collections::HashSet::new();
         self.record_push_success(
@@ -2012,40 +2202,72 @@ impl CloudSyncManager {
         &self,
         req: E2eeChangePassphraseRequest,
     ) -> Result<E2eeSyncStatus, AppError> {
+        let started = Instant::now();
         let new_pw = req.new_passphrase.expose_secret();
         if new_pw.is_empty() {
             return Err(AppError::validation("newPassphrase"));
         }
         let _guard = self.sync_lock.lock().await;
-        let (transport, remote_raw) = self.fetch_remote_document().await?;
-        let doc = parse_remote_document(&remote_raw.bytes)?;
-
-        // Unwrap DEK either from supplied current_passphrase or cached local DEK.
-        let dek = if let Some(curr) = req.current_passphrase.as_ref() {
-            unwrap_dek_with_passphrase(
-                &doc.vault_id,
-                doc.format_version,
-                &doc.key_slots,
-                curr.expose_secret(),
-            )
-            .map_err(|_| AppError::new(ErrorCode::SyncPassphraseInvalid))?
-        } else {
-            let cached = self
-                .secrets
-                .get(&dek_secret_key(&doc.vault_id))?
-                .ok_or_else(|| AppError::new(ErrorCode::SyncLocked))?;
-            VaultDek::from_secret_string(cached.expose_secret())
-                .map_err(|_| AppError::new(ErrorCode::SyncLocked))?
+        let (transport, backend, remote_raw) = match self.fetch_remote_document().await {
+            Ok(tuple) => tuple,
+            Err(err) => {
+                self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                    backend: None,
+                    operation: E2eeSyncOperation::ChangePassphrase,
+                    code: err.code,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                });
+                return Err(err);
+            }
         };
-        validate_remote_document(&doc, &dek)?;
-        let (repacked, put_outcome) = self
-            .push_rewrapped_slot(&*transport, doc, remote_raw.etag.as_deref(), &dek, new_pw)
-            .await?;
-        self.record_repack(repacked, put_outcome)?;
+        let backend_diag = diag_backend(&backend);
+        let res: Result<E2eeSyncStatus, AppError> = async {
+            let doc = parse_remote_document(&remote_raw.bytes)?;
 
-        let status = self.status()?;
-        self.emit_status(status.clone(), 0, None);
-        Ok(status)
+            // Unwrap DEK either from supplied current_passphrase or cached local DEK.
+            let dek = if let Some(curr) = req.current_passphrase.as_ref() {
+                unwrap_dek_with_passphrase(
+                    &doc.vault_id,
+                    doc.format_version,
+                    &doc.key_slots,
+                    curr.expose_secret(),
+                )
+                .map_err(|_| AppError::new(ErrorCode::SyncPassphraseInvalid))?
+            } else {
+                let cached = self
+                    .secrets
+                    .get(&dek_secret_key(&doc.vault_id))?
+                    .ok_or_else(|| AppError::new(ErrorCode::SyncLocked))?;
+                VaultDek::from_secret_string(cached.expose_secret())
+                    .map_err(|_| AppError::new(ErrorCode::SyncLocked))?
+            };
+            validate_remote_document(&doc, &dek)?;
+            let (repacked, put_outcome) = self
+                .push_rewrapped_slot(
+                    &*transport,
+                    doc,
+                    remote_raw.etag,
+                    remote_raw.updated_at,
+                    &dek,
+                    new_pw,
+                )
+                .await?;
+            self.record_repack(repacked, put_outcome)?;
+
+            let status = self.status()?;
+            self.emit_status(status.clone(), 0, None);
+            Ok(status)
+        }
+        .await;
+        if let Err(ref err) = res {
+            self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                backend: Some(backend_diag),
+                operation: E2eeSyncOperation::ChangePassphrase,
+                code: err.code,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+            });
+        }
+        res
     }
 
     /// Returns the vault key as a recovery phrase after checking the passphrase.
@@ -2061,7 +2283,7 @@ impl CloudSyncManager {
             return Err(AppError::validation("passphrase"));
         }
         let _guard = self.sync_lock.lock().await;
-        let (_transport, remote_raw) = self.fetch_remote_document().await?;
+        let (_transport, _backend, remote_raw) = self.fetch_remote_document().await?;
         let doc = parse_remote_document(&remote_raw.bytes)?;
         let dek = unwrap_dek_with_passphrase(
             &doc.vault_id,
@@ -2090,61 +2312,106 @@ impl CloudSyncManager {
         &self,
         req: E2eeResetPassphraseRequest,
     ) -> Result<E2eeSyncStatus, AppError> {
+        let started = Instant::now();
         let new_pw = req.new_passphrase.expose_secret();
         if new_pw.is_empty() {
             return Err(AppError::validation("newPassphrase"));
         }
         let _guard = self.sync_lock.lock().await;
-        let (transport, remote_raw) = self.fetch_remote_document().await?;
-        let doc = parse_remote_document(&remote_raw.bytes)?;
-        let dek = decode_recovery_key(req.recovery_key.expose_secret())
-            .map_err(|_| AppError::new(ErrorCode::SyncRecoveryKeyInvalid))?;
-        validate_remote_document(&doc, &dek)
-            .map_err(|_| AppError::new(ErrorCode::SyncRecoveryKeyInvalid))?;
-
-        let (already_bound, bound_elsewhere, has_local_accounts) = {
-            let service = self.upgrade_service()?;
-            let svc = lock_service(&service);
-            let vault_id = svc.storage().ensure_e2ee_sync_state()?.vault_id;
-            let bound = vault_id.as_deref() == Some(doc.vault_id.as_str());
-            (
-                bound,
-                vault_id.is_some() && !bound,
-                !svc.storage().export_synced_accounts()?.is_empty(),
-            )
+        let (transport, backend, remote_raw) = match self.fetch_remote_document().await {
+            Ok(tuple) => tuple,
+            Err(err) => {
+                self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                    backend: None,
+                    operation: E2eeSyncOperation::ResetPassphrase,
+                    code: err.code,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                });
+                return Err(err);
+            }
         };
-        if bound_elsewhere || (!already_bound && has_local_accounts) {
-            return Err(AppError::new(ErrorCode::SyncRecoveryKeyVaultMismatch));
-        }
+        let backend_diag = diag_backend(&backend);
+        let setup_res: Result<bool, AppError> = async {
+            let doc = parse_remote_document(&remote_raw.bytes)?;
+            let dek = decode_recovery_key(req.recovery_key.expose_secret())
+                .map_err(|_| AppError::new(ErrorCode::SyncRecoveryKeyInvalid))?;
+            validate_remote_document(&doc, &dek)
+                .map_err(|_| AppError::new(ErrorCode::SyncRecoveryKeyInvalid))?;
 
-        // Push first: if the backend rejects the new slot, this device must stay
-        // locked against the old one instead of claiming to be unlocked.
-        let (repacked, put_outcome) = self
-            .push_rewrapped_slot(&*transport, doc, remote_raw.etag.as_deref(), &dek, new_pw)
-            .await?;
-        self.secrets.set(
-            &dek_secret_key(&repacked.vault_id),
-            &SecretValue::new(dek.to_secret_string().to_string()),
-        )?;
-        if !already_bound {
-            let service = self.upgrade_service()?;
-            let svc = lock_service(&service);
-            let mut row = svc.storage().ensure_e2ee_sync_state()?;
-            row.config.account_id_aliases.clear();
-            row.config.profiles_projection = None;
-            row.last_remote_etag = None;
-            row.last_remote_updated_at = None;
-            row.last_synced_hlc = None;
-            row.vault_id = Some(repacked.vault_id.clone());
-            svc.storage().reset_e2ee_vault_tracking()?;
-            svc.storage().save_e2ee_sync_state(&row)?;
+            let (already_bound, bound_elsewhere, has_local_accounts) = {
+                let service = self.upgrade_service()?;
+                let svc = lock_service(&service);
+                let vault_id = svc.storage().ensure_e2ee_sync_state()?.vault_id;
+                let bound = vault_id.as_deref() == Some(doc.vault_id.as_str());
+                (
+                    bound,
+                    vault_id.is_some() && !bound,
+                    !svc.storage().export_synced_accounts()?.is_empty(),
+                )
+            };
+            if bound_elsewhere || (!already_bound && has_local_accounts) {
+                return Err(AppError::new(ErrorCode::SyncRecoveryKeyVaultMismatch));
+            }
+
+            // Push first: if the backend rejects the new slot, this device must stay
+            // locked against the old one instead of claiming to be unlocked.
+            let (repacked, put_outcome) = self
+                .push_rewrapped_slot(
+                    &*transport,
+                    doc,
+                    remote_raw.etag,
+                    remote_raw.updated_at,
+                    &dek,
+                    new_pw,
+                )
+                .await?;
+            self.secrets.set(
+                &dek_secret_key(&repacked.vault_id),
+                &SecretValue::new(dek.to_secret_string().to_string()),
+            )?;
+            if !already_bound {
+                let service = self.upgrade_service()?;
+                let svc = lock_service(&service);
+                let mut row = svc.storage().ensure_e2ee_sync_state()?;
+                row.config.account_id_aliases.clear();
+                row.config.pending_rebound_accounts.clear();
+                row.config.profiles_projection = None;
+                row.config.pref_opaque_fields.clear();
+                row.config.ai_opaque = None;
+                row.last_remote_etag = None;
+                row.last_remote_updated_at = None;
+                row.last_synced_hlc = None;
+                row.vault_id = Some(repacked.vault_id.clone());
+                svc.storage().reset_e2ee_vault_tracking()?;
+                svc.storage().save_e2ee_sync_state(&row)?;
+            }
+            self.record_repack(repacked, put_outcome)?;
+            Ok(already_bound)
         }
-        self.record_repack(repacked, put_outcome)?;
+        .await;
+        let already_bound = match setup_res {
+            Ok(b) => b,
+            Err(err) => {
+                self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                    backend: Some(backend_diag),
+                    operation: E2eeSyncOperation::ResetPassphrase,
+                    code: err.code,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                });
+                return Err(err);
+            }
+        };
 
         // Joining for the first time adopts the remote records as the baseline,
         // exactly like `setup_or_unlock` does on an empty device.
         if !already_bound {
-            Box::pin(self.run_sync_internal_locked(true, E2eeMergeStrategy::Merge, true)).await?;
+            Box::pin(self.run_sync_internal_locked(
+                true,
+                E2eeMergeStrategy::Merge,
+                true,
+                E2eeSyncOperation::ResetPassphrase,
+            ))
+            .await?;
         }
 
         let status = self.status()?;
@@ -2154,7 +2421,14 @@ impl CloudSyncManager {
 
     async fn fetch_remote_document(
         &self,
-    ) -> Result<(Box<dyn SyncTransport>, transport::RemoteDocument), AppError> {
+    ) -> Result<
+        (
+            Box<dyn SyncTransport>,
+            StoredBackendConfig,
+            transport::RemoteDocument,
+        ),
+        AppError,
+    > {
         let state_row = {
             let service = self.upgrade_service()?;
             let svc = lock_service(&service);
@@ -2172,13 +2446,15 @@ impl CloudSyncManager {
         let remote_raw = transport
             .fetch_document()
             .await
-            .map_err(|e| e.to_app_error())?
+            .map_err(|e| self.map_transport_err(e))?
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
-        Ok((transport, remote_raw))
+        Ok((transport, backend, remote_raw))
     }
 
-    /// Re-wraps the vault key with `new_passphrase` and pushes the document.
-    /// Records are never re-encrypted: only the slot around the key changes.
+    /// Re-wraps the vault key with `new_passphrase` and pushes the document with
+    /// CAS conflict retry, concurrent passphrase-slot protection, and broken
+    /// conditional-proxy escape. Records are never re-encrypted: only the slot
+    /// around the key changes.
     ///
     /// Local state is left untouched: the caller binds this device only after
     /// the backend accepted the new slot, so a failed push never leaves the
@@ -2186,8 +2462,9 @@ impl CloudSyncManager {
     async fn push_rewrapped_slot(
         &self,
         transport: &dyn SyncTransport,
-        mut doc: SyncDocument,
-        remote_etag: Option<&str>,
+        initial_doc: SyncDocument,
+        initial_etag: Option<String>,
+        initial_updated_at: Option<String>,
         dek: &VaultDek,
         new_passphrase: &str,
     ) -> Result<(RepackedDocument, transport::PutOutcome), AppError> {
@@ -2196,9 +2473,25 @@ impl CloudSyncManager {
             let svc = lock_service(&service);
             svc.storage().ensure_e2ee_sync_state()?
         };
+        let expected_vault_id = initial_doc.vault_id.clone();
+        let expected_format_version = initial_doc.format_version;
+        let initial_passphrase_slot: Option<(String, String)> = initial_doc
+            .key_slots
+            .iter()
+            .find(|s| s.kind == "passphrase")
+            .map(|s| (s.kdf.salt_b64.clone(), s.wrapped_dek_b64.clone()));
+        let was_caught_up_at_start = state_row.vault_id.as_deref()
+            == Some(expected_vault_id.as_str())
+            && ((initial_etag.is_some() && state_row.last_remote_etag == initial_etag)
+                || (initial_etag.is_none()
+                    && state_row.last_remote_etag.is_none()
+                    && initial_updated_at.is_some()
+                    && state_row.last_remote_updated_at == initial_updated_at));
+
+        // Derive the new Argon2id passphrase slot once outside the CAS retry loop.
         let new_slot = wrap_dek_with_passphrase(
-            &doc.vault_id,
-            doc.format_version,
+            &expected_vault_id,
+            expected_format_version,
             "slot_primary",
             new_passphrase,
             dek,
@@ -2206,54 +2499,101 @@ impl CloudSyncManager {
         )
         .map_err(|_| AppError::new(ErrorCode::Internal))?;
 
-        doc.key_slots.retain(|s| s.kind != "passphrase");
-        doc.key_slots.insert(0, new_slot);
-        let now_ms = now_utc_ms();
-        doc.updated_at_ms = now_ms;
-        doc.updated_by_device = state_row.device_id.clone();
-        doc.app_version = Some(CURRENT_APP_VERSION.to_owned());
-        if doc.created_at_ms.is_none() {
-            doc.created_at_ms = Some(now_ms);
-        }
-        if doc.source_kind.is_none() {
-            doc.source_kind = Some(E2eeDocumentSource::CloudSync);
-        }
-        let meta = DocumentEnvelopeMeta {
-            app_version: doc.app_version.as_deref(),
-            created_at_ms: doc.created_at_ms,
-            source_kind: doc.source_kind,
-        };
-        doc.document_mac_b64 = compute_document_mac(
-            dek,
-            doc.format_version,
-            &doc.vault_id,
-            &doc.tombstone_gc_watermark_hlc,
-            &meta,
-            &doc.records,
-        )
-        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut current_doc = initial_doc;
+        let mut current_etag = initial_etag;
+        let mut last_conflict_etag: Option<String> = None;
 
-        let bytes = serde_json::to_vec(&doc).map_err(|_| AppError::new(ErrorCode::Internal))?;
-        let condition = match remote_etag {
-            Some(tag) => PutCondition::IfMatch(tag),
-            None => PutCondition::Unconditional,
-        };
-        let put_outcome = transport
-            .put_document(bytes, condition)
-            .await
-            .map_err(|e| e.to_app_error())?;
+        for attempt in 0..MAX_CONFLICT_RETRIES {
+            if attempt > 0 {
+                let remote_raw = transport
+                    .fetch_document()
+                    .await
+                    .map_err(|e| self.map_transport_err(e))?
+                    .ok_or_else(|| AppError::new(ErrorCode::SyncRemoteConflict))?;
+                let fetched_doc = parse_remote_document(&remote_raw.bytes)?;
+                if fetched_doc.vault_id != expected_vault_id
+                    || fetched_doc.format_version != expected_format_version
+                {
+                    return Err(AppError::new(ErrorCode::SyncRemoteConflict));
+                }
+                validate_remote_document(&fetched_doc, dek)?;
+                // Guard against concurrent passphrase rotation on another device: if
+                // the remote passphrase slot already changed, never overwrite it silently.
+                let fetched_passphrase_slot: Option<(String, String)> = fetched_doc
+                    .key_slots
+                    .iter()
+                    .find(|s| s.kind == "passphrase")
+                    .map(|s| (s.kdf.salt_b64.clone(), s.wrapped_dek_b64.clone()));
+                if fetched_passphrase_slot != initial_passphrase_slot {
+                    return Err(AppError::new(ErrorCode::SyncRemoteConflict));
+                }
+                current_doc = fetched_doc;
+                current_etag = remote_raw.etag;
+            }
 
-        let repacked = RepackedDocument {
-            vault_id: doc.vault_id.clone(),
-            app_version: doc.app_version,
-            updated_by_device: doc.updated_by_device,
-            updated_at_ms: doc.updated_at_ms,
-            key_slots: doc.key_slots,
-        };
-        Ok((repacked, put_outcome))
+            current_doc.key_slots.retain(|s| s.kind != "passphrase");
+            current_doc.key_slots.insert(0, new_slot.clone());
+            let now_ms = now_utc_ms();
+            current_doc.updated_at_ms = now_ms;
+            current_doc.updated_by_device = state_row.device_id.clone();
+            current_doc.app_version = Some(CURRENT_APP_VERSION.to_owned());
+            if current_doc.created_at_ms.is_none() {
+                current_doc.created_at_ms = Some(now_ms);
+            }
+            if current_doc.source_kind.is_none() {
+                current_doc.source_kind = Some(E2eeDocumentSource::CloudSync);
+            }
+            let meta = DocumentEnvelopeMeta {
+                app_version: current_doc.app_version.as_deref(),
+                created_at_ms: current_doc.created_at_ms,
+                source_kind: current_doc.source_kind,
+            };
+            current_doc.document_mac_b64 = compute_document_mac(
+                dek,
+                current_doc.format_version,
+                &current_doc.vault_id,
+                &current_doc.tombstone_gc_watermark_hlc,
+                &meta,
+                &current_doc.records,
+            )
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+
+            let bytes =
+                serde_json::to_vec(&current_doc).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            let condition = match current_etag.as_deref() {
+                Some(tag) if last_conflict_etag.as_deref() == Some(tag) => {
+                    PutCondition::Unconditional
+                }
+                Some(tag) => PutCondition::IfMatch(tag),
+                None => PutCondition::Unconditional,
+            };
+            match transport.put_document(bytes, condition).await {
+                Ok(put_outcome) => {
+                    let repacked = RepackedDocument {
+                        vault_id: current_doc.vault_id.clone(),
+                        app_version: current_doc.app_version,
+                        updated_by_device: current_doc.updated_by_device,
+                        updated_at_ms: current_doc.updated_at_ms,
+                        key_slots: current_doc.key_slots,
+                        can_advance_remote_watermark: attempt == 0 && was_caught_up_at_start,
+                    };
+                    return Ok((repacked, put_outcome));
+                }
+                Err(SyncTransportError::Conflict) if attempt + 1 < MAX_CONFLICT_RETRIES => {
+                    last_conflict_etag = current_etag.clone();
+                    continue;
+                }
+                Err(err) => return Err(self.map_transport_err(err)),
+            }
+        }
+        Err(AppError::new(ErrorCode::SyncRemoteConflict))
     }
 
     /// Records the version token and diagnostic metadata of a pushed document.
+    ///
+    /// When repacking operated on a remote revision containing unapplied foreign
+    /// records (`!can_advance_remote_watermark`), clears stored remote watermarks
+    /// so the next probe/sync pulls those foreign records instead of skipping them.
     fn record_repack(
         &self,
         repacked: RepackedDocument,
@@ -2262,11 +2602,12 @@ impl CloudSyncManager {
         let service = self.upgrade_service()?;
         let svc = lock_service(&service);
         let mut row = svc.storage().ensure_e2ee_sync_state()?;
-        if let Some(etag) = put_outcome.etag {
-            row.last_remote_etag = Some(etag);
-        }
-        if let Some(updated) = put_outcome.updated_at {
-            row.last_remote_updated_at = Some(updated);
+        if repacked.can_advance_remote_watermark {
+            row.last_remote_etag = put_outcome.etag;
+            row.last_remote_updated_at = put_outcome.updated_at;
+        } else {
+            row.last_remote_etag = None;
+            row.last_remote_updated_at = None;
         }
         row.config.last_remote_meta = Some(StoredRemoteMeta {
             app_version: repacked.app_version,
@@ -2314,7 +2655,10 @@ impl CloudSyncManager {
             row.config.auto_sync = false;
             row.config.last_remote_meta = None;
             row.config.account_id_aliases.clear();
+            row.config.pending_rebound_accounts.clear();
             row.config.profiles_projection = None;
+            row.config.pref_opaque_fields.clear();
+            row.config.ai_opaque = None;
             row.last_remote_etag = None;
             row.last_remote_updated_at = None;
             row.last_synced_hlc = None;
@@ -2326,6 +2670,8 @@ impl CloudSyncManager {
         }
         if let Ok(mut rt) = self.runtime_status.lock() {
             rt.last_error = None;
+            rt.last_rate_limit_retry_after = None;
+            rt.had_sync_failure = false;
             rt.debouncing = false;
         }
         let status = self.status()?;
@@ -2339,8 +2685,13 @@ impl CloudSyncManager {
         {
             sched.reset_backoff();
         }
-        self.run_sync_internal(true, E2eeMergeStrategy::Merge, false)
-            .await?;
+        self.run_sync_internal(
+            true,
+            E2eeMergeStrategy::Merge,
+            false,
+            E2eeSyncOperation::ManualSync,
+        )
+        .await?;
         self.status()
     }
 
@@ -2348,6 +2699,7 @@ impl CloudSyncManager {
     /// discarding uncommitted local config edits and saving a pre-restore local `.mailxbak`
     /// safety snapshot first. Never deletes local cached mail, drafts, or local accounts.
     pub async fn restore_from_remote(&self) -> Result<E2eeSyncStatus, AppError> {
+        let started = Instant::now();
         if let Ok(guard) = self.scheduler.lock()
             && let Some(sched) = guard.as_ref()
         {
@@ -2364,6 +2716,7 @@ impl CloudSyncManager {
             .backend
             .clone()
             .ok_or_else(|| AppError::new(ErrorCode::SyncNotConfigured))?;
+        let backend_diag = diag_backend(&backend);
         let vault_id = state_row
             .vault_id
             .clone()
@@ -2374,6 +2727,12 @@ impl CloudSyncManager {
             .build_transport(&backend, &route, CredentialSource::Stored)
             .await?;
 
+        let had_prior_failure = state_row.last_error_code.is_some()
+            || self
+                .runtime_status
+                .lock()
+                .ok()
+                .is_some_and(|rt| rt.had_sync_failure || rt.last_error.is_some());
         if let Ok(mut rt) = self.runtime_status.lock() {
             rt.syncing = true;
             rt.last_error = None;
@@ -2387,10 +2746,9 @@ impl CloudSyncManager {
             let remote_raw = transport
                 .fetch_document()
                 .await
-                .map_err(|e| e.to_app_error())?
+                .map_err(|e| self.map_transport_err(e))?
                 .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
-            let doc: SyncDocument = serde_json::from_slice(&remote_raw.bytes)
-                .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            let doc = parse_remote_document(&remote_raw.bytes)?;
             validate_remote_document(&doc, &dek)?;
 
             let settings = self.settings_store();
@@ -2469,6 +2827,13 @@ impl CloudSyncManager {
                     svc.storage().delete_e2ee_pending(&pending_key)?;
                 }
             }
+            let mut cleared_opaque_keys: Vec<String> = Vec::new();
+            for key in state_row.config.pref_opaque_fields.keys() {
+                let kind = key.split_once(':').map(|(k, _)| k).unwrap_or(key.as_str());
+                if record_kinds::enabled_by(kind, &categories) {
+                    cleared_opaque_keys.push(key.clone());
+                }
+            }
             let report = apply_remote_winners(
                 &mut svc,
                 &settings,
@@ -2482,6 +2847,33 @@ impl CloudSyncManager {
                 ProfileTransfer::Cloud(Some(&doc.records)),
                 remote_has_pref_offline,
             )?;
+            if !cleared_opaque_keys.is_empty()
+                || (categories.preferences && state_row.config.ai_opaque.is_some())
+            {
+                let winner_keys: std::collections::HashSet<&str> = winners
+                    .iter()
+                    .filter(|(_, env)| !env.deleted)
+                    .map(|(k, _)| k.as_str())
+                    .collect();
+                let mut latest = svc.storage().ensure_e2ee_sync_state()?;
+                let mut changed = false;
+                for key in &cleared_opaque_keys {
+                    if !winner_keys.contains(key.as_str())
+                        && latest.config.pref_opaque_fields.remove(key).is_some()
+                    {
+                        changed = true;
+                    }
+                }
+                if categories.preferences
+                    && !winner_keys.contains("pref_ai:singleton")
+                    && latest.config.ai_opaque.take().is_some()
+                {
+                    changed = true;
+                }
+                if changed {
+                    svc.storage().save_e2ee_sync_state(&latest)?;
+                }
+            }
 
             let is_live_in_remote =
                 |key: &str| doc.records.get(key).is_some_and(|env| !env.deleted);
@@ -2864,8 +3256,40 @@ impl CloudSyncManager {
             };
 
         drop(syncing_guard);
-        if let Ok(mut rt) = self.runtime_status.lock() {
-            rt.last_error = result.as_ref().err().cloned();
+        match &result {
+            Ok(_) => {
+                if let Ok(mut rt) = self.runtime_status.lock() {
+                    rt.last_error = None;
+                    rt.had_sync_failure = false;
+                }
+                if had_prior_failure {
+                    self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncRecovery {
+                        backend: backend_diag,
+                        operation: E2eeSyncOperation::RestoreFromRemote,
+                        applied_records,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    });
+                }
+            }
+            Err(err) => {
+                if let Ok(mut rt) = self.runtime_status.lock() {
+                    rt.last_error = Some(err.clone());
+                    rt.had_sync_failure = true;
+                }
+                if let Ok(service) = self.upgrade_service() {
+                    let svc = lock_service(&service);
+                    if let Ok(mut row) = svc.storage().ensure_e2ee_sync_state() {
+                        row.last_error_code = Some(format!("{:?}", err.code));
+                        let _ = svc.storage().save_e2ee_sync_state(&row);
+                    }
+                }
+                self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                    backend: Some(backend_diag),
+                    operation: E2eeSyncOperation::RestoreFromRemote,
+                    code: err.code,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                });
+            }
         }
 
         if !affected_accounts.is_empty() || !offline_window_accounts.is_empty() {
@@ -2884,8 +3308,11 @@ impl CloudSyncManager {
         self.status()
     }
 
-    /// Explicitly tombstones all `secret_*` records on the remote vault and pushes.
+    /// Explicitly tombstones all `secret_*` records on the remote vault and pushes,
+    /// retrying CAS conflicts up to `MAX_CONFLICT_RETRIES` with monotonic HLC advancement
+    /// and broken conditional-proxy escape.
     pub async fn clear_remote_secrets(&self) -> Result<E2eeSyncStatus, AppError> {
+        let started = Instant::now();
         let _guard = self.sync_lock.lock().await;
         let state_row = {
             let service = self.upgrade_service()?;
@@ -2897,6 +3324,7 @@ impl CloudSyncManager {
             .backend
             .clone()
             .ok_or_else(|| AppError::new(ErrorCode::SyncNotConfigured))?;
+        let backend_diag = diag_backend(&backend);
         let vault_id = state_row
             .vault_id
             .clone()
@@ -2907,121 +3335,207 @@ impl CloudSyncManager {
             .build_transport(&backend, &route, CredentialSource::Stored)
             .await?;
 
-        let Some(remote_raw) = transport
-            .fetch_document()
-            .await
-            .map_err(|e| e.to_app_error())?
-        else {
-            return self.status();
-        };
-        let mut doc: SyncDocument = serde_json::from_slice(&remote_raw.bytes)
-            .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
-        validate_remote_document(&doc, &dek)?;
+        let res: Result<E2eeSyncStatus, AppError> = async {
+            let mut last_conflict_etag: Option<String> = None;
+            let mut was_caught_up_at_start = false;
 
-        let now_ms = now_utc_ms();
-        let mut clock = HlcTimestamp::parse(&state_row.last_hlc).unwrap_or_else(HlcTimestamp::zero);
-        let mut changed = false;
-        let keys: Vec<String> = doc
-            .records
-            .iter()
-            .filter(|(_, env)| record_kinds::is_secret(&env.kind) && !env.deleted)
-            .map(|(k, _)| k.clone())
-            .collect();
+            for attempt in 0..MAX_CONFLICT_RETRIES {
+                let Some(remote_raw) = transport
+                    .fetch_document()
+                    .await
+                    .map_err(|e| self.map_transport_err(e))?
+                else {
+                    {
+                        let service = self.upgrade_service()?;
+                        let svc = lock_service(&service);
+                        let mut row = svc.storage().ensure_e2ee_sync_state()?;
+                        row.config.categories.secrets = false;
+                        svc.storage().save_e2ee_sync_state(&row)?;
+                        svc.storage()
+                            .clear_disabled_e2ee_dirty_records(&row.config.categories)?;
+                    }
+                    let status = self.status()?;
+                    self.emit_status(status.clone(), 0, None);
+                    return Ok(status);
+                };
+                if attempt == 0 {
+                    was_caught_up_at_start = (remote_raw.etag.is_some()
+                        && state_row.last_remote_etag == remote_raw.etag)
+                        || (remote_raw.etag.is_none()
+                            && state_row.last_remote_etag.is_none()
+                            && remote_raw.updated_at.is_some()
+                            && state_row.last_remote_updated_at == remote_raw.updated_at);
+                }
 
-        let mut tombstoned_keys: Vec<(String, String, String, String)> = Vec::new();
-        for key in keys {
-            if let Some(env) = doc.records.get_mut(&key) {
-                clock = HlcTimestamp::tick(&clock, now_ms, &state_row.device_id);
-                let hlc = clock.encode();
-                let (nonce_b64, ciphertext_b64) = crypto::encrypt_record(
+                let mut doc = parse_remote_document(&remote_raw.bytes)?;
+                validate_remote_document(&doc, &dek)?;
+
+                let now_ms = now_utc_ms();
+                let mut clock =
+                    HlcTimestamp::parse(&state_row.last_hlc).unwrap_or_else(HlcTimestamp::zero);
+                // Advance local clock monotonically past every remote secret HLC before ticking,
+                // including drifted remote timestamps so user-triggered tombstones always win.
+                for env in doc.records.values() {
+                    if record_kinds::is_secret(&env.kind)
+                        && let Some(parsed) = HlcTimestamp::parse(&env.hlc)
+                    {
+                        match HlcTimestamp::receive(&clock, &parsed, now_ms, &state_row.device_id) {
+                            Ok(advanced) => clock = advanced,
+                            Err(_) if parsed >= clock => {
+                                clock = if parsed.logical < u16::MAX {
+                                    HlcTimestamp::new(
+                                        parsed.physical_ms,
+                                        parsed.logical + 1,
+                                        &state_row.device_id,
+                                    )
+                                } else {
+                                    HlcTimestamp::new(
+                                        parsed.physical_ms.saturating_add(1),
+                                        0,
+                                        &state_row.device_id,
+                                    )
+                                };
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                }
+
+                let keys: Vec<String> = doc
+                    .records
+                    .iter()
+                    .filter(|(_, env)| record_kinds::is_secret(&env.kind) && !env.deleted)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+
+                let mut attempt_tombstoned_keys: Vec<(String, String, String, String)> = Vec::new();
+                for key in keys {
+                    if let Some(env) = doc.records.get_mut(&key) {
+                        clock = HlcTimestamp::tick(&clock, now_ms, &state_row.device_id);
+                        let hlc = clock.encode();
+                        let (nonce_b64, ciphertext_b64) = crypto::encrypt_record(
+                            &dek,
+                            &vault_id,
+                            &key,
+                            &env.kind,
+                            &env.id,
+                            &hlc,
+                            true,
+                            env.schema_version,
+                            b"",
+                        )
+                        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                        env.hlc = hlc.clone();
+                        env.deleted = true;
+                        env.deleted_at_ms = Some(now_ms);
+                        env.nonce_b64 = nonce_b64;
+                        env.ciphertext_b64 = ciphertext_b64;
+                        attempt_tombstoned_keys.push((key, env.kind.clone(), env.id.clone(), hlc));
+                    }
+                }
+
+                if attempt_tombstoned_keys.is_empty() {
+                    {
+                        let service = self.upgrade_service()?;
+                        let svc = lock_service(&service);
+                        let mut row = svc.storage().ensure_e2ee_sync_state()?;
+                        row.config.categories.secrets = false;
+                        if !(attempt == 0 && was_caught_up_at_start) {
+                            row.last_remote_etag = None;
+                            row.last_remote_updated_at = None;
+                        }
+                        svc.storage().save_e2ee_sync_state(&row)?;
+                        svc.storage()
+                            .clear_disabled_e2ee_dirty_records(&row.config.categories)?;
+                    }
+                    let status = self.status()?;
+                    self.emit_status(status.clone(), 0, None);
+                    return Ok(status);
+                }
+
+                let signed = finalize_document(
                     &dek,
-                    &vault_id,
-                    &key,
-                    &env.kind,
-                    &env.id,
-                    &hlc,
-                    true,
-                    env.schema_version,
-                    b"",
-                )
-                .map_err(|_| AppError::new(ErrorCode::Internal))?;
-                env.hlc = hlc.clone();
-                env.deleted = true;
-                env.deleted_at_ms = Some(now_ms);
-                env.nonce_b64 = nonce_b64;
-                env.ciphertext_b64 = ciphertext_b64;
-                tombstoned_keys.push((key, env.kind.clone(), env.id.clone(), hlc));
-                changed = true;
+                    doc.vault_id,
+                    doc.tombstone_gc_watermark_hlc,
+                    doc.created_at_ms.or(Some(now_ms)),
+                    now_ms,
+                    state_row.device_id.clone(),
+                    E2eeDocumentSource::CloudSync,
+                    doc.key_slots,
+                    doc.records,
+                    doc.inline_blobs,
+                )?;
+                let bytes =
+                    serde_json::to_vec(&signed).map_err(|_| AppError::new(ErrorCode::Internal))?;
+                let condition = match remote_raw.etag.as_deref() {
+                    Some(tag) if last_conflict_etag.as_deref() == Some(tag) => {
+                        PutCondition::Unconditional
+                    }
+                    Some(tag) => PutCondition::IfMatch(tag),
+                    None => PutCondition::Unconditional,
+                };
+                match transport.put_document(bytes, condition).await {
+                    Ok(put) => {
+                        {
+                            let service = self.upgrade_service()?;
+                            let svc = lock_service(&service);
+                            let mut row = svc.storage().ensure_e2ee_sync_state()?;
+                            row.config.categories.secrets = false;
+                            row.last_hlc = clock.encode();
+                            if attempt == 0 && was_caught_up_at_start {
+                                row.last_remote_etag = put.etag;
+                                row.last_remote_updated_at = put.updated_at;
+                            } else {
+                                // Foreign records may have been present in the remote doc we
+                                // modified; clear watermarks so the next sync pulls them.
+                                row.last_remote_etag = None;
+                                row.last_remote_updated_at = None;
+                            }
+                            row.config.last_remote_meta = Some(StoredRemoteMeta {
+                                app_version: signed.app_version,
+                                updated_by_device: Some(signed.updated_by_device),
+                                updated_at_ms: Some(signed.updated_at_ms),
+                            });
+                            row.last_sync_at = Some(now_rfc3339());
+                            svc.storage().save_e2ee_sync_state(&row)?;
+                            for (key, kind, rec_id, hlc) in attempt_tombstoned_keys {
+                                svc.storage().upsert_e2ee_sync_record(&E2eeSyncRecordRow {
+                                    record_key: key,
+                                    kind,
+                                    record_id: rec_id,
+                                    hlc,
+                                    deleted: true,
+                                    deleted_at_ms: Some(now_ms),
+                                    dirty: false,
+                                    payload_hash: None,
+                                })?;
+                            }
+                            svc.storage()
+                                .clear_disabled_e2ee_dirty_records(&row.config.categories)?;
+                        }
+                        let status = self.status()?;
+                        self.emit_status(status.clone(), 0, None);
+                        return Ok(status);
+                    }
+                    Err(SyncTransportError::Conflict) if attempt + 1 < MAX_CONFLICT_RETRIES => {
+                        last_conflict_etag = remote_raw.etag;
+                        continue;
+                    }
+                    Err(err) => return Err(self.map_transport_err(err)),
+                }
             }
+            Err(AppError::new(ErrorCode::SyncRemoteConflict))
         }
-
-        if changed {
-            let signed = finalize_document(
-                &dek,
-                doc.vault_id,
-                doc.tombstone_gc_watermark_hlc,
-                doc.created_at_ms.or(Some(now_ms)),
-                now_ms,
-                state_row.device_id.clone(),
-                E2eeDocumentSource::CloudSync,
-                doc.key_slots,
-                doc.records,
-                doc.inline_blobs,
-            )?;
-            let bytes =
-                serde_json::to_vec(&signed).map_err(|_| AppError::new(ErrorCode::Internal))?;
-            let condition = match remote_raw.etag.as_deref() {
-                Some(tag) => PutCondition::IfMatch(tag),
-                None => PutCondition::Unconditional,
-            };
-            let put = transport
-                .put_document(bytes, condition)
-                .await
-                .map_err(|e| e.to_app_error())?;
-            let service = self.upgrade_service()?;
-            let svc = lock_service(&service);
-            let mut row = svc.storage().ensure_e2ee_sync_state()?;
-            row.config.categories.secrets = false;
-            row.last_hlc = clock.encode();
-            if let Some(etag) = put.etag {
-                row.last_remote_etag = Some(etag);
-            }
-            row.config.last_remote_meta = Some(StoredRemoteMeta {
-                app_version: signed.app_version,
-                updated_by_device: Some(signed.updated_by_device),
-                updated_at_ms: Some(signed.updated_at_ms),
+        .await;
+        if let Err(ref err) = res {
+            self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                backend: Some(backend_diag),
+                operation: E2eeSyncOperation::ClearRemoteSecrets,
+                code: err.code,
+                elapsed_ms: started.elapsed().as_millis() as u64,
             });
-            row.last_sync_at = Some(now_rfc3339());
-            svc.storage().save_e2ee_sync_state(&row)?;
-            for (key, kind, rec_id, hlc) in tombstoned_keys {
-                svc.storage().upsert_e2ee_sync_record(&E2eeSyncRecordRow {
-                    record_key: key,
-                    kind,
-                    record_id: rec_id,
-                    hlc,
-                    deleted: true,
-                    deleted_at_ms: Some(now_ms),
-                    dirty: false,
-                    payload_hash: None,
-                })?;
-            }
-            svc.storage()
-                .clear_disabled_e2ee_dirty_records(&row.config.categories)?;
-        } else {
-            // Even when no live remote secrets existed, still turn off local
-            // `categories.secrets` and clear any queued secret dirty flags.
-            let service = self.upgrade_service()?;
-            let svc = lock_service(&service);
-            let mut row = svc.storage().ensure_e2ee_sync_state()?;
-            row.config.categories.secrets = false;
-            svc.storage().save_e2ee_sync_state(&row)?;
-            svc.storage()
-                .clear_disabled_e2ee_dirty_records(&row.config.categories)?;
         }
-
-        let status = self.status()?;
-        self.emit_status(status.clone(), 0, None);
-        Ok(status)
+        res
     }
 
     fn load_cached_dek(&self, vault_id: &str) -> Result<VaultDek, AppError> {
@@ -3057,8 +3571,13 @@ impl CloudSyncManager {
             return SyncRunOutcome::Skipped;
         }
         let force_full = kind != SyncRunKind::ForegroundProbe;
+        let operation = if force_full {
+            E2eeSyncOperation::ScheduledSync
+        } else {
+            E2eeSyncOperation::Probe
+        };
         match self
-            .run_sync_internal(force_full, E2eeMergeStrategy::Merge, false)
+            .run_sync_internal(force_full, E2eeMergeStrategy::Merge, false, operation)
             .await
         {
             Ok(()) => SyncRunOutcome::Succeeded,
@@ -3071,7 +3590,17 @@ impl CloudSyncManager {
                 | ErrorCode::SyncVaultIncompatible
                 | ErrorCode::SyncCorruptData
                 | ErrorCode::SyncCertificate => SyncRunOutcome::FatalFailure,
-                _ => SyncRunOutcome::TransientFailure,
+                _ => {
+                    let retry_after = if err.code == ErrorCode::SyncRateLimited {
+                        self.runtime_status
+                            .lock()
+                            .ok()
+                            .and_then(|mut rt| rt.last_rate_limit_retry_after.take())
+                    } else {
+                        None
+                    };
+                    SyncRunOutcome::TransientFailure { retry_after }
+                }
             },
         }
     }
@@ -3081,9 +3610,10 @@ impl CloudSyncManager {
         force_pull: bool,
         strategy: E2eeMergeStrategy,
         initial_join: bool,
+        operation: E2eeSyncOperation,
     ) -> Result<(), AppError> {
         let _guard = self.sync_lock.lock().await;
-        Box::pin(self.run_sync_internal_locked(force_pull, strategy, initial_join)).await
+        Box::pin(self.run_sync_internal_locked(force_pull, strategy, initial_join, operation)).await
     }
 
     async fn run_sync_internal_locked(
@@ -3091,7 +3621,12 @@ impl CloudSyncManager {
         force_pull: bool,
         strategy: E2eeMergeStrategy,
         initial_join: bool,
+        operation: E2eeSyncOperation,
     ) -> Result<(), AppError> {
+        let started = Instant::now();
+        if let Ok(mut rt) = self.runtime_status.lock() {
+            rt.last_rate_limit_retry_after = None;
+        }
         let epoch_start = self.config_epoch.load(Ordering::SeqCst);
         let state_row = {
             let service = self.upgrade_service()?;
@@ -3103,6 +3638,7 @@ impl CloudSyncManager {
             .backend
             .clone()
             .ok_or_else(|| AppError::new(ErrorCode::SyncNotConfigured))?;
+        let backend_diag = diag_backend(&backend);
         let vault_id = state_row
             .vault_id
             .clone()
@@ -3113,9 +3649,34 @@ impl CloudSyncManager {
         // download when the remote ETag is otherwise unchanged.
         let _ = self.replay_pending_with_dek(&dek, &vault_id);
         let route = self.build_route(&state_row.config.route, None)?;
-        let transport = self
+        let transport = match self
             .build_transport(&backend, &route, CredentialSource::Stored)
-            .await?;
+            .await
+        {
+            Ok(t) => t,
+            Err(err) => {
+                if self.config_epoch.load(Ordering::SeqCst) == epoch_start {
+                    if let Ok(mut rt) = self.runtime_status.lock() {
+                        rt.last_error = Some(err.clone());
+                        rt.had_sync_failure = true;
+                    }
+                    self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                        backend: Some(backend_diag),
+                        operation,
+                        code: err.code,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    });
+                }
+                return Err(err);
+            }
+        };
+
+        let had_prior_failure = state_row.last_error_code.is_some()
+            || self
+                .runtime_status
+                .lock()
+                .ok()
+                .is_some_and(|rt| rt.had_sync_failure || rt.last_error.is_some());
 
         // Lightweight probe fast-path: if no local dirty changes and remote ETag/updated_at unchanged, skip download!
         if !force_pull {
@@ -3125,14 +3686,70 @@ impl CloudSyncManager {
                 svc.storage().count_e2ee_dirty_records()?
             };
             if dirty == 0 {
-                let probe = transport.probe().await.map_err(|e| e.to_app_error())?;
+                let probe = match transport
+                    .probe_with_hint(state_row.last_remote_etag.as_deref())
+                    .await
+                    .map_err(|e| self.map_transport_err(e))
+                {
+                    Ok(p) => p,
+                    Err(err) => {
+                        if self.config_epoch.load(Ordering::SeqCst) == epoch_start {
+                            if let Ok(mut rt) = self.runtime_status.lock() {
+                                rt.last_error = Some(err.clone());
+                                rt.had_sync_failure = true;
+                            }
+                            if let Ok(service) = self.upgrade_service() {
+                                let svc = lock_service(&service);
+                                if let Ok(mut row) = svc.storage().ensure_e2ee_sync_state() {
+                                    row.last_error_code = Some(format!("{:?}", err.code));
+                                    let _ = svc.storage().save_e2ee_sync_state(&row);
+                                }
+                            }
+                            self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                                backend: Some(backend_diag),
+                                operation: E2eeSyncOperation::Probe,
+                                code: err.code,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                            });
+                            if let Ok(st) = self.status() {
+                                self.emit_status(st, 0, None);
+                            }
+                        }
+                        return Err(err);
+                    }
+                };
                 if self.config_epoch.load(Ordering::SeqCst) != epoch_start {
                     return Ok(());
                 }
                 let etag_same = probe.etag.is_some() && probe.etag == state_row.last_remote_etag;
-                let updated_same = probe.updated_at.is_some()
-                    && probe.updated_at == state_row.last_remote_updated_at;
+                let updated_same = probe.etag.is_none()
+                    && probe.updated_at.is_some()
+                    && probe.updated_at == state_row.last_remote_updated_at
+                    && (state_row.last_remote_etag.is_none()
+                        || transport.probe_updated_at_is_strong_version());
                 if probe.exists && (etag_same || updated_same) {
+                    if had_prior_failure {
+                        if let Ok(mut rt) = self.runtime_status.lock() {
+                            rt.last_error = None;
+                            rt.had_sync_failure = false;
+                        }
+                        if let Ok(service) = self.upgrade_service() {
+                            let svc = lock_service(&service);
+                            if let Ok(mut row) = svc.storage().ensure_e2ee_sync_state() {
+                                row.last_error_code = None;
+                                let _ = svc.storage().save_e2ee_sync_state(&row);
+                            }
+                        }
+                        self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncRecovery {
+                            backend: backend_diag,
+                            operation: E2eeSyncOperation::Probe,
+                            applied_records: 0,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                        });
+                        if let Ok(st) = self.status() {
+                            self.emit_status(st, 0, None);
+                        }
+                    }
                     return Ok(());
                 }
             }
@@ -3173,8 +3790,40 @@ impl CloudSyncManager {
         }
         let config_changed = self.config_epoch.load(Ordering::SeqCst) != epoch_start;
         if !config_changed {
-            if let Ok(mut rt) = self.runtime_status.lock() {
-                rt.last_error = result.as_ref().err().cloned();
+            match &result {
+                Ok(_) => {
+                    if let Ok(mut rt) = self.runtime_status.lock() {
+                        rt.last_error = None;
+                        rt.had_sync_failure = false;
+                    }
+                    if had_prior_failure {
+                        self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncRecovery {
+                            backend: backend_diag,
+                            operation,
+                            applied_records,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                        });
+                    }
+                }
+                Err(err) => {
+                    if let Ok(mut rt) = self.runtime_status.lock() {
+                        rt.last_error = Some(err.clone());
+                        rt.had_sync_failure = true;
+                    }
+                    if let Ok(service) = self.upgrade_service() {
+                        let svc = lock_service(&service);
+                        if let Ok(mut row) = svc.storage().ensure_e2ee_sync_state() {
+                            row.last_error_code = Some(format!("{:?}", err.code));
+                            let _ = svc.storage().save_e2ee_sync_state(&row);
+                        }
+                    }
+                    self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                        backend: Some(backend_diag),
+                        operation,
+                        code: err.code,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    });
+                }
             }
 
             if !affected_accounts.is_empty() || !offline_window_accounts.is_empty() {
@@ -3216,15 +3865,14 @@ impl CloudSyncManager {
             let remote_raw = transport
                 .fetch_document()
                 .await
-                .map_err(|e| e.to_app_error())?;
+                .map_err(|e| self.map_transport_err(e))?;
             if self.config_epoch.load(Ordering::SeqCst) != epoch_start {
                 return Err(AppError::new(ErrorCode::SyncLocked));
             }
 
             let (remote_doc, remote_etag, remote_updated_at) = match remote_raw {
                 Some(raw) => {
-                    let doc: SyncDocument = serde_json::from_slice(&raw.bytes)
-                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    let doc = parse_remote_document(&raw.bytes)?;
                     validate_remote_document(&doc, dek)?;
                     (Some(doc), raw.etag, raw.updated_at)
                 }
@@ -3612,7 +4260,7 @@ impl CloudSyncManager {
                         last_conflict_etag = remote_etag;
                         continue;
                     }
-                    Err(err) => return Err(err.to_app_error()),
+                    Err(err) => return Err(self.map_transport_err(err)),
                 }
             } else {
                 if self.config_epoch.load(Ordering::SeqCst) != epoch_start {
@@ -3697,15 +4345,45 @@ impl CloudSyncManager {
         if state_row.config.account_id_aliases.len() != before_len {
             aliases_changed = true;
         }
-        let local_by_dedup: std::collections::HashMap<_, String> = local_accounts
-            .iter()
-            .map(|(a, _)| {
-                (
-                    crate::storage::e2ee_sync::account_dedup_key(a),
-                    a.id.clone(),
-                )
+        let active_vault_ids: std::collections::HashSet<&str> = state_row
+            .config
+            .account_id_aliases
+            .values()
+            .map(String::as_str)
+            .collect();
+        let before_pending = state_row.config.pending_rebound_accounts.len();
+        state_row
+            .config
+            .pending_rebound_accounts
+            .retain(|vault_id| active_vault_ids.contains(vault_id.as_str()));
+        if state_row.config.pending_rebound_accounts.len() != before_pending {
+            aliases_changed = true;
+        }
+
+        // Only consider unambiguous (1:1) local dedup keys so multiple accounts sharing
+        // the same `(email, backend, host)` are never aliased to the wrong vault UUID.
+        let mut local_dedup_groups: std::collections::HashMap<_, Vec<String>> =
+            std::collections::HashMap::new();
+        for (a, _) in &local_accounts {
+            local_dedup_groups
+                .entry(crate::storage::e2ee_sync::account_dedup_key(a))
+                .or_default()
+                .push(a.id.clone());
+        }
+        let local_by_dedup: std::collections::HashMap<_, String> = local_dedup_groups
+            .into_iter()
+            .filter_map(|(k, mut ids)| {
+                if ids.len() == 1 {
+                    Some((k, ids.remove(0)))
+                } else {
+                    None
+                }
             })
             .collect();
+
+        // Likewise group live remote accounts by dedup key and only bind unambiguous ones.
+        let mut remote_dedup_groups: std::collections::HashMap<_, Vec<String>> =
+            std::collections::HashMap::new();
         for (key, env) in &remote.records {
             if env.kind != record_kinds::ACCOUNT || env.deleted {
                 continue;
@@ -3723,25 +4401,97 @@ impl CloudSyncManager {
                 &env.ciphertext_b64,
             ) && let Ok(acct) =
                 serde_json::from_slice::<crate::storage::e2ee_sync::SyncedAccountPayload>(&plain)
-                && let Some(local_id) =
-                    local_by_dedup.get(&crate::storage::e2ee_sync::account_dedup_key(&acct))
-                && local_id != &acct.id
-                && !state_row.config.account_id_aliases.contains_key(local_id)
-                && !state_row
-                    .config
-                    .account_id_aliases
-                    .values()
-                    .any(|v| v == &acct.id)
             {
-                state_row
-                    .config
-                    .account_id_aliases
-                    .insert(local_id.clone(), acct.id.clone());
-                aliases_changed = true;
+                remote_dedup_groups
+                    .entry(crate::storage::e2ee_sync::account_dedup_key(&acct))
+                    .or_default()
+                    .push(acct.id);
+            }
+        }
+
+        let existing_records: std::collections::HashMap<String, E2eeSyncRecordRow> = svc
+            .storage()
+            .list_e2ee_sync_records()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (r.record_key.clone(), r))
+            .collect();
+
+        for (dedup_key, mut remote_ids) in remote_dedup_groups {
+            if remote_ids.len() != 1 {
+                continue;
+            }
+            let remote_id = remote_ids.remove(0);
+            let Some(local_id) = local_by_dedup.get(&dedup_key) else {
+                continue;
+            };
+            if local_id == &remote_id || local_ids.contains(&remote_id) {
+                continue;
+            }
+            if state_row
+                .config
+                .account_id_aliases
+                .values()
+                .any(|v| v == &remote_id)
+            {
+                continue;
+            }
+            match state_row.config.account_id_aliases.get(local_id).cloned() {
+                None => {
+                    state_row
+                        .config
+                        .account_id_aliases
+                        .insert(local_id.clone(), remote_id);
+                    aliases_changed = true;
+                }
+                Some(existing_vault_id) => {
+                    // If the previously aliased vault account was deleted remotely and the
+                    // user later re-added the same mailbox with a new vault UUID, rebind
+                    // cleanly to the new live remote UUID instead of creating a duplicate.
+                    let existing_key = format!("{}:{existing_vault_id}", record_kinds::ACCOUNT);
+                    let existing_is_live = remote
+                        .records
+                        .get(&existing_key)
+                        .is_some_and(|env| !env.deleted);
+                    if !existing_is_live {
+                        // Preserve suppression of stale local account `local_id` across the
+                        // rebind (`V1 -> V2`) via local-only `pending_rebound_accounts` so
+                        // `collect_local_records` does not mint a newer local HLC that
+                        // clobbers the newly re-added remote `V2` (and never publishes a
+                        // phantom `account:{local_id}` tombstone to the remote vault).
+                        let prior_tombstoned = existing_records
+                            .get(&existing_key)
+                            .is_some_and(|r| r.deleted && !r.dirty)
+                            || remote
+                                .records
+                                .get(&existing_key)
+                                .is_some_and(|env| env.deleted);
+                        let local_key = format!("{}:{local_id}", record_kinds::ACCOUNT);
+                        let local_dirty_live = existing_records
+                            .get(&local_key)
+                            .is_some_and(|r| r.dirty && !r.deleted)
+                            || existing_records
+                                .get(&existing_key)
+                                .is_some_and(|r| r.dirty && !r.deleted);
+                        if prior_tombstoned && !local_dirty_live {
+                            state_row
+                                .config
+                                .pending_rebound_accounts
+                                .insert(remote_id.clone());
+                        }
+                        state_row
+                            .config
+                            .account_id_aliases
+                            .insert(local_id.clone(), remote_id);
+                        aliases_changed = true;
+                    }
+                }
             }
         }
         if aliases_changed && let Ok(mut latest) = svc.storage().ensure_e2ee_sync_state() {
             latest.config.account_id_aliases = state_row.config.account_id_aliases.clone();
+            latest.config.pending_rebound_accounts =
+                state_row.config.pending_rebound_accounts.clone();
             let _ = svc.storage().save_e2ee_sync_state(&latest);
         }
     }
@@ -3834,7 +4584,7 @@ impl CloudSyncManager {
                 transport
                     .put_blob(blob_id, encrypted)
                     .await
-                    .map_err(|e| e.to_app_error())?;
+                    .map_err(|e| self.map_transport_err(e))?;
                 let service = self.upgrade_service()?;
                 let svc = lock_service(&service);
                 let _ = svc
@@ -3881,12 +4631,8 @@ impl CloudSyncManager {
         let mut row = svc.storage().ensure_e2ee_sync_state()?;
         row.last_hlc = next_hlc.encode();
         row.last_synced_hlc = Some(next_hlc.encode());
-        if let Some(etag) = put_outcome.etag {
-            row.last_remote_etag = Some(etag);
-        }
-        if let Some(updated_at) = put_outcome.updated_at {
-            row.last_remote_updated_at = Some(updated_at);
-        }
+        row.last_remote_etag = put_outcome.etag;
+        row.last_remote_updated_at = put_outcome.updated_at;
         row.config.last_remote_meta = Some(remote_meta);
         if let Some(created_id) = put_outcome.created_gist_id {
             match &mut row.config.backend {
@@ -3982,33 +4728,45 @@ impl CloudSyncManager {
         recovery_key: Option<&SecretValue>,
         strategy: E2eeMergeStrategy,
     ) -> Result<E2eeBackupImportOutcome, AppError> {
-        let (unlock, snapshot_passphrase) = backup_unlock(passphrase, recovery_key)?;
-        let settings = self.settings_store();
-        let (outcome, settings_rev, affected, offline_only) = {
-            let service = self.upgrade_service()?;
-            let mut svc = lock_service(&service);
-            import_backup_bytes(
-                &mut svc,
-                &settings,
-                &*self.secrets,
-                &self.data_dir,
-                bytes,
-                unlock,
-                &snapshot_passphrase,
-                strategy,
-            )?
-        };
-        if !affected.is_empty() || !offline_only.is_empty() {
-            (self.on_accounts_reconcile)(&affected, &offline_only);
+        let started = Instant::now();
+        let res: Result<E2eeBackupImportOutcome, AppError> = (|| {
+            let (unlock, snapshot_passphrase) = backup_unlock(passphrase, recovery_key)?;
+            let settings = self.settings_store();
+            let (outcome, settings_rev, affected, offline_only) = {
+                let service = self.upgrade_service()?;
+                let mut svc = lock_service(&service);
+                import_backup_bytes(
+                    &mut svc,
+                    &settings,
+                    &*self.secrets,
+                    &self.data_dir,
+                    bytes,
+                    unlock,
+                    &snapshot_passphrase,
+                    strategy,
+                )?
+            };
+            if !affected.is_empty() || !offline_only.is_empty() {
+                (self.on_accounts_reconcile)(&affected, &offline_only);
+            }
+            if settings_rev.is_some() {
+                (self.on_settings_reconcile)();
+                self.rethread_notify.notify_one();
+            }
+            if let Ok(st) = self.status() {
+                self.emit_status(st, outcome.applied_records, settings_rev);
+            }
+            Ok(outcome)
+        })();
+        if let Err(ref err) = res {
+            self.emit_sync_diagnostic(DiagnosticEvent::E2eeSyncFailure {
+                backend: None,
+                operation: E2eeSyncOperation::BackupImport,
+                code: err.code,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+            });
         }
-        if settings_rev.is_some() {
-            (self.on_settings_reconcile)();
-            self.rethread_notify.notify_one();
-        }
-        if let Ok(st) = self.status() {
-            self.emit_status(st, outcome.applied_records, settings_rev);
-        }
-        Ok(outcome)
+        res
     }
 }
 
@@ -7710,9 +8468,9 @@ mod integration_tests {
             }
             other => panic!("unexpected auth: {other:?}"),
         }
-        let (_, needing_security) = dst_svc
+        let (_, _, needing_security) = dst_svc
             .storage()
-            .account_attention_lists(&*dst_secrets)
+            .account_attention_lists(&*dst_secrets, false)
             .unwrap();
         assert!(
             needing_security
@@ -10192,6 +10950,2804 @@ mod integration_tests {
             b_after_restore.keys[0].has_secret,
             "restore_from_remote must NEVER destroy a local private key"
         );
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn passphrase_repack_and_clear_secrets_survive_false_412_and_guard_concurrent_slot_and_foreign_records()
+     {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        #[derive(Default)]
+        struct DavState {
+            ver: u64,
+            bytes: Option<Vec<u8>>,
+            // When true, rejects every PUT carrying `If-Match:` with 412 while keeping the same ETag.
+            false_412_on_if_match: bool,
+            // One-shot hook: on the next conditional PUT, mutate the stored doc's passphrase slot
+            // and return 412 to simulate concurrent passphrase rotation on another device.
+            swap_passphrase_slot_once: bool,
+        }
+
+        let dav = Arc::new(Mutex::new(DavState::default()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let dav_bg = dav.clone();
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let dav = dav_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 8192];
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    loop {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            let head = String::from_utf8_lossy(&buf[..pos]);
+                            for line in head.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.eq_ignore_ascii_case("content-length")
+                                {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end
+                            && buf.len() >= end + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let Some(end) = header_end else { return };
+                    let head_str = String::from_utf8_lossy(&buf[..end]);
+                    let first = head_str.lines().next().unwrap_or("");
+                    let method = first.split_whitespace().next().unwrap_or("GET");
+                    let has_if_match = head_str
+                        .lines()
+                        .skip(1)
+                        .any(|l| l.to_ascii_lowercase().starts_with("if-match:"));
+                    let body = &buf[end..buf.len().min(end + content_len)];
+
+                    let (resp_head, resp_body) = match method {
+                        "PUT" => {
+                            let mut st = dav.lock().unwrap();
+                            if st.swap_passphrase_slot_once && has_if_match {
+                                st.swap_passphrase_slot_once = false;
+                                if let Some(ref raw) = st.bytes {
+                                    let mut doc: SyncDocument =
+                                        serde_json::from_slice(raw).unwrap();
+                                    if let Some(slot) =
+                                        doc.key_slots.iter_mut().find(|s| s.kind == "passphrase")
+                                    {
+                                        slot.kdf.salt_b64 = "Y29uY3VycmVudHNhbHQxMjM=".to_owned();
+                                    }
+                                    st.bytes = Some(serde_json::to_vec(&doc).unwrap());
+                                    st.ver += 1;
+                                }
+                                (
+                                    "HTTP/1.1 412 Precondition Failed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                                        .to_owned(),
+                                    Vec::new(),
+                                )
+                            } else if st.false_412_on_if_match && has_if_match {
+                                (
+                                    "HTTP/1.1 412 Precondition Failed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                                        .to_owned(),
+                                    Vec::new(),
+                                )
+                            } else {
+                                st.ver += 1;
+                                st.bytes = Some(body.to_vec());
+                                (
+                                    format!(
+                                        "HTTP/1.1 201 Created\r\nETag: \"v{}\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                                        st.ver
+                                    ),
+                                    Vec::new(),
+                                )
+                            }
+                        }
+                        "GET" => {
+                            let st = dav.lock().unwrap();
+                            match &st.bytes {
+                                Some(b) => (
+                                    format!(
+                                        "HTTP/1.1 200 OK\r\nETag: \"v{}\"\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                                        st.ver,
+                                        b.len()
+                                    ),
+                                    b.clone(),
+                                ),
+                                None => (
+                                    "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                                        .to_owned(),
+                                    Vec::new(),
+                                ),
+                            }
+                        }
+                        _ => (
+                            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                                .to_owned(),
+                            Vec::new(),
+                        ),
+                    };
+                    let _ = sock.write_all(resp_head.as_bytes()).await;
+                    if !resp_body.is_empty() {
+                        let _ = sock.write_all(&resp_body).await;
+                    }
+                });
+            }
+        });
+
+        let make_cfg = |secrets_on: bool| E2eeSyncConfigInput {
+            backend: Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("dav-pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            }),
+            categories: model::E2eeSyncCategories {
+                secrets: secrets_on,
+                ..model::E2eeSyncCategories::default()
+            },
+            auto_sync: false,
+            route: ServiceRoute::Direct,
+            route_password: SecretUpdate::Keep,
+        };
+
+        let noop: Events = Arc::new(|_: &CoreEvent| {});
+        let dir_a = TempDir::new().unwrap();
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop.clone(),
+        )
+        .unwrap();
+        core_a
+            .create_account(make_imap_account_request(
+                "cas@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        core_a.e2ee_sync().save_config(make_cfg(true)).unwrap();
+        let init = core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("pass-1".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+        let recovery_phrase = match init {
+            E2eeSetupOrUnlockOutcome::Ready {
+                recovery_key: Some(rk),
+                ..
+            } => rk.words.join(" "),
+            other => panic!("expected Ready with recovery key, got {other:?}"),
+        };
+
+        // Enable false-412 proxy mode: change_passphrase, reset_passphrase, and clear_remote_secrets
+        // MUST all recover via CAS re-fetch + unconditional escape instead of failing with SyncRemoteConflict.
+        dav.lock().unwrap().false_412_on_if_match = true;
+
+        core_a
+            .e2ee_sync()
+            .change_passphrase(E2eeChangePassphraseRequest {
+                current_passphrase: Some(SecretValue::new("pass-1".into())),
+                new_passphrase: SecretValue::new("pass-2".into()),
+            })
+            .await
+            .unwrap();
+
+        core_a
+            .e2ee_sync()
+            .reset_passphrase(E2eeResetPassphraseRequest {
+                recovery_key: SecretValue::new(recovery_phrase),
+                new_passphrase: SecretValue::new("pass-3".into()),
+            })
+            .await
+            .unwrap();
+
+        let cleared = core_a.e2ee_sync().clear_remote_secrets().await.unwrap();
+        assert!(!cleared.categories.secrets);
+
+        // H1 check: Device B joins with pass-3 and pushes a new tag while Device A is behind.
+        // When Device A runs `change_passphrase` on that newer remote doc, A's `last_remote_etag`
+        // MUST be cleared to `None` so Device A's next probe/sync pulls Device B's tag.
+        dav.lock().unwrap().false_412_on_if_match = false;
+        let dir_b = TempDir::new().unwrap();
+        let core_b = crate::MailxCore::open(
+            dir_b.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop,
+        )
+        .unwrap();
+        core_b.e2ee_sync().save_config(make_cfg(false)).unwrap();
+        core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("pass-3".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+        core_b
+            .create_mail_tag(
+                &crate::mail::CreateMailTagRequest {
+                    name: "FromB".into(),
+                    color: "#ef4444".into(),
+                },
+                crate::events::MailChangeSource::User,
+            )
+            .unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+
+        core_a
+            .e2ee_sync()
+            .change_passphrase(E2eeChangePassphraseRequest {
+                current_passphrase: Some(SecretValue::new("pass-3".into())),
+                new_passphrase: SecretValue::new("pass-4".into()),
+            })
+            .await
+            .unwrap();
+        {
+            let svc_arc = core_a.e2ee_sync().service.upgrade().unwrap();
+            let svc = lock_service(&svc_arc);
+            let row = svc.storage().ensure_e2ee_sync_state().unwrap();
+            assert!(
+                row.last_remote_etag.is_none(),
+                "repacking a foreign remote revision must clear last_remote_etag so unapplied records are pulled"
+            );
+        }
+        // Lightweight probe sync (force_pull=false) MUST pull Device B's tag now!
+        core_a
+            .e2ee_sync()
+            .run_sync_internal(
+                false,
+                E2eeMergeStrategy::Merge,
+                false,
+                E2eeSyncOperation::Probe,
+            )
+            .await
+            .unwrap();
+        assert!(
+            core_a
+                .list_mail_tags()
+                .unwrap()
+                .iter()
+                .any(|t| t.name == "FromB"),
+            "Device A must pull unapplied foreign tag after passphrase repack"
+        );
+
+        // H2 check: concurrent passphrase slot rotation on retry MUST fail with SyncRemoteConflict.
+        dav.lock().unwrap().swap_passphrase_slot_once = true;
+        let err = core_a
+            .e2ee_sync()
+            .change_passphrase(E2eeChangePassphraseRequest {
+                current_passphrase: Some(SecretValue::new("pass-4".into())),
+                new_passphrase: SecretValue::new("pass-5".into()),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::SyncRemoteConflict);
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn beta1_appearance_boolean_wire_compat_preserves_local_fields_and_converges_without_hlc_churn()
+     {
+        use crate::settings::{
+            AppearanceSettings, ListDensity, NowAmbientMode, NowSettings, QuoteFoldMode, ThemeMode,
+        };
+        use serde::{Deserialize, Serialize};
+
+        // Exact wire schema of released `mobile-v0.1.0-beta.1` (`fold_quoted_replies: bool`).
+        #[derive(Debug, Deserialize, Serialize)]
+        #[serde(rename_all = "camelCase", default)]
+        struct Beta1AppearanceSettings {
+            theme: ThemeMode,
+            list_density: ListDensity,
+            interface_font_size: u32,
+            fold_quoted_replies: bool,
+        }
+        impl Default for Beta1AppearanceSettings {
+            fn default() -> Self {
+                Self {
+                    theme: ThemeMode::System,
+                    list_density: ListDensity::Comfortable,
+                    interface_font_size: 16,
+                    fold_quoted_replies: true,
+                }
+            }
+        }
+
+        let (addr, server_task) = spawn_mock_webdav().await;
+        let noop: Events = Arc::new(|_: &CoreEvent| {});
+        let make_cfg = || E2eeSyncConfigInput {
+            backend: Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("dav-pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            }),
+            categories: model::E2eeSyncCategories::default(),
+            auto_sync: false,
+            route: ServiceRoute::Direct,
+            route_password: SecretUpdate::Keep,
+        };
+
+        let dir_a = TempDir::new().unwrap();
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop.clone(),
+        )
+        .unwrap();
+        let init_patch = SettingsPatch {
+            appearance: Some(AppearanceSettings {
+                fold_quoted_replies: QuoteFoldMode::ConversationOnly,
+                window_translucency: true,
+                ..Default::default()
+            }),
+            now: Some(NowSettings {
+                ambient_mode: NowAmbientMode::Static,
+                ambient_scene: "aurora".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        core_a
+            .e2ee_sync()
+            .settings_store()
+            .patch(init_patch.clone())
+            .unwrap();
+        core_a.notify_settings_patch_dirty(&init_patch);
+        core_a.e2ee_sync().save_config(make_cfg()).unwrap();
+        core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("compat-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        // Fetch raw remote document and verify `pref_appearance:singleton` decrypts into BOTH
+        // `Beta1AppearanceSettings` (boolean true) AND carries `quoteFoldMode: "conversationOnly"`.
+        let transport = WebDavTransport::new(
+            &format!("http://{addr}/dav/"),
+            "mailx/mailx-sync.v1.json",
+            "alice".into(),
+            Some(SecretValue::new("dav-pass".into())),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+        let raw = transport.fetch_document().await.unwrap().unwrap();
+        let doc: SyncDocument = serde_json::from_slice(&raw.bytes).unwrap();
+        let dek = unwrap_dek_with_passphrase(
+            &doc.vault_id,
+            doc.format_version,
+            &doc.key_slots,
+            "compat-pass",
+        )
+        .unwrap();
+        let env = doc.records.get("pref_appearance:singleton").unwrap();
+        let plain = crypto::decrypt_record(
+            &dek,
+            &doc.vault_id,
+            "pref_appearance:singleton",
+            &env.kind,
+            &env.id,
+            &env.hlc,
+            env.deleted,
+            env.schema_version,
+            &env.nonce_b64,
+            &env.ciphertext_b64,
+        )
+        .unwrap();
+        let raw_json: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+        assert_eq!(
+            raw_json["foldQuotedReplies"], "conversationOnly",
+            "ConversationOnly must emit native v0.10.0 string without downgrading v0.10.0 peers"
+        );
+        assert!(
+            raw_json.get("quoteFoldMode").is_none(),
+            "3-gen hybrid encoding must not emit a duplicate quoteFoldMode mirror key"
+        );
+
+        // Verify Always -> bool(true) and Never -> bool(false) decode cleanly on mobile-v0.1.0-beta.1
+        // without emitting `quoteFoldMode`.
+        for (mode, expected_bool) in [(QuoteFoldMode::Always, true), (QuoteFoldMode::Never, false)]
+        {
+            let mode_patch = SettingsPatch {
+                appearance: Some(AppearanceSettings {
+                    fold_quoted_replies: mode,
+                    window_translucency: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            core_a
+                .e2ee_sync()
+                .settings_store()
+                .patch(mode_patch.clone())
+                .unwrap();
+            core_a.notify_settings_patch_dirty(&mode_patch);
+            core_a.e2ee_sync().run_now().await.unwrap();
+
+            let raw_mode = transport.fetch_document().await.unwrap().unwrap();
+            let doc_mode: SyncDocument = serde_json::from_slice(&raw_mode.bytes).unwrap();
+            let env_mode = doc_mode.records.get("pref_appearance:singleton").unwrap();
+            let plain_mode = crypto::decrypt_record(
+                &dek,
+                &doc_mode.vault_id,
+                "pref_appearance:singleton",
+                &env_mode.kind,
+                &env_mode.id,
+                &env_mode.hlc,
+                env_mode.deleted,
+                env_mode.schema_version,
+                &env_mode.nonce_b64,
+                &env_mode.ciphertext_b64,
+            )
+            .unwrap();
+            let beta1_decoded: Beta1AppearanceSettings =
+                serde_json::from_slice(&plain_mode).unwrap();
+            assert_eq!(beta1_decoded.fold_quoted_replies, expected_bool);
+            let mode_json: serde_json::Value = serde_json::from_slice(&plain_mode).unwrap();
+            assert!(mode_json.get("quoteFoldMode").is_none());
+        }
+
+        // Restore local ConversationOnly before testing mobile-v0.1.0-beta.1 write preservation.
+        let restore_conv = SettingsPatch {
+            appearance: Some(AppearanceSettings {
+                fold_quoted_replies: QuoteFoldMode::ConversationOnly,
+                window_translucency: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        core_a
+            .e2ee_sync()
+            .settings_store()
+            .patch(restore_conv.clone())
+            .unwrap();
+        core_a.notify_settings_patch_dirty(&restore_conv);
+        core_a.e2ee_sync().run_now().await.unwrap();
+        let raw = transport.fetch_document().await.unwrap().unwrap();
+        let doc: SyncDocument = serde_json::from_slice(&raw.bytes).unwrap();
+        let latest_hlc =
+            HlcTimestamp::parse(&doc.records.get("pref_appearance:singleton").unwrap().hlc)
+                .unwrap();
+
+        // Now simulate `mobile-v0.1.0-beta.1` writing an update (theme=Dark, foldQuotedReplies=true,
+        // omitting `windowTranslucency` and `quoteFoldMode`) and a pre-ambient `pref_now` omitting `ambientMode`.
+        let mut mutated_doc = doc.clone();
+        let next_hlc = HlcTimestamp::tick(&latest_hlc, now_utc_ms() + 1_000, "beta1").encode();
+        let beta1_payload = serde_json::to_vec(&Beta1AppearanceSettings {
+            theme: ThemeMode::Dark,
+            list_density: ListDensity::Compact,
+            interface_font_size: 15,
+            fold_quoted_replies: true,
+        })
+        .unwrap();
+        let (nonce_b64, ciphertext_b64) = crypto::encrypt_record(
+            &dek,
+            &doc.vault_id,
+            "pref_appearance:singleton",
+            record_kinds::PREF_APPEARANCE,
+            "singleton",
+            &next_hlc,
+            false,
+            collector::CURRENT_SCHEMA_VERSION,
+            &beta1_payload,
+        )
+        .unwrap();
+        mutated_doc.records.insert(
+            "pref_appearance:singleton".to_owned(),
+            model::SyncRecordEnvelope {
+                kind: record_kinds::PREF_APPEARANCE.to_owned(),
+                id: "singleton".to_owned(),
+                schema_version: collector::CURRENT_SCHEMA_VERSION,
+                hlc: next_hlc,
+                deleted: false,
+                deleted_at_ms: None,
+                nonce_b64,
+                ciphertext_b64,
+            },
+        );
+        let now_hlc =
+            HlcTimestamp::tick(&HlcTimestamp::zero(), now_utc_ms() + 1_001, "beta1").encode();
+        let legacy_now_payload = br#"{"arrangement":"fixed","order":[],"hidden":[]}"#;
+        let (n_nonce, n_ct) = crypto::encrypt_record(
+            &dek,
+            &doc.vault_id,
+            "pref_now:singleton",
+            record_kinds::PREF_NOW,
+            "singleton",
+            &now_hlc,
+            false,
+            collector::CURRENT_SCHEMA_VERSION,
+            legacy_now_payload,
+        )
+        .unwrap();
+        mutated_doc.records.insert(
+            "pref_now:singleton".to_owned(),
+            model::SyncRecordEnvelope {
+                kind: record_kinds::PREF_NOW.to_owned(),
+                id: "singleton".to_owned(),
+                schema_version: collector::CURRENT_SCHEMA_VERSION,
+                hlc: now_hlc,
+                deleted: false,
+                deleted_at_ms: None,
+                nonce_b64: n_nonce,
+                ciphertext_b64: n_ct,
+            },
+        );
+        let signed = finalize_document(
+            &dek,
+            mutated_doc.vault_id,
+            mutated_doc.tombstone_gc_watermark_hlc,
+            mutated_doc.created_at_ms,
+            now_utc_ms(),
+            "beta1-device".into(),
+            E2eeDocumentSource::CloudSync,
+            mutated_doc.key_slots,
+            mutated_doc.records,
+            mutated_doc.inline_blobs,
+        )
+        .unwrap();
+        transport
+            .put_document(
+                serde_json::to_vec(&signed).unwrap(),
+                PutCondition::Unconditional,
+            )
+            .await
+            .unwrap();
+
+        // Device A pulls beta.1's write: Theme/Density update cleanly while ConversationOnly,
+        // window_translucency=true, and ambient_mode=Static are all preserved (M4)!
+        core_a.e2ee_sync().run_now().await.unwrap();
+        let snap = core_a.e2ee_sync().settings_store().get().unwrap().settings;
+        assert_eq!(snap.appearance.theme, ThemeMode::Dark);
+        assert_eq!(snap.appearance.list_density, ListDensity::Compact);
+        assert_eq!(
+            snap.appearance.fold_quoted_replies,
+            QuoteFoldMode::ConversationOnly
+        );
+        assert!(snap.appearance.window_translucency);
+        assert_eq!(snap.now.ambient_mode, NowAmbientMode::Static);
+        assert_eq!(snap.now.ambient_scene, "aurora");
+
+        // H6 convergence check: a second run_now MUST NOT tick `pref_appearance:singleton` HLC!
+        let hlc_after_round1 = {
+            let svc_arc = core_a.e2ee_sync().service.upgrade().unwrap();
+            let svc = lock_service(&svc_arc);
+            svc.storage()
+                .list_e2ee_sync_records()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.record_key == "pref_appearance:singleton")
+                .unwrap()
+                .hlc
+        };
+        core_a.e2ee_sync().run_now().await.unwrap();
+        let hlc_after_round2 = {
+            let svc_arc = core_a.e2ee_sync().service.upgrade().unwrap();
+            let svc = lock_service(&svc_arc);
+            svc.storage()
+                .list_e2ee_sync_records()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.record_key == "pref_appearance:singleton")
+                .unwrap()
+                .hlc
+        };
+        assert_eq!(
+            hlc_after_round1, hlc_after_round2,
+            "post-apply payload_hash must match collection byte-for-byte with zero HLC churn"
+        );
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn opaque_json_preserves_unknown_pref_fields_without_resurrecting_optional_fields_and_honours_remote_delete()
+     {
+        use crate::settings::{NowAmbientMode, NowArrangement, NowSettings};
+
+        let (addr, server_task) = spawn_mock_webdav().await;
+        let noop: Events = Arc::new(|_: &CoreEvent| {});
+        let dir = TempDir::new().unwrap();
+        let core = crate::MailxCore::open(
+            dir.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop,
+        )
+        .unwrap();
+        core.e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::Webdav {
+                    url: format!("http://{addr}/dav/"),
+                    remote_path: "mailx/mailx-sync.v1.json".into(),
+                    username: "alice".into(),
+                    password: SecretUpdate::Replace {
+                        value: SecretValue::new("dav-pass".into()),
+                    },
+                    allow_insecure_http: true,
+                    trusted_certificate: None,
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core.e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("opaque-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        let transport = WebDavTransport::new(
+            &format!("http://{addr}/dav/"),
+            "mailx/mailx-sync.v1.json",
+            "alice".into(),
+            Some(SecretValue::new("dav-pass".into())),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+        let raw = transport.fetch_document().await.unwrap().unwrap();
+        let mut doc: SyncDocument = serde_json::from_slice(&raw.bytes).unwrap();
+        let dek = unwrap_dek_with_passphrase(
+            &doc.vault_id,
+            doc.format_version,
+            &doc.key_slots,
+            "opaque-pass",
+        )
+        .unwrap();
+
+        let push_now_json = |base_doc: &SyncDocument, hlc: &str, json_val: &serde_json::Value| {
+            let mut next = base_doc.clone();
+            let plain = serde_json::to_vec(json_val).unwrap();
+            let (nonce_b64, ciphertext_b64) = crypto::encrypt_record(
+                &dek,
+                &next.vault_id,
+                "pref_now:singleton",
+                record_kinds::PREF_NOW,
+                "singleton",
+                hlc,
+                false,
+                collector::CURRENT_SCHEMA_VERSION,
+                &plain,
+            )
+            .unwrap();
+            next.records.insert(
+                "pref_now:singleton".to_owned(),
+                model::SyncRecordEnvelope {
+                    kind: record_kinds::PREF_NOW.to_owned(),
+                    id: "singleton".to_owned(),
+                    schema_version: collector::CURRENT_SCHEMA_VERSION,
+                    hlc: hlc.to_owned(),
+                    deleted: false,
+                    deleted_at_ms: None,
+                    nonce_b64,
+                    ciphertext_b64,
+                },
+            );
+            finalize_document(
+                &dek,
+                next.vault_id,
+                next.tombstone_gc_watermark_hlc,
+                next.created_at_ms,
+                now_utc_ms(),
+                "future-device".into(),
+                E2eeDocumentSource::CloudSync,
+                next.key_slots,
+                next.records,
+                next.inline_blobs,
+            )
+            .unwrap()
+        };
+
+        // 1. Remote future client writes unknown `"futureWidgetDensity": 42` + optional
+        //    `skip_serializing_if` field `ambientScene: "aurora"`.
+        let with_unknown = serde_json::json!({
+            "arrangement": "auto",
+            "order": [],
+            "hidden": [],
+            "ambientMode": "full",
+            "ambientScene": "aurora",
+            "futureWidgetDensity": 42
+        });
+        let hlc_remote_1 =
+            HlcTimestamp::tick(&HlcTimestamp::zero(), now_utc_ms() + 1_000, "future").encode();
+        doc = push_now_json(&doc, &hlc_remote_1, &with_unknown);
+        transport
+            .put_document(
+                serde_json::to_vec(&doc).unwrap(),
+                PutCondition::Unconditional,
+            )
+            .await
+            .unwrap();
+
+        core.e2ee_sync().run_now().await.unwrap();
+        assert_eq!(
+            core.e2ee_sync()
+                .settings_store()
+                .get()
+                .unwrap()
+                .settings
+                .now
+                .ambient_scene,
+            "aurora"
+        );
+
+        // 2. Local device clears `skip_serializing_if` field `ambientScene = ""` and changes
+        //    arrangement -> pushed payload MUST preserve `futureWidgetDensity: 42` AND NOT
+        //    resurrect `ambientScene: "aurora"` (C1)!
+        let clear_patch = SettingsPatch {
+            now: Some(NowSettings {
+                arrangement: NowArrangement::Fixed,
+                ambient_mode: NowAmbientMode::Full,
+                ambient_scene: String::new(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        core.e2ee_sync()
+            .settings_store()
+            .patch(clear_patch.clone())
+            .unwrap();
+        core.notify_settings_patch_dirty(&clear_patch);
+        core.e2ee_sync().run_now().await.unwrap();
+
+        let after_local_raw = transport.fetch_document().await.unwrap().unwrap();
+        let after_local_doc: SyncDocument = serde_json::from_slice(&after_local_raw.bytes).unwrap();
+        let env = after_local_doc.records.get("pref_now:singleton").unwrap();
+        let plain = crypto::decrypt_record(
+            &dek,
+            &after_local_doc.vault_id,
+            "pref_now:singleton",
+            &env.kind,
+            &env.id,
+            &env.hlc,
+            env.deleted,
+            env.schema_version,
+            &env.nonce_b64,
+            &env.ciphertext_b64,
+        )
+        .unwrap();
+        let pushed_val: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+        assert_eq!(pushed_val["futureWidgetDensity"], 42);
+        assert!(
+            pushed_val.get("ambientScene").is_none(),
+            "cleared skip_serializing_if field must not resurrect via opaque map: {pushed_val}"
+        );
+
+        // 3. Remote future client later removes `futureWidgetDensity` -> local opaque map MUST replace wholesale (M3).
+        let without_unknown = serde_json::json!({
+            "arrangement": "auto",
+            "order": [],
+            "hidden": [],
+            "ambientMode": "static"
+        });
+        let prev_hlc = HlcTimestamp::parse(&env.hlc).unwrap();
+        let hlc_remote_2 = HlcTimestamp::tick(&prev_hlc, now_utc_ms() + 3_000, "future").encode();
+        let doc2 = push_now_json(&after_local_doc, &hlc_remote_2, &without_unknown);
+        transport
+            .put_document(
+                serde_json::to_vec(&doc2).unwrap(),
+                PutCondition::Unconditional,
+            )
+            .await
+            .unwrap();
+        core.e2ee_sync().run_now().await.unwrap();
+
+        let edit2_patch = SettingsPatch {
+            now: Some(NowSettings {
+                arrangement: NowArrangement::Fixed,
+                ambient_mode: NowAmbientMode::Static,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        core.e2ee_sync()
+            .settings_store()
+            .patch(edit2_patch.clone())
+            .unwrap();
+        core.notify_settings_patch_dirty(&edit2_patch);
+        core.e2ee_sync().run_now().await.unwrap();
+
+        let after_del_raw = transport.fetch_document().await.unwrap().unwrap();
+        let after_del_doc: SyncDocument = serde_json::from_slice(&after_del_raw.bytes).unwrap();
+        let env2 = after_del_doc.records.get("pref_now:singleton").unwrap();
+        let plain2 = crypto::decrypt_record(
+            &dek,
+            &after_del_doc.vault_id,
+            "pref_now:singleton",
+            &env2.kind,
+            &env2.id,
+            &env2.hlc,
+            env2.deleted,
+            env2.schema_version,
+            &env2.nonce_b64,
+            &env2.ciphertext_b64,
+        )
+        .unwrap();
+        let pushed_val2: serde_json::Value = serde_json::from_slice(&plain2).unwrap();
+        assert!(
+            pushed_val2.get("futureWidgetDensity").is_none(),
+            "deleted remote unknown field must not survive wholesale replacement: {pushed_val2}"
+        );
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn fail_closed_prevalidation_aborts_corrupt_record_without_mutating_local_state() {
+        let (addr, server_task) = spawn_mock_webdav().await;
+        let noop: Events = Arc::new(|_: &CoreEvent| {});
+        let make_cfg = || E2eeSyncConfigInput {
+            backend: Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("dav-pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            }),
+            categories: model::E2eeSyncCategories::default(),
+            auto_sync: false,
+            route: ServiceRoute::Direct,
+            route_password: SecretUpdate::Keep,
+        };
+
+        let dir_a = TempDir::new().unwrap();
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop.clone(),
+        )
+        .unwrap();
+        core_a
+            .create_account(make_imap_account_request(
+                "atomic@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        core_a.e2ee_sync().save_config(make_cfg()).unwrap();
+        core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("atomic-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        // Corrupt `pref_appearance:singleton` inside an otherwise validly encrypted & MAC'd doc
+        // that also contains a valid `account` record.
+        let transport = WebDavTransport::new(
+            &format!("http://{addr}/dav/"),
+            "mailx/mailx-sync.v1.json",
+            "alice".into(),
+            Some(SecretValue::new("dav-pass".into())),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+        let raw = transport.fetch_document().await.unwrap().unwrap();
+        let mut doc: SyncDocument = serde_json::from_slice(&raw.bytes).unwrap();
+        let dek = unwrap_dek_with_passphrase(
+            &doc.vault_id,
+            doc.format_version,
+            &doc.key_slots,
+            "atomic-pass",
+        )
+        .unwrap();
+        let bad_hlc = "9999999999999-0001-corrupt".to_owned();
+        let (nonce_b64, ciphertext_b64) = crypto::encrypt_record(
+            &dek,
+            &doc.vault_id,
+            "pref_appearance:singleton",
+            record_kinds::PREF_APPEARANCE,
+            "singleton",
+            &bad_hlc,
+            false,
+            collector::CURRENT_SCHEMA_VERSION,
+            br#"{"theme": 99999}"#,
+        )
+        .unwrap();
+        doc.records.insert(
+            "pref_appearance:singleton".to_owned(),
+            model::SyncRecordEnvelope {
+                kind: record_kinds::PREF_APPEARANCE.to_owned(),
+                id: "singleton".to_owned(),
+                schema_version: collector::CURRENT_SCHEMA_VERSION,
+                hlc: bad_hlc,
+                deleted: false,
+                deleted_at_ms: None,
+                nonce_b64,
+                ciphertext_b64,
+            },
+        );
+        let signed = finalize_document(
+            &dek,
+            doc.vault_id,
+            doc.tombstone_gc_watermark_hlc,
+            doc.created_at_ms,
+            now_utc_ms(),
+            "corrupt-dev".into(),
+            E2eeDocumentSource::CloudSync,
+            doc.key_slots,
+            doc.records,
+            doc.inline_blobs,
+        )
+        .unwrap();
+        transport
+            .put_document(
+                serde_json::to_vec(&signed).unwrap(),
+                PutCondition::Unconditional,
+            )
+            .await
+            .unwrap();
+
+        // Device B attempts unlock+sync -> MUST fail with SyncCorruptData and leave local accounts empty!
+        let dir_b = TempDir::new().unwrap();
+        let core_b = crate::MailxCore::open(
+            dir_b.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop,
+        )
+        .unwrap();
+        core_b.e2ee_sync().save_config(make_cfg()).unwrap();
+        let err = core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("atomic-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::SyncCorruptData);
+        assert!(
+            core_b.accounts().unwrap().list().unwrap().is_empty(),
+            "Fail-Closed pre-validation must prevent partial account creation when another record is corrupt"
+        );
+        {
+            let svc_arc = core_b.e2ee_sync().service.upgrade().unwrap();
+            let svc = lock_service(&svc_arc);
+            assert!(
+                svc.storage().list_e2ee_sync_records().unwrap().is_empty(),
+                "Fail-Closed abort must not leave half-written e2ee_sync_records"
+            );
+        }
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn tombstoned_oauth_account_excluded_from_attention_and_readd_rebinds_cleanly() {
+        let (addr, server_task) = spawn_mock_webdav().await;
+        let noop: Events = Arc::new(|_: &CoreEvent| {});
+        let make_cfg = || E2eeSyncConfigInput {
+            backend: Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("dav-pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            }),
+            categories: model::E2eeSyncCategories::default(),
+            auto_sync: false,
+            route: ServiceRoute::Direct,
+            route_password: SecretUpdate::Keep,
+        };
+        let make_oauth_payload = |id: &str| crate::storage::e2ee_sync::SyncedAccountPayload {
+            id: id.to_owned(),
+            display_name: "Outlook".into(),
+            color: Some("#0078d4".into()),
+            sender_name: Some("Alice".into()),
+            use_provider_icon: true,
+            icon: None,
+            icon_blob_size: None,
+            sync_window: None,
+            sync_interval: None,
+            email_address: "alice@outlook.com".into(),
+            provider_id: Some("microsoft-personal".into()),
+            reply_to: None,
+            bcc: Vec::new(),
+            connection: MailConnection::ImapSmtp {
+                imap: ConnectionConfig {
+                    host: "outlook.office365.com".into(),
+                    port: 993,
+                    tls: TlsMode::Implicit,
+                    username: "alice@outlook.com".into(),
+                    trusted_certificate: None,
+                },
+                smtp: ConnectionConfig {
+                    host: "smtp.office365.com".into(),
+                    port: 587,
+                    tls: TlsMode::StartTls,
+                    username: "alice@outlook.com".into(),
+                    trusted_certificate: None,
+                },
+            },
+            shared_password: false,
+            oauth_binding: Some(crate::auth::GrantBinding {
+                provider_id: "microsoft-personal".into(),
+                issuer: "https://login.microsoftonline.com/consumers/v2.0".into(),
+                client_registration_id: "ms-client".into(),
+                client_id: "ms-client-id".into(),
+                subject: "sub-alice".into(),
+                mailbox: "alice@outlook.com".into(),
+                grant_id: format!("grant-{id}"),
+                generation: 1,
+                resource: None,
+                scopes: vec!["offline_access".into()],
+            }),
+            route: RouteConfig::Direct,
+            has_dangerous_connection: false,
+            certificate_pins_synced: true,
+        };
+
+        let dir_a = TempDir::new().unwrap();
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop.clone(),
+        )
+        .unwrap();
+        let oauth_id_1 = Uuid::new_v4().to_string();
+        core_a
+            .accounts()
+            .unwrap()
+            .storage_mut()
+            .apply_synced_account(&make_oauth_payload(&oauth_id_1), &now_rfc3339())
+            .unwrap();
+        core_a.e2ee_sync().save_config(make_cfg()).unwrap();
+        core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("oauth-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        // Device B joins -> receives Outlook account without refresh token -> shows up in attention lists.
+        let dir_b = TempDir::new().unwrap();
+        let core_b = crate::MailxCore::open(
+            dir_b.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop,
+        )
+        .unwrap();
+        core_b.e2ee_sync().save_config(make_cfg()).unwrap();
+        core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("oauth-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+        let st_b1 = core_b.e2ee_sync().status().unwrap();
+        assert_eq!(st_b1.accounts_needing_oauth_ids, vec![oauth_id_1.clone()]);
+        assert_eq!(st_b1.accounts_needing_oauth.len(), 1);
+
+        // Device A deletes Outlook account and syncs tombstone -> Device B keeps local mailbox data
+        // but EXCLUDES the tombstoned account from `accounts_needing_oauth` and `accounts_needing_oauth_ids`.
+        let rev_a = core_a
+            .accounts()
+            .unwrap()
+            .get(&oauth_id_1)
+            .unwrap()
+            .revision;
+        core_a
+            .remove_account(RemoveAccountRequest {
+                account_id: oauth_id_1.clone(),
+                expected_revision: rev_a,
+                confirm_authoritative_destroy: false,
+            })
+            .unwrap();
+        core_a.e2ee_sync().run_now().await.unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+
+        let st_b2 = core_b.e2ee_sync().status().unwrap();
+        assert!(
+            st_b2.accounts_needing_oauth.is_empty(),
+            "remotely tombstoned OAuth account must be excluded from accounts_needing_oauth: {:?}",
+            st_b2.accounts_needing_oauth
+        );
+        assert!(st_b2.accounts_needing_oauth_ids.is_empty());
+        assert_eq!(core_b.accounts().unwrap().list().unwrap().len(), 1);
+
+        // Device A re-adds the same Outlook email under a brand-new UUID and syncs ->
+        // Device B rebinds cleanly via `account_id_aliases` without creating a duplicate local account!
+        let oauth_id_2 = Uuid::new_v4().to_string();
+        core_a
+            .accounts()
+            .unwrap()
+            .storage_mut()
+            .apply_synced_account(&make_oauth_payload(&oauth_id_2), &now_rfc3339())
+            .unwrap();
+        core_a
+            .e2ee_sync()
+            .notify_local_dirty(record_kinds::ACCOUNT, &oauth_id_2, false);
+        core_a.e2ee_sync().run_now().await.unwrap();
+
+        core_b.e2ee_sync().run_now().await.unwrap();
+        assert_eq!(
+            core_b.accounts().unwrap().list().unwrap().len(),
+            1,
+            "re-adding a previously tombstoned account must rebind local UUID instead of duplicating"
+        );
+        let st_b3 = core_b.e2ee_sync().status().unwrap();
+        assert_eq!(
+            st_b3.accounts_needing_oauth_ids,
+            vec![oauth_id_1.clone()],
+            "rebound live account must reappear in accounts_needing_oauth_ids with its local account ID"
+        );
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn e2ee_sync_emits_zero_pii_failure_and_recovery_diagnostics() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        type StoredDoc = Arc<Mutex<Option<(u64, Vec<u8>)>>>;
+        let fail_with_429 = Arc::new(Mutex::new(false));
+        let stored: StoredDoc = Arc::new(Mutex::new(None));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let fail_bg = fail_with_429.clone();
+        let stored_bg = stored.clone();
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let fail = fail_bg.clone();
+                let stored = stored_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 8192];
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    loop {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            let head = String::from_utf8_lossy(&buf[..pos]);
+                            for line in head.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.eq_ignore_ascii_case("content-length")
+                                {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end
+                            && buf.len() >= end + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let Some(end) = header_end else { return };
+                    if *fail.lock().unwrap() {
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 30\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                            .await;
+                        return;
+                    }
+                    let head_str = String::from_utf8_lossy(&buf[..end]);
+                    let method = head_str
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().next())
+                        .unwrap_or("GET");
+                    let body = &buf[end..buf.len().min(end + content_len)];
+                    match method {
+                        "PUT" => {
+                            let ver = {
+                                let mut g = stored.lock().unwrap();
+                                let next = g.as_ref().map(|(v, _)| v + 1).unwrap_or(1);
+                                *g = Some((next, body.to_vec()));
+                                next
+                            };
+                            let _ = sock
+                                .write_all(
+                                    format!("HTTP/1.1 201 Created\r\nETag: \"v{ver}\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                                        .as_bytes(),
+                                )
+                                .await;
+                        }
+                        "GET" => {
+                            let data = stored.lock().unwrap().clone();
+                            match data {
+                                Some((ver, bytes)) => {
+                                    let _ = sock
+                                        .write_all(
+                                            format!("HTTP/1.1 200 OK\r\nETag: \"v{ver}\"\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", bytes.len())
+                                                .as_bytes(),
+                                        )
+                                        .await;
+                                    let _ = sock.write_all(&bytes).await;
+                                }
+                                None => {
+                                    let _ = sock
+                                        .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                                        .await;
+                                }
+                            }
+                        }
+                        _ => {
+                            let _ = sock
+                                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let dir = TempDir::new().unwrap();
+        let core = crate::MailxCore::open(
+            dir.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        )
+        .unwrap();
+        let captured: Arc<Mutex<Vec<DiagnosticEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let cap_bg = captured.clone();
+        core.accounts()
+            .unwrap()
+            .set_diagnostics(Some(Arc::new(move |ev| {
+                cap_bg.lock().unwrap().push(ev);
+            })));
+
+        core.e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::Webdav {
+                    url: format!("http://{addr}/dav/"),
+                    remote_path: "mailx/mailx-sync.v1.json".into(),
+                    username: "secret-user@example.test".into(),
+                    password: SecretUpdate::Replace {
+                        value: SecretValue::new("secret-pw".into()),
+                    },
+                    allow_insecure_http: true,
+                    trusted_certificate: None,
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core.e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("diag-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        *fail_with_429.lock().unwrap() = true;
+        let err = core.e2ee_sync().run_now().await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::SyncRateLimited);
+
+        *fail_with_429.lock().unwrap() = false;
+        core.e2ee_sync().run_now().await.unwrap();
+
+        let events = captured.lock().unwrap().clone();
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                DiagnosticEvent::E2eeSyncFailure {
+                    backend: Some(E2eeDiagnosticBackend::Webdav),
+                    operation: E2eeSyncOperation::ManualSync,
+                    code: ErrorCode::SyncRateLimited,
+                    ..
+                }
+            )),
+            "expected E2eeSyncFailure(SyncRateLimited), got {events:?}"
+        );
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                DiagnosticEvent::E2eeSyncRecovery {
+                    backend: E2eeDiagnosticBackend::Webdav,
+                    operation: E2eeSyncOperation::ManualSync,
+                    ..
+                }
+            )),
+            "expected E2eeSyncRecovery, got {events:?}"
+        );
+        let serialized = serde_json::to_string(&events).unwrap();
+        assert!(!serialized.contains("secret-user"));
+        assert!(!serialized.contains("secret-pw"));
+        assert!(!serialized.contains("127.0.0.1"));
+        assert!(!serialized.contains("mailx-sync"));
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn future_string_enum_falls_back_while_invalid_domain_and_pgp_secret_fail_closed() {
+        use crate::settings::{
+            AppIcon, AppearanceSettings, QuoteFoldMode, SettingsPatch, SyncWindow, ThemeMode,
+        };
+
+        let (addr, server_task) = spawn_mock_webdav().await;
+        let noop: Events = Arc::new(|_: &CoreEvent| {});
+        let make_cfg = |secrets_on: bool| E2eeSyncConfigInput {
+            backend: Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("dav-pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            }),
+            categories: model::E2eeSyncCategories {
+                secrets: secrets_on,
+                openpgp: true,
+                ..model::E2eeSyncCategories::default()
+            },
+            auto_sync: false,
+            route: ServiceRoute::Direct,
+            route_password: SecretUpdate::Keep,
+        };
+
+        let dir_a = TempDir::new().unwrap();
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop.clone(),
+        )
+        .unwrap();
+        core_a
+            .create_account(make_imap_account_request(
+                "future-enum@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        core_a.e2ee_sync().save_config(make_cfg(true)).unwrap();
+        core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("enum-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        let transport = WebDavTransport::new(
+            &format!("http://{addr}/dav/"),
+            "mailx/mailx-sync.v1.json",
+            "alice".into(),
+            Some(SecretValue::new("dav-pass".into())),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+        let raw = transport.fetch_document().await.unwrap().unwrap();
+        let base_doc: SyncDocument = serde_json::from_slice(&raw.bytes).unwrap();
+        let dek = unwrap_dek_with_passphrase(
+            &base_doc.vault_id,
+            base_doc.format_version,
+            &base_doc.key_slots,
+            "enum-pass",
+        )
+        .unwrap();
+
+        let push_modified =
+            |mut doc: SyncDocument, key: &str, kind: &str, id: &str, hlc: &str, payload: &[u8]| {
+                let (nonce_b64, ciphertext_b64) = crypto::encrypt_record(
+                    &dek,
+                    &doc.vault_id,
+                    key,
+                    kind,
+                    id,
+                    hlc,
+                    false,
+                    collector::CURRENT_SCHEMA_VERSION,
+                    payload,
+                )
+                .unwrap();
+                doc.records.insert(
+                    key.to_owned(),
+                    model::SyncRecordEnvelope {
+                        kind: kind.to_owned(),
+                        id: id.to_owned(),
+                        schema_version: collector::CURRENT_SCHEMA_VERSION,
+                        hlc: hlc.to_owned(),
+                        deleted: false,
+                        deleted_at_ms: None,
+                        nonce_b64,
+                        ciphertext_b64,
+                    },
+                );
+                finalize_document(
+                    &dek,
+                    doc.vault_id,
+                    doc.tombstone_gc_watermark_hlc,
+                    doc.created_at_ms,
+                    now_utc_ms(),
+                    "mut-dev".into(),
+                    E2eeDocumentSource::CloudSync,
+                    doc.key_slots,
+                    doc.records,
+                    doc.inline_blobs,
+                )
+                .unwrap()
+            };
+
+        // 1. Unknown future STRING enum values must fall back cleanly to local enum values
+        //    without triggering SyncCorruptData, while still applying valid sibling fields.
+        let future_hlc =
+            HlcTimestamp::tick(&HlcTimestamp::zero(), now_utc_ms() + 1_000, "future").encode();
+        let doc_future = push_modified(
+            base_doc.clone(),
+            "pref_appearance:singleton",
+            record_kinds::PREF_APPEARANCE,
+            "singleton",
+            &future_hlc,
+            br#"{"theme":"futureOled","appIcon":"futureNeon","foldQuotedReplies":"futureSmart","interfaceFontSize":18}"#,
+        );
+        let doc_future = push_modified(
+            doc_future,
+            "pref_mail:singleton",
+            record_kinds::PREF_MAIL,
+            "singleton",
+            &future_hlc,
+            br#"{"syncWindow":"futureYears10","autoMarkAsRead":false,"autoMarkAsReadDelaySeconds":10}"#,
+        );
+        let good_conn_id = Uuid::new_v4().to_string();
+        let future_conn_id = Uuid::new_v4().to_string();
+        let future_ai_payload = serde_json::to_vec(&serde_json::json!({
+            "connections": [
+                {
+                    "id": good_conn_id,
+                    "providerId": "openai",
+                    "name": "Valid OpenAI",
+                    "protocol": "openaiCompatible",
+                    "baseUrl": "https://api.openai.com/v1",
+                    "useProxy": false,
+                    "models": [
+                        {
+                            "id": "gpt-5",
+                            "thinking": {
+                                "mode": "effort",
+                                "levels": ["high", "futureSuper"]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "id": future_conn_id,
+                    "providerId": "custom",
+                    "name": "Future Protocol",
+                    "protocol": "futureBedrock",
+                    "baseUrl": "https://bedrock.example.test/v1",
+                    "useProxy": false
+                }
+            ],
+            "defaultModel": {
+                "connectionId": future_conn_id,
+                "modelId": "future-model",
+                "name": "Future Model",
+                "contextLength": null,
+                "outputLength": null
+            },
+            "route": {
+                "kind": "proxy",
+                "proxyKind": "futureQuic",
+                "host": "127.0.0.1",
+                "port": 1080
+            }
+        }))
+        .unwrap();
+        let doc_future = push_modified(
+            doc_future,
+            "pref_ai:singleton",
+            record_kinds::PREF_AI,
+            "singleton",
+            &future_hlc,
+            &future_ai_payload,
+        );
+        let doc_future = push_modified(
+            doc_future,
+            "pref_translation:singleton",
+            record_kinds::PREF_TRANSLATION,
+            "singleton",
+            &future_hlc,
+            br#"{"reasoning":{"m1":"futureSuper"},"targetLanguage":"xx-future","route":{"kind":"proxy","proxyKind":"futureQuic","host":"127.0.0.1","port":1080},"includeQuotes":true}"#,
+        );
+        let doc_future = push_modified(
+            doc_future,
+            "pref_compose:singleton",
+            record_kinds::PREF_COMPOSE,
+            "singleton",
+            &future_hlc,
+            br#"{"undoSendSeconds":60,"autoSaveContacts":true}"#,
+        );
+        transport
+            .put_document(
+                serde_json::to_vec(&doc_future).unwrap(),
+                PutCondition::Unconditional,
+            )
+            .await
+            .unwrap();
+
+        let dir_b = TempDir::new().unwrap();
+        let core_b = crate::MailxCore::open(
+            dir_b.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop.clone(),
+        )
+        .unwrap();
+        core_b
+            .e2ee_sync()
+            .settings_store()
+            .patch(SettingsPatch {
+                appearance: Some(AppearanceSettings {
+                    theme: ThemeMode::Dark,
+                    app_icon: AppIcon::Light,
+                    fold_quoted_replies: QuoteFoldMode::ConversationOnly,
+                    ..Default::default()
+                }),
+                mail: Some(crate::settings::MailSettings {
+                    sync_window: SyncWindow::Days90,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        core_b.e2ee_sync().save_config(make_cfg(false)).unwrap();
+        core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("enum-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+        let b_settings = core_b.e2ee_sync().settings_store().get().unwrap().settings;
+        assert_eq!(b_settings.appearance.theme, ThemeMode::Dark);
+        assert_eq!(b_settings.appearance.app_icon, AppIcon::Light);
+        assert_eq!(
+            b_settings.appearance.fold_quoted_replies,
+            QuoteFoldMode::ConversationOnly
+        );
+        assert_eq!(b_settings.appearance.interface_font_size, 18);
+        assert_eq!(b_settings.mail.sync_window, SyncWindow::Days90);
+        assert!(!b_settings.mail.auto_mark_as_read);
+        assert_eq!(b_settings.ai.connections.len(), 1);
+        assert_eq!(b_settings.ai.connections[0].id, good_conn_id);
+        assert_eq!(b_settings.ai.default_model, None);
+        assert!(b_settings.translation.include_quotes);
+        assert_eq!(
+            b_settings
+                .translation
+                .reasoning
+                .as_ref()
+                .and_then(|m| m.get("m1")),
+            Some(&crate::ai::ThinkingLevel::Default)
+        );
+        assert!(b_settings.compose.auto_save_contacts);
+        assert_eq!(b_settings.compose.undo_send_seconds, 0);
+
+        // 2. Out-of-range settings, non-string `::Invalid` enum, corrupt `SECRET_OPENPGP`
+        //    bytes, and invalid `MAIL_CATEGORY` / `MAIL_RULE` domain payloads must ALL
+        //    fail closed BEFORE creating any local account!
+        let bad_cat_id = Uuid::new_v4().to_string();
+        let bad_rule_id = Uuid::new_v4().to_string();
+        let bad_cases: Vec<(&str, &str, &str, Vec<u8>)> = vec![
+            (
+                "pref_appearance:singleton",
+                record_kinds::PREF_APPEARANCE,
+                "singleton",
+                br#"{"interfaceFontSize":999}"#.to_vec(),
+            ),
+            (
+                "pref_appearance:singleton",
+                record_kinds::PREF_APPEARANCE,
+                "singleton",
+                br#"{"threadOrder":99999}"#.to_vec(),
+            ),
+            (
+                "secret_openpgp:0123456789abcdef0123456789abcdef01234567",
+                record_kinds::SECRET_OPENPGP,
+                "0123456789abcdef0123456789abcdef01234567",
+                serde_json::to_vec(&serde_json::json!({
+                    "fingerprint": "0123456789abcdef0123456789abcdef01234567",
+                    "secretKeyB64": "bm90LWEtdmFsaWQtcGdwLWtleQ=="
+                }))
+                .unwrap(),
+            ),
+            (
+                "mail_category:bad-cat",
+                record_kinds::MAIL_CATEGORY,
+                &bad_cat_id,
+                serde_json::to_vec(&serde_json::json!({
+                    "id": bad_cat_id,
+                    "isBuiltin": false,
+                    "name": "Valid Name",
+                    "icon": "folder",
+                    "color": "not-a-hex-color",
+                    "sortOrder": 100,
+                    "enabled": true,
+                    "foldInFocused": false,
+                    "muteNotifications": false,
+                    "autoRule": null
+                }))
+                .unwrap(),
+            ),
+            (
+                "mail_rule:bad-rule",
+                record_kinds::MAIL_RULE,
+                &bad_rule_id,
+                serde_json::to_vec(&serde_json::json!({
+                    "id": bad_rule_id,
+                    "name": "Rule With Empty Conditions",
+                    "enabled": true,
+                    "sortOrder": 0,
+                    "accountId": null,
+                    "matchMode": "all",
+                    "conditions": [],
+                    "tagIds": [],
+                    "skipInbox": false,
+                    "moveToFolderRemoteName": null,
+                    "markRead": true,
+                    "markStarred": false,
+                    "muteNotification": false,
+                    "moveToTrash": false,
+                    "setCategory": null,
+                    "stopProcessing": false,
+                    "createdAt": "2027-01-01T00:00:00Z",
+                    "updatedAt": "2027-01-01T00:00:00Z"
+                }))
+                .unwrap(),
+            ),
+        ];
+
+        for (idx, (key, kind, id, payload)) in bad_cases.into_iter().enumerate() {
+            let bad_hlc = HlcTimestamp::tick(
+                &HlcTimestamp::zero(),
+                now_utc_ms() + 5_000 + idx as u64,
+                "corrupt",
+            )
+            .encode();
+            let doc_bad = push_modified(base_doc.clone(), key, kind, id, &bad_hlc, &payload);
+            transport
+                .put_document(
+                    serde_json::to_vec(&doc_bad).unwrap(),
+                    PutCondition::Unconditional,
+                )
+                .await
+                .unwrap();
+
+            let dir_c = TempDir::new().unwrap();
+            let core_c = crate::MailxCore::open(
+                dir_c.path(),
+                Arc::new(MemorySecrets::default()),
+                Handle::current(),
+                noop.clone(),
+            )
+            .unwrap();
+            core_c.e2ee_sync().save_config(make_cfg(true)).unwrap();
+            let err = core_c
+                .e2ee_sync()
+                .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                    passphrase: SecretValue::new("enum-pass".into()),
+                    recovery_key: None,
+                    confirm_merge: None,
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.code,
+                ErrorCode::SyncCorruptData,
+                "case {idx} ({key}) must fail closed with SyncCorruptData"
+            );
+            assert!(
+                core_c.accounts().unwrap().list().unwrap().is_empty(),
+                "case {idx} ({key}) must abort BEFORE creating any local account"
+            );
+        }
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn previously_aliased_tombstoned_account_readded_remotely_wins_without_phantom_tombstone()
+    {
+        let (addr, server_task) = spawn_mock_webdav().await;
+        let noop: Events = Arc::new(|_: &CoreEvent| {});
+        let make_cfg = || E2eeSyncConfigInput {
+            backend: Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("dav-pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            }),
+            categories: model::E2eeSyncCategories::default(),
+            auto_sync: false,
+            route: ServiceRoute::Direct,
+            route_password: SecretUpdate::Keep,
+        };
+        let make_acct = |id: &str, name: &str| crate::storage::e2ee_sync::SyncedAccountPayload {
+            id: id.to_owned(),
+            display_name: name.to_owned(),
+            color: Some("#2563eb".into()),
+            sender_name: Some("Alice".into()),
+            use_provider_icon: true,
+            icon: None,
+            icon_blob_size: None,
+            sync_window: None,
+            sync_interval: None,
+            email_address: "rebind@example.test".into(),
+            provider_id: None,
+            reply_to: None,
+            bcc: Vec::new(),
+            connection: MailConnection::ImapSmtp {
+                imap: ConnectionConfig {
+                    host: "imap.example.test".into(),
+                    port: 993,
+                    tls: TlsMode::Implicit,
+                    username: "rebind@example.test".into(),
+                    trusted_certificate: None,
+                },
+                smtp: ConnectionConfig {
+                    host: "smtp.example.test".into(),
+                    port: 465,
+                    tls: TlsMode::Implicit,
+                    username: "rebind@example.test".into(),
+                    trusted_certificate: None,
+                },
+            },
+            shared_password: false,
+            oauth_binding: None,
+            route: RouteConfig::Direct,
+            has_dangerous_connection: false,
+            certificate_pins_synced: true,
+        };
+
+        // Device A creates V1 and initializes vault.
+        let dir_a = TempDir::new().unwrap();
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop.clone(),
+        )
+        .unwrap();
+        let v1_id = Uuid::new_v4().to_string();
+        core_a
+            .accounts()
+            .unwrap()
+            .storage_mut()
+            .apply_synced_account(&make_acct(&v1_id, "V1 Original"), &now_rfc3339())
+            .unwrap();
+        core_a.e2ee_sync().save_config(make_cfg()).unwrap();
+        core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("rebind-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        // Device B ALREADY has local account L (different UUID, same dedup key) and joins with
+        // PreferRemote -> establishes persisted alias `L -> V1`.
+        let dir_b = TempDir::new().unwrap();
+        let core_b = crate::MailxCore::open(
+            dir_b.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop,
+        )
+        .unwrap();
+        let local_l_id = Uuid::new_v4().to_string();
+        core_b
+            .accounts()
+            .unwrap()
+            .storage_mut()
+            .apply_synced_account(&make_acct(&local_l_id, "Stale Local L"), &now_rfc3339())
+            .unwrap();
+        core_b.e2ee_sync().save_config(make_cfg()).unwrap();
+        core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("rebind-pass".into()),
+                recovery_key: None,
+                confirm_merge: Some(E2eeMergeStrategy::PreferRemote),
+            })
+            .await
+            .unwrap();
+        assert_eq!(core_b.accounts().unwrap().list().unwrap().len(), 1);
+        assert_eq!(
+            core_b
+                .accounts()
+                .unwrap()
+                .get(&local_l_id)
+                .unwrap()
+                .display_name,
+            "V1 Original"
+        );
+
+        // Device A deletes V1 (tombstone) and Device B syncs the tombstone.
+        let rev_v1 = core_a.accounts().unwrap().get(&v1_id).unwrap().revision;
+        core_a
+            .remove_account(RemoveAccountRequest {
+                account_id: v1_id.clone(),
+                expected_revision: rev_v1,
+                confirm_authoritative_destroy: false,
+            })
+            .unwrap();
+        core_a.e2ee_sync().run_now().await.unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+
+        // Device A re-adds the same mailbox under new UUID V2 with updated display name.
+        let v2_id = Uuid::new_v4().to_string();
+        core_a
+            .accounts()
+            .unwrap()
+            .storage_mut()
+            .apply_synced_account(&make_acct(&v2_id, "V2 Readded"), &now_rfc3339())
+            .unwrap();
+        core_a
+            .e2ee_sync()
+            .notify_local_dirty(record_kinds::ACCOUNT, &v2_id, false);
+        core_a.e2ee_sync().run_now().await.unwrap();
+
+        // Device B syncs -> must rebind `L -> V2`, apply "V2 Readded" onto L (NOT clobber V2
+        // with stale "V1 Original"), clear `pending_rebound_accounts`, and NOT publish a phantom
+        // `account:{L}` tombstone to the remote vault!
+        core_b.e2ee_sync().run_now().await.unwrap();
+        assert_eq!(core_b.accounts().unwrap().list().unwrap().len(), 1);
+        assert_eq!(
+            core_b
+                .accounts()
+                .unwrap()
+                .get(&local_l_id)
+                .unwrap()
+                .display_name,
+            "V2 Readded",
+            "re-added remote V2 must win over stale previously-aliased tombstoned L"
+        );
+        {
+            let svc_arc = core_b.e2ee_sync().service.upgrade().unwrap();
+            let svc = lock_service(&svc_arc);
+            let st = svc.storage().ensure_e2ee_sync_state().unwrap();
+            assert_eq!(st.config.account_id_aliases.get(&local_l_id), Some(&v2_id));
+            assert!(
+                st.config.pending_rebound_accounts.is_empty(),
+                "pending_rebound_accounts must clear once V2 is applied"
+            );
+        }
+
+        let transport = WebDavTransport::new(
+            &format!("http://{addr}/dav/"),
+            "mailx/mailx-sync.v1.json",
+            "alice".into(),
+            Some(SecretValue::new("dav-pass".into())),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+        let raw = transport.fetch_document().await.unwrap().unwrap();
+        let doc: SyncDocument = serde_json::from_slice(&raw.bytes).unwrap();
+        assert!(
+            !doc.records.contains_key(&format!("account:{local_l_id}")),
+            "rebind must never leak a phantom account:{local_l_id} tombstone into the remote vault"
+        );
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn restore_from_remote_prunes_stale_pref_opaque_fields() {
+        let (addr, server_task) = spawn_mock_webdav().await;
+        let noop: Events = Arc::new(|_: &CoreEvent| {});
+        let dir = TempDir::new().unwrap();
+        let core = crate::MailxCore::open(
+            dir.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop,
+        )
+        .unwrap();
+        core.e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::Webdav {
+                    url: format!("http://{addr}/dav/"),
+                    remote_path: "mailx/mailx-sync.v1.json".into(),
+                    username: "alice".into(),
+                    password: SecretUpdate::Replace {
+                        value: SecretValue::new("dav-pass".into()),
+                    },
+                    allow_insecure_http: true,
+                    trusted_certificate: None,
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core.e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("restore-opaque-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        // Remove `pref_now:singleton` from remote vault while keeping a stale local opaque entry.
+        let transport = WebDavTransport::new(
+            &format!("http://{addr}/dav/"),
+            "mailx/mailx-sync.v1.json",
+            "alice".into(),
+            Some(SecretValue::new("dav-pass".into())),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+        let raw = transport.fetch_document().await.unwrap().unwrap();
+        let mut doc: SyncDocument = serde_json::from_slice(&raw.bytes).unwrap();
+        let dek = unwrap_dek_with_passphrase(
+            &doc.vault_id,
+            doc.format_version,
+            &doc.key_slots,
+            "restore-opaque-pass",
+        )
+        .unwrap();
+        doc.records.remove("pref_now:singleton");
+        let signed = finalize_document(
+            &dek,
+            doc.vault_id,
+            doc.tombstone_gc_watermark_hlc,
+            doc.created_at_ms,
+            now_utc_ms(),
+            "remote-dev".into(),
+            E2eeDocumentSource::CloudSync,
+            doc.key_slots,
+            doc.records,
+            doc.inline_blobs,
+        )
+        .unwrap();
+        transport
+            .put_document(
+                serde_json::to_vec(&signed).unwrap(),
+                PutCondition::Unconditional,
+            )
+            .await
+            .unwrap();
+
+        {
+            let svc_arc = core.e2ee_sync().service.upgrade().unwrap();
+            let svc = lock_service(&svc_arc);
+            let mut st = svc.storage().ensure_e2ee_sync_state().unwrap();
+            st.config.pref_opaque_fields.insert(
+                "pref_now:singleton".to_owned(),
+                serde_json::json!({ "staleFutureKey": 1 }),
+            );
+            svc.storage().save_e2ee_sync_state(&st).unwrap();
+        }
+
+        core.e2ee_sync().restore_from_remote().await.unwrap();
+        {
+            let svc_arc = core.e2ee_sync().service.upgrade().unwrap();
+            let svc = lock_service(&svc_arc);
+            let st = svc.storage().ensure_e2ee_sync_state().unwrap();
+            assert!(
+                !st.config
+                    .pref_opaque_fields
+                    .contains_key("pref_now:singleton"),
+                "restore_from_remote must prune stale pref_opaque_fields keys absent from remote"
+            );
+        }
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn foreground_probe_fast_path_skips_fetch_for_strong_updated_at_transport() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let info_refs_hits = Arc::new(Mutex::new(0u32));
+        let upload_pack_hits = Arc::new(Mutex::new(0u32));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let refs_bg = info_refs_hits.clone();
+        let up_bg = upload_pack_hits.clone();
+        let head_commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let refs_bg = refs_bg.clone();
+                let up_bg = up_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or("");
+                    let path = first.split_whitespace().nth(1).unwrap_or("");
+                    if path.contains("/info/refs?service=git-upload-pack") {
+                        *refs_bg.lock().unwrap() += 1;
+                        let line1 = "# service=git-upload-pack\n";
+                        let line2 =
+                            format!("{head_commit} refs/heads/main\0symref=HEAD:refs/heads/main\n");
+                        let body = format!(
+                            "{:04x}{line1}0000{:04x}{line2}0000",
+                            line1.len() + 4,
+                            line2.len() + 4
+                        );
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/x-git-upload-pack-advertisement\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else if path.contains("/git-upload-pack") {
+                        *up_bg.lock().unwrap() += 1;
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                            .await;
+                    } else {
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                            .await;
+                    }
+                });
+            }
+        });
+
+        let dir = TempDir::new().unwrap();
+        let core = crate::MailxCore::open(
+            dir.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        )
+        .unwrap();
+        core.e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::Cnb {
+                    server_url: format!("http://{addr}"),
+                    repo: "alice/mailx-sync".into(),
+                    file_path: "mailx/mailx-sync.v1.json".into(),
+                    token: SecretUpdate::Replace {
+                        value: SecretValue::new("cnb-tok".into()),
+                    },
+                    allow_insecure_http: true,
+                    trusted_certificate: None,
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: true,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        // Seed an unlocked vault state whose `last_remote_etag` is a blob OID (as stored by
+        // `GitSmartHttpTransport::fetch_document` / `put_document`) and `last_remote_updated_at`
+        // matches the current remote `refs/heads/main` commit OID.
+        let dek = crypto::VaultDek::generate().unwrap();
+        let vault_id = Uuid::new_v4().to_string();
+        core.e2ee_sync()
+            .secrets
+            .set(
+                &dek_secret_key(&vault_id),
+                &SecretValue::new(dek.to_secret_string().to_string()),
+            )
+            .unwrap();
+        {
+            let svc_arc = core.e2ee_sync().service.upgrade().unwrap();
+            let svc = lock_service(&svc_arc);
+            let mut st = svc.storage().ensure_e2ee_sync_state().unwrap();
+            st.vault_id = Some(vault_id);
+            st.last_remote_etag = Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned());
+            st.last_remote_updated_at = Some(head_commit.to_owned());
+            st.last_sync_at = Some(now_rfc3339());
+            svc.storage().save_e2ee_sync_state(&st).unwrap();
+        }
+
+        core.e2ee_sync()
+            .run_sync_internal_locked(
+                false,
+                E2eeMergeStrategy::Merge,
+                false,
+                E2eeSyncOperation::Probe,
+            )
+            .await
+            .unwrap();
+        assert_eq!(*info_refs_hits.lock().unwrap(), 1);
+        assert_eq!(
+            *upload_pack_hits.lock().unwrap(),
+            0,
+            "CNB/GitSmartHttp ForegroundProbe must short-circuit via commit OID without running git-upload-pack"
+        );
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn pref_struct_field_order_matches_v010_and_upgrade_produces_zero_retick_or_push() {
+        use crate::settings::{AppearanceSettings, QuoteFoldMode, SettingsPatch};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        type StoredDoc = Arc<Mutex<Option<(u64, Vec<u8>)>>>;
+        let stored: StoredDoc = Arc::new(Mutex::new(None));
+        let put_count = Arc::new(Mutex::new(0u32));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stored_bg = stored.clone();
+        let put_bg = put_count.clone();
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let stored = stored_bg.clone();
+                let put_bg = put_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 8192];
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    loop {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            let head = String::from_utf8_lossy(&buf[..pos]);
+                            for line in head.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.eq_ignore_ascii_case("content-length")
+                                {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end
+                            && buf.len() >= end + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let Some(end) = header_end else { return };
+                    let head_str = String::from_utf8_lossy(&buf[..end]);
+                    let method = head_str
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().next())
+                        .unwrap_or("GET");
+                    let body = &buf[end..buf.len().min(end + content_len)];
+                    match method {
+                        "PUT" => {
+                            *put_bg.lock().unwrap() += 1;
+                            let ver = {
+                                let mut g = stored.lock().unwrap();
+                                let next = g.as_ref().map(|(v, _)| v + 1).unwrap_or(1);
+                                *g = Some((next, body.to_vec()));
+                                next
+                            };
+                            let _ = sock
+                                .write_all(
+                                    format!("HTTP/1.1 201 Created\r\nETag: \"v{ver}\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                                        .as_bytes(),
+                                )
+                                .await;
+                        }
+                        "GET" => {
+                            let data = stored.lock().unwrap().clone();
+                            match data {
+                                Some((ver, bytes)) => {
+                                    let _ = sock
+                                        .write_all(
+                                            format!("HTTP/1.1 200 OK\r\nETag: \"v{ver}\"\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", bytes.len())
+                                                .as_bytes(),
+                                        )
+                                        .await;
+                                    let _ = sock.write_all(&bytes).await;
+                                }
+                                None => {
+                                    let _ = sock
+                                        .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                                        .await;
+                                }
+                            }
+                        }
+                        _ => {
+                            let _ = sock
+                                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let dir = TempDir::new().unwrap();
+        let core = crate::MailxCore::open(
+            dir.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        )
+        .unwrap();
+        core.e2ee_sync()
+            .settings_store()
+            .patch(SettingsPatch {
+                appearance: Some(AppearanceSettings {
+                    fold_quoted_replies: QuoteFoldMode::ConversationOnly,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        core.e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::Webdav {
+                    url: format!("http://{addr}/dav/"),
+                    remote_path: "mailx/mailx-sync.v1.json".into(),
+                    username: "alice".into(),
+                    password: SecretUpdate::Replace {
+                        value: SecretValue::new("dav-pass".into()),
+                    },
+                    allow_insecure_http: true,
+                    trusted_certificate: None,
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core.e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("order-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        // 1. Verify ConversationOnly `pref_appearance`, `pref_mail`, and `pref_now` wire bytes
+        //    match v0.10.0 direct struct serialization BYTE-FOR-BYTE (zero v0.10.0 HLC echo!).
+        let doc_bytes = stored.lock().unwrap().clone().unwrap().1;
+        let doc: SyncDocument = serde_json::from_slice(&doc_bytes).unwrap();
+        let dek = unwrap_dek_with_passphrase(
+            &doc.vault_id,
+            doc.format_version,
+            &doc.key_slots,
+            "order-pass",
+        )
+        .unwrap();
+        let cur_settings = core.e2ee_sync().settings_store().get().unwrap().settings;
+        let decrypt = |key: &str| {
+            let env = doc.records.get(key).unwrap();
+            crypto::decrypt_record(
+                &dek,
+                &doc.vault_id,
+                key,
+                &env.kind,
+                &env.id,
+                &env.hlc,
+                env.deleted,
+                env.schema_version,
+                &env.nonce_b64,
+                &env.ciphertext_b64,
+            )
+            .unwrap()
+        };
+        let app_bytes = decrypt("pref_appearance:singleton");
+        let v010_app_bytes = serde_json::to_vec(&cur_settings.appearance).unwrap();
+        assert_eq!(
+            app_bytes.as_slice(),
+            v010_app_bytes.as_slice(),
+            "ConversationOnly pref_appearance must match v0.10.0 struct-order bytes identically"
+        );
+        let mail_bytes = decrypt("pref_mail:singleton");
+        let mut v010_mail = cur_settings.mail.clone();
+        v010_mail.offline_window = crate::settings::OfflineWindow::Off;
+        assert_eq!(
+            mail_bytes.as_slice(),
+            serde_json::to_vec(&v010_mail).unwrap().as_slice(),
+            "pref_mail must match v0.10.0 struct-order bytes identically"
+        );
+        let now_bytes = decrypt("pref_now:singleton");
+        assert_eq!(
+            now_bytes.as_slice(),
+            serde_json::to_vec(&cur_settings.now).unwrap().as_slice(),
+            "pref_now must match v0.10.0 struct-order bytes identically"
+        );
+
+        // 2. Simulate an existing v0.10.0 device upgrading to v0.10.1+ whose `pref_appearance`
+        //    has `QuoteFoldMode::Always` and whose stored `payload_hash` was computed from
+        //    v0.10.0's `"foldQuotedReplies":"always"` bytes: `run_now()` MUST produce ZERO
+        //    HLC ticks and ZERO PUT requests!
+        let always_patch = SettingsPatch {
+            appearance: Some(AppearanceSettings {
+                fold_quoted_replies: QuoteFoldMode::Always,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        core.e2ee_sync()
+            .settings_store()
+            .patch(always_patch.clone())
+            .unwrap();
+        core.notify_settings_patch_dirty(&always_patch);
+        core.e2ee_sync().run_now().await.unwrap();
+
+        let (hlc_before, legacy_hash) = {
+            let s_after = core.e2ee_sync().settings_store().get().unwrap().settings;
+            let legacy = crypto::sha256_hex(&serde_json::to_vec(&s_after.appearance).unwrap());
+            let svc_arc = core.e2ee_sync().service.upgrade().unwrap();
+            let svc = lock_service(&svc_arc);
+            let mut row = svc
+                .storage()
+                .list_e2ee_sync_records()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.record_key == "pref_appearance:singleton")
+                .unwrap();
+            let hlc = row.hlc.clone();
+            row.payload_hash = Some(legacy.clone());
+            row.dirty = false;
+            svc.storage().upsert_e2ee_sync_record(&row).unwrap();
+            (hlc, legacy)
+        };
+        let puts_before = *put_count.lock().unwrap();
+        core.e2ee_sync().run_now().await.unwrap();
+        let puts_after = *put_count.lock().unwrap();
+        assert_eq!(
+            puts_after, puts_before,
+            "upgrading from v0.10.0 stored struct-order hashes must trigger ZERO PUT requests"
+        );
+        let row_after = {
+            let svc_arc = core.e2ee_sync().service.upgrade().unwrap();
+            let svc = lock_service(&svc_arc);
+            svc.storage()
+                .list_e2ee_sync_records()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.record_key == "pref_appearance:singleton")
+                .unwrap()
+        };
+        assert_eq!(
+            row_after.hlc, hlc_before,
+            "upgrading from v0.10.0 legacy appearance hash must not tick HLC"
+        );
+        assert_ne!(
+            row_after.payload_hash.as_deref(),
+            Some(legacy_hash.as_str()),
+            "post-sync stored hash should advance cleanly to canonical v0.10.1+ hash"
+        );
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn future_ai_protocol_preserves_connection_and_secret_across_multiple_syncs_and_local_edits()
+     {
+        let (addr, server_task) = spawn_mock_webdav().await;
+        let noop: Events = Arc::new(|_: &CoreEvent| {});
+        let make_cfg = || E2eeSyncConfigInput {
+            backend: Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("dav-pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            }),
+            categories: model::E2eeSyncCategories {
+                secrets: true,
+                ..model::E2eeSyncCategories::default()
+            },
+            auto_sync: false,
+            route: ServiceRoute::Direct,
+            route_password: SecretUpdate::Keep,
+        };
+
+        let dir_a = TempDir::new().unwrap();
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop.clone(),
+        )
+        .unwrap();
+        core_a.e2ee_sync().save_config(make_cfg()).unwrap();
+        core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("ai-opaque-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        let transport = WebDavTransport::new(
+            &format!("http://{addr}/dav/"),
+            "mailx/mailx-sync.v1.json",
+            "alice".into(),
+            Some(SecretValue::new("dav-pass".into())),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+        let raw = transport.fetch_document().await.unwrap().unwrap();
+        let mut doc: SyncDocument = serde_json::from_slice(&raw.bytes).unwrap();
+        let dek = unwrap_dek_with_passphrase(
+            &doc.vault_id,
+            doc.format_version,
+            &doc.key_slots,
+            "ai-opaque-pass",
+        )
+        .unwrap();
+
+        let good_conn_id = Uuid::new_v4().to_string();
+        let future_conn_id = Uuid::new_v4().to_string();
+        let secret_key = format!("secret_ai:{future_conn_id}");
+        let hlc_1 =
+            HlcTimestamp::tick(&HlcTimestamp::zero(), now_utc_ms() + 1_000, "newer").encode();
+        let ai_payload = serde_json::to_vec(&serde_json::json!({
+            "connections": [
+                {
+                    "id": good_conn_id,
+                    "providerId": "openai",
+                    "name": "Known OpenAI",
+                    "protocol": "openaiCompatible",
+                    "baseUrl": "https://api.openai.com/v1",
+                    "useProxy": false
+                },
+                {
+                    "id": future_conn_id,
+                    "providerId": "custom",
+                    "name": "Future Bedrock",
+                    "protocol": "futureBedrock",
+                    "baseUrl": "https://bedrock.example.test/v1",
+                    "useProxy": false
+                }
+            ],
+            "defaultModel": {
+                "connectionId": future_conn_id,
+                "modelId": "bedrock-nova",
+                "name": "Bedrock Nova",
+                "contextLength": 128000,
+                "outputLength": 8192
+            },
+            "translationModel": null,
+            "route": { "kind": "inherit" }
+        }))
+        .unwrap();
+        let (ai_n, ai_ct) = crypto::encrypt_record(
+            &dek,
+            &doc.vault_id,
+            "pref_ai:singleton",
+            record_kinds::PREF_AI,
+            "singleton",
+            &hlc_1,
+            false,
+            collector::CURRENT_SCHEMA_VERSION,
+            &ai_payload,
+        )
+        .unwrap();
+        doc.records.insert(
+            "pref_ai:singleton".to_owned(),
+            model::SyncRecordEnvelope {
+                kind: record_kinds::PREF_AI.to_owned(),
+                id: "singleton".to_owned(),
+                schema_version: collector::CURRENT_SCHEMA_VERSION,
+                hlc: hlc_1.clone(),
+                deleted: false,
+                deleted_at_ms: None,
+                nonce_b64: ai_n,
+                ciphertext_b64: ai_ct,
+            },
+        );
+        let secret_payload = serde_json::to_vec(&serde_json::json!({
+            "apiKey": "sk-future-bedrock-secret",
+            "headersJson": null
+        }))
+        .unwrap();
+        let (sec_n, sec_ct) = crypto::encrypt_record(
+            &dek,
+            &doc.vault_id,
+            &secret_key,
+            record_kinds::SECRET_AI,
+            &future_conn_id,
+            &hlc_1,
+            false,
+            collector::CURRENT_SCHEMA_VERSION,
+            &secret_payload,
+        )
+        .unwrap();
+        doc.records.insert(
+            secret_key.clone(),
+            model::SyncRecordEnvelope {
+                kind: record_kinds::SECRET_AI.to_owned(),
+                id: future_conn_id.clone(),
+                schema_version: collector::CURRENT_SCHEMA_VERSION,
+                hlc: hlc_1,
+                deleted: false,
+                deleted_at_ms: None,
+                nonce_b64: sec_n,
+                ciphertext_b64: sec_ct,
+            },
+        );
+        let signed = finalize_document(
+            &dek,
+            doc.vault_id.clone(),
+            doc.tombstone_gc_watermark_hlc.clone(),
+            doc.created_at_ms,
+            now_utc_ms(),
+            "newer-device".into(),
+            E2eeDocumentSource::CloudSync,
+            doc.key_slots.clone(),
+            doc.records.clone(),
+            doc.inline_blobs.clone(),
+        )
+        .unwrap();
+        transport
+            .put_document(
+                serde_json::to_vec(&signed).unwrap(),
+                PutCondition::Unconditional,
+            )
+            .await
+            .unwrap();
+
+        // Device B joins and syncs TWICE: remote `secret_ai:{future_conn_id}` MUST stay live!
+        let dir_b = TempDir::new().unwrap();
+        let core_b = crate::MailxCore::open(
+            dir_b.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop,
+        )
+        .unwrap();
+        core_b.e2ee_sync().save_config(make_cfg()).unwrap();
+        core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("ai-opaque-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+
+        let after_second_raw = transport.fetch_document().await.unwrap().unwrap();
+        let after_second_doc: SyncDocument =
+            serde_json::from_slice(&after_second_raw.bytes).unwrap();
+        let sec_env = after_second_doc
+            .records
+            .get(&secret_key)
+            .expect("secret_ai for future protocol connection must remain in remote vault");
+        assert!(
+            !sec_env.deleted,
+            "older client must NEVER tombstone secret_ai for an unknown-protocol AI connection"
+        );
+        let sec_plain = crypto::decrypt_record(
+            &dek,
+            &after_second_doc.vault_id,
+            &secret_key,
+            &sec_env.kind,
+            &sec_env.id,
+            &sec_env.hlc,
+            sec_env.deleted,
+            sec_env.schema_version,
+            &sec_env.nonce_b64,
+            &sec_env.ciphertext_b64,
+        )
+        .unwrap();
+        let sec_val: serde_json::Value = serde_json::from_slice(&sec_plain).unwrap();
+        assert_eq!(sec_val["apiKey"], "sk-future-bedrock-secret");
+
+        // Now Device B locally edits AI settings (renames the known connection) and syncs a
+        // THIRD time: BOTH the future-protocol connection AND its `defaultModel` AND its
+        // `secret_ai` credential must survive intact in the remote vault!
+        core_b
+            .e2ee_sync()
+            .settings_store()
+            .update_ai(|ai| {
+                ai.connections[0].name = "Renamed Locally".to_owned();
+                Ok(())
+            })
+            .unwrap();
+        core_b
+            .e2ee_sync()
+            .notify_local_dirty(record_kinds::PREF_AI, "singleton", false);
+        core_b.e2ee_sync().run_now().await.unwrap();
+
+        let after_edit_raw = transport.fetch_document().await.unwrap().unwrap();
+        let after_edit_doc: SyncDocument = serde_json::from_slice(&after_edit_raw.bytes).unwrap();
+        let ai_env = after_edit_doc.records.get("pref_ai:singleton").unwrap();
+        let ai_plain = crypto::decrypt_record(
+            &dek,
+            &after_edit_doc.vault_id,
+            "pref_ai:singleton",
+            &ai_env.kind,
+            &ai_env.id,
+            &ai_env.hlc,
+            ai_env.deleted,
+            ai_env.schema_version,
+            &ai_env.nonce_b64,
+            &ai_env.ciphertext_b64,
+        )
+        .unwrap();
+        let ai_val: serde_json::Value = serde_json::from_slice(&ai_plain).unwrap();
+        let conns = ai_val["connections"].as_array().unwrap();
+        assert_eq!(conns.len(), 2);
+        assert_eq!(conns[0]["name"], "Renamed Locally");
+        assert_eq!(conns[1]["id"], future_conn_id);
+        assert_eq!(conns[1]["protocol"], "futureBedrock");
+        assert_eq!(ai_val["defaultModel"]["connectionId"], future_conn_id);
+        assert!(!after_edit_doc.records.get(&secret_key).unwrap().deleted);
+
+        // Finally, newer device removes the future connection from `pref_ai:singleton` ->
+        // Device B clears `ai_opaque` wholesale so it does not resurrect.
+        let mut doc_removed = after_edit_doc.clone();
+        let prev_hlc = HlcTimestamp::parse(&ai_env.hlc).unwrap();
+        let hlc_removed = HlcTimestamp::tick(&prev_hlc, now_utc_ms() + 5_000, "newer").encode();
+        let ai_only_known = serde_json::to_vec(&serde_json::json!({
+            "connections": [
+                {
+                    "id": good_conn_id,
+                    "providerId": "openai",
+                    "name": "Renamed Locally",
+                    "protocol": "openaiCompatible",
+                    "baseUrl": "https://api.openai.com/v1",
+                    "useProxy": false
+                }
+            ],
+            "defaultModel": null,
+            "translationModel": null,
+            "route": { "kind": "inherit" }
+        }))
+        .unwrap();
+        let (rn, rct) = crypto::encrypt_record(
+            &dek,
+            &doc_removed.vault_id,
+            "pref_ai:singleton",
+            record_kinds::PREF_AI,
+            "singleton",
+            &hlc_removed,
+            false,
+            collector::CURRENT_SCHEMA_VERSION,
+            &ai_only_known,
+        )
+        .unwrap();
+        doc_removed.records.insert(
+            "pref_ai:singleton".to_owned(),
+            model::SyncRecordEnvelope {
+                kind: record_kinds::PREF_AI.to_owned(),
+                id: "singleton".to_owned(),
+                schema_version: collector::CURRENT_SCHEMA_VERSION,
+                hlc: hlc_removed,
+                deleted: false,
+                deleted_at_ms: None,
+                nonce_b64: rn,
+                ciphertext_b64: rct,
+            },
+        );
+        let signed_removed = finalize_document(
+            &dek,
+            doc_removed.vault_id,
+            doc_removed.tombstone_gc_watermark_hlc,
+            doc_removed.created_at_ms,
+            now_utc_ms(),
+            "newer-device".into(),
+            E2eeDocumentSource::CloudSync,
+            doc_removed.key_slots,
+            doc_removed.records,
+            doc_removed.inline_blobs,
+        )
+        .unwrap();
+        transport
+            .put_document(
+                serde_json::to_vec(&signed_removed).unwrap(),
+                PutCondition::Unconditional,
+            )
+            .await
+            .unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+        {
+            let svc_arc = core_b.e2ee_sync().service.upgrade().unwrap();
+            let svc = lock_service(&svc_arc);
+            let st = svc.storage().ensure_e2ee_sync_state().unwrap();
+            assert!(
+                st.config.ai_opaque.is_none(),
+                "removing future AI connection remotely must clear local ai_opaque projection"
+            );
+        }
 
         server_task.abort();
     }

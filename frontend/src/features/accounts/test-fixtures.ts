@@ -918,6 +918,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
       lastSyncAt: null,
       lastError: null,
       accountsNeedingOauth: [],
+      accountsNeedingOauthIds: [],
       accountsNeedingSecurityConfirmation: [],
       skippedAttachmentsCount: 0,
     }),
