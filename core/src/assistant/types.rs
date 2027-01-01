@@ -434,12 +434,12 @@ pub enum ToolUndo {
     },
     /// Undo handle for `mail_move`: cancels a queued remote move (`batch_id`)
     /// before `undo_until`, or moves immediate local-folder messages back to
-    /// `source_folder_id`.
+    /// `source_folder_id` when all moved items came from a single folder.
     Move {
         batch_id: Option<String>,
         undo_until: Option<String>,
         email_ids: Vec<String>,
-        source_folder_id: String,
+        source_folder_id: Option<String>,
     },
 }
 
@@ -743,6 +743,21 @@ pub enum ConfirmationDetails {
         subject: String,
         origin: DraftOrigin,
         change: ConfirmDraftChange,
+        /// Explicit `to` recipients supplied on `draft_create` or as overrides
+        /// on `draft_reply`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        to: Vec<String>,
+        /// Explicit `cc` recipients supplied on `draft_create` or as overrides
+        /// on `draft_reply`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        cc: Vec<String>,
+        /// Explicit `bcc` recipients supplied on `draft_create` or as overrides
+        /// on `draft_reply`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        bcc: Vec<String>,
     },
     Rule {
         change: ConfirmRuleChange,

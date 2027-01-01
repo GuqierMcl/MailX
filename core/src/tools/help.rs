@@ -47,7 +47,8 @@ const NOTES: &[(&str, &str)] = &[
     (
         "accounts_list",
         "Lists permitted accounts with a stable id, display name, address, whether it is the default for new drafts, \
-         and whether its sync is healthy. Use it to choose a sender; report the address back to the user.",
+         whether its sync is healthy, and capability flags (isLocal, canSend, canCreateFolders). Use it to choose a \
+         sender or target account; report the address back to the user.",
     ),
     (
         "mail_search",
@@ -59,27 +60,41 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "mail_read",
-        "Returns one message's headers, attachment list (inline images flagged with isInline) and a page of its \
-         text. textSource says whether that text was the message's own plain-text part or flattened from HTML, \
-         which loses tables and pictures. Continue with offset = nextOffset until it is absent; maxChars is at \
-         most 32000. download:true fetches an uncached body from the server and marks nothing read. html carries \
-         the sanitized structure when the user allows it.",
+        "Returns one message's headers (including replyTo and receivedAs when present), attachment list (inline \
+         images flagged with isInline), extracted hyperlinks (`links`, up to 100 deduplicated safe URLs from cached \
+         HTML on the first page) and a page of its text. textSource says whether that text was the message's own \
+         plain-text part or flattened from HTML. Continue with offset = nextOffset until it is absent; maxChars is \
+         at most 32000. download:true fetches an uncached body from the server and marks nothing read. Pass \
+         includeHtml:true (with optional htmlOffset / maxHtmlChars) to read sanitized, tracking-stripped HTML when \
+         the user enabled HTML reading in Settings.",
+    ),
+    (
+        "mail_read_batch",
+        "Cache-only batch reader for 1 to 10 message ids from mail_search. Returns headers, extracted links and \
+         cached plain text per item without touching any mail server. Items whose bodies are not yet cached report \
+         errorCode: bodyNotCached — call mail_read with download:true for those.",
     ),
     (
         "draft_create",
-        "Creates a new draft. bodyHtml accepts paragraphs, headings (h1-h3), emphasis, lists, quotes, code, dividers, \
-         links, cid: inline images and HTML tables (table, thead/tbody, tr, th, td with colspan/rowspan). Use \
-         draft_reply for anything that answers, forwards or reuses an existing mail: it keeps the thread, quote, \
-         recipients and attachments.",
+        "Creates a new draft. Provide bodyHtml or bodyMarkdown (mutually exclusive). bodyHtml accepts paragraphs, \
+         headings (h1-h3), emphasis, lists, quotes, code, dividers, links, cid: inline images and HTML tables; pass \
+         richHtml:true (or wrap a section in <div data-mailx-html-block>) for passive inline styles and email layout \
+         tables. Use draft_reply for anything that answers, forwards or reuses an existing mail.",
     ),
     (
         "draft_reply",
-        "mode reply, replyAll, forward or editAsNew. MailX fills recipients, subject and quote; bodyHtml is the \
-         user's own text above the quote. A forward carries the original's files and the pictures in its text, and \
-         starts with no recipients: set them with draft_update on the returned draftId and revision. editAsNew \
-         reuses the mail as a brand-new draft: recipients, subject, body, inline images and attachments are kept, \
-         with no quote or thread headers, and no default template or signature is added. quoteTruncated means the \
-         original was longer than a quote may be, so its end is missing; tell the user.",
+        "mode reply, replyAll, forward or editAsNew. MailX fills recipients, subject and quote by default; provide \
+         bodyHtml or bodyMarkdown (with optional richHtml:true) for your text above the quote, and optionally pass \
+         to/cc/bcc/subject overrides atomically (for example setting recipients directly on a forward). A forward \
+         carries the original's files and inline pictures. editAsNew reuses the mail as a brand-new draft without a \
+         quote or thread headers. quoteTruncated means the original was cut to the quote budget; tell the user.",
+    ),
+    (
+        "mail_move",
+        "Moves 1 to 50 visible messages to targetFolderId (inbox, archive or custom filing folder — never Trash or \
+         Junk; use mail_trash for Trash). accountId and sourceFolderId are optional (derived from targetFolderId and \
+         each message when omitted). Messages currently in Trash can be recovered back to a filing folder; Junk \
+         messages are rejected.",
     ),
     (
         "mail_archive",

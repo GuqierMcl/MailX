@@ -155,6 +155,9 @@ function rows(details: ConfirmationDetails): { label: string; value: string; blo
     }
     case 'draft': return [
       { label: field('draft'), value: details.subject.trim() || t('ai:chat.confirm.noSubject') },
+      ...(details.to && details.to.length > 0 ? [{ label: field('to'), value: details.to.join('、') }] : []),
+      ...(details.cc && details.cc.length > 0 ? [{ label: field('cc'), value: details.cc.join('、') }] : []),
+      ...(details.bcc && details.bcc.length > 0 ? [{ label: field('bcc'), value: details.bcc.join('、') }] : []),
       { label: field('change'), value: draftChange(details.change) },
     ]
     case 'rule': {

@@ -1805,7 +1805,12 @@ enabled: boolean,
  * Lets connected MCP clients move mail to Trash (never permanent delete).
  * Off until the user explicitly turns it on in Settings.
  */
-allowTrash: boolean, };
+allowTrash: boolean,
+/**
+ * Lets connected MCP clients request sanitized HTML bodies via
+ * `mailx_mail_read` (`includeHtml: true`). Off until explicitly confirmed.
+ */
+readHtml: boolean, };
 
 export type LanguagePreference = "system" | "zh-CN" | "en";
 
@@ -3637,7 +3642,7 @@ export type FinishedReason = "stop" | "limit" | "length";
 
 export type ToolStatus = "running" | "done" | "failed" | "denied";
 
-export type ToolUndo = { "type": "archive", token: string, } | { "type": "setAside", token: string, } | { "type": "snooze", token: string, } | { "type": "watchReply", token: string, } | { "type": "remindersDismiss", snoozeToken: string | null, watchReplyToken: string | null, awaitingReplyEmailIds: Array<string>, } | { "type": "flags", restore: Array<FlagRestore>, } | { "type": "tags", restore: Array<TagRestore>, } | { "type": "actionItems", restore: Array<ActionItemStatusRestore>, } | { "type": "move", batchId: string | null, undoUntil: string | null, emailIds: Array<string>, sourceFolderId: string, };
+export type ToolUndo = { "type": "archive", token: string, } | { "type": "setAside", token: string, } | { "type": "snooze", token: string, } | { "type": "watchReply", token: string, } | { "type": "remindersDismiss", snoozeToken: string | null, watchReplyToken: string | null, awaitingReplyEmailIds: Array<string>, } | { "type": "flags", restore: Array<FlagRestore>, } | { "type": "tags", restore: Array<TagRestore>, } | { "type": "actionItems", restore: Array<ActionItemStatusRestore>, } | { "type": "move", batchId: string | null, undoUntil: string | null, emailIds: Array<string>, sourceFolderId: string | null, };
 
 export type FlagRestore = { emailId: string, isRead: boolean | null, isStarred: boolean | null, };
 
@@ -3685,7 +3690,22 @@ count: number,
 /**
  * Subjects of up to five of them.
  */
-subjects: Array<string>, } | { "type": "draft", subject: string, origin: DraftOrigin, change: ConfirmDraftChange, } | { "type": "rule", change: ConfirmRuleChange, ruleName: string, scopeAccountName?: string, scopeAccountAddress?: string, matchMode?: MailRuleMatchMode, conditions: Array<MailRuleCondition>, actions: ConfirmRuleActions, previewMatched: number, previewActionable: number, previewCapped: boolean, previewSubjects: Array<string>, canRunNow: boolean, warnings: Array<ConfirmRuleWarning>, };
+subjects: Array<string>, } | { "type": "draft", subject: string, origin: DraftOrigin, change: ConfirmDraftChange,
+/**
+ * Explicit `to` recipients supplied on `draft_create` or as overrides
+ * on `draft_reply`.
+ */
+to?: Array<string>,
+/**
+ * Explicit `cc` recipients supplied on `draft_create` or as overrides
+ * on `draft_reply`.
+ */
+cc?: Array<string>,
+/**
+ * Explicit `bcc` recipients supplied on `draft_create` or as overrides
+ * on `draft_reply`.
+ */
+bcc?: Array<string>, } | { "type": "rule", change: ConfirmRuleChange, ruleName: string, scopeAccountName?: string, scopeAccountAddress?: string, matchMode?: MailRuleMatchMode, conditions: Array<MailRuleCondition>, actions: ConfirmRuleActions, previewMatched: number, previewActionable: number, previewCapped: boolean, previewSubjects: Array<string>, canRunNow: boolean, warnings: Array<ConfirmRuleWarning>, };
 
 export type ConfirmationRequest = { action: ConfirmAction,
 /**

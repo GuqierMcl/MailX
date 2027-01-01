@@ -962,6 +962,32 @@ impl BodyManager {
         }
     }
 
+    /// Blocking variant of [`Self::refresh`] for synchronous tool-layer reads
+    /// that encounter an outdated `SANITIZER_VERSION` on an already-cached body.
+    /// Never starts a network download (`ReadMode::CachedOnly`).
+    pub(crate) fn refresh_blocking(
+        self: &Arc<Self>,
+        id: String,
+        timeout: std::time::Duration,
+    ) -> Result<(), BlockingFetchError> {
+        if Handle::try_current().is_ok_and(|handle| {
+            handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread
+        }) {
+            return Err(BlockingFetchError::Unavailable);
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let manager = self.clone();
+        self.runtime.spawn(async move {
+            let result = tokio::time::timeout(timeout, manager.refresh(id)).await;
+            let _ = sender.send(result);
+        });
+        match receiver.recv() {
+            Ok(Ok(result)) => result.map_err(BlockingFetchError::App),
+            Ok(Err(_)) => Err(BlockingFetchError::Timeout),
+            Err(_) => Err(BlockingFetchError::Unavailable),
+        }
+    }
+
     /// Resolves a deferred attachment stub of a cached partial body into what
     /// an on-demand section fetch needs. `None` when the body is not a partial
     /// plan, the part is not a deferred stub, or the account cannot read a

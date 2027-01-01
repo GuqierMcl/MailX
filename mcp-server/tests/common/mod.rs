@@ -12,7 +12,7 @@ use mailx_core::tools::Tools;
 use mailx_mcp_server::McpConfig;
 use serde_json::json;
 
-pub const DEFAULT_TOOL_COUNT: usize = 44;
+pub const DEFAULT_TOOL_COUNT: usize = 45;
 
 #[derive(Default)]
 struct MemorySecrets(Mutex<HashMap<String, SecretValue>>);
@@ -84,6 +84,7 @@ impl Fixture {
             data_dir: self.dir.path().to_path_buf(),
             tools: Arc::clone(&self.tools),
             allow_trash: false,
+            read_html: false,
         }
     }
 }

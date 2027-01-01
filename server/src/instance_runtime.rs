@@ -307,6 +307,12 @@ impl InstanceRuntime {
             .is_ok_and(|snap| snap.settings.mcp.enabled && snap.settings.mcp.allow_trash)
     }
 
+    pub fn mcp_read_html(&self) -> bool {
+        self.settings
+            .get()
+            .is_ok_and(|snap| snap.settings.mcp.enabled && snap.settings.mcp.read_html)
+    }
+
     pub(crate) fn set_inline_draft(&self, editor: Uuid, sequence: u64, draft_id: Option<Uuid>) {
         self.open_drafts
             .report(editor, sequence, draft_id, Instant::now());

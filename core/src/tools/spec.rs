@@ -311,13 +311,28 @@ impl ToolCall<'_> {
         (self.draft_open)(draft_id)
     }
 
-    /// Whether `mail_read` may hand this caller the message's HTML: on only
-    /// for the built-in agent, and only while the user's setting allows it.
+    /// Whether `mail_read` may hand the built-in agent the message's HTML:
+    /// granted per call from `assistant.readHtml` (via `Action::MailReadHtml`
+    /// or the host callback) so turning it off mid-run takes effect immediately.
     pub fn read_mail_html(&self) -> bool {
         matches!(
             self.ctx.principal,
             crate::tools::Principal::BuiltinAgent { .. }
-        ) && (self.read_mail_html)()
+        ) && (self
+            .ctx
+            .grant
+            .allows(crate::tools::context::Action::MailReadHtml)
+            || (self.read_mail_html)())
+    }
+
+    /// Whether an MCP caller may request sanitized HTML bodies via `mail_read`
+    /// (`includeHtml: true`): granted only when `settings.mcp.read_html` is on.
+    pub fn mcp_can_read_mail_html(&self) -> bool {
+        matches!(self.ctx.principal, crate::tools::Principal::LocalMcp { .. })
+            && self
+                .ctx
+                .grant
+                .allows(crate::tools::context::Action::MailReadHtml)
     }
 
     /// Asks the host UI to show a message (`account_id`, `email_id`).

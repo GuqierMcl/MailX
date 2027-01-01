@@ -22,6 +22,22 @@ use crate::{
     },
 };
 
+/// Optional recipient/subject overrides applied atomically inside
+/// `create_draft_from_source` (used by the tool layer's `draft_reply`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReplyDraftOverrides {
+    pub to: Option<Vec<crate::mail::MailAddress>>,
+    pub cc: Option<Vec<crate::mail::MailAddress>>,
+    pub bcc: Option<Vec<crate::mail::MailAddress>>,
+    pub subject: Option<String>,
+}
+
+impl ReplyDraftOverrides {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.to.is_none() && self.cc.is_none() && self.bcc.is_none() && self.subject.is_none()
+    }
+}
+
 /// Everything `create_draft_from_source` builds the draft from, read while the
 /// store lock was released.
 pub(crate) struct SourceMessage<'a> {
@@ -323,7 +339,11 @@ impl AccountService {
         Ok(())
     }
 
-    fn from_canonical(request: &CreateDraftFromRequest) -> Result<String, AppError> {
+    fn from_canonical(
+        request: &CreateDraftFromRequest,
+        intro_html: Option<&str>,
+        overrides: &ReplyDraftOverrides,
+    ) -> Result<String, AppError> {
         let mut value = serde_json::json!({
             "op": "createFrom", "emailId": request.email_id, "kind": request.kind.as_str(),
             "signature": request.signature, "template": request.template,
@@ -333,6 +353,23 @@ impl AccountService {
         }
         if let Some(quoted) = &request.quoted_text {
             value["quotedText"] = serde_json::json!(quoted);
+        }
+        if let Some(intro) = intro_html
+            && !intro.is_empty()
+        {
+            value["bodyHtml"] = serde_json::json!(intro);
+        }
+        if let Some(to) = &overrides.to {
+            value["to"] = serde_json::json!(to);
+        }
+        if let Some(cc) = &overrides.cc {
+            value["cc"] = serde_json::json!(cc);
+        }
+        if let Some(bcc) = &overrides.bcc {
+            value["bcc"] = serde_json::json!(bcc);
+        }
+        if let Some(subject) = &overrides.subject {
+            value["subject"] = serde_json::json!(subject);
         }
         canonical(value)
     }
@@ -419,13 +456,27 @@ impl AccountService {
         request: &CreateDraftFromRequest,
         default_account_id: &str,
         among: Option<&[String]>,
+        intro_html: Option<&str>,
+        overrides: &ReplyDraftOverrides,
     ) -> Result<DraftSource, AppError> {
         validate_uuid(&request.client_mutation_id, "clientMutationId")?;
         validate_email_id(&request.email_id)?;
         Self::validate_quoted_text(request)?;
-        if let Some(draft) =
-            self.replay(&request.client_mutation_id, &Self::from_canonical(request)?)?
-        {
+        if !overrides.is_empty() {
+            // Validate override headers before doing any raw MIME I/O.
+            validate::normalize_headers(DraftContent {
+                to: overrides.to.clone().unwrap_or_default(),
+                cc: overrides.cc.clone().unwrap_or_default(),
+                bcc: overrides.bcc.clone().unwrap_or_default(),
+                subject: overrides.subject.clone().unwrap_or_default(),
+                body_html: String::new(),
+                body_text: String::new(),
+            })?;
+        }
+        if let Some(draft) = self.replay(
+            &request.client_mutation_id,
+            &Self::from_canonical(request, intro_html, overrides)?,
+        )? {
             return Ok(DraftSource::Existing(Box::new(draft)));
         }
         // Visible messages only: a deleted, stale or unselectable one is NotFound.
@@ -463,6 +514,7 @@ impl AccountService {
 
     /// Second half: build the content (no I/O) and store it, with its
     /// attachments in the same transaction.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn create_draft_from_source(
         &mut self,
         request: &CreateDraftFromRequest,
@@ -471,8 +523,9 @@ impl AccountService {
         locale: crate::SupportedLocale,
         origin: DraftOrigin,
         intro_html: Option<&str>,
+        overrides: &ReplyDraftOverrides,
     ) -> Result<(Draft, bool), AppError> {
-        let canonical = Self::from_canonical(request)?;
+        let canonical = Self::from_canonical(request, intro_html, overrides)?;
         // The lock was released while the raw MIME was read: an identical
         // request may have created the draft meanwhile. Check replay before
         // validating the account again so committed mutations stay idempotent.
@@ -573,10 +626,23 @@ impl AccountService {
             offset,
             locale,
         );
-        // The caller's own text goes above the quoted original, as in the
-        // composer. The whole body is sanitized together below.
+        // The caller's own text and optional recipient/subject overrides apply
+        // atomically before template merging and normalization.
         let mut content = content;
+        if let Some(to) = &overrides.to {
+            content.to = to.clone();
+        }
+        if let Some(cc) = &overrides.cc {
+            content.cc = cc.clone();
+        }
+        if let Some(bcc) = &overrides.bcc {
+            content.bcc = bcc.clone();
+        }
+        if let Some(subject) = &overrides.subject {
+            content.subject = subject.clone();
+        }
         let has_intro = intro_html.is_some_and(|intro| !intro.trim().is_empty());
+        let has_custom_input = has_intro || !overrides.is_empty();
         if let Some(intro) = intro_html {
             content.body_html = format!("{intro}{}", content.body_html);
         }
@@ -637,7 +703,7 @@ impl AccountService {
         let template_files = template.as_ref().map_or(0, |t| t.files.len());
         // An edit-as-new draft is the user's own content from the start, not
         // app-made: it must never be treated as an untouched blank new mail.
-        let fingerprint = (!has_intro && !edit_as_new).then(|| {
+        let fingerprint = (!has_custom_input && !edit_as_new).then(|| {
             crate::drafts::body::untouched_fingerprint(
                 &content.subject,
                 &content.body_html,

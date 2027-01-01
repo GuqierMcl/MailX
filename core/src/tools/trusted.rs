@@ -38,13 +38,13 @@ pub struct RemindersDismissUndo {
 /// Undo handle for `mail_move`. Remote server moves carry `batch_id` +
 /// `undo_until` so `undo_move` cancels before server execution; immediate
 /// local-to-local moves leave `batch_id` empty and undo by moving back to
-/// `source_folder_id`.
+/// `source_folder_id` when every moved message came from the same local folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MoveUndo {
     pub batch_id: Option<String>,
     pub undo_until: Option<String>,
     pub email_ids: Vec<String>,
-    pub source_folder_id: String,
+    pub source_folder_id: Option<String>,
 }
 
 /// Side results of one call, from [`Tools::call_traced`](super::Tools::call_traced).

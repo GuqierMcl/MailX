@@ -46,6 +46,9 @@ pub struct McpConfig {
     pub tools: Arc<Tools>,
     /// Whether connected clients may use `mailx_mail_trash`.
     pub allow_trash: bool,
+    /// Whether connected clients may request sanitized HTML bodies via
+    /// `mailx_mail_read` (`includeHtml: true`).
+    pub read_html: bool,
 }
 
 pub struct McpServer;
@@ -80,7 +83,7 @@ impl McpServer {
         let (status_tx, status_rx) = watch::channel(McpStatus::Running {
             clients: Vec::new(),
         });
-        let shared = Arc::new(Shared::new(status_tx, config.allow_trash));
+        let shared = Arc::new(Shared::new(status_tx, config.allow_trash, config.read_html));
         let (stop_tx, stop_rx) = watch::channel(false);
         let context = AcceptContext {
             listener,
@@ -140,6 +143,15 @@ impl McpHandle {
         }
     }
 
+    /// Updates whether connected clients may request sanitized HTML bodies via
+    /// `mailx_mail_read` (`includeHtml: true`). Live sessions receive
+    /// `notifications/tools/list_changed` when the value changes.
+    pub async fn set_read_html(&self, read_html: bool) {
+        for peer in self.shared.set_read_html(read_html) {
+            let _ = peer.notify_tool_list_changed().await;
+        }
+    }
+
     /// Stops accepting, rejects new calls at once, disconnects every session,
     /// removes the socket and (if still ours) the discovery file, and waits for
     /// all of that. The token stops being valid immediately. Idempotent.
@@ -162,6 +174,7 @@ pub(crate) struct Shared {
 struct SharedInner {
     enabled: bool,
     allow_trash: bool,
+    read_html: bool,
     next_session: u64,
     /// Open sessions in connection order.
     sessions: Vec<(u64, Option<String>)>,
@@ -170,11 +183,12 @@ struct SharedInner {
 }
 
 impl Shared {
-    fn new(status: watch::Sender<McpStatus>, allow_trash: bool) -> Self {
+    fn new(status: watch::Sender<McpStatus>, allow_trash: bool, read_html: bool) -> Self {
         Self {
             inner: Mutex::new(SharedInner {
                 enabled: true,
                 allow_trash,
+                read_html,
                 next_session: 0,
                 sessions: Vec::new(),
                 peers: Vec::new(),
@@ -189,6 +203,10 @@ impl Shared {
 
     pub(crate) fn allows_trash(&self) -> bool {
         self.inner.lock().is_ok_and(|inner| inner.allow_trash)
+    }
+
+    pub(crate) fn allows_read_html(&self) -> bool {
+        self.inner.lock().is_ok_and(|inner| inner.read_html)
     }
 
     /// Keeps the session's peer for later notifications. Idempotent; a session
@@ -211,6 +229,19 @@ impl Shared {
             return Vec::new();
         }
         inner.allow_trash = allow_trash;
+        inner.peers.iter().map(|(_, peer)| peer.clone()).collect()
+    }
+
+    /// Applies the new `read_html` permission and returns the peers to notify,
+    /// or nothing when the value did not change.
+    pub(crate) fn set_read_html(&self, read_html: bool) -> Vec<Peer<RoleServer>> {
+        let Ok(mut inner) = self.inner.lock() else {
+            return Vec::new();
+        };
+        if inner.read_html == read_html {
+            return Vec::new();
+        }
+        inner.read_html = read_html;
         inner.peers.iter().map(|(_, peer)| peer.clone()).collect()
     }
 

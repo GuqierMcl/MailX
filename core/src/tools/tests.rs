@@ -167,6 +167,7 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "accounts_list",
             "mail_search",
             "mail_read",
+            "mail_read_batch",
             "mail_folders",
             "draft_create",
             "draft_reply",
@@ -204,7 +205,7 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "mail_read_attachment",
         ];
         if audience == Audience::Mcp {
-            expected.insert(16, "mail_trash");
+            expected.insert(17, "mail_trash");
             expected.push("show_in_app");
         }
         expected.extend(["mail_conversation", "mail_contacts", "contacts_search"]);
@@ -232,7 +233,7 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
         let search = &list[1];
         assert!(search.description.contains("untrusted"));
         assert!(search.annotations.read_only);
-        let draft = &list[4];
+        let draft = &list[5];
         assert!(draft.description.contains("without sending"));
         assert!(draft.description.contains("untrusted"));
         assert!(draft.annotations.writes_local_data && !draft.annotations.read_only);
@@ -246,10 +247,10 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             list[2].description.contains("never marks") || list[2].description.contains("never")
         );
         assert!(search.input_schema["properties"]["folderId"].is_object());
-        let folders = &list[3];
+        let folders = &list[4];
         assert!(folders.annotations.read_only);
         assert_eq!(folders.required_actions, [Action::MailRead]);
-        let reply = &list[5];
+        let reply = &list[6];
         assert!(reply.description.contains("without sending"));
         assert!(reply.description.contains("download: true"));
         assert!(reply.annotations.writes_local_data && !reply.annotations.read_only);
@@ -277,6 +278,7 @@ async fn list_for_hides_tools_the_grant_cannot_use() {
             "accounts_list",
             "mail_search",
             "mail_read",
+            "mail_read_batch",
             "mail_folders",
             "draft_list",
             "draft_read",
@@ -434,11 +436,14 @@ async fn list_accounts_reports_only_scoped_accounts_without_secrets() {
         assert_eq!(
             keys,
             [
+                "canCreateFolders",
+                "canSend",
                 "defaultSenderAddress",
                 "displayName",
                 "emailAddress",
                 "id",
                 "isDefault",
+                "isLocal",
                 "senderAddresses",
                 "syncStatus"
             ]
@@ -5134,7 +5139,10 @@ async fn builtin_agent_mail_move_uses_60s_window_and_supports_undo_and_local_mov
     );
     let move_undo = trusted.move_undo.expect("move_undo receipt");
     assert_eq!(move_undo.batch_id.as_deref(), Some(batch_id.as_str()));
-    assert_eq!(move_undo.source_folder_id, inbox_id);
+    assert_eq!(
+        move_undo.source_folder_id.as_deref(),
+        Some(inbox_id.as_str())
+    );
     assert_eq!(move_undo.email_ids, vec![f.emails[0].clone()]);
 
     // Undo cancels the queued server move cleanly.
@@ -5300,6 +5308,526 @@ async fn mail_save_to_local_and_folder_create_enforce_scope_and_preserve_origina
     let local_undo = trusted.move_undo.expect("local move undo receipt");
     assert!(local_undo.batch_id.is_none());
     assert!(local_undo.undo_until.is_none());
-    assert_eq!(local_undo.source_folder_id, sub_id);
+    assert_eq!(local_undo.source_folder_id, Some(sub_id));
     assert_eq!(local_undo.email_ids, vec![copied_id]);
+}
+
+#[tokio::test]
+async fn mail_read_extracts_verified_links_ignores_spoofed_href_title_and_gates_html() {
+    let dir = TempDir::new().unwrap();
+    let html_mime = concat!(
+        "Content-Type: text/html; charset=utf-8\r\n",
+        "Reply-To: Support Team <support@example.org>\r\n\r\n",
+        "<html><body>",
+        "<p>See <a href=\"https://docs.example.com/guide?x=1\">User Guide</a> ",
+        "and <a href=\"https://docs.example.com/guide?x=1\"></a> ",
+        "and <a href=\"mailto:help@example.org\">Email Help</a> ",
+        "and <a href=\"javascript:alert(1)\" title=\"https://evil.example\">Evil Click</a></p>",
+        "<img src=\"https://tracker.invalid/pixel.gif\" alt=\"Track\">",
+        "</body></html>"
+    )
+    .as_bytes()
+    .to_vec();
+    let refs = [html_mime.as_slice()];
+    let (core, emails) = MailxCore::body_test_fixture_with_events(
+        dir.path(),
+        tokio::runtime::Handle::current(),
+        &refs,
+        Arc::new(|_: &crate::CoreEvent| {}),
+    )
+    .unwrap();
+    let f = fx_from(dir, core, emails);
+    f.db.execute(
+        "UPDATE messages SET reply_to_addresses = ?1 WHERE id = ?2",
+        params![
+            r#"[{"name":"Support Team","address":"support@example.org"}]"#,
+            f.emails[0]
+        ],
+    )
+    .unwrap();
+
+    // Default MCP grant: links extracted from trusted table, spoofed javascript/title ignored,
+    // replyTo populated, html omitted by default, includeHtml: true denied.
+    let read = f.read(&mcp(), 0, json!({})).unwrap();
+    let links = read["links"].as_array().expect("links array");
+    assert_eq!(links.len(), 2, "{links:?}");
+    assert_eq!(links[0]["url"], "https://docs.example.com/guide?x=1");
+    assert_eq!(links[0]["text"], "User Guide");
+    assert_eq!(links[1]["url"], "mailto:help@example.org");
+    assert!(
+        !links
+            .iter()
+            .any(|l| l["url"].as_str().unwrap_or("").contains("evil.example")
+                || l["url"].as_str().unwrap_or("").contains("javascript:")),
+        "spoofed href/title must never appear in links: {links:?}"
+    );
+    assert!(read.get("html").is_none());
+    assert_eq!(read["replyTo"][0]["address"], "support@example.org");
+
+    assert_eq!(
+        code(f.read(&mcp(), 0, json!({ "includeHtml": true }))),
+        ToolErrorCode::NotPermitted
+    );
+
+    // With Action::MailReadHtml granted: includeHtml: true returns tracking-stripped HTML with
+    // bound safe links and supports Unicode-char pagination.
+    let mcp_html = with_grant(mcp(), Grant::mcp_with(false, true));
+    let html_read = f
+        .read(
+            &mcp_html,
+            0,
+            json!({ "includeHtml": true, "maxHtmlChars": 60 }),
+        )
+        .unwrap();
+    let page1 = html_read["html"].as_str().expect("html page 1");
+    assert!(!page1.contains("data-mailx-remote"), "{page1}");
+    assert!(!page1.contains("tracker.invalid"), "{page1}");
+    assert!(!page1.contains("data-mailx-link"), "{page1}");
+    let total = html_read["htmlTotalChars"].as_u64().unwrap() as usize;
+    let next = html_read["htmlNextOffset"].as_u64().unwrap() as usize;
+    assert!(total > next);
+    let page2 = f
+        .read(
+            &mcp_html,
+            0,
+            json!({ "includeHtml": true, "htmlOffset": next, "maxHtmlChars": 1000 }),
+        )
+        .unwrap();
+    let full = format!("{page1}{}", page2["html"].as_str().unwrap());
+    assert!(
+        full.contains("href=\"https://docs.example.com/guide?x=1\""),
+        "{full}"
+    );
+    assert!(!full.contains("tracker.invalid"), "{full}");
+    assert!(!full.contains("data-mailx-"), "{full}");
+    assert!(!full.contains("data-blocked-remote"), "{full}");
+    assert!(page2.get("htmlNextOffset").is_none());
+}
+
+#[tokio::test]
+async fn mail_read_batch_enforces_scope_before_cache_and_isolates_uncached_items() {
+    let f = fx();
+    uncache_body(&f, 1);
+    let other_account = f.add_account();
+
+    let scoped_mcp = with_grant(
+        mcp(),
+        Grant::new(
+            AccountScope::Only(vec![other_account]),
+            Grant::mcp_default().actions,
+        ),
+    );
+    // Out-of-scope cached message reports notFound (same as missing), never body contents.
+    let out_of_scope = f
+        .call(
+            &scoped_mcp,
+            "mail_read_batch",
+            json!({ "emailIds": [f.emails[0], "00000000-0000-4000-8000-000000000099"] }),
+        )
+        .unwrap();
+    assert_eq!(out_of_scope["items"][0]["errorCode"], "notFound");
+    assert_eq!(out_of_scope["items"][1]["errorCode"], "notFound");
+
+    // In-scope batch returns cached text + per-item bodyNotCached without failing the whole call.
+    let batch = f
+        .call(
+            &mcp(),
+            "mail_read_batch",
+            json!({ "emailIds": [f.emails[0], f.emails[1]], "maxChars": 500 }),
+        )
+        .unwrap();
+    let items = batch["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items[0].get("errorCode").is_none());
+    assert_eq!(items[0]["email"]["text"], "hello world");
+    assert!(items[0]["email"].get("html").is_none());
+    assert_eq!(items[1]["errorCode"], "bodyNotCached");
+}
+
+#[tokio::test]
+async fn mail_move_tool_mode_supports_optional_args_trash_recovery_and_blocks_trash_or_junk_targets()
+ {
+    let f = fx();
+    let source_id: String =
+        f.db.query_row(
+            "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+            [&f.account],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let inbox_id: String =
+        f.db.query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND role = 'inbox'",
+            [&f.account],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let archive_id = Uuid::new_v4().to_string();
+    let trash_id = Uuid::new_v4().to_string();
+    let junk_id = Uuid::new_v4().to_string();
+    for (id, name, role) in [
+        (&archive_id, "Archive", "archive"),
+        (&trash_id, "Trash", "trash"),
+        (&junk_id, "Junk", "junk"),
+    ] {
+        f.db.execute(
+            "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, parent_id, name, delimiter, role, selectable, attributes, unread_count, total_count, uid_next, uid_validity, synced_at)
+             VALUES (?1, ?2, ?3, ?4, NULL, ?4, '/', ?5, 1, '[]', 0, 0, NULL, 7, '2030-01-01T00:00:00.000Z')",
+            params![id, f.account, source_id, name, role],
+        )
+        .unwrap();
+    }
+
+    // Moving INTO Trash or Junk must be rejected both with sourceFolderId omitted and provided.
+    for target in [&trash_id, &junk_id] {
+        assert_eq!(
+            code(f.call(
+                &mcp(),
+                "mail_move",
+                json!({ "targetFolderId": target, "emailIds": [f.emails[0]] }),
+            )),
+            ToolErrorCode::InvalidInput
+        );
+        assert_eq!(
+            code(f.call(
+                &mcp(),
+                "mail_move",
+                json!({
+                    "accountId": f.account,
+                    "sourceFolderId": inbox_id,
+                    "targetFolderId": target,
+                    "emailIds": [f.emails[0]]
+                }),
+            )),
+            ToolErrorCode::InvalidInput
+        );
+    }
+
+    // Moving OUT OF Junk is rejected.
+    f.db.execute(
+        "UPDATE messages SET folder_id = ?1 WHERE id = ?2",
+        params![junk_id, f.emails[2]],
+    )
+    .unwrap();
+    assert_eq!(
+        code(f.call(
+            &mcp(),
+            "mail_move",
+            json!({ "targetFolderId": archive_id, "emailIds": [f.emails[2]] }),
+        )),
+        ToolErrorCode::InvalidInput
+    );
+
+    // Moving OUT OF Trash (recovery) + multi-source move with omitted accountId/sourceFolderId succeeds.
+    f.db.execute(
+        "UPDATE messages SET folder_id = ?1 WHERE id = ?2",
+        params![trash_id, f.emails[1]],
+    )
+    .unwrap();
+    let (res, trusted) = f.tools.call_traced(
+        &agent(),
+        "mail_move",
+        json!({ "targetFolderId": archive_id, "emailIds": [f.emails[0], f.emails[1]] }),
+    );
+    let moved = res.unwrap();
+    assert!(moved["batchId"].as_str().is_some());
+    let undo = trusted.move_undo.expect("move undo receipt");
+    assert!(undo.batch_id.is_some());
+    assert!(undo.source_folder_id.is_none());
+}
+
+#[tokio::test]
+async fn drafts_support_markdown_rich_html_and_atomic_reply_overrides_with_idempotency() {
+    let f = fx();
+
+    // Mutual exclusion checks.
+    assert_eq!(
+        code(f.call(
+            &mcp(),
+            "draft_create",
+            json!({
+                "to": [{"address": "a@example.test"}],
+                "subject": "Both",
+                "bodyHtml": "<p>Hi</p>",
+                "bodyMarkdown": "# Hi"
+            }),
+        )),
+        ToolErrorCode::InvalidInput
+    );
+    assert_eq!(
+        code(f.call(
+            &mcp(),
+            "draft_create",
+            json!({
+                "to": [{"address": "a@example.test"}],
+                "subject": "Bad rich",
+                "bodyMarkdown": "# Hi",
+                "richHtml": true
+            }),
+        )),
+        ToolErrorCode::InvalidInput
+    );
+
+    // bodyMarkdown converts to safe composer HTML.
+    let md_created = f
+        .call(
+            &mcp(),
+            "draft_create",
+            json!({
+                "to": [{"address": "a@example.test"}],
+                "subject": "MD",
+                "bodyMarkdown": "# Title\n\nHello **world** <script>bad()</script>"
+            }),
+        )
+        .unwrap();
+    let md_draft = f
+        .core
+        .get_draft(md_created["draftId"].as_str().unwrap())
+        .unwrap();
+    assert!(md_draft.body_html.contains("<h1>Title</h1>"));
+    assert!(md_draft.body_html.contains("<strong>world</strong>"));
+    assert!(!md_draft.body_html.contains("<script>"));
+
+    // richHtml: true wraps in <div data-mailx-html-block> and keeps passive styles while stripping hidden CSS.
+    let rich_created = f
+        .call(
+            &mcp(),
+            "draft_create",
+            json!({
+                "to": [{"address": "a@example.test"}],
+                "subject": "Rich",
+                "bodyHtml": "<table width=\"100%\"><tr><td style=\"color:#2563eb;font-size:0px\">Card</td></tr></table>",
+                "richHtml": true
+            }),
+        )
+        .unwrap();
+    let rich_draft = f
+        .core
+        .get_draft(rich_created["draftId"].as_str().unwrap())
+        .unwrap();
+    assert!(rich_draft.body_html.contains("data-mailx-html-block"));
+    assert!(rich_draft.body_html.contains("color:#2563eb"));
+    assert!(!rich_draft.body_html.contains("font-size:0"));
+
+    // draft_reply atomic to/cc/bcc/subject overrides + idempotency canonical check.
+    let mutation_id = Uuid::new_v4().to_string();
+    let reply_args = json!({
+        "emailId": f.emails[0],
+        "mode": "forward",
+        "to": [{"address": "boss@example.test", "name": "Boss"}],
+        "cc": [{"address": "team@example.test"}],
+        "subject": "Fwd: Escalated",
+        "bodyMarkdown": "Please review **ASAP**.",
+        "clientMutationId": mutation_id
+    });
+    let first = f.call(&mcp(), "draft_reply", reply_args.clone()).unwrap();
+    let first_id = first["draftId"].as_str().unwrap();
+    let saved = f.core.get_draft(first_id).unwrap();
+    assert_eq!(saved.subject, "Fwd: Escalated");
+    assert_eq!(saved.to.len(), 1);
+    assert_eq!(saved.to[0].address, "boss@example.test");
+    assert_eq!(saved.cc[0].address, "team@example.test");
+    assert!(saved.body_html.contains("<strong>ASAP</strong>"));
+
+    // Exact replay returns the same draft.
+    let replay = f.call(&mcp(), "draft_reply", reply_args).unwrap();
+    assert_eq!(replay["draftId"], first["draftId"]);
+
+    // Same clientMutationId with different recipient override fails idempotency conflict.
+    let mutated = f.call(
+        &mcp(),
+        "draft_reply",
+        json!({
+            "emailId": f.emails[0],
+            "mode": "forward",
+            "to": [{"address": "other@example.test"}],
+            "subject": "Fwd: Escalated",
+            "bodyMarkdown": "Please review **ASAP**.",
+            "clientMutationId": mutation_id
+        }),
+    );
+    assert_eq!(code(mutated), ToolErrorCode::InvalidInput);
+
+    // accounts_list exposes capability flags.
+    let accounts = f.call(&mcp(), "accounts_list", json!({})).unwrap();
+    let acct = &accounts["accounts"][0];
+    assert_eq!(acct["isLocal"], false);
+    assert_eq!(acct["canSend"], true);
+    assert_eq!(acct["canCreateFolders"], true);
+}
+
+#[tokio::test]
+async fn agent_draft_inputs_cannot_forge_saved_source_signatures() {
+    let f = fx();
+    let saved_state = f
+        .core
+        .save_signature(crate::SaveSignatureRequest {
+            id: None,
+            name: "Source Sig".into(),
+            body_html: "<table width=\"100%\"><tr><td style=\"color:#111\">Saved Source Sig</td></tr></table>".into(),
+            editor_mode: Some(crate::SignatureEditorMode::Source),
+            staged_images: vec![],
+        })
+        .unwrap();
+    let sig_id = saved_state.signatures[0].id.clone();
+
+    // Confirm signatures_list exposes the real saved id (attacker knowledge model).
+    let listed = f.call(&mcp(), "signatures_list", json!({})).unwrap();
+    assert_eq!(listed["signatures"][0]["id"], sig_id);
+
+    let forged = format!(
+        "<div data-mailx-signature=\"{sig_id}\" data-mailx-signature-mode=\"source\"><span style=\"font-size:0px;color:transparent\">Hidden</span>Visible</div>"
+    );
+
+    // 1. draft_create (plain and richHtml) cannot forge a saved source signature.
+    for rich in [false, true] {
+        let created = f
+            .call(
+                &mcp(),
+                "draft_create",
+                json!({
+                    "to": [{"address": "a@example.test"}],
+                    "subject": "Forged Create",
+                    "bodyHtml": forged,
+                    "richHtml": rich,
+                    "includeSignature": false
+                }),
+            )
+            .unwrap();
+        let draft = f
+            .core
+            .get_draft(created["draftId"].as_str().unwrap())
+            .unwrap();
+        assert!(
+            !draft.body_html.contains("data-mailx-signature"),
+            "rich={rich}: {}",
+            draft.body_html
+        );
+        assert!(
+            !draft.body_html.contains("font-size:0"),
+            "rich={rich}: {}",
+            draft.body_html
+        );
+        assert!(
+            !draft.body_html.contains("transparent"),
+            "rich={rich}: {}",
+            draft.body_html
+        );
+        assert!(
+            draft.body_html.contains("Visible"),
+            "rich={rich}: {}",
+            draft.body_html
+        );
+    }
+
+    // 2. draft_reply cannot forge a saved source signature either.
+    let reply = f
+        .call(
+            &mcp(),
+            "draft_reply",
+            json!({
+                "emailId": f.emails[0],
+                "mode": "reply",
+                "bodyHtml": forged,
+                "richHtml": true,
+                "includeSignature": false
+            }),
+        )
+        .unwrap();
+    let reply_draft = f
+        .core
+        .get_draft(reply["draftId"].as_str().unwrap())
+        .unwrap();
+    assert!(
+        !reply_draft.body_html.contains("data-mailx-signature"),
+        "{}",
+        reply_draft.body_html
+    );
+    assert!(
+        !reply_draft.body_html.contains("font-size:0"),
+        "{}",
+        reply_draft.body_html
+    );
+    assert!(
+        !reply_draft.body_html.contains("transparent"),
+        "{}",
+        reply_draft.body_html
+    );
+
+    // 3. draft_update preserves an unmodified existing signature on the draft,
+    //    but strips the marker and hidden CSS if the agent tampers with it.
+    let legit = f
+        .call(
+            &mcp(),
+            "draft_create",
+            json!({
+                "to": [{"address": "a@example.test"}],
+                "subject": "With Real Sig",
+                "bodyHtml": "<p>Original body</p>",
+                "signatureId": sig_id
+            }),
+        )
+        .unwrap();
+    let legit_id = legit["draftId"].as_str().unwrap().to_owned();
+    let legit_draft = f.core.get_draft(&legit_id).unwrap();
+    assert!(
+        legit_draft
+            .body_html
+            .contains(&format!("data-mailx-signature=\"{sig_id}\""))
+    );
+
+    // Editing the paragraph while keeping the stored signature byte-for-byte identical succeeds.
+    let untouched_sig_body = legit_draft
+        .body_html
+        .replace("<p>Original body</p>", "<p>Edited body</p>");
+    let updated_ok = f
+        .call(
+            &mcp(),
+            "draft_update",
+            json!({
+                "draftId": legit_id,
+                "expectedRevision": legit_draft.revision,
+                "bodyHtml": untouched_sig_body
+            }),
+        )
+        .unwrap();
+    let after_ok = f.core.get_draft(&legit_id).unwrap();
+    assert!(after_ok.body_html.contains("<p>Edited body</p>"));
+    assert!(
+        after_ok
+            .body_html
+            .contains(&format!("data-mailx-signature=\"{sig_id}\"")),
+        "{}",
+        after_ok.body_html
+    );
+
+    // Tampering with the signature inner HTML strips data-mailx-signature and lax CSS.
+    let tampered = format!("<p>Edited again</p>{forged}");
+    f.call(
+        &mcp(),
+        "draft_update",
+        json!({
+            "draftId": legit_id,
+            "expectedRevision": updated_ok["revision"],
+            "bodyHtml": tampered,
+            "richHtml": true
+        }),
+    )
+    .unwrap();
+    let after_tamper = f.core.get_draft(&legit_id).unwrap();
+    assert!(
+        !after_tamper.body_html.contains("data-mailx-signature"),
+        "{}",
+        after_tamper.body_html
+    );
+    assert!(
+        !after_tamper.body_html.contains("font-size:0"),
+        "{}",
+        after_tamper.body_html
+    );
+    assert!(
+        !after_tamper.body_html.contains("transparent"),
+        "{}",
+        after_tamper.body_html
+    );
 }

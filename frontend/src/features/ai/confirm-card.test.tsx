@@ -80,6 +80,31 @@ describe('ConfirmCard', () => {
     expect(screen.getByRole('group', { name: '修改这份草稿？' })).toHaveTextContent('修改主题、正文')
   })
 
+  it('discloses explicit recipients on draft creation or reply overrides', () => {
+    render(
+      <ConfirmCard
+        request={{
+          action: 'aiDraft',
+          tool: 'draft_reply',
+          details: {
+            type: 'draft',
+            subject: 'Fwd: 合同',
+            origin: 'ai',
+            change: { type: 'create' },
+            to: ['legal@example.com'],
+            cc: ['boss@example.com'],
+          },
+        }}
+        status="waiting"
+        onRespond={vi.fn()}
+      />,
+    )
+    const card = screen.getByRole('group', { name: '新建这份草稿？' })
+    expect(card).toHaveTextContent('Fwd: 合同')
+    expect(card).toHaveTextContent('legal@example.com')
+    expect(card).toHaveTextContent('boss@example.com')
+  })
+
   it('answers yes or no once, and gives the focus back', async () => {
     const respond = vi.fn()
     const answered = vi.fn()

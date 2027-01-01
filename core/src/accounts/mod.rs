@@ -30,7 +30,7 @@ mod signatures;
 mod snoozes;
 mod templates;
 mod translations;
-pub(crate) use drafts::{DraftSource, SourceMessage, local_offset};
+pub(crate) use drafts::{DraftSource, ReplyDraftOverrides, SourceMessage, local_offset};
 pub(crate) use outbox::{Next, SendAdmission};
 #[cfg(any(test, feature = "test-support"))]
 mod body_fixture;

@@ -132,7 +132,31 @@ pub fn bind_resources(
     sanitized_html: &str,
     resolve: impl FnMut(ResourceBinding<'_>) -> Option<String>,
 ) -> String {
-    bind(sanitized_html, false, resolve, valid_desktop_binding)
+    bind(sanitized_html, false, true, resolve, valid_desktop_binding)
+}
+
+/// Bind cached sanitized HTML for model/tool consumption (`mail_read`):
+/// strips every internal `data-mailx-*` slot attribute (including remote
+/// tracking-image URLs in `data-mailx-remote` / `data-mailx-bg-remote`) and
+/// host-only `data-blocked-remote` markers, binding only validated
+/// `http:` / `https:` / `mailto:` link targets from `links`.
+pub(crate) fn bind_for_model(sanitized_html: &str, links: &[String]) -> String {
+    bind(
+        sanitized_html,
+        false,
+        false,
+        |binding| match binding {
+            ResourceBinding::Link { index } => links.get(index).cloned(),
+            ResourceBinding::Remote { .. }
+            | ResourceBinding::Part { .. }
+            | ResourceBinding::PartIndex { .. }
+            | ResourceBinding::Action { .. } => None,
+        },
+        |value, binding| match binding {
+            ResourceBinding::Link { .. } => is_allowed_link(value),
+            _ => false,
+        },
+    )
 }
 
 /// Bind print document resources on desktop: image slots must match the
@@ -145,6 +169,7 @@ pub(crate) fn bind_print_resources(
     bind(
         sanitized_html,
         false,
+        true,
         resolve,
         |value, binding| match binding {
             ResourceBinding::Link { .. } => is_allowed_link(value),
@@ -166,7 +191,7 @@ pub(crate) fn bind_print_resources_with_prefix(
 ) -> String {
     let prefix_is_relative = allowed_prefix.starts_with('/');
     let prefix = http_resource_url(allowed_prefix.trim_end_matches('/'));
-    bind(sanitized_html, false, resolve, |value, binding| {
+    bind(sanitized_html, false, true, resolve, |value, binding| {
         if matches!(binding, ResourceBinding::Link { .. }) {
             return is_allowed_link(value);
         }
@@ -204,7 +229,7 @@ pub fn bind_resources_with_prefix(
 ) -> String {
     let prefix_is_relative = allowed_prefix.starts_with('/');
     let prefix = http_resource_url(allowed_prefix.trim_end_matches('/'));
-    bind(sanitized_html, false, resolve, |value, binding| {
+    bind(sanitized_html, false, true, resolve, |value, binding| {
         if value.starts_with('/') != prefix_is_relative {
             return false;
         }
@@ -235,12 +260,13 @@ pub fn bind_numbered_resources(
     sanitized_html: &str,
     resolve: impl FnMut(ResourceBinding<'_>) -> Option<String>,
 ) -> String {
-    bind(sanitized_html, true, resolve, valid_desktop_binding)
+    bind(sanitized_html, true, true, resolve, valid_desktop_binding)
 }
 
 fn bind(
     sanitized_html: &str,
     numbered_links: bool,
+    include_blocked_marker: bool,
     mut resolve: impl FnMut(ResourceBinding<'_>) -> Option<String>,
     validate: impl Fn(&str, ResourceBinding<'_>) -> bool,
 ) -> String {
@@ -294,6 +320,14 @@ fn bind(
                 id,
                 current_index,
             );
+            if !include_blocked_marker
+                && let Some(mut node) = document.tree.get_mut(id)
+                && let Node::Element(element) = node.value()
+            {
+                element
+                    .attrs
+                    .retain(|(name, _)| name.local.as_ref() != "data-blocked-remote");
+            }
             continue;
         }
         let mut node = document.tree.get_mut(id).unwrap();

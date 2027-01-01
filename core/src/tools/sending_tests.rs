@@ -189,7 +189,6 @@ async fn send_validates_exact_action_fields_revision_and_mutation() {
         json!({"action":"send","draftId":draft.id,"expectedRevision":draft.revision,"clientMutationId":"bad"}),
         json!({"action":"retry"}),
         json!({"action":"retry","outboxId":id(),"draftId":draft.id}),
-        json!({"action":"retry","outboxId":id(),"draftId":null}),
         json!({"action":"retry","outboxId":id(),"expectedRevision":1}),
         json!({"action":"retry","outboxId":id(),"clientMutationId":id()}),
         json!({"action":"retry","outboxId":id(),"confirmed":true}),
@@ -724,4 +723,85 @@ async fn mcp_outbox_send_supports_scheduled_at_and_rejects_retry_with_scheduled_
         )
         .unwrap_err();
     assert_eq!(retry_err.code, ToolErrorCode::InvalidInput);
+}
+
+#[tokio::test]
+async fn outbox_tools_accept_null_for_inactive_optional_fields_and_reject_conflicting_values() {
+    let f = fixture();
+    let tools = f.tools();
+    let ctx = &contexts()[0];
+    let draft = f.draft(&f.account);
+
+    let sent = tools
+        .call(
+            ctx,
+            "outbox_send",
+            json!({
+                "action": "send",
+                "draftId": draft.id,
+                "expectedRevision": draft.revision,
+                "clientMutationId": id(),
+                "outboxId": null,
+                "scheduledAt": null,
+            }),
+        )
+        .unwrap();
+    assert_eq!(sent["state"], "queued");
+
+    let retried = tools
+        .call(
+            ctx,
+            "outbox_send",
+            json!({
+                "action": "retry",
+                "outboxId": sent["id"],
+                "draftId": null,
+                "expectedRevision": null,
+                "clientMutationId": null,
+                "scheduledAt": null,
+            }),
+        )
+        .unwrap();
+    assert_eq!(retried["id"], sent["id"]);
+
+    let read = tools
+        .call(
+            ctx,
+            "outbox_read",
+            json!({
+                "outboxId": sent["id"],
+                "accountId": null,
+                "states": null,
+                "limit": null,
+                "cursor": null,
+            }),
+        )
+        .unwrap();
+    assert_eq!(read["item"]["id"], sent["id"]);
+
+    // Non-null conflicting fields are still rejected.
+    let bad_retry = tools
+        .call(
+            ctx,
+            "outbox_send",
+            json!({
+                "action": "retry",
+                "outboxId": sent["id"],
+                "draftId": draft.id,
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(bad_retry.code, ToolErrorCode::InvalidInput);
+
+    let bad_read = tools
+        .call(
+            ctx,
+            "outbox_read",
+            json!({
+                "outboxId": sent["id"],
+                "limit": 10,
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(bad_read.code, ToolErrorCode::InvalidInput);
 }

@@ -306,7 +306,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   let networkProxyPasswordValue: string | null = null
   let defaultRouteRevision = 1
   // A stored settings file that opens on the inbox (the app default is the Now page): the workbench tests start from the list.
-  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { profiles: mergeMockProfiles(undefined), general: { language: cachedLanguage().language, autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, showMenuBarUnreadCount: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: emptySeed ? 'now' : 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: true, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', collapseHeader: true, signatureDivider: true }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null } }, stored: !emptySeed, recovered: false }
+  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { profiles: mergeMockProfiles(undefined), general: { language: cachedLanguage().language, autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, showMenuBarUnreadCount: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: emptySeed ? 'now' : 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: true, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', collapseHeader: true, signatureDivider: true }, mcp: { enabled: false, allowTrash: false, readHtml: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null } }, stored: !emptySeed, recovered: false }
 
   function readStoredSettings() {
     try {
@@ -618,7 +618,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     // `</div>` match would cut in half and leave the rest of the body inside the signature.
     const template = document.createElement('template')
     template.innerHTML = bodyHtml
-    template.content.querySelectorAll('div[data-mailx-signature]').forEach((block) => block.remove())
+    Array.from(template.content.children)
+      .filter((block) => block.matches('div[data-mailx-signature]'))
+      .forEach((block) => block.remove())
     if (!sig || !sig.bodyHtml.trim()) return template.innerHTML
     const wrapper = document.createElement('div')
     wrapper.setAttribute('data-mailx-signature', sig.id)
@@ -1066,7 +1068,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     if (signature?.images.length) {
       const html = document.createElement('template')
       html.innerHTML = created.bodyHtml
-      const images = [...html.content.querySelectorAll('div[data-mailx-signature] img')]
+      const images = Array.from(html.content.children)
+        .filter((block) => block.matches('div[data-mailx-signature]'))
+        .flatMap((block) => [...block.querySelectorAll('img')])
       for (const image of signature.images) {
         const refs = images.filter((img) => img.getAttribute('src') === `cid:${image.contentId}`)
         if (!refs.length) continue
@@ -5784,7 +5788,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         revision: settings.revision + 1,
         settings: {
           ...settings.settings,
-          mcp: { ...settings.settings.mcp, enabled, ...(enabled ? {} : { allowTrash: false }) },
+          mcp: { ...settings.settings.mcp, enabled, ...(enabled ? {} : { allowTrash: false, readHtml: false }) },
         },
       }
       mcpStatus = enabled ? { state: 'running', clients: [] } : { state: 'off' }
@@ -5796,6 +5800,13 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         throw new MailxClientError({ code: 'conflict', message: '', field: null })
       }
       settings = { ...settings, revision: settings.revision + 1, settings: { ...settings.settings, mcp: { ...settings.settings.mcp, allowTrash } } }
+      return structuredClone(mcpStatus)
+    },
+    async setMcpReadHtml(readHtml) {
+      if (readHtml && !settings.settings.mcp.enabled) {
+        throw new MailxClientError({ code: 'conflict', message: '', field: null })
+      }
+      settings = { ...settings, revision: settings.revision + 1, settings: { ...settings.settings, mcp: { ...settings.settings.mcp, readHtml } } }
       return structuredClone(mcpStatus)
     },
     getMcpClientConfig: async () => structuredClone(mcpConfig),

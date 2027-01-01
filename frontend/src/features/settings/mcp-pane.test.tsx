@@ -362,7 +362,7 @@ describe('MCP settings page', () => {
     client.getSettings.mockImplementation(async () => ({
       ...base,
       revision,
-      settings: { ...base.settings, mcp: { enabled: false, allowTrash } },
+      settings: { ...base.settings, mcp: { enabled: false, allowTrash, readHtml: false } },
     }))
     client.setMcpAllowTrash.mockImplementation(async (next) => {
       allowTrash = next
@@ -443,5 +443,30 @@ describe('MCP settings page', () => {
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('/data/mcp-discovery.json'))
     await userEvent.click(screen.getByRole('button', { name: '复制程序路径' }))
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('/opt/MailX/mailx-mcp'))
+  })
+
+  it('requires confirmation to enable MCP readHtml and turns it off without prompting', async () => {
+    const client = testClient()
+    renderMcp(client)
+    const mcpToggle = await screen.findByRole('switch', { name: '开启 MCP 服务器' })
+    const readHtmlToggle = screen.getByRole('switch', { name: '允许外部 Agent 读取邮件 HTML 正文' })
+    expect(readHtmlToggle).toHaveAttribute('aria-disabled', 'true')
+
+    await userEvent.click(mcpToggle)
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '开启' }))
+    await waitFor(() => expect(readHtmlToggle).not.toHaveAttribute('aria-disabled', 'true'))
+
+    await userEvent.click(readHtmlToggle)
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('允许外部程序读取邮件 HTML 正文？')
+    await userEvent.click(within(dialog).getByRole('button', { name: '允许读取 HTML' }))
+    await waitFor(() => expect(client.setMcpReadHtml).toHaveBeenCalledWith(true))
+    await waitFor(() => expect(readHtmlToggle).toBeChecked())
+    expect(screen.getByRole('note')).toHaveTextContent('HTML 正文')
+
+    await userEvent.click(readHtmlToggle)
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(client.setMcpReadHtml).toHaveBeenCalledWith(false))
+    await waitFor(() => expect(readHtmlToggle).not.toBeChecked())
   })
 })

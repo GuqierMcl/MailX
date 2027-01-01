@@ -257,6 +257,13 @@ impl DesktopState {
             .is_ok_and(|snapshot| snapshot.settings.mcp.allow_trash)
     }
 
+    /// The persisted `mcp.read_html` switch; false when settings cannot be read.
+    pub(crate) fn mcp_read_html(&self) -> bool {
+        self.settings_store()
+            .and_then(|store| store.get())
+            .is_ok_and(|snapshot| snapshot.settings.mcp.read_html)
+    }
+
     /// Called from the login-startup blocking worker, never on the UI thread.
     pub(crate) fn startup_background_prefs(&self) -> (bool, bool) {
         self.settings_store()

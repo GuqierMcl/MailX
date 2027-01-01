@@ -32,6 +32,84 @@ fn str_arg<'a>(arguments: &'a Value, field: &str) -> Option<&'a str> {
     arguments.get(field).and_then(Value::as_str)
 }
 
+fn recipient_arg_addresses(arguments: &Value, field: &str) -> Vec<String> {
+    arguments
+        .get(field)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("address").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|addr| !addr.is_empty())
+        .take(50)
+        .map(|addr| clip(addr, MAX_SUBJECT_CHARS))
+        .collect()
+}
+
+fn reply_override_addresses(arguments: &Value, field: &str) -> Vec<String> {
+    if arguments
+        .get(field)
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty)
+    {
+        return vec!["—".to_owned()];
+    }
+    recipient_arg_addresses(arguments, field)
+}
+
+fn append_template_addrs(target: &mut Vec<String>, preset: &[crate::MailAddress]) {
+    if preset.is_empty() {
+        return;
+    }
+    if target.len() == 1 && target[0] == "—" {
+        target.clear();
+    }
+    for entry in preset {
+        let addr = entry.address.trim();
+        if addr.is_empty() {
+            continue;
+        }
+        if !target
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(addr))
+        {
+            target.push(clip(addr, MAX_SUBJECT_CHARS));
+        }
+    }
+}
+
+fn merge_preview_template_recipients(
+    core: &MailxCore,
+    account_id: Option<&str>,
+    kind: crate::DraftKind,
+    use_account_default: bool,
+    arguments: &Value,
+    (to, cc, bcc): (&mut Vec<String>, &mut Vec<String>, &mut Vec<String>),
+) {
+    if arguments.get("includeTemplate").and_then(Value::as_bool) == Some(false) {
+        return;
+    }
+    let Ok(state) = core.templates_state() else {
+        return;
+    };
+    let template_id = str_arg(arguments, "templateId").or_else(|| {
+        if use_account_default {
+            account_id.and_then(|aid| state.effective_template_id(aid, kind))
+        } else {
+            None
+        }
+    });
+    let Some(template_id) = template_id else {
+        return;
+    };
+    let Some(template) = state.templates.iter().find(|t| t.id == template_id) else {
+        return;
+    };
+    append_template_addrs(to, &template.to);
+    append_template_addrs(cc, &template.cc);
+    append_template_addrs(bcc, &template.bcc);
+}
+
 fn clip(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
@@ -105,17 +183,35 @@ pub(crate) fn build(
             ConfirmAction::Organize,
             organize_details(core, grant, tool, arguments)?,
         ),
-        "draft_create" => (
-            ConfirmAction::AiDraft,
-            ConfirmationDetails::Draft {
-                subject: clip(
-                    str_arg(arguments, "subject").unwrap_or_default(),
-                    MAX_SUBJECT_CHARS,
-                ),
-                origin: DraftOrigin::Ai,
-                change: ConfirmDraftChange::Create,
-            },
-        ),
+        "draft_create" => {
+            let mut to = recipient_arg_addresses(arguments, "to");
+            let mut cc = recipient_arg_addresses(arguments, "cc");
+            let mut bcc = recipient_arg_addresses(arguments, "bcc");
+            let account_id =
+                str_arg(arguments, "accountId").filter(|id| grant.accounts.permits(id));
+            merge_preview_template_recipients(
+                core,
+                account_id,
+                crate::DraftKind::New,
+                true,
+                arguments,
+                (&mut to, &mut cc, &mut bcc),
+            );
+            (
+                ConfirmAction::AiDraft,
+                ConfirmationDetails::Draft {
+                    subject: clip(
+                        str_arg(arguments, "subject").unwrap_or_default(),
+                        MAX_SUBJECT_CHARS,
+                    ),
+                    origin: DraftOrigin::Ai,
+                    change: ConfirmDraftChange::Create,
+                    to,
+                    cc,
+                    bcc,
+                },
+            )
+        }
         "draft_reply" => {
             let id =
                 str_arg(arguments, "emailId").ok_or_else(|| AppError::validation("emailId"))?;
@@ -123,12 +219,36 @@ pub(crate) fn build(
             if !grant.accounts.permits(&mail.summary.account_id) {
                 return Err(not_found());
             }
+            let subject = str_arg(arguments, "subject")
+                .map(|s| clip(s, MAX_SUBJECT_CHARS))
+                .unwrap_or_else(|| clip(&mail.summary.subject, MAX_SUBJECT_CHARS));
+            let mode = str_arg(arguments, "mode").unwrap_or("reply");
+            let (kind, use_default_template) = match mode {
+                "replyAll" => (crate::DraftKind::ReplyAll, true),
+                "forward" => (crate::DraftKind::Forward, true),
+                "editAsNew" => (crate::DraftKind::New, false),
+                _ => (crate::DraftKind::Reply, true),
+            };
+            let mut to = reply_override_addresses(arguments, "to");
+            let mut cc = reply_override_addresses(arguments, "cc");
+            let mut bcc = reply_override_addresses(arguments, "bcc");
+            merge_preview_template_recipients(
+                core,
+                Some(&mail.summary.account_id),
+                kind,
+                use_default_template,
+                arguments,
+                (&mut to, &mut cc, &mut bcc),
+            );
             (
                 ConfirmAction::AiDraft,
                 ConfirmationDetails::Draft {
-                    subject: clip(&mail.summary.subject, MAX_SUBJECT_CHARS),
+                    subject,
                     origin: DraftOrigin::Ai,
                     change: ConfirmDraftChange::Create,
+                    to,
+                    cc,
+                    bcc,
                 },
             )
         }
@@ -149,14 +269,29 @@ pub(crate) fn build(
                         MAX_SUBJECT_CHARS,
                     ),
                 },
-                "draft_update" => ConfirmDraftChange::Update {
-                    fields: ["to", "cc", "bcc", "subject", "bodyHtml"]
-                        .into_iter()
-                        .filter(|field| arguments.get(*field).is_some_and(|v| !v.is_null()))
-                        .map(|field| if field == "bodyHtml" { "body" } else { field })
-                        .map(str::to_owned)
-                        .collect(),
-                },
+                "draft_update" => {
+                    let mut fields: Vec<String> = Vec::new();
+                    for field in [
+                        "to",
+                        "cc",
+                        "bcc",
+                        "subject",
+                        "bodyHtml",
+                        "bodyMarkdown",
+                        "richHtml",
+                    ] {
+                        if arguments.get(field).is_some_and(|v| !v.is_null()) {
+                            let label = match field {
+                                "bodyHtml" | "bodyMarkdown" | "richHtml" => "body",
+                                other => other,
+                            };
+                            if !fields.iter().any(|existing| existing == label) {
+                                fields.push(label.to_owned());
+                            }
+                        }
+                    }
+                    ConfirmDraftChange::Update { fields }
+                }
                 "draft_delete" => ConfirmDraftChange::Delete,
                 "draft_attachments" => ConfirmDraftChange::AttachmentAdded {
                     file_name: clip(&added_file_name(arguments), MAX_SUBJECT_CHARS),
@@ -173,6 +308,9 @@ pub(crate) fn build(
                     subject: clip(&draft.subject, MAX_SUBJECT_CHARS),
                     origin: draft.origin,
                     change,
+                    to: Vec::new(),
+                    cc: Vec::new(),
+                    bcc: Vec::new(),
                 },
             )
         }
@@ -407,34 +545,52 @@ fn organize_details(
             });
         }
         "mail_move" => {
-            let account_id =
-                str_arg(arguments, "accountId").ok_or_else(|| AppError::validation("accountId"))?;
-            let source_folder_id = str_arg(arguments, "sourceFolderId")
-                .ok_or_else(|| AppError::validation("sourceFolderId"))?;
             let target_folder_id = str_arg(arguments, "targetFolderId")
                 .ok_or_else(|| AppError::validation("targetFolderId"))?;
-            if account_id.is_empty()
-                || account_id.chars().count() > 128
-                || account_id.chars().any(char::is_control)
-            {
-                return Err(AppError::validation("accountId"));
-            }
-            if source_folder_id.is_empty()
-                || source_folder_id.chars().count() > 128
-                || source_folder_id.chars().any(char::is_control)
-            {
-                return Err(AppError::validation("sourceFolderId"));
-            }
             if target_folder_id.is_empty()
                 || target_folder_id.chars().count() > 128
                 || target_folder_id.chars().any(char::is_control)
             {
                 return Err(AppError::validation("targetFolderId"));
             }
-            if !grant.accounts.permits(account_id) {
+            let explicit_account_id = match arguments.get("accountId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(id)) => {
+                    if id.is_empty() || id.chars().count() > 128 || id.chars().any(char::is_control)
+                    {
+                        return Err(AppError::validation("accountId"));
+                    }
+                    Some(id.as_str())
+                }
+                Some(_) => return Err(AppError::validation("accountId")),
+            };
+            let source_folder_id = match arguments.get("sourceFolderId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(id)) => {
+                    if id.is_empty() || id.chars().count() > 128 || id.chars().any(char::is_control)
+                    {
+                        return Err(AppError::validation("sourceFolderId"));
+                    }
+                    Some(id.as_str())
+                }
+                Some(_) => return Err(AppError::validation("sourceFolderId")),
+            };
+            if let Some(explicit) = explicit_account_id
+                && !grant.accounts.permits(explicit)
+            {
                 return Err(not_found());
             }
-            if source_folder_id == target_folder_id {
+            let target_loc = core.folder_location(target_folder_id)?;
+            if !grant.accounts.permits(&target_loc.account_id) {
+                return Err(not_found());
+            }
+            if let Some(explicit) = explicit_account_id
+                && explicit != target_loc.account_id
+            {
+                return Err(not_found());
+            }
+            let account_id = target_loc.account_id.as_str();
+            if source_folder_id == Some(target_folder_id) {
                 return Err(AppError::validation("targetFolderId"));
             }
             let ids = arguments
@@ -446,15 +602,11 @@ fn organize_details(
             }
             let backend = core.account_backend(account_id)?;
             let folders = core.mail_folders_light(account_id)?;
-            let source_meta = folders
-                .iter()
-                .find(|f| f.id == source_folder_id)
-                .ok_or_else(not_found)?;
             let target_meta = folders
                 .iter()
                 .find(|f| f.id == target_folder_id)
                 .ok_or_else(not_found)?;
-            let is_filing = |f: &crate::Folder| {
+            let is_filing_target = |f: &crate::Folder| {
                 f.selectable
                     && !f.virtual_summary
                     && matches!(
@@ -462,8 +614,25 @@ fn organize_details(
                         FolderRole::Inbox | FolderRole::Archive | FolderRole::Other
                     )
             };
-            if !is_filing(source_meta) || !is_filing(target_meta) {
+            let is_tool_source = |f: &crate::Folder| {
+                f.selectable
+                    && !f.virtual_summary
+                    && matches!(
+                        f.role,
+                        FolderRole::Inbox
+                            | FolderRole::Archive
+                            | FolderRole::Other
+                            | FolderRole::Trash
+                    )
+            };
+            if !is_filing_target(target_meta) {
                 return Err(AppError::validation("input"));
+            }
+            if let Some(sid) = source_folder_id {
+                let source_meta = folders.iter().find(|f| f.id == sid).ok_or_else(not_found)?;
+                if !is_tool_source(source_meta) {
+                    return Err(AppError::validation("input"));
+                }
             }
             if target_meta.origin == FolderOrigin::Local {
                 if !matches!(backend, MailBackend::Local | MailBackend::Pop3) {
@@ -472,14 +641,13 @@ fn organize_details(
             } else if matches!(backend, MailBackend::Local | MailBackend::Pop3) {
                 return Err(AppError::validation("targetFolderId"));
             }
-            let source_folder =
-                folder_display_path(&folders, source_folder_id).ok_or_else(not_found)?;
             let target_folder =
                 folder_display_path(&folders, target_folder_id).ok_or_else(not_found)?;
             let (account_name, account_address) = scope_account_info(core, Some(account_id));
             let mut count = 0u32;
             let mut subjects = Vec::new();
             let mut seen_ids = HashSet::with_capacity(ids.len());
+            let mut distinct_sources: Vec<String> = Vec::new();
             for value in ids {
                 let Some(id) = value.as_str() else {
                     return Err(AppError::validation("emailIds"));
@@ -496,14 +664,42 @@ fn organize_details(
                 if mail.account_id != account_id || !grant.accounts.permits(&mail.account_id) {
                     return Err(not_found());
                 }
-                if mail.folder_id != source_folder_id {
-                    return Err(AppError::validation("emailIds"));
+                if mail.folder_id == target_folder_id {
+                    return Err(AppError::validation("targetFolderId"));
+                }
+                if let Some(sid) = source_folder_id {
+                    if mail.folder_id != sid {
+                        return Err(AppError::validation("emailIds"));
+                    }
+                } else {
+                    let src_meta = folders
+                        .iter()
+                        .find(|f| f.id == mail.folder_id)
+                        .ok_or_else(not_found)?;
+                    if !is_tool_source(src_meta) {
+                        return Err(AppError::validation("input"));
+                    }
+                }
+                if !distinct_sources
+                    .iter()
+                    .any(|existing| existing == &mail.folder_id)
+                {
+                    distinct_sources.push(mail.folder_id.clone());
                 }
                 count = count.saturating_add(1);
                 if subjects.len() < MAX_SUBJECTS {
                     subjects.push(clip(&mail.subject, MAX_SUBJECT_CHARS));
                 }
             }
+            let source_folder = if let Some(sid) = source_folder_id {
+                folder_display_path(&folders, sid).ok_or_else(not_found)?
+            } else {
+                distinct_sources
+                    .iter()
+                    .filter_map(|fid| folder_display_path(&folders, fid))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
             return Ok(ConfirmationDetails::Organize {
                 change: OrganizeChange::Move {
                     account_name,

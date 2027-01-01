@@ -345,6 +345,103 @@ export const SourceSignatureBlock = Node.create<SourceSignatureOptions>({
   },
 })
 
+function richHtmlBlockElement(html: unknown): HTMLElement {
+  const dom = document.createElement('div')
+  dom.setAttribute('data-mailx-html-block', '')
+  // The core already cleaned this fragment with the strict RichBlock profile.
+  dom.innerHTML = String(html ?? '')
+  return dom
+}
+
+/**
+ * An isolated rich HTML block authored via MCP / AI (`<div data-mailx-html-block>`),
+ * rendered as one read-only atom so controlled inline styles and layout tables
+ * round-trip through the composer without Tiptap rewriting them.
+ */
+export const RichHtmlBlock = Node.create<SourceSignatureOptions>({
+  name: 'richHtmlBlock',
+  group: 'block',
+  atom: true,
+  selectable: true,
+  draggable: false,
+  isolating: true,
+  addOptions() {
+    return { controller: null }
+  },
+  addAttributes() {
+    return {
+      html: {
+        default: '',
+        parseHTML: (element) => element.innerHTML,
+        renderHTML: () => ({}),
+      },
+    }
+  },
+  parseHTML() {
+    return [{ tag: 'div[data-mailx-html-block]', priority: 60 }]
+  },
+  renderHTML({ node }) {
+    return richHtmlBlockElement(node.attrs.html)
+  },
+  addNodeView() {
+    const controller = this.options.controller
+    return ({ node }) => {
+      let current = node
+      let token = 0
+      const dom = document.createElement('div')
+      dom.className = 'mail-rich-html-block'
+
+      const hydrateImages = () => {
+        const mine = ++token
+        if (!controller) return
+        for (const image of Array.from(dom.querySelectorAll<HTMLImageElement>('img[src^="cid:"]'))) {
+          const cid = (image.getAttribute('src') ?? '').slice('cid:'.length)
+          if (!controller.has(cid)) continue
+          void controller.load(cid).then((url) => {
+            if (mine !== token || !url) return
+            image.setAttribute('src', url)
+          })
+        }
+      }
+      const paint = () => {
+        dom.setAttribute('data-mailx-html-block', '')
+        dom.innerHTML = String(current.attrs.html ?? '')
+        reapplyInlineStyles(dom)
+        hydrateImages()
+      }
+      const handleAnchorClick = (event: MouseEvent) => {
+        if (event.target instanceof HTMLElement && event.target.closest('a')) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+      }
+      dom.addEventListener('click', handleAnchorClick)
+      paint()
+      const unsubscribe = controller?.subscribe(paint)
+
+      return {
+        dom,
+        update(next) {
+          if (next.type !== current.type) return false
+          const changed = next.attrs.html !== current.attrs.html
+          current = next
+          if (changed) paint()
+          return true
+        },
+        selectNode() { dom.classList.add('ProseMirror-selectednode') },
+        deselectNode() { dom.classList.remove('ProseMirror-selectednode') },
+        ignoreMutation: () => true,
+        stopEvent: (event) => event.target instanceof HTMLElement && Boolean(event.target.closest('a')),
+        destroy() {
+          token += 1
+          dom.removeEventListener('click', handleAnchorClick)
+          unsubscribe?.()
+        },
+      }
+    }
+  },
+})
+
 const MailLink = Link.extend({
   addAttributes() {
     return { href: { default: null } }
@@ -735,8 +832,9 @@ export function mailEditorOptions(
       ...(tables ? MAIL_TABLE_EXTENSIONS : []),
       MailListIndent.configure({ tabIndent }),
       MailLink,
-      // Before SignatureBlock: the source rule must win for its own blocks.
+      // Before SignatureBlock: the source and rich-HTML atom rules must win for their own blocks.
       SourceSignatureBlock.configure({ controller: images }),
+      RichHtmlBlock.configure({ controller: images }),
       SignatureBlock,
       InlineImageNode.configure({ controller: images }),
       // Non-consuming span marks precede variable nodes/marks so a single span

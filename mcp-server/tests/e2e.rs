@@ -1110,3 +1110,75 @@ async fn flipping_allow_trash_notifies_connected_clients_once_per_change() {
     client.cancel().await.unwrap();
     handle.stop().await;
 }
+
+#[tokio::test]
+async fn set_read_html_updates_live_and_notifies_connected_clients() {
+    let fixture = Fixture::new().await;
+    let handle = McpServer::start(fixture.config()).await.unwrap();
+    let recorder = RecordingClient::default();
+    let observer = connect_recording(&read_discovery(&fixture), recorder.clone()).await;
+    let client = connect(&read_discovery(&fixture), "html-client").await;
+
+    wait_until_registered(&handle, "recorder").await;
+
+    // Requesting includeHtml: true before enabling read_html fails with notPermitted.
+    let denied = call(
+        &client,
+        "mailx_mail_read",
+        json!({
+            "emailId": "00000000-0000-4000-8000-000000000099",
+            "includeHtml": true
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(denied.is_error, Some(true));
+    assert!(
+        serde_json::to_string(&denied.content)
+            .unwrap()
+            .contains("notPermitted")
+    );
+
+    handle.set_read_html(true).await;
+    recorder.wait_for_changes(1).await;
+    // Now permission passes and proceeds to lookup (notFound for missing ID).
+    let allowed = call(
+        &client,
+        "mailx_mail_read",
+        json!({
+            "emailId": "00000000-0000-4000-8000-000000000099",
+            "includeHtml": true
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(allowed.is_error, Some(true));
+    assert!(
+        serde_json::to_string(&allowed.content)
+            .unwrap()
+            .contains("notFound")
+    );
+
+    handle.set_read_html(false).await;
+    recorder.wait_for_changes(2).await;
+    let denied_again = call(
+        &client,
+        "mailx_mail_read",
+        json!({
+            "emailId": "00000000-0000-4000-8000-000000000099",
+            "includeHtml": true
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(denied_again.is_error, Some(true));
+    assert!(
+        serde_json::to_string(&denied_again.content)
+            .unwrap()
+            .contains("notPermitted")
+    );
+
+    client.cancel().await.unwrap();
+    observer.cancel().await.unwrap();
+    handle.stop().await;
+}

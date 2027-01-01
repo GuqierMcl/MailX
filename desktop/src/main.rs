@@ -827,6 +827,7 @@ fn main() {
             mcp::mcp_get_status,
             mcp::mcp_set_enabled,
             mcp::mcp_set_allow_trash,
+            mcp::mcp_set_read_html,
             mcp::mcp_client_config,
             mcp_clients::mcp_agents,
             mcp_clients::mcp_agent_setup,

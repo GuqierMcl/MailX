@@ -1112,6 +1112,9 @@ async fn draft_tools_ask_by_whose_draft_it_is_and_describe_the_change() {
             change: ConfirmDraftChange::Update {
                 fields: vec!["to".into(), "subject".into()]
             },
+            to: vec![],
+            cc: vec![],
+            bcc: vec![],
         }
     );
     fx.assistant
@@ -1141,6 +1144,9 @@ async fn draft_tools_ask_by_whose_draft_it_is_and_describe_the_change() {
             subject: "From AI".into(),
             origin: crate::DraftOrigin::Ai,
             change: ConfirmDraftChange::Create,
+            to: vec!["a@example.test".into()],
+            cc: vec![],
+            bcc: vec![],
         }
     );
     fx.assistant
@@ -1178,6 +1184,9 @@ async fn draft_tools_ask_by_whose_draft_it_is_and_describe_the_change() {
             change: ConfirmDraftChange::AttachmentAdded {
                 file_name: "notes.txt".into()
             },
+            to: vec![],
+            cc: vec![],
+            bcc: vec![],
         }
     );
     fx.assistant
@@ -1196,6 +1205,9 @@ async fn draft_tools_ask_by_whose_draft_it_is_and_describe_the_change() {
             subject: "From AI".into(),
             origin: crate::DraftOrigin::Ai,
             change: ConfirmDraftChange::Delete,
+            to: vec![],
+            cc: vec![],
+            bcc: vec![],
         }
     );
     fx.assistant.cancel(&started.run_id).unwrap();
@@ -5471,6 +5483,210 @@ async fn folder_organize_tools_enforce_policy_and_build_confirmation_cards() {
             &grant_with_pop3,
             "mail_folder_create",
             &json!({ "accountId": pop3_id, "name": "Nope" }),
+            &seen,
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::Validation
+    );
+
+    // draft_reply confirmation discloses overridden subject and recipients.
+    let reply_req = confirm::build(
+        &fx.core,
+        &grant,
+        "draft_reply",
+        &json!({
+            "emailId": fx.emails[0],
+            "mode": "forward",
+            "to": [{"address": "legal@example.test"}],
+            "cc": [{"address": "audit@example.test"}],
+            "subject": "Fwd: Contract"
+        }),
+        &seen,
+    )
+    .unwrap();
+    assert_eq!(
+        reply_req.details,
+        ConfirmationDetails::Draft {
+            subject: "Fwd: Contract".into(),
+            origin: crate::DraftOrigin::Ai,
+            change: ConfirmDraftChange::Create,
+            to: vec!["legal@example.test".into()],
+            cc: vec!["audit@example.test".into()],
+            bcc: vec![],
+        }
+    );
+
+    // Explicitly clearing recipients with empty arrays discloses "—" on ConfirmCard,
+    // and preset template recipients are merged into confirmation details.
+    let cleared_reply = confirm::build(
+        &fx.core,
+        &grant,
+        "draft_reply",
+        &json!({
+            "emailId": fx.emails[0],
+            "mode": "replyAll",
+            "to": [],
+            "cc": []
+        }),
+        &seen,
+    )
+    .unwrap();
+    assert_eq!(
+        cleared_reply.details,
+        ConfirmationDetails::Draft {
+            subject: "Synthetic fixture".into(),
+            origin: crate::DraftOrigin::Ai,
+            change: ConfirmDraftChange::Create,
+            to: vec!["—".into()],
+            cc: vec!["—".into()],
+            bcc: vec![],
+        }
+    );
+
+    let tmpl_state = fx
+        .core
+        .save_template(crate::SaveTemplateRequest {
+            id: None,
+            name: "Preset Recipients".into(),
+            subject: "".into(),
+            to: vec![crate::MailAddress {
+                name: None,
+                address: "preset-to@example.test".into(),
+            }],
+            cc: vec![crate::MailAddress {
+                name: None,
+                address: "preset-cc@example.test".into(),
+            }],
+            bcc: vec![],
+            body_html: "<p>Template</p>".into(),
+            staged_images: vec![],
+            kept_attachments: None,
+            staged_attachments: vec![],
+        })
+        .unwrap();
+    let tmpl_id = tmpl_state.templates[0].id.clone();
+    let tmpl_reply = confirm::build(
+        &fx.core,
+        &grant,
+        "draft_reply",
+        &json!({
+            "emailId": fx.emails[0],
+            "mode": "forward",
+            "to": [{"address": "legal@example.test"}],
+            "templateId": tmpl_id
+        }),
+        &seen,
+    )
+    .unwrap();
+    assert_eq!(
+        tmpl_reply.details,
+        ConfirmationDetails::Draft {
+            subject: "Synthetic fixture".into(),
+            origin: crate::DraftOrigin::Ai,
+            change: ConfirmDraftChange::Create,
+            to: vec!["legal@example.test".into(), "preset-to@example.test".into()],
+            cc: vec!["preset-cc@example.test".into()],
+            bcc: vec![],
+        }
+    );
+
+    // draft_update maps bodyMarkdown + richHtml to deduplicated "body".
+    let draft = fx
+        .core
+        .create_draft_with_origin(
+            crate::CreateDraftRequest {
+                account_id: Some(fx.account.clone()),
+                sender_address: None,
+                to: vec![],
+                cc: vec![],
+                bcc: vec![],
+                subject: "Draft".into(),
+                body_html: "<p>Old</p>".into(),
+                client_mutation_id: uuid::Uuid::new_v4().to_string(),
+                signature: None,
+                template: None,
+            },
+            &fx.account,
+            crate::DraftOrigin::Ai,
+        )
+        .unwrap();
+    let upd_req = confirm::build(
+        &fx.core,
+        &grant,
+        "draft_update",
+        &json!({
+            "draftId": draft.id,
+            "expectedRevision": draft.revision,
+            "bodyMarkdown": "# New",
+            "richHtml": false
+        }),
+        &seen,
+    )
+    .unwrap();
+    assert_eq!(
+        upd_req.details,
+        ConfirmationDetails::Draft {
+            subject: "Draft".into(),
+            origin: crate::DraftOrigin::Ai,
+            change: ConfirmDraftChange::Update {
+                fields: vec!["body".into()],
+            },
+            to: vec![],
+            cc: vec![],
+            bcc: vec![],
+        }
+    );
+
+    // mail_move confirmation works with omitted accountId/sourceFolderId and rejects Trash targets.
+    let omitted_move = confirm::build(
+        &fx.core,
+        &grant,
+        "mail_move",
+        &json!({
+            "targetFolderId": archive_id,
+            "emailIds": [fx.emails[0]]
+        }),
+        &seen,
+    )
+    .unwrap();
+    assert!(matches!(
+        omitted_move.details,
+        ConfirmationDetails::Organize {
+            change: OrganizeChange::Move {
+                ref target_folder,
+                ..
+            },
+            count: 1,
+            ..
+        } if target_folder == "Archive"
+    ));
+
+    let trash_id = uuid::Uuid::new_v4().to_string();
+    let source_id: String = fx
+        .db
+        .query_row(
+            "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+            [&fx.account],
+            |r| r.get(0),
+        )
+        .unwrap();
+    fx.db
+        .execute(
+            "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, parent_id, name, delimiter, role, selectable, attributes, unread_count, total_count, uid_next, uid_validity, synced_at)
+             VALUES (?1, ?2, ?3, 'Trash', NULL, 'Trash', '/', 'trash', 1, '[]', 0, 0, NULL, 7, '2026-01-01T00:00:00.000Z')",
+            rusqlite::params![trash_id, fx.account, source_id],
+        )
+        .unwrap();
+    assert_eq!(
+        confirm::build(
+            &fx.core,
+            &grant,
+            "mail_move",
+            &json!({
+                "targetFolderId": trash_id,
+                "emailIds": [fx.emails[0]]
+            }),
             &seen,
         )
         .unwrap_err()
