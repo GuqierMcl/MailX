@@ -2213,6 +2213,10 @@ async fn local_sent_copy_detail_body_and_attachment_come_from_the_snapshot() {
         .await
         .unwrap();
     assert_eq!(file.bytes, b"hello");
+    // Hosts derive the temporary copy's folder from the same two ids.
+    let part = crate::attachment_part_index(&email, &detail.attachments[0].id).unwrap();
+    assert!(crate::AttachmentCopyKey::regular(&email, part).is_ok());
+    assert!(crate::AttachmentCopyKey::regular_copy(&email, part).is_ok());
     // The reader document renders from the snapshot too.
     assert!(f.core.body_document(email).await.is_ok());
 }

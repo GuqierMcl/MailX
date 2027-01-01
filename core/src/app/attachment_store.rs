@@ -19,6 +19,9 @@
 //! │       └── report.pdf
 //! ```
 //!
+//! A local Sent copy (`local-sent:<outbox id>`) uses `local-sent-<outbox id>` as
+//! its `<email id>` folder, because `:` is not valid in a Windows file name.
+//!
 //! Regular attachments and decrypted OpenPGP attachments use separate prefixes
 //! (`p`/`cp` and `d`/`dc`) because their indexes come from different MIME
 //! entities and opened copies stay read-only while clipboard copies stay
@@ -41,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::{AppError, ErrorCode};
+use crate::{AppError, ErrorCode, mail::LOCAL_SENT_PREFIX};
 
 /// Folder inside the host data directory that holds temporary opened copies.
 pub const OPENED_ATTACHMENTS_DIR: &str = "opened-attachments";
@@ -55,6 +58,8 @@ pub const DECRYPTED_RETENTION_DAYS: u32 = 1;
 const INDEX_FILE_NAME: &str = "index.json";
 const INDEX_VERSION: u32 = 1;
 const MAX_EMAIL_BYTES: usize = 128;
+/// Folder-name form of [`LOCAL_SENT_PREFIX`].
+const LOCAL_SENT_DIR_PREFIX: &str = "local-sent-";
 const MAX_FILE_NAME_BYTES: usize = 200;
 const MAX_COLLISION_ATTEMPTS: usize = 100;
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
@@ -107,13 +112,13 @@ impl AttachmentCopyKey {
     fn new(email_id: &str, part: String, decrypted: bool) -> Result<Self, AppError> {
         let email = email_component(email_id).ok_or_else(storage_error)?;
         Ok(Self {
-            email: email.to_owned(),
+            email,
             part,
             decrypted,
         })
     }
 
-    /// `<email id>/<part>` relative to the store root.
+    /// `<email folder>/<part>` relative to the store root.
     pub fn relative_dir(&self) -> String {
         format!("{}/{}", self.email, self.part)
     }
@@ -128,15 +133,21 @@ impl AttachmentCopyKey {
     }
 }
 
-/// An email id is a single path component: ASCII letters, digits, `-` and `_`.
-fn email_component(email_id: &str) -> Option<&str> {
-    let bytes = email_id.as_bytes();
-    let valid = !bytes.is_empty()
-        && bytes.len() <= MAX_EMAIL_BYTES
-        && bytes
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-' || *byte == b'_');
-    valid.then_some(email_id)
+/// The folder name for an email id: a single path component of ASCII letters,
+/// digits, `-` and `_`. The colon of a local Sent copy's prefix is the only
+/// other character accepted, and it never reaches the file system. Synced
+/// messages have UUID ids, so the two kinds of folder cannot collide.
+fn email_component(email_id: &str) -> Option<String> {
+    let (prefix, id) = match email_id.strip_prefix(LOCAL_SENT_PREFIX) {
+        Some(outbox_id) => (LOCAL_SENT_DIR_PREFIX, outbox_id),
+        None => ("", email_id),
+    };
+    let valid = !id.is_empty()
+        && prefix.len() + id.len() <= MAX_EMAIL_BYTES
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    valid.then(|| format!("{prefix}{id}"))
 }
 
 /// A file name guaranteed to stay inside its own attachment folder.
@@ -750,10 +761,69 @@ mod tests {
     }
 
     #[test]
+    fn local_sent_copies_are_staged_reused_and_cleaned_up() {
+        let (_dir, store) = store();
+        // The same UUID as a synced message still gets its own folder.
+        let local = format!("{LOCAL_SENT_PREFIX}{EMAIL_A}");
+        let folder = store.root().join(format!("local-sent-{EMAIL_A}"));
+        let request = |key| StageRequest {
+            key,
+            file_name: "report.docx",
+            bytes: b"sent",
+            opened_at: 1_000,
+        };
+        let open_key = AttachmentCopyKey::regular(&local, 1).unwrap();
+        let opened = store.stage(request(&open_key)).unwrap();
+        assert_eq!(opened.path, folder.join("p1").join("report.docx"));
+        assert_eq!(fs::read(&opened.path).unwrap(), b"sent");
+        assert!(store.stage(request(&open_key)).unwrap().reused);
+
+        let copy_key = AttachmentCopyKey::regular_copy(&local, 1).unwrap();
+        let copied = store.stage_copy(request(&copy_key)).unwrap();
+        assert_eq!(copied.path, folder.join("cp1").join("report.docx"));
+        let decrypted_key = AttachmentCopyKey::decrypted(&local, 1).unwrap();
+        let decrypted = store.stage(request(&decrypted_key)).unwrap();
+        assert_eq!(decrypted.path, folder.join("d1").join("report.docx"));
+        let decrypted_copy_key = AttachmentCopyKey::decrypted_copy(&local, 1).unwrap();
+        let decrypted_copy = store.stage_copy(request(&decrypted_copy_key)).unwrap();
+        assert_eq!(decrypted_copy.path, folder.join("dc1").join("report.docx"));
+        let synced_key = AttachmentCopyKey::regular(EMAIL_A, 1).unwrap();
+        let synced = store.stage(request(&synced_key)).unwrap();
+        assert_ne!(synced.path, opened.path);
+
+        // A restarted app finds the copies through index.json and applies both
+        // retention windows.
+        let store = OpenedAttachmentStore::new(store.root().to_path_buf());
+        let cleanup = |days: i64| {
+            store.cleanup(
+                REGULAR_RETENTION_DAYS,
+                DECRYPTED_RETENTION_DAYS,
+                1_000 + days * SECONDS_PER_DAY,
+            )
+        };
+        assert_eq!(cleanup(2).removed, 2);
+        assert!(!decrypted.path.exists() && !decrypted_copy.path.exists());
+        assert!(opened.path.exists() && copied.path.exists());
+        assert_eq!(cleanup(31).removed, 3);
+        assert!(!folder.exists());
+    }
+
+    #[test]
     fn invalid_ids_and_file_names_are_rejected() {
         assert!(AttachmentCopyKey::regular("../etc", 1).is_err());
         assert!(AttachmentCopyKey::regular("a/b", 1).is_err());
         assert!(AttachmentCopyKey::regular("", 1).is_err());
+        for id in [
+            "a:b",
+            "other:x",
+            "local-sent:",
+            "local-sent:a/b",
+            "local-sent:a\\b",
+            "local-sent:../etc",
+            "local-sent:local-sent:x",
+        ] {
+            assert!(AttachmentCopyKey::regular(id, 1).is_err(), "{id}");
+        }
         let (_dir, store) = store();
         let key = AttachmentCopyKey::regular(EMAIL_A, 1).unwrap();
         for name in ["", ".", "..", "a/b.txt", "a\\b.txt"] {
