@@ -153,6 +153,7 @@ import { useSenderRules } from './use-sender-rules'
 import { type AddressActions } from './address-popover'
 import { parseMailtoUrl, sanitizeDraftRecipient } from './mailto'
 import { useMailStateChanges } from './use-mail-state-changes'
+import { refreshEmailListFirstPage, trimInactiveEmailLists } from './mail-list-cache'
 import { forgetUserRemovals, removeAsUser, removedByUser } from './own-removals'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
 import { NO_VERIFICATION_CODES, useReaderAddonSlots } from './reader-addon-slots'
@@ -1337,6 +1338,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
   }, [hasKept, viewKey, queryClient])
   const selectQuery = useMemo(() => (keptIds.length > 0 ? { ...listQuery, keepIds: keptIds } : listQuery), [listQuery, keptIds])
+  // Cache bound: keep the list on screen and a few recently visited ones.
+  useEffect(() => {
+    trimInactiveEmailLists(queryClient, viewKey)
+  }, [queryClient, viewKey])
 
   const list = useInfiniteQuery({
     queryKey: listKey,
@@ -1396,9 +1401,15 @@ export function Workbench({ client }: { client: MailxClient }) {
       if (transport === 'http' && queryClient.getQueryData(listKey) === undefined) {
         void queryClient.cancelQueries(target)
       }
-      void queryClient.invalidateQueries(target)
+      // Only page one is re-read; the loaded tail stays while its seam lines up
+      // (see refreshEmailListFirstPage for the fallback when the top moved).
+      void refreshEmailListFirstPage(queryClient, listKey, () => client.listEmails({
+        ...listQuery,
+        keepIds: keptRef.current.view === viewKey ? keptRef.current.ids : NO_IDS,
+        cursor: null,
+      }))
     }
-  }, [queryClient, listKey, viewKey, scopeRevision, mailView, treeLoading])
+  }, [queryClient, listKey, viewKey, scopeRevision, mailView, treeLoading, client, listQuery])
 
   // Background refresh failures keep already-loaded rows visible; report each
   // distinct error occurrence once with a non-blocking retry toast and log.

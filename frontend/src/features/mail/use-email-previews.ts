@@ -27,7 +27,9 @@ export function useEmailPreviews(client: MailxClient) {
       .findAll({ queryKey: mailKeys.emailLists() })
       .filter((query) => query.state.isInvalidated)
       .map((query) => query.queryKey)
-    queryClient.setQueriesData<InfiniteData<EmailPage>>({ queryKey: mailKeys.emailLists() }, (data) => {
+    // Preview patches only touch lists that are on screen: patching every
+    // cached list would clone pages nobody is looking at.
+    queryClient.setQueriesData<InfiniteData<EmailPage>>({ queryKey: mailKeys.emailLists(), type: 'active' }, (data) => {
       if (!data) return data
       let changed = false
       const pages = data.pages.map((page) => {

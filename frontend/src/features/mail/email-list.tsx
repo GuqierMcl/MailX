@@ -44,12 +44,10 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
 import { cn } from '@/lib/utils'
-import { dateGroupBoundaries, emailDateGroup, formatGroupedListTime, type DateGroup } from './date-groups'
-import { formatListTime, formatScheduledTime } from './format'
+import { dateGroupBoundaries, emailDateGroup, type DateGroup } from './date-groups'
 import { effectiveInboxTime } from './snooze-presets'
-import { useMinuteClock } from '@/features/now/visit'
 import { resolveSwipeAction, resolveSwipeVisual, useInboxSwipe, type InboxSwipe, type SwipeVisualCapabilities } from './inbox-swipe'
-import { MemoizedEmailCard, type RowClick, type RowHoverController } from './email-card'
+import { MemoizedEmailCard, type RowClick, type RowHoverController, type RowTimeSpec } from './email-card'
 import { categoryIconElement } from './category-utils'
 import { InboxViewCards } from './inbox-view-picker'
 import { SplitInboxBar, type SplitInboxBarProps } from './split-inbox-bar'
@@ -1088,7 +1086,7 @@ const DATE_GROUP_LABELS = {
 } as const satisfies Record<DateGroup, string>
 
 type ListRow = { heading: DateGroup; key: string }
-  | { email: EmailSummary; position: number; group: DateGroup | null; startsGroup: boolean; key: string }
+  | { email: EmailSummary; position: number; group: DateGroup | null; startsGroup: boolean; key: string; time: RowTimeSpec }
 
 function useDateBoundaries(weekStartsOn: WeekStartsOn) {
   const now = useLocalDate()
@@ -1210,17 +1208,23 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
       const startsGroup = group !== null && group !== previousGroup
       if (startsGroup) rows.push({ heading: group, key: `date:${group}:${email.id}` })
       indexes.set(email.id, rows.length)
-      rows.push({ email, position, group, startsGroup, key: email.id })
+      // "Now" is read inside the row's own label (`RowTimeLabel`), so the minute
+      // clock does not re-render this list — only the spans whose text changed.
+      const snoozeAt = snoozedView ? (email.snoozedUntil ?? email.watchReplyUntil) : null
+      const time: RowTimeSpec = snoozeAt
+        ? { kind: 'scheduled', at: Date.parse(snoozeAt) }
+        : group && boundaries
+          ? { kind: 'grouped', at: Date.parse(groupTime), group, boundaries, locale }
+          : { kind: 'list', at: Date.parse(email.receivedAt) }
+      rows.push({ email, position, group, startsGroup, key: email.id, time })
       previousGroup = group
     }
     return { rows, indexes }
-  }, [emails, boundaries])
+  }, [emails, boundaries, snoozedView, locale])
   const accountsById = useMemo(
     () => (accounts ? new Map(accounts.map((account) => [account.id, account])) : null),
     [accounts],
   )
-  const minuteNow = useMinuteClock()
-  const now = useMemo(() => new Date(minuteNow), [minuteNow])
   const viewportRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const searchHintRef = useRef<HTMLDivElement>(null)
@@ -1835,7 +1839,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
                 </div>
               )
             }
-            const { email, position, group, startsGroup } = row
+            const { email, position, group, startsGroup, time: rowTime } = row
             const nextRow = rows[item.index + 1]
             const showDivider = listDividers && Boolean(nextRow && 'email' in nextRow)
             const dividerHidden = showDivider && nextRow && 'email' in nextRow
@@ -1884,11 +1888,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
                   email={email}
                   canDrag={canDragRows}
                   selectedDragItems={selectionActive && rowPicked ? selectedDragItems : undefined}
-                  timeLabel={snoozedView && (email.snoozedUntil ?? email.watchReplyUntil)
-                    ? formatScheduledTime(new Date((email.snoozedUntil ?? email.watchReplyUntil)!), now)
-                    : group && boundaries
-                      ? formatGroupedListTime(effectiveInboxTime(email.receivedAt, email.snoozeAwakenedAt ?? email.watchReplyOverdueAt), group, boundaries, locale, now)
-                      : formatListTime(email.receivedAt, now)}
+                  time={rowTime}
                   dateGroupLabel={startsGroup && group ? t(DATE_GROUP_LABELS[group]) : undefined}
                   sentView={sentView}
                   snoozedView={snoozedView}

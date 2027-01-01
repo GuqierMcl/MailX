@@ -288,4 +288,22 @@ describe('workbench', () => {
     await userEvent.click(await screen.findByRole('option', { name: '每次询问' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ general: { ...current.settings.general, closeBehavior: 'ask' } }))
   })
+  it('opens an unread message without re-reading the loaded list', async () => {
+    const client = createMockClient()
+    const listEmails = vi.spyOn(client, 'listEmails')
+    const setFlag = vi.spyOn(client, 'setFlag')
+    const [unread] = (await client.listEmails(emailQuery({ folderRole: 'inbox', unread: true }))).items
+    expect(unread).toBeDefined()
+    render(withTitleBar(<Workbench client={client} />))
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    await waitFor(() => expect(listEmails).toHaveBeenCalled())
+    const row = within(list).getAllByRole('listitem').find((item) => within(item).queryByText(unread!.subject))
+    expect(row).toBeDefined()
+    const baseline = listEmails.mock.calls.length
+    await userEvent.click(row!)
+    await waitFor(() => expect(setFlag).toHaveBeenCalledWith(unread!.id, 'read', true))
+    // Let the coalesced change window pass: the local echo must not trigger a list read.
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    expect(listEmails.mock.calls.length).toBe(baseline)
+  })
 })
