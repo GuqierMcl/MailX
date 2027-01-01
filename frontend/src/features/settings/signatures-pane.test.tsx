@@ -1,10 +1,15 @@
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
-import { render, screen, waitFor } from '@/test/render'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { render, screen, waitFor, within } from '@/test/render'
 import { exampleAccount, examplePop3Account, testClient } from '@/features/accounts/test-fixtures'
 import type { SenderIdentity, Signature, SignaturesState } from '@/generated/accounts'
 import { resolveEffectiveSignatureId } from './signature-defaults'
 import { SignaturesSection } from './signatures-pane'
+
+afterEach(() => {
+  vi.doUnmock('./signature-dialog')
+  vi.restoreAllMocks()
+})
 
 const sig = (id: string, name: string, isDefault = false): Signature => ({
   id,
@@ -194,5 +199,56 @@ describe('SignaturesSection reply defaults', () => {
     await screen.findByText('工作邮箱')
     expect(screen.queryByText('Local Folders')).not.toBeInTheDocument()
     expect(screen.queryByText('纯收信 POP3')).not.toBeInTheDocument()
+  })
+
+  it('lazy-loads SignatureDialog when clicking Add signature', async () => {
+    const client = testClient([exampleAccount()])
+    client.listSignatures.mockResolvedValue({
+      signatures: [],
+      accountDefaults: [],
+      replyDefault: { mode: 'followNew' },
+      accountReplyDefaults: [],
+    })
+
+    render(<SignaturesSection client={client} />)
+    await userEvent.click(await screen.findByRole('button', { name: '新建签名' }))
+    const dialog = await screen.findByRole('dialog', { name: '新建签名' })
+    expect(within(dialog).getByRole('textbox', { name: '名称' })).toBeInTheDocument()
+  })
+
+  it('isolates a SignatureDialog chunk load failure inside SignaturesSection and retries on recovery', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.resetModules()
+    vi.doMock('./signature-dialog', () => {
+      throw new Error('Signature editor chunk unavailable')
+    })
+    const { SettingsDialog } = await import('./settings-dialog')
+
+    const client = testClient([exampleAccount()])
+    client.listSignatures.mockResolvedValue({
+      signatures: [sig('sig-full', '完整签名', true)],
+      accountDefaults: [],
+      replyDefault: { mode: 'followNew' },
+      accountReplyDefaults: [],
+    })
+
+    render(<SettingsDialog client={client} target={{ section: 'compose' }} onClose={vi.fn()} />)
+    const settingsDialog = screen.getByRole('dialog', { name: '设置' })
+    expect(await within(settingsDialog).findByRole('button', { name: '编辑 完整签名' })).toBeInTheDocument()
+
+    await userEvent.click(within(settingsDialog).getByRole('button', { name: '新建签名' }))
+
+    expect(await within(settingsDialog).findByRole('alert')).toHaveTextContent('编辑器加载失败')
+    expect(client.reportUiFailure).toHaveBeenCalledWith('app')
+    expect(within(settingsDialog).getByRole('button', { name: '编辑 完整签名' })).toBeInTheDocument()
+    expect(within(settingsDialog).queryByText('无法显示此设置页')).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: '新建签名' })).not.toBeInTheDocument()
+
+    vi.doUnmock('./signature-dialog')
+    await userEvent.click(within(settingsDialog).getByRole('button', { name: '新建签名' }))
+
+    const editorDialog = await screen.findByRole('dialog', { name: '新建签名' })
+    expect(within(editorDialog).getByRole('textbox', { name: '名称' })).toBeInTheDocument()
+    expect(within(settingsDialog).queryByText('编辑器加载失败')).not.toBeInTheDocument()
   })
 })

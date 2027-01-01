@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react'
+import { Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -6,6 +6,7 @@ import { Delete02Icon, Edit02Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { ErrorNotice } from '@/components/error-notice'
+import { FailureBoundary } from '@/components/failure-boundary'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -25,16 +26,20 @@ import type {
   AccountSignatureMode,
   GlobalReplySignatureMode,
   Signature,
+  UiArea,
 } from '@/generated/accounts'
+import { lazyWithRetry } from '@/lib/lazy-with-retry'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
+import { reportFailureTo } from '@/lib/report-failure'
 import { SettingsGroup, SettingsLoadError, SettingsRow, SettingsSaveError } from './settings-layout'
 import { useSettings, useUpdateCompose } from './settings-queries'
-const SignatureDialog = lazy(() =>
-  import('./signature-dialog').then((module) => ({ default: module.SignatureDialog })),
-)
 import { resolveGlobalReplySignatureId } from './signature-defaults'
 import { useDeleteSignature, useSetAccountSignature, useSetDefaultSignature, useSignatures } from './signature-queries'
+
+const SignatureDialog = lazyWithRetry(() =>
+  import('./signature-dialog').then((module) => ({ default: module.SignatureDialog })),
+)
 
 const FOLLOW = '__follow__'
 const NONE = '__none__'
@@ -51,7 +56,7 @@ function signaturePreview(sig: Signature): string {
 
 /** Signature management, shown as groups at the foot of the Compose page. */
 export function SignaturesSection({ client }: { client: MailxClient }) {
-  useTranslation('settings')
+  useTranslation(['settings', 'composer'])
   const signatures = useSignatures(client)
   const settings = useSettings(client)
   const updateCompose = useUpdateCompose(client)
@@ -62,7 +67,7 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
 
   const [dialog, setDialog] = useState<{ kind: 'new' } | { kind: 'edit'; signature: Signature } | null>(null)
   const [removing, setRemoving] = useState<Signature | null>(null)
-  const [listError, setListError] = useState<string | null>(null)
+  const [listError, setListError] = useState<{ message: string; detail?: string } | null>(null)
   const [globalDefaultError, setGlobalDefaultError] = useState<string | null>(null)
   const [accountDefaultError, setAccountDefaultError] = useState<string | null>(null)
 
@@ -122,8 +127,19 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
     ? t('settings:signaturesReplyFollowGlobalNamed', { name: globalReplySig.name })
     : t('settings:signaturesReplyFollowGlobal')
 
+  const openDialog = (next: { kind: 'new' } | { kind: 'edit'; signature: Signature }) => {
+    setListError(null)
+    setDialog(next)
+  }
+
+  const handleDialogFailure = (area: UiArea) => {
+    reportFailureTo(client)(area)
+    setDialog(null)
+    setListError({ message: t('composer:editor.loadFailed') })
+  }
+
   const addButton = (
-    <Button variant="outline" size="sm" onClick={() => setDialog({ kind: 'new' })}>
+    <Button variant="outline" size="sm" onClick={() => openDialog({ kind: 'new' })}>
       {t('settings:signaturesAdd')}
     </Button>
   )
@@ -139,7 +155,7 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
     setListError(null)
     void setGlobalDefault
       .mutateAsync({ signatureId: sig.isDefault ? null : sig.id })
-      .catch((error: unknown) => setListError(errorText(error)))
+      .catch((error: unknown) => setListError({ message: t('settings:saveFailedTitle'), detail: errorText(error) }))
   }
 
   const selectValueFor = (selection: AccountSignatureMode | undefined): string => {
@@ -206,7 +222,7 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
                       variant="ghost"
                       size="icon-sm"
                       aria-label={t('settings:signaturesEdit', { name: sig.name })}
-                      onClick={() => setDialog({ kind: 'edit', signature: sig })}
+                      onClick={() => openDialog({ kind: 'edit', signature: sig })}
                     >
                       <HugeiconsIcon icon={Edit02Icon} strokeWidth={2} />
                     </Button>
@@ -225,7 +241,7 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
             <div>{addButton}</div>
           </>
         )}
-        {listError && <ErrorNotice message={t('settings:saveFailedTitle')} detail={listError} />}
+        {listError && <ErrorNotice message={listError.message} detail={listError.detail} />}
       </SettingsGroup>
 
       {state.signatures.length > 0 && (
@@ -410,15 +426,17 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
         </SettingsGroup>
       )}
 
-      {dialog && (
-        <Suspense fallback={null}>
-          <SignatureDialog
-            client={client}
-            editing={dialog.kind === 'edit' ? dialog.signature : null}
-            onClose={() => setDialog(null)}
-          />
-        </Suspense>
-      )}
+      <FailureBoundary area="app" onFailure={handleDialogFailure} resetKey={dialog} fallback={() => null}>
+        {dialog && (
+          <Suspense fallback={null}>
+            <SignatureDialog
+              client={client}
+              editing={dialog.kind === 'edit' ? dialog.signature : null}
+              onClose={() => setDialog(null)}
+            />
+          </Suspense>
+        )}
+      </FailureBoundary>
 
       <AlertDialog open={removing !== null} onOpenChange={(open) => !open && setRemoving(null)}>
         <AlertDialogContent>
@@ -437,7 +455,9 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
                 const id = removing.id
                 setRemoving(null)
                 setListError(null)
-                void remove.mutateAsync(id).catch((error: unknown) => setListError(errorText(error)))
+                void remove
+                  .mutateAsync(id)
+                  .catch((error: unknown) => setListError({ message: t('settings:saveFailedTitle'), detail: errorText(error) }))
               }}
             >
               {t('settings:signaturesDeleteConfirm')}

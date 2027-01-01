@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react'
+import { Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -6,6 +6,7 @@ import { Delete02Icon, Edit02Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { ErrorNotice } from '@/components/error-notice'
+import { FailureBoundary } from '@/components/failure-boundary'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -21,17 +22,20 @@ import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
 import { canSend } from '@/features/accounts/account-status'
 import { loadMailTree } from '@/features/mail/mail-tree'
-import type { Account, AccountTemplateMode, DraftKind, MailAddress, SetAccountTemplateRequest, SetDefaultTemplateRequest, Template, TemplatesState } from '@/generated/accounts'
+import type { Account, AccountTemplateMode, DraftKind, MailAddress, SetAccountTemplateRequest, SetDefaultTemplateRequest, Template, TemplatesState, UiArea } from '@/generated/accounts'
+import { lazyWithRetry } from '@/lib/lazy-with-retry'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
+import { reportFailureTo } from '@/lib/report-failure'
 import { SettingsGroup, SettingsLoadError, SettingsRow } from './settings-layout'
 import { useSettings } from './settings-queries'
 import { subjectForDisplay, templatePreviewText } from '@/features/composer/template-variables'
-const TemplateDialog = lazy(() =>
-  import('./template-dialog').then((module) => ({ default: module.TemplateDialog })),
-)
 import { ALL_TEMPLATE_KINDS, GLOBAL_TEMPLATE_KINDS, effectiveTemplateId } from './template-defaults'
 import { useTemplateMutation, useTemplates } from './template-queries'
+
+const TemplateDialog = lazyWithRetry(() =>
+  import('./template-dialog').then((module) => ({ default: module.TemplateDialog })),
+)
 
 const FOLLOW = '__follow__'
 const NONE = '__none__'
@@ -73,7 +77,7 @@ function templatePreview(template: Template): string {
 
 /** Template management, shown below the signatures on the Compose page. */
 export function TemplatesSection({ client }: { client: MailxClient }) {
-  useTranslation('settings')
+  useTranslation(['settings', 'composer'])
   const templates = useTemplates(client)
   const settings = useSettings(client)
   const accounts = useQuery({ queryKey: mailKeys.tree(), queryFn: () => loadMailTree(client), select: (tree) => tree.accounts })
@@ -83,7 +87,7 @@ export function TemplatesSection({ client }: { client: MailxClient }) {
   const [dialog, setDialog] = useState<{ kind: 'new' } | { kind: 'edit'; template: Template } | null>(null)
   const [removing, setRemoving] = useState<Template | null>(null)
   const [accountDialog, setAccountDialog] = useState<Account | null>(null)
-  const [listError, setListError] = useState<string | null>(null)
+  const [listError, setListError] = useState<{ message: string; detail?: string } | null>(null)
 
   if (templates.isPending) {
     return <Delayed><div className="flex justify-center p-10"><Spinner className="size-5" /></div></Delayed>
@@ -107,18 +111,29 @@ export function TemplatesSection({ client }: { client: MailxClient }) {
     state.accountDefaults.some((item) => item.selection.mode === 'specific' && item.selection.templateId === removing.id)
   )
 
+  const openDialog = (next: { kind: 'new' } | { kind: 'edit'; template: Template }) => {
+    setListError(null)
+    setDialog(next)
+  }
+
+  const handleDialogFailure = (area: UiArea) => {
+    reportFailureTo(client)(area)
+    setDialog(null)
+    setListError({ message: t('composer:editor.loadFailed') })
+  }
+
   const toggleDefault = (template: Template, kind: DraftKind, checked: boolean) => {
     setListError(null)
     void setDefault
       .mutateAsync({ kind, templateId: checked ? template.id : null })
-      .catch((error: unknown) => setListError(errorText(error)))
+      .catch((error: unknown) => setListError({ message: t('settings:saveFailedTitle'), detail: errorText(error) }))
   }
 
   const changeGlobalDefault = (kind: DraftKind, next: string) => {
     setListError(null)
     void setDefault
       .mutateAsync({ kind, templateId: next === NONE ? null : next })
-      .catch((error: unknown) => setListError(errorText(error)))
+      .catch((error: unknown) => setListError({ message: t('settings:saveFailedTitle'), detail: errorText(error) }))
   }
 
   const globalDefaultValue = (kind: DraftKind): string => {
@@ -132,7 +147,7 @@ export function TemplatesSection({ client }: { client: MailxClient }) {
   }
 
   const addButton = (
-    <Button variant="outline" size="sm" onClick={() => setDialog({ kind: 'new' })}>
+    <Button variant="outline" size="sm" onClick={() => openDialog({ kind: 'new' })}>
       {t('settings:templatesAdd')}
     </Button>
   )
@@ -193,7 +208,7 @@ export function TemplatesSection({ client }: { client: MailxClient }) {
                       variant="ghost"
                       size="icon-sm"
                       aria-label={t('settings:templatesEdit', { name: template.name })}
-                      onClick={() => setDialog({ kind: 'edit', template })}
+                      onClick={() => openDialog({ kind: 'edit', template })}
                     >
                       <HugeiconsIcon icon={Edit02Icon} strokeWidth={2} />
                     </Button>
@@ -237,7 +252,7 @@ export function TemplatesSection({ client }: { client: MailxClient }) {
             </div>
           </>
         )}
-        {listError && <ErrorNotice message={t('settings:saveFailedTitle')} detail={listError} />}
+        {listError && <ErrorNotice message={listError.message} detail={listError.detail} />}
       </SettingsGroup>
 
       {/* With one mailbox the defaults above already say everything. */}
@@ -270,15 +285,17 @@ export function TemplatesSection({ client }: { client: MailxClient }) {
         </SettingsGroup>
       )}
 
-      {dialog && (
-        <Suspense fallback={null}>
-          <TemplateDialog
-            client={client}
-            editing={dialog.kind === 'edit' ? dialog.template : null}
-            onClose={() => setDialog(null)}
-          />
-        </Suspense>
-      )}
+      <FailureBoundary area="app" onFailure={handleDialogFailure} resetKey={dialog} fallback={() => null}>
+        {dialog && (
+          <Suspense fallback={null}>
+            <TemplateDialog
+              client={client}
+              editing={dialog.kind === 'edit' ? dialog.template : null}
+              onClose={() => setDialog(null)}
+            />
+          </Suspense>
+        )}
+      </FailureBoundary>
 
       {accountDialog && (
         <AccountTemplatesDialog client={client} account={accountDialog} state={state} onClose={() => setAccountDialog(null)} />
@@ -301,7 +318,9 @@ export function TemplatesSection({ client }: { client: MailxClient }) {
                 const id = removing.id
                 setRemoving(null)
                 setListError(null)
-                void remove.mutateAsync(id).catch((error: unknown) => setListError(errorText(error)))
+                void remove
+                  .mutateAsync(id)
+                  .catch((error: unknown) => setListError({ message: t('settings:saveFailedTitle'), detail: errorText(error) }))
               }}
             >
               {t('settings:templatesDeleteConfirm')}
