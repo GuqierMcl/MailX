@@ -33,7 +33,7 @@ MailX 自有品牌的正式主稿为 [logo.svg](logo.svg)（深石墨微渐变�
 - **浅色背景上的组合 Logo**：使用 `logo-horizontal-black.svg` / `logo-stacked-black.svg`；`black` 指文字颜色。
 - **深色背景上的组合 Logo**：使用对应的 `white` 版本；应用图标仍保留原有深石墨底板。
 - **只有符号、不需要底板**：使用 `mark-black.svg` 或 `mark-white.svg`。适合工具栏、托盘、单色印刷和水印。
-- **只要名称**：使用 `wordmark-black.svg` / `wordmark-white.svg`。所有字标已转成路径，不需要接收方安装字体。
+- **只要名称**：使用 `wordmark-black.svg` / `wordmark-white.svg`（圆润折带几何字形配末尾折纸镂空 `X`，与主图标同源）。所有字标均为纯矢量路径，不需要接收方安装字体。
 - **由系统裁切外形的场合**：使用 `app-maskable.svg` 或专用 maskable PNG。底色铺满，白色标记收在中心安全区，避免圆形裁切切掉图形。
 - **iOS / Apple Touch**：使用专用满底色 PNG。iOS 文件不含透明通道，不把透明圆角桌面图标直接用于应用商店。
 - **MCP 转发程序**：使用 `mcp-app.svg` 及其派生文件。品牌蓝 `#2563EB` 底板、缩小的白色 M 与插头，由主稿的底板和 M 派生，用于在任务管理器、资源管理器里与主程序区分；不用于主程序或网页。

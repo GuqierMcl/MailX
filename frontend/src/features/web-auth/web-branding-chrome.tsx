@@ -1,6 +1,7 @@
 import { useContext } from 'react'
+import { MailxWordmark } from '@/components/mailx-wordmark'
 import { cn } from '@/lib/utils'
-import { resolveWebBrandName, type WebBrandingMetadata } from './auth-api'
+import { hasCustomWebBrandName, resolveWebBrandName, type WebBrandingMetadata } from './auth-api'
 import { WebInstanceSecurityContext } from './web-instance-security-context'
 
 export function WebBrandMark({
@@ -56,6 +57,21 @@ export function WebBrandMark({
   ) : null
 }
 
+export function WebBrandLabel({
+  branding,
+  className,
+  wordmarkSvgClassName,
+}: {
+  branding?: WebBrandingMetadata | null
+  className?: string
+  wordmarkSvgClassName?: string
+}) {
+  if (hasCustomWebBrandName(branding)) {
+    return <span className={className}>{resolveWebBrandName(branding)}</span>
+  }
+  return <MailxWordmark className={className} svgClassName={wordmarkSvgClassName} />
+}
+
 /**
  * Restrained top-left brand anchor rendered inside `ShellLayout`'s leading
  * title-bar slot on self-hosted Web (`WebInstanceSecurityContext` present).
@@ -82,7 +98,11 @@ export function WebWorkbenchTitleBarBrand({ folded = false }: { folded?: boolean
         className="size-4.5 rounded-[4px]"
       />
       {!folded && (
-        <span className="hidden max-w-32 truncate md:inline">{brandName}</span>
+        hasCustomWebBrandName(branding) ? (
+          <span className="hidden max-w-32 truncate md:inline">{brandName}</span>
+        ) : (
+          <MailxWordmark className="hidden md:inline-flex" svgClassName="h-3" />
+        )
       )}
     </div>
   )

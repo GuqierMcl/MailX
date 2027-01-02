@@ -54,7 +54,7 @@ const SPLASH_BRANDING_XML = `<?xml version="1.0" encoding="utf-8"?>
     </shape>
   </item>
   <item
-    android:width="74dp"
+    android:width="78dp"
     android:height="25dp"
     android:gravity="center"
     android:drawable="@drawable/mailx_wordmark" />

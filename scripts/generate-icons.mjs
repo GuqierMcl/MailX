@@ -99,15 +99,134 @@ function canonicalIcns(bytes) {
   return Buffer.concat([bytes.subarray(0, 8), ...chunks]);
 }
 
-// Outline the wordmark with the bundled font, so exported SVGs need no fonts.
-function wordmark(color, size = 208) {
-  const rendered = new Resvg(svg(1200, 360, text("MailX", 20, 280, size, color)), { font });
-  const bbox = rendered.innerBBox();
-  if (!bbox || bbox.width < 100) throw new Error("The bundled branding font did not load.");
-  const body = rendered.toString().replace(/^<svg\b[^>]*>/, "").replace(/<\/svg>\s*$/, "");
+// Bespoke rounded-ribbon MailX logotype (unfolded M + origami cutout X) derived
+// from the same tangent-circle geometry as branding/logo.svg; pure vector paths
+// with standard nonzero winding and zero font dependencies.
+const WORDMARK_PATHS = (() => {
+  const f = (n) => Number(n.toFixed(3));
+  const R = 13.5;
+
+  // M (x: 0..168, y: 1.5..144.5, S=27)
+  const ys = 15;
+  const yb = 131;
+  const xL = 13.5;
+  const xC = 84;
+  const yV = 1.5 + 0.575 * 143;
+  const dx = xC - xL;
+  const dy = yV - ys;
+  const L = Math.hypot(dx, dy);
+  const ux = dx / L;
+  const uy = dy / L;
+  const p1x = xL + R * uy;
+  const p1y = ys - R * ux;
+  const p2x = 168 - p1x;
+  const yUpperV = yV - R / ux;
+  const vLx = xC - R * uy;
+  const vLy = yV + R * ux;
+  const vRx = 168 - vLx;
+  const yCrotch = vLy - ((vLx - 27) * uy) / ux;
+  const mD = [
+    `M 0 ${f(yb)}`,
+    `L 0 ${f(ys)}`,
+    `A ${R} ${R} 0 0 1 ${f(p1x)} ${f(p1y)}`,
+    `L ${xC} ${f(yUpperV)}`,
+    `L ${f(p2x)} ${f(p1y)}`,
+    `A ${R} ${R} 0 0 1 168 ${f(ys)}`,
+    `L 168 ${f(yb)}`,
+    `A ${R} ${R} 0 0 1 141 ${f(yb)}`,
+    `L 141 ${f(yCrotch)}`,
+    `L ${f(vRx)} ${f(vLy)}`,
+    `A ${R} ${R} 0 0 1 ${f(vLx)} ${f(vLy)}`,
+    `L 27 ${f(yCrotch)}`,
+    `L 27 ${f(yb)}`,
+    `A ${R} ${R} 0 0 1 0 ${f(yb)} Z`,
+  ].join(" ");
+
+  // Single-storey geometric 'a' (clockwise outer + counter-clockwise hole + clockwise pill stem)
+  const aD = [
+    "M 184 91 A 47.5 53.5 0 1 1 279 91 A 47.5 53.5 0 1 1 184 91 Z",
+    "M 210 91 A 23 29.5 0 1 0 256 91 A 23 29.5 0 1 0 210 91 Z",
+    "M 258.5 130.5 L 258.5 51.5 A 13.5 13.5 0 0 1 285.5 51.5 L 285.5 130.5 A 13.5 13.5 0 0 1 258.5 130.5 Z",
+  ].join(" ");
+
+  // Pill 'i' + dot and pill 'l'
+  const ilD = [
+    "M 303 130.5 L 303 51.5 A 13.5 13.5 0 0 1 330 51.5 L 330 130.5 A 13.5 13.5 0 0 1 303 130.5 Z",
+    "M 302.5 14 A 14 14 0 1 1 330.5 14 A 14 14 0 1 1 302.5 14 Z",
+    "M 347 131 L 347 15 A 13.5 13.5 0 0 1 374 15 L 374 131 A 13.5 13.5 0 0 1 347 131 Z",
+  ].join(" ");
+
+  // Pill-rounded origami cutout X (x: 389..517, y: 1.5..144.5, gap=5.8)
+  const TL = { x: 402.5, y: 15 };
+  const BR = { x: 503.5, y: 131 };
+  const BL = { x: 402.5, y: 131 };
+  const C = { x: 453, y: 73 };
+  const dxX = BR.x - TL.x;
+  const dyX = BR.y - TL.y;
+  const LX = Math.hypot(dxX, dyX);
+  const uxX = dxX / LX;
+  const uyX = dyX / LX;
+  const nx = -uyX;
+  const ny = uxX;
+  const gap = 5.8;
+
+  const tBotLeft = { x: TL.x - R * uyX, y: TL.y + R * uxX };
+  const tTip = { x: TL.x - R * uxX, y: TL.y - R * uyX };
+  const tTopRight = { x: TL.x + R * uyX, y: TL.y - R * uxX };
+  const bTopRight = { x: BR.x + R * uyX, y: BR.y - R * uxX };
+  const bTip = { x: BR.x + R * uxX, y: BR.y + R * uyX };
+  const bBotLeft = { x: BR.x - R * uyX, y: BR.y + R * uxX };
+  const xPrimaryD = [
+    `M ${f(tBotLeft.x)} ${f(tBotLeft.y)}`,
+    `A ${R} ${R} 0 0 1 ${f(tTip.x)} ${f(tTip.y)}`,
+    `A ${R} ${R} 0 0 1 ${f(tTopRight.x)} ${f(tTopRight.y)}`,
+    `L ${f(bTopRight.x)} ${f(bTopRight.y)}`,
+    `A ${R} ${R} 0 0 1 ${f(bTip.x)} ${f(bTip.y)}`,
+    `A ${R} ${R} 0 0 1 ${f(bBotLeft.x)} ${f(bBotLeft.y)} Z`,
+  ].join(" ");
+
+  const wx = uxX;
+  const wy = -uyX;
+  const mx = -uyX;
+  const my = -uxX;
+  const wDotN = wx * nx + wy * ny;
+  const cutRay = (Q) => {
+    const qDotN = (Q.x - C.x) * nx + (Q.y - C.y) * ny;
+    const t = (R + gap - qDotN) / wDotN;
+    return { x: Q.x + t * wx, y: Q.y + t * wy };
+  };
+  const q1 = { x: BL.x + R * mx, y: BL.y + R * my };
+  const q2 = { x: BL.x - R * mx, y: BL.y - R * my };
+  const tip = { x: BL.x - R * wx, y: BL.y - R * wy };
+  const cut1 = cutRay(q1);
+  const cut2 = cutRay(q2);
+  const inv = (p) => ({ x: 2 * C.x - p.x, y: 2 * C.y - p.y });
+  const iq1 = inv(q1);
+  const iq2 = inv(q2);
+  const itip = inv(tip);
+  const icut1 = inv(cut1);
+  const icut2 = inv(cut2);
+  const blD = `M ${f(cut1.x)} ${f(cut1.y)} L ${f(q1.x)} ${f(q1.y)} A ${R} ${R} 0 0 0 ${f(tip.x)} ${f(tip.y)} A ${R} ${R} 0 0 0 ${f(q2.x)} ${f(q2.y)} L ${f(cut2.x)} ${f(cut2.y)} Z`;
+  const trD = `M ${f(icut1.x)} ${f(icut1.y)} L ${f(iq1.x)} ${f(iq1.y)} A ${R} ${R} 0 0 0 ${f(itip.x)} ${f(itip.y)} A ${R} ${R} 0 0 0 ${f(iq2.x)} ${f(iq2.y)} L ${f(icut2.x)} ${f(icut2.y)} Z`;
+
   return {
-    body: `<g transform="translate(${-bbox.x} ${-bbox.y})">${body}</g>`,
-    width: Math.ceil(bbox.width), height: Math.ceil(bbox.height),
+    baseWidth: 517,
+    baseHeight: 144.5,
+    primaryD: `${mD} ${aD} ${ilD} ${xPrimaryD}`,
+    secondaryD: `${blD} ${trD}`,
+  };
+})();
+
+function wordmark(color, size = 208) {
+  const scale = (154 / WORDMARK_PATHS.baseHeight) * (size / 208);
+  return {
+    body:
+      `<g transform="scale(${scale.toFixed(6)})">` +
+      `<path fill="${color}" fill-opacity="0.58" d="${WORDMARK_PATHS.secondaryD}"/>` +
+      `<path fill="${color}" d="${WORDMARK_PATHS.primaryD}"/>` +
+      `</g>`,
+    width: Math.ceil(WORDMARK_PATHS.baseWidth * scale),
+    height: Math.ceil(WORDMARK_PATHS.baseHeight * scale),
   };
 }
 
@@ -342,7 +461,8 @@ try {
 
 // Standalone review sheet: the assets themselves stay transparent where appropriate.
 let preview = `<rect width="1200" height="1140" fill="#eff0f0"/>` +
-  text("MailX", 48, 67, 40) + text("Brand assets / 2026", 50, 100, 18, "#666c72");
+  `<g transform="translate(48 35)">${wordmark("#111", 46).body}</g>` +
+  text("Brand assets / 2026", 50, 100, 18, "#666c72");
 preview += `<rect x="32" y="130" width="552" height="364" rx="20" fill="#f6f7f9"/>` +
   `<rect x="616" y="130" width="552" height="364" rx="20" fill="#15181b"/>`;
 preview += text("App icons (Dark default &amp; Light)", 56, 169, 18) +
