@@ -53,8 +53,20 @@ import {
   findAncestorFolderIds,
   partitionFolderTree,
   pinnedFolderLabel,
+  resolveAccountRootEntries,
   type FolderTreeNode,
 } from "@/lib/folder-tree";
+import {
+  computeDrawerAutoReveal,
+  computeScopeSelectionKey,
+  isAccountOwningScope,
+  isMobileSidebarSectionCollapsed,
+  resolveMobileSidebarLayout,
+  resolveMobileSidebarSections,
+  setMobileSidebarSectionCollapsed,
+  type MobileSidebarItemId,
+  type MobileSidebarSectionId,
+} from "@/lib/sidebar-helpers";
 import {
   formatSidebarTagCounts,
   parseHexRgb,
@@ -120,8 +132,15 @@ export function FolderDrawer({
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { accounts, settings, syncStates, syncQuietNow, scope, setScope } =
-    useMailxApp();
+  const {
+    accounts,
+    settings,
+    patchSettings,
+    syncStates,
+    syncQuietNow,
+    scope,
+    setScope,
+  } = useMailxApp();
 
   const [mounted, setMounted] = useState(visible);
   const pendingAfterCloseRef = React.useRef<(() => void) | null>(null);
@@ -140,10 +159,16 @@ export function FolderDrawer({
   const [singleAccountTouched, setSingleAccountTouched] = useState<boolean>(
     Boolean(initialPersisted.singleAccountTouched),
   );
-  // Session-only ephemeral auto-reveal for active selection
+  // Session-only ephemeral auto-reveal for active selection (single-shot per selectionKey)
   const [revealedKeys, setRevealedKeys] = useState<Set<string>>(
     () => new Set(),
   );
+  const [revealedForKey, setRevealedForKey] = useState<string | null>(null);
+  const [uncollapsedAncestorsForKey, setUncollapsedAncestorsForKey] = useState<
+    string | null
+  >(null);
+  const [optimisticCollapsedSections, setOptimisticCollapsedSections] =
+    useState<Partial<Record<MobileSidebarSectionId, boolean>>>({});
 
   const translateX = useSharedValue(-DRAWER_WIDTH);
 
@@ -340,9 +365,35 @@ export function FolderDrawer({
   const showSetAside = setAsideTotal > 0 || scope.kind === "setAside";
   const sidebarSettings = settings?.settings.layout.sidebar;
   const hideTagsSection = Boolean(sidebarSettings?.hideTagsSection);
+  const sidebarLayout = useMemo(
+    () => resolveMobileSidebarLayout(sidebarSettings),
+    [sidebarSettings],
+  );
+  const sectionOrder = useMemo(
+    () => resolveMobileSidebarSections(sidebarSettings),
+    [sidebarSettings],
+  );
   const pinnedTagIdSet = useMemo(
     () => new Set(sidebarSettings?.pinnedTagIds ?? []),
     [sidebarSettings?.pinnedTagIds],
+  );
+  const pinnedFolderIdSet = useMemo(
+    () =>
+      new Set(
+        allFolders
+          .filter(
+            (f) =>
+              f.selectable &&
+              f.pinnedPosition != null &&
+              accountsById.has(f.accountId),
+          )
+          .map((f) => f.id),
+      ),
+    [accountsById, allFolders],
+  );
+  const localAccountIdSet = useMemo(
+    () => new Set(localAccounts.map((acc) => acc.id)),
+    [localAccounts],
   );
   const tagsById = useMemo(
     () => new Map(tags.map((tag) => [tag.id, tag])),
@@ -418,12 +469,11 @@ export function FolderDrawer({
     [expandedKeys, revealedKeys, remoteAccounts, singleAccountTouched],
   );
 
-  const toggleExpandKey = useCallback(
-    (key: string, currentOpen: boolean) => {
-      if (Platform.OS === "ios") {
+  const setExpandKeyOpen = useCallback(
+    (key: string, nextOpen: boolean, withHaptics: boolean) => {
+      if (withHaptics && Platform.OS === "ios") {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       }
-      const nextOpen = !currentOpen;
       const nextExpanded = new Set(expandedKeys);
       if (nextOpen) nextExpanded.add(key);
       else nextExpanded.delete(key);
@@ -458,6 +508,60 @@ export function FolderDrawer({
     ],
   );
 
+  const toggleExpandKey = useCallback(
+    (key: string, currentOpen: boolean) => {
+      setExpandKeyOpen(key, !currentOpen, true);
+    },
+    [setExpandKeyOpen],
+  );
+
+  const isSectionOpen = useCallback(
+    (id: MobileSidebarSectionId) => {
+      if (revealedKeys.has(`section:${id}`)) return true;
+      const optimistic = optimisticCollapsedSections[id];
+      if (optimistic !== undefined) return !optimistic;
+      return !isMobileSidebarSectionCollapsed(sidebarSettings, id);
+    },
+    [optimisticCollapsedSections, revealedKeys, sidebarSettings],
+  );
+
+  const toggleSection = useCallback(
+    (id: MobileSidebarSectionId) => {
+      if (Platform.OS === "ios") {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      }
+      const currentOpen = isSectionOpen(id);
+      const nextCollapsed = currentOpen;
+      setOptimisticCollapsedSections((prev) => ({
+        ...prev,
+        [id]: nextCollapsed,
+      }));
+      if (nextCollapsed && revealedKeys.has(`section:${id}`)) {
+        setRevealedKeys((prev) => {
+          const copy = new Set(prev);
+          copy.delete(`section:${id}`);
+          return copy;
+        });
+      }
+      const nextSidebar = setMobileSidebarSectionCollapsed(
+        sidebarSettings,
+        id,
+        nextCollapsed,
+      );
+      void patchSettings({ layout: { sidebar: nextSidebar } })
+        .catch(() => undefined)
+        .finally(() => {
+          setOptimisticCollapsedSections((prev) => {
+            if (!(id in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[id];
+            return copy;
+          });
+        });
+    },
+    [isSectionOpen, patchSettings, revealedKeys, sidebarSettings],
+  );
+
   const toggleFolderNode = useCallback(
     (folderId: string) => {
       if (Platform.OS === "ios") {
@@ -472,55 +576,21 @@ export function FolderDrawer({
     [collapsedFolders, expandedKeys, persistState, singleAccountTouched],
   );
 
-  // Auto-reveal active selection (matching desktop `revealed` behavior)
-  useEffect(() => {
-    const keysToReveal: string[] = [];
-    if (
-      isUnifiedRole(scope, "junk") ||
-      isUnifiedRole(scope, "trash") ||
-      (scope.kind === "archived" && !scope.accountId)
-    ) {
-      keysToReveal.push("more");
-    } else if (scope.kind === "folder") {
-      const inPinned = pinnedFolders.some((f) => f.id === scope.folderId);
-      if (!inPinned) {
-        keysToReveal.push(`account:${scope.accountId}`);
-      }
-      const ancestors = findAncestorFolderIds(
-        allFoldersByAccount.get(scope.accountId) ?? [],
-        scope.folderId,
-      );
-      if (ancestors.length > 0) {
-        setCollapsedFolders((prev) => {
-          let changed = false;
-          const next = new Set(prev);
-          for (const ancId of ancestors) {
-            if (next.has(ancId)) {
-              next.delete(ancId);
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
-      }
-    } else if (scope.kind === "archived" && scope.accountId) {
-      if (!(remoteAccounts.length > 1 && isExpanded("role:archived") && isExpanded("more"))) {
-        keysToReveal.push(`account:${scope.accountId}`);
-      }
-    } else if (scope.kind === "snoozed" && scope.accountId) {
-      if (!(remoteAccounts.length > 1 && isExpanded("role:snoozed"))) {
-        keysToReveal.push(`account:${scope.accountId}`);
-      }
-    } else if (scope.kind === "unread" && scope.accountId && remoteAccounts.length > 1) {
-      keysToReveal.push("role:unread");
-    } else if (scope.kind === "starred" && scope.accountId && remoteAccounts.length > 1) {
-      keysToReveal.push("role:starred");
-    } else if (scope.kind === "drafts" && scope.accountId && remoteAccounts.length > 1) {
-      keysToReveal.push("role:drafts");
-    } else if (scope.kind === "outbox" && scope.accountId && remoteAccounts.length > 1) {
-      keysToReveal.push("role:outbox");
-    }
+  // Single-shot auto-reveal per `selectionKey` transition (matching desktop `mail-sidebar.tsx`):
+  // manually collapsing an active account, "More", or section never fights the user by popping back open.
+  const selectionKey = useMemo(() => computeScopeSelectionKey(scope), [scope]);
 
+  useEffect(() => {
+    if (revealedForKey === selectionKey) return;
+    setRevealedForKey(selectionKey);
+    const keysToReveal = computeDrawerAutoReveal({
+      scope,
+      moreItems: sidebarLayout.more,
+      pinnedFolderIds: pinnedFolderIdSet,
+      pinnedTagIds: pinnedTagIdSet,
+      remoteAccountCount: remoteAccounts.length,
+      localAccountIds: localAccountIdSet,
+    });
     if (keysToReveal.length > 0) {
       setRevealedKeys((prev) => {
         const missing = keysToReveal.filter((k) => !prev.has(k));
@@ -528,7 +598,44 @@ export function FolderDrawer({
         return new Set([...prev, ...missing]);
       });
     }
-  }, [allFoldersByAccount, isExpanded, pinnedFolders, remoteAccounts.length, scope]);
+  }, [
+    localAccountIdSet,
+    pinnedFolderIdSet,
+    pinnedTagIdSet,
+    remoteAccounts.length,
+    revealedForKey,
+    scope,
+    selectionKey,
+    sidebarLayout.more,
+  ]);
+
+  // Uncollapse ancestor folder nodes once per folder selection after that account's folder list loads.
+  useEffect(() => {
+    if (scope.kind !== "folder") {
+      if (uncollapsedAncestorsForKey !== null) {
+        setUncollapsedAncestorsForKey(null);
+      }
+      return;
+    }
+    if (uncollapsedAncestorsForKey === selectionKey) return;
+    const accountFolders = allFoldersByAccount.get(scope.accountId);
+    if (!accountFolders || accountFolders.length === 0) return;
+    setUncollapsedAncestorsForKey(selectionKey);
+    const ancestors = findAncestorFolderIds(accountFolders, scope.folderId);
+    if (ancestors.length > 0) {
+      setCollapsedFolders((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const ancId of ancestors) {
+          if (next.has(ancId)) {
+            next.delete(ancId);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+  }, [allFoldersByAccount, scope, selectionKey, uncollapsedAncestorsForKey]);
 
   const selectScope = useCallback(
     (next: MailboxScope) => {
@@ -1046,16 +1153,16 @@ export function FolderDrawer({
       }
 
       const indentPx = 12 + depth * 14;
-      const showPerAccountArchived =
+      const isRemoteInbox =
         account.authentication.kind !== "local" &&
         folder.role === "inbox" &&
         folder.selectable;
       const showPerAccountSnoozed =
-        showPerAccountArchived &&
+        isRemoteInbox &&
         ((folder.snoozedCount ?? 0) > 0 ||
           (scope.kind === "snoozed" && scope.accountId === account.id));
       const showPerAccountSetAside =
-        showPerAccountArchived &&
+        isRemoteInbox &&
         ((folder.setAsideCount ?? 0) > 0 ||
           (scope.kind === "setAside" && scope.accountId === account.id));
 
@@ -1133,63 +1240,6 @@ export function FolderDrawer({
               })}
             </Pressable>
           </View>
-
-          {showPerAccountArchived ? (
-            <View style={[styles.navRowWrap, { paddingLeft: indentPx }]}>
-              <View style={styles.treeChevronSpacer} />
-              <Pressable
-                onPress={() =>
-                  selectScope({ kind: "archived", accountId: account.id })
-                }
-                style={({ pressed }) => [
-                  styles.folderItem,
-                  scope.kind === "archived" && scope.accountId === account.id
-                    ? { backgroundColor: palette.controlActiveBg }
-                    : pressed
-                      ? { backgroundColor: palette.controlBg }
-                      : undefined,
-                ]}
-              >
-                <Ionicons
-                  name="archive-outline"
-                  size={17}
-                  color={
-                    scope.kind === "archived" && scope.accountId === account.id
-                      ? palette.controlActiveText
-                      : palette.textMuted
-                  }
-                />
-                <Text
-                  style={[
-                    styles.folderLabel,
-                    {
-                      color:
-                        scope.kind === "archived" &&
-                        scope.accountId === account.id
-                          ? palette.controlActiveText
-                          : palette.text,
-                      fontWeight:
-                        scope.kind === "archived" &&
-                        scope.accountId === account.id
-                          ? "600"
-                          : "400",
-                    },
-                  ]}
-                  numberOfLines={1}
-                >
-                  {t("mail:nav.archived", { defaultValue: "Archive" })}
-                </Text>
-                {renderBadgeOrDot({
-                  badgeText:
-                    folder.archivedUnreadCount > 0
-                      ? String(folder.archivedUnreadCount)
-                      : undefined,
-                  active:
-                    scope.kind === "archived" && scope.accountId === account.id,
-                })}
-              </Pressable>
-            </View>
-          ) : null}
 
           {showPerAccountSnoozed ? (
             <View style={[styles.navRowWrap, { paddingLeft: indentPx }]}>
@@ -1316,6 +1366,57 @@ export function FolderDrawer({
       );
     });
 
+  const renderPerAccountArchivedRow = (account: Account, inbox: Folder) => {
+    const isActive =
+      scope.kind === "archived" && scope.accountId === account.id;
+    return (
+      <View
+        key={`archived:${account.id}`}
+        style={[styles.navRowWrap, { paddingLeft: 12 }]}
+      >
+        <View style={styles.treeChevronSpacer} />
+        <Pressable
+          onPress={() =>
+            selectScope({ kind: "archived", accountId: account.id })
+          }
+          style={({ pressed }) => [
+            styles.folderItem,
+            isActive
+              ? { backgroundColor: palette.controlActiveBg }
+              : pressed
+                ? { backgroundColor: palette.controlBg }
+                : undefined,
+          ]}
+        >
+          <Ionicons
+            name="archive-outline"
+            size={17}
+            color={isActive ? palette.controlActiveText : palette.textMuted}
+          />
+          <Text
+            style={[
+              styles.folderLabel,
+              {
+                color: isActive ? palette.controlActiveText : palette.text,
+                fontWeight: isActive ? "600" : "400",
+              },
+            ]}
+            numberOfLines={1}
+          >
+            {t("mail:nav.archived", { defaultValue: "Archive" })}
+          </Text>
+          {renderBadgeOrDot({
+            badgeText:
+              inbox.archivedUnreadCount > 0
+                ? String(inbox.archivedUnreadCount)
+                : undefined,
+            active: isActive,
+          })}
+        </Pressable>
+      </View>
+    );
+  };
+
   const renderRemoteAccountSection = (account: Account) => {
     const sync = syncStates[account.id];
     const syncDisplay = resolveMobileAccountSyncDisplay(sync, syncQuietNow);
@@ -1332,7 +1433,23 @@ export function FolderDrawer({
         router.push(`/accounts/add?editId=${encodeURIComponent(account.id)}`),
       );
     const ownFolders = allFoldersByAccount.get(account.id) ?? [];
-    const tree = partitionedByAccount.get(account.id)?.visible ?? [];
+    const partitioned = partitionedByAccount.get(account.id);
+    const tree = partitioned?.visible ?? [];
+    const rootEntries = resolveAccountRootEntries(
+      account.id,
+      tree,
+      partitioned?.fullRootFolders ?? [],
+      ownFolders,
+      sidebarSettings?.archivedPlacement?.[account.id],
+    );
+    const accountInbox =
+      ownFolders.find(
+        (f) => f.selectable && !f.hidden && !f.virtualSummary && f.role === "inbox",
+      ) ?? null;
+    const isInboxActive =
+      accountInbox !== null &&
+      scope.kind === "folder" &&
+      scope.folderId === accountInbox.id;
     const isSyncing =
       !isUnsupportedOnMobile &&
       !needsAccountSetup &&
@@ -1344,6 +1461,7 @@ export function FolderDrawer({
     const accountCountsKnown =
       ownFolders.length === 0 || tree.every((node) => node.countsKnown);
     const open = isAccountExpanded(account.id);
+    const collapsedActive = !open && isAccountOwningScope(scope, account.id);
     const badgeText =
       ownFolders.length > 0
         ? !accountCountsKnown
@@ -1352,6 +1470,33 @@ export function FolderDrawer({
             ? String(accountUnread)
             : undefined
         : undefined;
+
+    const handleAccountMainPress = () => {
+      if (isUnsupportedOnMobile || needsAccountSetup) {
+        openAccountEdit();
+        return;
+      }
+      if (accountInbox) {
+        if (!isInboxActive) {
+          if (!open) {
+            setExpandKeyOpen(`account:${account.id}`, true, false);
+          }
+          selectScope({
+            kind: "folder",
+            accountId: account.id,
+            folderId: accountInbox.id,
+            folderName: accountFolderLabel(accountInbox, t),
+            folderRole: accountInbox.role,
+          });
+        } else {
+          toggleExpandKey(`account:${account.id}`, open);
+        }
+        return;
+      }
+      if (ownFolders.length > 0) {
+        toggleExpandKey(`account:${account.id}`, open);
+      }
+    };
 
     return (
       <View key={account.id} style={styles.accountBlock}>
@@ -1367,55 +1512,85 @@ export function FolderDrawer({
             <View style={styles.accountLeadBarSpacer} />
           )}
 
-          <Pressable
-            onPress={() => {
-              if (ownFolders.length === 0) return;
-              toggleExpandKey(`account:${account.id}`, open);
-            }}
-            accessibilityRole="button"
-            accessibilityState={
-              ownFolders.length > 0 ? { expanded: open } : undefined
-            }
-            accessibilityLabel={
-              open
-                ? t("mail:drawer.collapseAccount", {
-                    defaultValue: "Collapse folders",
-                  })
-                : t("mail:drawer.expandAccount", {
-                    defaultValue: "Expand folders",
-                  })
-            }
-            style={({ pressed }) => [
-              styles.accountHeaderBtn,
-              pressed && ownFolders.length > 0
-                ? { backgroundColor: palette.controlBg }
-                : undefined,
-            ]}
-          >
-            {ownFolders.length > 0 ? (
+          {ownFolders.length > 0 ? (
+            <Pressable
+              onPress={() => toggleExpandKey(`account:${account.id}`, open)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: open }}
+              accessibilityLabel={
+                open
+                  ? t("mail:drawer.collapseAccount", {
+                      defaultValue: "Collapse folders",
+                    })
+                  : t("mail:drawer.expandAccount", {
+                      defaultValue: "Expand folders",
+                    })
+              }
+              style={({ pressed }) => [
+                styles.accountChevronBtn,
+                pressed ? { backgroundColor: palette.controlBg } : undefined,
+              ]}
+            >
               <AnimatedChevron
                 open={open}
                 size={14}
-                color={palette.textSubtle}
+                color={
+                  collapsedActive
+                    ? palette.controlActiveText
+                    : palette.textSubtle
+                }
               />
-            ) : (
-              <View style={styles.emptyChevronSpacer} />
-            )}
+            </Pressable>
+          ) : (
+            <View style={styles.emptyChevronSpacer} />
+          )}
+
+          <Pressable
+            onPress={handleAccountMainPress}
+            accessibilityRole="button"
+            accessibilityState={
+              ownFolders.length > 0
+                ? { selected: collapsedActive, expanded: open }
+                : undefined
+            }
+            accessibilityLabel={
+              accountInbox && !isInboxActive
+                ? t("mail:drawer.openAccountInbox", {
+                    name: account.displayName,
+                    defaultValue: `Open ${account.displayName} Inbox`,
+                  })
+                : account.displayName
+            }
+            style={({ pressed }) => [
+              styles.accountMainBtn,
+              collapsedActive
+                ? { backgroundColor: palette.controlActiveBg }
+                : pressed &&
+                    (ownFolders.length > 0 ||
+                      isUnsupportedOnMobile ||
+                      needsAccountSetup)
+                  ? { backgroundColor: palette.controlBg }
+                  : undefined,
+            ]}
+          >
             {renderAccountIcon(account, 19)}
             <Text
               style={[
                 styles.accountName,
                 {
-                  color: isUnsupportedOnMobile
-                    ? palette.textSubtle
-                    : palette.text,
+                  color: collapsedActive
+                    ? palette.controlActiveText
+                    : isUnsupportedOnMobile
+                      ? palette.textSubtle
+                      : palette.text,
                 },
               ]}
               numberOfLines={1}
             >
               {account.displayName}
             </Text>
-            {renderBadgeOrDot({ badgeText, active: false })}
+            {renderBadgeOrDot({ badgeText, active: collapsedActive })}
           </Pressable>
 
           {isUnsupportedOnMobile ? (
@@ -1536,7 +1711,11 @@ export function FolderDrawer({
           </Text>
         ) : (
           <AnimatedCollapsible open={open} style={styles.accountTreeWrap}>
-            {renderFolderTreeNodes(account, tree, 0)}
+            {rootEntries.map((entry) =>
+              entry.kind === "archived"
+                ? renderPerAccountArchivedRow(account, entry.inbox)
+                : renderFolderTreeNodes(account, [entry.node], 0),
+            )}
           </AnimatedCollapsible>
         )}
       </View>
@@ -1583,6 +1762,567 @@ export function FolderDrawer({
   };
 
   const moreOpen = isExpanded("more");
+
+  const visibleLocalAccounts = localAccounts.filter((account) =>
+    (allFoldersByAccount.get(account.id) ?? []).some((f) => f.role !== "trash"),
+  );
+
+  const renderSidebarItemById = (id: MobileSidebarItemId, indent = 0) => {
+    switch (id) {
+      case "inbox":
+        return (
+          <View key="nav:inbox">
+            {renderNavRow({
+              label: t("mail:nav.inbox", { defaultValue: "Inbox" }),
+              icon: "file-tray-outline",
+              active: isUnifiedRole(scope, "inbox"),
+              onPress: () => selectScope({ kind: "unified", role: "inbox" }),
+              badgeText:
+                inboxes.length > 0 && !unifiedCountsKnown
+                  ? "—"
+                  : unifiedUnread > 0
+                    ? String(unifiedUnread)
+                    : undefined,
+              indent,
+              expandKey: "role:inbox",
+              accountChildren: buildRoleAccountChildren("inbox"),
+            })}
+          </View>
+        );
+      case "unread":
+        return (
+          <View key="nav:unread">
+            {renderNavRow({
+              label: t("mail:nav.unread", { defaultValue: "Unread" }),
+              icon: "mail-unread-outline",
+              active: scope.kind === "unread" && !scope.accountId,
+              onPress: () => selectScope({ kind: "unread" }),
+              indent,
+              expandKey: "role:unread",
+              accountChildren: unreadByAccount,
+            })}
+          </View>
+        );
+      case "starred":
+        return (
+          <View key="nav:starred">
+            {renderNavRow({
+              label: t("mail:nav.starred", { defaultValue: "Starred" }),
+              icon: "star-outline",
+              active: scope.kind === "starred" && !scope.accountId,
+              onPress: () => selectScope({ kind: "starred" }),
+              indent,
+              expandKey: "role:starred",
+              accountChildren: starredByAccount,
+            })}
+          </View>
+        );
+      case "drafts":
+        return (
+          <View key="nav:drafts">
+            {renderNavRow({
+              label: t("mail:nav.drafts", { defaultValue: "Drafts" }),
+              icon: "document-text-outline",
+              active: scope.kind === "drafts" && !scope.accountId,
+              onPress: () => selectScope({ kind: "drafts" }),
+              indent,
+              expandKey: "role:drafts",
+              accountChildren: draftsByAccount,
+            })}
+          </View>
+        );
+      case "sent":
+        return (
+          <View key="nav:sent">
+            {renderNavRow({
+              label: t("mail:nav.sent", { defaultValue: "Sent" }),
+              icon: "paper-plane-outline",
+              active: isUnifiedRole(scope, "sent"),
+              onPress: () => selectScope({ kind: "unified", role: "sent" }),
+              indent,
+              expandKey: "role:sent",
+              accountChildren: buildRoleAccountChildren("sent"),
+            })}
+          </View>
+        );
+      case "archived":
+        return (
+          <View key="nav:archived">
+            {renderNavRow({
+              label: t("mail:nav.archived", { defaultValue: "Archive" }),
+              icon: "archive-outline",
+              active: scope.kind === "archived" && !scope.accountId,
+              onPress: () => selectScope({ kind: "archived" }),
+              badgeText:
+                archivedUnread > 0 ? String(archivedUnread) : undefined,
+              indent,
+              expandKey: "role:archived",
+              accountChildren: archivedByAccount,
+            })}
+          </View>
+        );
+      case "junk":
+        return (
+          <View key="nav:junk">
+            {renderNavRow({
+              label: t("mail:nav.junk", { defaultValue: "Junk" }),
+              icon: "alert-circle-outline",
+              active: isUnifiedRole(scope, "junk"),
+              onPress: () => selectScope({ kind: "unified", role: "junk" }),
+              showJunkDot: junkUnread,
+              indent,
+              expandKey: "role:junk",
+              accountChildren: buildRoleAccountChildren("junk"),
+            })}
+          </View>
+        );
+      case "trash":
+        return (
+          <View key="nav:trash">
+            {renderNavRow({
+              label: t("mail:nav.trash", { defaultValue: "Trash" }),
+              icon: "trash-outline",
+              active: isUnifiedRole(scope, "trash"),
+              onPress: () => selectScope({ kind: "unified", role: "trash" }),
+              indent,
+              expandKey: "role:trash",
+              accountChildren: buildRoleAccountChildren("trash"),
+            })}
+          </View>
+        );
+    }
+  };
+
+  const renderConditionalSnoozedAndSetAside = () => (
+    <>
+      {showSnoozed ? (
+        <View key="nav:snoozed">
+          {renderNavRow({
+            label: t("mail:nav.snoozed", { defaultValue: "Snoozed" }),
+            icon: "time-outline",
+            active: scope.kind === "snoozed" && !scope.accountId,
+            onPress: () => selectScope({ kind: "snoozed" }),
+            badgeText: snoozedTotal > 0 ? String(snoozedTotal) : undefined,
+            expandKey: "role:snoozed",
+            accountChildren: snoozedByAccount,
+          })}
+        </View>
+      ) : null}
+      {showSetAside ? (
+        <View key="nav:setAside">
+          {renderNavRow({
+            label: t("mail:nav.setAside", { defaultValue: "Set aside" }),
+            icon: "bookmark-outline",
+            active: scope.kind === "setAside" && !scope.accountId,
+            onPress: () => selectScope({ kind: "setAside" }),
+            badgeText:
+              setAsideUnread > 0
+                ? String(setAsideUnread)
+                : setAsideTotal > 0
+                  ? String(setAsideTotal)
+                  : undefined,
+            expandKey: "role:setAside",
+            accountChildren: setAsideByAccount,
+          })}
+        </View>
+      ) : null}
+    </>
+  );
+
+  const renderConditionalOutbox = () =>
+    activeOutbox.length > 0 || scope.kind === "outbox" ? (
+      <View key="nav:outbox">
+        {renderNavRow({
+          label: t("mail:outbox", { defaultValue: "Outbox" }),
+          icon: hasOutboxAttention ? "alert-circle-outline" : "send-outline",
+          active: scope.kind === "outbox" && !scope.accountId,
+          onPress: () => selectScope({ kind: "outbox" }),
+          badgeText:
+            activeOutbox.length > 0 ? String(activeOutbox.length) : undefined,
+          badgeTone: hasOutboxAttention ? "warning" : "default",
+          expandKey: "role:outbox",
+          accountChildren: outboxByAccount,
+        })}
+      </View>
+    ) : null;
+
+  const renderSectionHeader = (
+    sectionId: MobileSidebarSectionId,
+    title: string,
+    open: boolean,
+    collapsedUnreadCount: number,
+    rightAccessory?: React.ReactNode,
+  ) => (
+    <View style={styles.sectionHeaderRow}>
+      <Pressable
+        onPress={() => toggleSection(sectionId)}
+        hitSlop={4}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel={
+          open
+            ? t("mail:drawer.collapseSection", {
+                section: title,
+                defaultValue: `Collapse ${title}`,
+              })
+            : t("mail:drawer.expandSection", {
+                section: title,
+                defaultValue: `Expand ${title}`,
+              })
+        }
+        style={({ pressed }) => [
+          styles.sectionHeaderBtn,
+          pressed ? { backgroundColor: palette.controlBg } : undefined,
+        ]}
+      >
+        <AnimatedChevron open={open} size={12} color={palette.textSubtle} />
+        <Text
+          style={[
+            styles.sectionLabel,
+            styles.sectionLabelInline,
+            { color: palette.textSubtle },
+          ]}
+          numberOfLines={1}
+        >
+          {title}
+        </Text>
+        {!open && collapsedUnreadCount > 0 ? (
+          <Text
+            style={[
+              styles.sectionCollapsedCount,
+              { color: palette.textSubtle },
+            ]}
+          >
+            {collapsedUnreadCount}
+          </Text>
+        ) : null}
+      </Pressable>
+      {rightAccessory}
+    </View>
+  );
+
+  const pinnedUnreadTotal =
+    pinnedFolders.reduce(
+      (sum, f) => sum + (countsUnread(f) ? countedUnread(f) : 0),
+      0,
+    ) + pinnedTags.reduce((sum, tg) => sum + tg.unreadCount, 0);
+  const tagsUnreadTotal = tags.reduce((sum, tg) => sum + tg.unreadCount, 0);
+  const mailboxesUnreadTotal = remoteAccounts.reduce((sum, account) => {
+    const visible = partitionedByAccount.get(account.id)?.visible ?? [];
+    return (
+      sum + visible.reduce((acc, node) => acc + node.unreadWithChildren, 0)
+    );
+  }, 0);
+
+  const renderLowerSection = (sectionId: MobileSidebarSectionId) => {
+    if (sectionId === "pinned") {
+      if (pinnedFolders.length === 0 && pinnedTags.length === 0) return null;
+      const open = isSectionOpen("pinned");
+      const title = t("mail:nav.pinnedGroup", { defaultValue: "Pinned" });
+      const folderById = new Map(pinnedFolders.map((f) => [f.id, f]));
+      const tagById = new Map(pinnedTags.map((tg) => [tg.id, tg]));
+      const orderedTokens = sidebarSettings?.pinnedOrder ?? [];
+      const emitted = new Set<string>();
+      const entries: Array<
+        { kind: "folder"; folder: Folder } | { kind: "tag"; tag: MailTag }
+      > = [];
+      for (const token of orderedTokens) {
+        if (token.startsWith("folder:")) {
+          const fid = token.slice(7);
+          const f = folderById.get(fid);
+          if (f && !emitted.has(token)) {
+            emitted.add(token);
+            entries.push({ kind: "folder", folder: f });
+          }
+        } else if (token.startsWith("tag:")) {
+          const tid = token.slice(4);
+          const tg = tagById.get(tid);
+          if (tg && !emitted.has(token)) {
+            emitted.add(token);
+            entries.push({ kind: "tag", tag: tg });
+          }
+        }
+      }
+      for (const f of pinnedFolders) {
+        const tok = `folder:${f.id}`;
+        if (!emitted.has(tok)) {
+          emitted.add(tok);
+          entries.push({ kind: "folder", folder: f });
+        }
+      }
+      for (const tg of pinnedTags) {
+        const tok = `tag:${tg.id}`;
+        if (!emitted.has(tok)) {
+          emitted.add(tok);
+          entries.push({ kind: "tag", tag: tg });
+        }
+      }
+      return (
+        <View key="section:pinned" style={styles.sectionBlock}>
+          {renderSectionHeader("pinned", title, open, pinnedUnreadTotal)}
+          <AnimatedCollapsible open={open} style={styles.sectionBody}>
+            {entries.map((entry) => {
+              if (entry.kind === "tag") {
+                const tag = entry.tag;
+                const isActive =
+                  scope.kind === "tag" && scope.tagId === tag.id;
+                const counts = formatSidebarTagCounts(
+                  tag.unreadCount,
+                  tag.totalCount,
+                );
+                const dotColor = parseHexRgb(tag.color)
+                  ? tag.color.trim()
+                  : DEFAULT_TAG_COLOR_HEX;
+                return (
+                  <View key={`pinned-tag:${tag.id}`}>
+                    {renderNavRow({
+                      label: tag.name,
+                      active: isActive,
+                      onPress: () =>
+                        selectScope({
+                          kind: "tag",
+                          tagId: tag.id,
+                          tagName: tag.name,
+                          tagColor: tag.color,
+                        }),
+                      onLongPress: onManageTag
+                        ? () => closeDrawerThen(() => onManageTag(tag))
+                        : undefined,
+                      trailingNode:
+                        counts.unreadText || counts.totalText ? (
+                          <View style={styles.dualCountWrap}>
+                            {counts.unreadText ? (
+                              <Text
+                                style={[
+                                  styles.dualCountUnread,
+                                  {
+                                    color: isActive
+                                      ? palette.controlActiveText
+                                      : palette.text,
+                                  },
+                                ]}
+                              >
+                                {counts.unreadText}
+                              </Text>
+                            ) : null}
+                            {counts.totalText ? (
+                              <Text
+                                style={[
+                                  styles.dualCountTotal,
+                                  {
+                                    color: isActive
+                                      ? palette.controlActiveText
+                                      : palette.textSubtle,
+                                  },
+                                ]}
+                              >
+                                {counts.totalText}
+                              </Text>
+                            ) : null}
+                          </View>
+                        ) : null,
+                      leadingNode: (
+                        <View
+                          style={[styles.tagDot, { backgroundColor: dotColor }]}
+                        />
+                      ),
+                    })}
+                  </View>
+                );
+              }
+              const folder = entry.folder;
+              const account = accountsById.get(folder.accountId);
+              const isActive =
+                scope.kind === "folder" && scope.folderId === folder.id;
+              const badgeText =
+                folder.role !== "junk" && countsUnread(folder)
+                  ? !folder.countsKnown
+                    ? "—"
+                    : folder.unreadCount > 0
+                      ? String(folder.unreadCount)
+                      : undefined
+                  : undefined;
+              const showJunkDot =
+                folder.role === "junk" &&
+                folder.countsKnown &&
+                folder.unreadCount > 0;
+              return (
+                <View key={`pinned-folder:${folder.id}`}>
+                  {renderNavRow({
+                    label: pinnedFolderLabel(folder, t),
+                    labelSuffix:
+                      remoteAccounts.length > 1 && account?.displayName
+                        ? `· ${account.displayName}`
+                        : undefined,
+                    active: isActive,
+                    onPress: () =>
+                      selectScope({
+                        kind: "folder",
+                        accountId: folder.accountId,
+                        folderId: folder.id,
+                        folderName: accountFolderLabel(folder, t),
+                        folderRole: folder.role,
+                      }),
+                    badgeText,
+                    showJunkDot,
+                    leadingNode: (
+                      <View style={styles.pinnedLead}>
+                        {remoteAccounts.length > 1 && account?.color ? (
+                          <View
+                            style={[
+                              styles.miniAccountBar,
+                              { backgroundColor: account.color },
+                            ]}
+                          />
+                        ) : null}
+                        <Ionicons
+                          name={accountFolderIcon(folder.role)}
+                          size={17}
+                          color={
+                            isActive
+                              ? palette.controlActiveText
+                              : palette.textMuted
+                          }
+                        />
+                      </View>
+                    ),
+                  })}
+                </View>
+              );
+            })}
+          </AnimatedCollapsible>
+        </View>
+      );
+    }
+
+    if (sectionId === "tags") {
+      if (hideTagsSection || (tags.length === 0 && !onCreateTag)) return null;
+      const open = isSectionOpen("tags");
+      const title = t("mail:nav.tagsGroup", { defaultValue: "Tags" });
+      return (
+        <View key="section:tags" style={styles.sectionBlock}>
+          {renderSectionHeader(
+            "tags",
+            title,
+            open,
+            tagsUnreadTotal,
+            onCreateTag ? (
+              <Pressable
+                onPress={() => closeDrawerThen(() => onCreateTag())}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={t("mail:tags.newTagTitle", {
+                  defaultValue: "New tag",
+                })}
+                style={({ pressed }) => [
+                  styles.sectionAddBtn,
+                  pressed ? { backgroundColor: palette.controlBg } : undefined,
+                ]}
+              >
+                <Ionicons name="add" size={16} color={palette.textSubtle} />
+              </Pressable>
+            ) : undefined,
+          )}
+          <AnimatedCollapsible open={open} style={styles.sectionBody}>
+            {tags.map((tag) => {
+              const isActive = scope.kind === "tag" && scope.tagId === tag.id;
+              const counts = formatSidebarTagCounts(
+                tag.unreadCount,
+                tag.totalCount,
+              );
+              const dotColor = parseHexRgb(tag.color)
+                ? tag.color.trim()
+                : DEFAULT_TAG_COLOR_HEX;
+              return (
+                <View key={tag.id}>
+                  {renderNavRow({
+                    label: tag.name,
+                    active: isActive,
+                    onPress: () =>
+                      selectScope({
+                        kind: "tag",
+                        tagId: tag.id,
+                        tagName: tag.name,
+                        tagColor: tag.color,
+                      }),
+                    onLongPress: onManageTag
+                      ? () => closeDrawerThen(() => onManageTag(tag))
+                      : undefined,
+                    trailingNode:
+                      counts.unreadText || counts.totalText ? (
+                        <View style={styles.dualCountWrap}>
+                          {counts.unreadText ? (
+                            <Text
+                              style={[
+                                styles.dualCountUnread,
+                                {
+                                  color: isActive
+                                    ? palette.controlActiveText
+                                    : palette.text,
+                                },
+                              ]}
+                            >
+                              {counts.unreadText}
+                            </Text>
+                          ) : null}
+                          {counts.totalText ? (
+                            <Text
+                              style={[
+                                styles.dualCountTotal,
+                                {
+                                  color: isActive
+                                    ? palette.controlActiveText
+                                    : palette.textSubtle,
+                                },
+                              ]}
+                            >
+                              {counts.totalText}
+                            </Text>
+                          ) : null}
+                        </View>
+                      ) : null,
+                    leadingNode: (
+                      <View
+                        style={[styles.tagDot, { backgroundColor: dotColor }]}
+                      />
+                    ),
+                  })}
+                </View>
+              );
+            })}
+          </AnimatedCollapsible>
+        </View>
+      );
+    }
+
+    if (sectionId === "mailboxes") {
+      if (remoteAccounts.length === 0) return null;
+      const open = isSectionOpen("mailboxes");
+      const title = t("mail:nav.mailboxesGroup", { defaultValue: "Mailboxes" });
+      return (
+        <View key="section:mailboxes" style={styles.sectionBlock}>
+          {renderSectionHeader("mailboxes", title, open, mailboxesUnreadTotal)}
+          <AnimatedCollapsible open={open} style={styles.sectionBody}>
+            {remoteAccounts.map(renderRemoteAccountSection)}
+          </AnimatedCollapsible>
+        </View>
+      );
+    }
+
+    if (sectionId === "localFolders") {
+      if (visibleLocalAccounts.length === 0) return null;
+      return (
+        <View key="section:localFolders" style={styles.sectionBlock}>
+          {visibleLocalAccounts.map(renderLocalAccountSection)}
+        </View>
+      );
+    }
+
+    return null;
+  };
+
+  const starredInTop = sidebarLayout.top.includes("starred");
+  const sentInTop = sidebarLayout.top.includes("sent");
 
   return (
     <Modal
@@ -1637,480 +2377,64 @@ export function FolderDrawer({
               contentContainerStyle={styles.scrollContent}
               showsVerticalScrollIndicator={false}
             >
-              {/* Top cross-account views (no group label, aligned with desktop MailSidebar) */}
-              {renderNavRow({
-                label: t("mail:nav.inbox", { defaultValue: "Inbox" }),
-                icon: "file-tray-outline",
-                active: isUnifiedRole(scope, "inbox"),
-                onPress: () => selectScope({ kind: "unified", role: "inbox" }),
-                badgeText:
-                  inboxes.length > 0 && !unifiedCountsKnown
-                    ? "—"
-                    : unifiedUnread > 0
-                      ? String(unifiedUnread)
-                      : undefined,
-                expandKey: "role:inbox",
-                accountChildren: buildRoleAccountChildren("inbox"),
-              })}
+              {/* Top cross-account views honoring shared settings.layout.sidebar */}
+              {sidebarLayout.top.map((itemId) => (
+                <React.Fragment key={`top:${itemId}`}>
+                  {renderSidebarItemById(itemId, 0)}
+                  {itemId === "starred"
+                    ? renderConditionalSnoozedAndSetAside()
+                    : null}
+                  {itemId === "sent" ? renderConditionalOutbox() : null}
+                </React.Fragment>
+              ))}
+              {!starredInTop ? renderConditionalSnoozedAndSetAside() : null}
+              {!sentInTop ? renderConditionalOutbox() : null}
 
-              {renderNavRow({
-                label: t("mail:nav.unread", { defaultValue: "Unread" }),
-                icon: "mail-unread-outline",
-                active: scope.kind === "unread" && !scope.accountId,
-                onPress: () => selectScope({ kind: "unread" }),
-                expandKey: "role:unread",
-                accountChildren: unreadByAccount,
-              })}
-
-              {renderNavRow({
-                label: t("mail:nav.starred", { defaultValue: "Starred" }),
-                icon: "star-outline",
-                active: scope.kind === "starred" && !scope.accountId,
-                onPress: () => selectScope({ kind: "starred" }),
-                expandKey: "role:starred",
-                accountChildren: starredByAccount,
-              })}
-
-              {showSnoozed
-                ? renderNavRow({
-                    label: t("mail:nav.snoozed", { defaultValue: "Snoozed" }),
-                    icon: "time-outline",
-                    active: scope.kind === "snoozed" && !scope.accountId,
-                    onPress: () => selectScope({ kind: "snoozed" }),
-                    badgeText:
-                      snoozedTotal > 0 ? String(snoozedTotal) : undefined,
-                    expandKey: "role:snoozed",
-                    accountChildren: snoozedByAccount,
-                  })
-                : null}
-
-              {showSetAside
-                ? renderNavRow({
-                    label: t("mail:nav.setAside", {
-                      defaultValue: "Set aside",
-                    }),
-                    icon: "bookmark-outline",
-                    active: scope.kind === "setAside" && !scope.accountId,
-                    onPress: () => selectScope({ kind: "setAside" }),
-                    badgeText:
-                      setAsideUnread > 0
-                        ? String(setAsideUnread)
-                        : setAsideTotal > 0
-                          ? String(setAsideTotal)
-                          : undefined,
-                    expandKey: "role:setAside",
-                    accountChildren: setAsideByAccount,
-                  })
-                : null}
-
-              {renderNavRow({
-                label: t("mail:nav.drafts", { defaultValue: "Drafts" }),
-                icon: "document-text-outline",
-                active: scope.kind === "drafts" && !scope.accountId,
-                onPress: () => selectScope({ kind: "drafts" }),
-                expandKey: "role:drafts",
-                accountChildren: draftsByAccount,
-              })}
-
-              {renderNavRow({
-                label: t("mail:nav.sent", { defaultValue: "Sent" }),
-                icon: "paper-plane-outline",
-                active: isUnifiedRole(scope, "sent"),
-                onPress: () => selectScope({ kind: "unified", role: "sent" }),
-                expandKey: "role:sent",
-                accountChildren: buildRoleAccountChildren("sent"),
-              })}
-
-              {activeOutbox.length > 0 || scope.kind === "outbox"
-                ? renderNavRow({
-                    label: t("mail:outbox", { defaultValue: "Outbox" }),
-                    icon: hasOutboxAttention
-                      ? "alert-circle-outline"
-                      : "send-outline",
-                    active: scope.kind === "outbox" && !scope.accountId,
-                    onPress: () => selectScope({ kind: "outbox" }),
-                    badgeText:
-                      activeOutbox.length > 0
-                        ? String(activeOutbox.length)
+              {/* Collapsible "More" disclosure */}
+              {sidebarLayout.more.length > 0 ? (
+                <>
+                  <Pressable
+                    onPress={() => toggleExpandKey("more", moreOpen)}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: moreOpen }}
+                    style={({ pressed }) => [
+                      styles.navItem,
+                      pressed
+                        ? { backgroundColor: palette.controlBg }
                         : undefined,
-                    badgeTone: hasOutboxAttention ? "warning" : "default",
-                    expandKey: "role:outbox",
-                    accountChildren: outboxByAccount,
-                  })
-                : null}
-
-              {/* Collapsible "More" disclosure (Archive, Junk [dot only], Trash) */}
-              <Pressable
-                onPress={() => toggleExpandKey("more", moreOpen)}
-                accessibilityRole="button"
-                accessibilityState={{ expanded: moreOpen }}
-                style={({ pressed }) => [
-                  styles.navItem,
-                  pressed ? { backgroundColor: palette.controlBg } : undefined,
-                ]}
-              >
-                <Ionicons
-                  name="ellipsis-horizontal"
-                  size={18}
-                  color={palette.textMuted}
-                />
-                <Text
-                  style={[styles.navItemLabel, { color: palette.text }]}
-                  numberOfLines={1}
-                >
-                  {t("mail:nav.more", { defaultValue: "More" })}
-                </Text>
-                <AnimatedChevron
-                  open={moreOpen}
-                  size={14}
-                  color={palette.textSubtle}
-                />
-              </Pressable>
-
-              <AnimatedCollapsible open={moreOpen} style={styles.moreGroup}>
-                {renderNavRow({
-                  label: t("mail:nav.archived", { defaultValue: "Archive" }),
-                  icon: "archive-outline",
-                  active: scope.kind === "archived" && !scope.accountId,
-                  onPress: () => selectScope({ kind: "archived" }),
-                  badgeText:
-                    archivedUnread > 0 ? String(archivedUnread) : undefined,
-                  indent: 14,
-                  expandKey: "role:archived",
-                  accountChildren: archivedByAccount,
-                })}
-                {renderNavRow({
-                  label: t("mail:nav.junk", { defaultValue: "Junk" }),
-                  icon: "alert-circle-outline",
-                  active: isUnifiedRole(scope, "junk"),
-                  onPress: () =>
-                    selectScope({ kind: "unified", role: "junk" }),
-                  showJunkDot: junkUnread,
-                  indent: 14,
-                  expandKey: "role:junk",
-                  accountChildren: buildRoleAccountChildren("junk"),
-                })}
-                {renderNavRow({
-                  label: t("mail:nav.trash", { defaultValue: "Trash" }),
-                  icon: "trash-outline",
-                  active: isUnifiedRole(scope, "trash"),
-                  onPress: () =>
-                    selectScope({ kind: "unified", role: "trash" }),
-                  indent: 14,
-                  expandKey: "role:trash",
-                  accountChildren: buildRoleAccountChildren("trash"),
-                })}
-              </AnimatedCollapsible>
-
-              {/* Pinned folders & tags (aligned with desktop sidebar) */}
-              {pinnedFolders.length > 0 || pinnedTags.length > 0 ? (
-                <View style={styles.sectionBlock}>
-                  <Text
-                    style={[styles.sectionLabel, { color: palette.textSubtle }]}
+                    ]}
                   >
-                    {t("mail:nav.pinnedGroup", { defaultValue: "Pinned" })}
-                  </Text>
-                  {(() => {
-                    const folderById = new Map(
-                      pinnedFolders.map((f) => [f.id, f]),
-                    );
-                    const tagById = new Map(pinnedTags.map((tg) => [tg.id, tg]));
-                    const orderedTokens = sidebarSettings?.pinnedOrder ?? [];
-                    const emitted = new Set<string>();
-                    const entries: Array<
-                      | { kind: "folder"; folder: Folder }
-                      | { kind: "tag"; tag: MailTag }
-                    > = [];
-                    for (const token of orderedTokens) {
-                      if (token.startsWith("folder:")) {
-                        const fid = token.slice(7);
-                        const f = folderById.get(fid);
-                        if (f && !emitted.has(token)) {
-                          emitted.add(token);
-                          entries.push({ kind: "folder", folder: f });
-                        }
-                      } else if (token.startsWith("tag:")) {
-                        const tid = token.slice(4);
-                        const tg = tagById.get(tid);
-                        if (tg && !emitted.has(token)) {
-                          emitted.add(token);
-                          entries.push({ kind: "tag", tag: tg });
-                        }
-                      }
-                    }
-                    for (const f of pinnedFolders) {
-                      const tok = `folder:${f.id}`;
-                      if (!emitted.has(tok)) {
-                        emitted.add(tok);
-                        entries.push({ kind: "folder", folder: f });
-                      }
-                    }
-                    for (const tg of pinnedTags) {
-                      const tok = `tag:${tg.id}`;
-                      if (!emitted.has(tok)) {
-                        emitted.add(tok);
-                        entries.push({ kind: "tag", tag: tg });
-                      }
-                    }
-                    return entries.map((entry) => {
-                      if (entry.kind === "tag") {
-                        const tag = entry.tag;
-                        const isActive =
-                          scope.kind === "tag" && scope.tagId === tag.id;
-                        const counts = formatSidebarTagCounts(
-                          tag.unreadCount,
-                          tag.totalCount,
-                        );
-                        const dotColor = parseHexRgb(tag.color)
-                          ? tag.color.trim()
-                          : DEFAULT_TAG_COLOR_HEX;
-                        return (
-                          <View key={`pinned-tag:${tag.id}`}>
-                            {renderNavRow({
-                              label: tag.name,
-                              active: isActive,
-                              onPress: () =>
-                                selectScope({
-                                  kind: "tag",
-                                  tagId: tag.id,
-                                  tagName: tag.name,
-                                  tagColor: tag.color,
-                                }),
-                              onLongPress: onManageTag
-                                ? () => closeDrawerThen(() => onManageTag(tag))
-                                : undefined,
-                              trailingNode:
-                                counts.unreadText || counts.totalText ? (
-                                  <View style={styles.dualCountWrap}>
-                                    {counts.unreadText ? (
-                                      <Text
-                                        style={[
-                                          styles.dualCountUnread,
-                                          {
-                                            color: isActive
-                                              ? palette.controlActiveText
-                                              : palette.text,
-                                          },
-                                        ]}
-                                      >
-                                        {counts.unreadText}
-                                      </Text>
-                                    ) : null}
-                                    {counts.totalText ? (
-                                      <Text
-                                        style={[
-                                          styles.dualCountTotal,
-                                          {
-                                            color: isActive
-                                              ? palette.controlActiveText
-                                              : palette.textSubtle,
-                                          },
-                                        ]}
-                                      >
-                                        {counts.totalText}
-                                      </Text>
-                                    ) : null}
-                                  </View>
-                                ) : null,
-                              leadingNode: (
-                                <View
-                                  style={[
-                                    styles.tagDot,
-                                    { backgroundColor: dotColor },
-                                  ]}
-                                />
-                              ),
-                            })}
-                          </View>
-                        );
-                      }
-                      const folder = entry.folder;
-                      const account = accountsById.get(folder.accountId);
-                      const isActive =
-                        scope.kind === "folder" && scope.folderId === folder.id;
-                      const badgeText =
-                        folder.role !== "junk" && countsUnread(folder)
-                          ? !folder.countsKnown
-                            ? "—"
-                            : folder.unreadCount > 0
-                              ? String(folder.unreadCount)
-                              : undefined
-                          : undefined;
-                      const showJunkDot =
-                        folder.role === "junk" &&
-                        folder.countsKnown &&
-                        folder.unreadCount > 0;
-                      return (
-                        <View key={`pinned-folder:${folder.id}`}>
-                          {renderNavRow({
-                            label: pinnedFolderLabel(folder, t),
-                            labelSuffix:
-                              remoteAccounts.length > 1 && account?.displayName
-                                ? `· ${account.displayName}`
-                                : undefined,
-                            active: isActive,
-                            onPress: () =>
-                              selectScope({
-                                kind: "folder",
-                                accountId: folder.accountId,
-                                folderId: folder.id,
-                                folderName: accountFolderLabel(folder, t),
-                                folderRole: folder.role,
-                              }),
-                            badgeText,
-                            showJunkDot,
-                            leadingNode: (
-                              <View style={styles.pinnedLead}>
-                                {remoteAccounts.length > 1 && account?.color ? (
-                                  <View
-                                    style={[
-                                      styles.miniAccountBar,
-                                      { backgroundColor: account.color },
-                                    ]}
-                                  />
-                                ) : null}
-                                <Ionicons
-                                  name={accountFolderIcon(folder.role)}
-                                  size={17}
-                                  color={
-                                    isActive
-                                      ? palette.controlActiveText
-                                      : palette.textMuted
-                                  }
-                                />
-                              </View>
-                            ),
-                          })}
-                        </View>
-                      );
-                    });
-                  })()}
-                </View>
-              ) : null}
-
-              {/* Tags group (dual-weight counts + create & long-press manage) */}
-              {!hideTagsSection && (tags.length > 0 || Boolean(onCreateTag)) ? (
-                <View style={styles.sectionBlock}>
-                  <View style={styles.sectionHeaderRow}>
+                    <Ionicons
+                      name="ellipsis-horizontal"
+                      size={18}
+                      color={palette.textMuted}
+                    />
                     <Text
-                      style={[
-                        styles.sectionLabel,
-                        styles.sectionLabelInline,
-                        { color: palette.textSubtle },
-                      ]}
+                      style={[styles.navItemLabel, { color: palette.text }]}
+                      numberOfLines={1}
                     >
-                      {t("mail:nav.tagsGroup", { defaultValue: "Tags" })}
+                      {t("mail:nav.more", { defaultValue: "More" })}
                     </Text>
-                    {onCreateTag ? (
-                      <Pressable
-                        onPress={() => closeDrawerThen(() => onCreateTag())}
-                        hitSlop={8}
-                        accessibilityRole="button"
-                        accessibilityLabel={t("mail:tags.newTagTitle", {
-                          defaultValue: "New tag",
-                        })}
-                        style={({ pressed }) => [
-                          styles.sectionAddBtn,
-                          pressed
-                            ? { backgroundColor: palette.controlBg }
-                            : undefined,
-                        ]}
-                      >
-                        <Ionicons
-                          name="add"
-                          size={16}
-                          color={palette.textSubtle}
-                        />
-                      </Pressable>
-                    ) : null}
-                  </View>
-                  {tags.map((tag) => {
-                    const isActive =
-                      scope.kind === "tag" && scope.tagId === tag.id;
-                    const counts = formatSidebarTagCounts(
-                      tag.unreadCount,
-                      tag.totalCount,
-                    );
-                    const dotColor = parseHexRgb(tag.color)
-                      ? tag.color.trim()
-                      : DEFAULT_TAG_COLOR_HEX;
-                    return (
-                      <View key={tag.id}>
-                        {renderNavRow({
-                          label: tag.name,
-                          active: isActive,
-                          onPress: () =>
-                            selectScope({
-                              kind: "tag",
-                              tagId: tag.id,
-                              tagName: tag.name,
-                              tagColor: tag.color,
-                            }),
-                          onLongPress: onManageTag
-                            ? () => closeDrawerThen(() => onManageTag(tag))
-                            : undefined,
-                          trailingNode:
-                            counts.unreadText || counts.totalText ? (
-                              <View style={styles.dualCountWrap}>
-                                {counts.unreadText ? (
-                                  <Text
-                                    style={[
-                                      styles.dualCountUnread,
-                                      {
-                                        color: isActive
-                                          ? palette.controlActiveText
-                                          : palette.text,
-                                      },
-                                    ]}
-                                  >
-                                    {counts.unreadText}
-                                  </Text>
-                                ) : null}
-                                {counts.totalText ? (
-                                  <Text
-                                    style={[
-                                      styles.dualCountTotal,
-                                      {
-                                        color: isActive
-                                          ? palette.controlActiveText
-                                          : palette.textSubtle,
-                                      },
-                                    ]}
-                                  >
-                                    {counts.totalText}
-                                  </Text>
-                                ) : null}
-                              </View>
-                            ) : null,
-                          leadingNode: (
-                            <View
-                              style={[
-                                styles.tagDot,
-                                { backgroundColor: dotColor },
-                              ]}
-                            />
-                          ),
-                        })}
-                      </View>
-                    );
-                  })}
-                </View>
+                    <AnimatedChevron
+                      open={moreOpen}
+                      size={14}
+                      color={palette.textSubtle}
+                    />
+                  </Pressable>
+
+                  <AnimatedCollapsible
+                    open={moreOpen}
+                    style={styles.moreGroup}
+                  >
+                    {sidebarLayout.more.map((itemId) =>
+                      renderSidebarItemById(itemId, 14),
+                    )}
+                  </AnimatedCollapsible>
+                </>
               ) : null}
 
-              {/* Mailboxes group (compact account rows + nested folder trees) */}
-              {accounts.length > 0 ? (
-                <View style={styles.sectionBlock}>
-                  <Text
-                    style={[styles.sectionLabel, { color: palette.textSubtle }]}
-                  >
-                    {t("mail:nav.mailboxesGroup", {
-                      defaultValue: "Mailboxes",
-                    })}
-                  </Text>
-                  {remoteAccounts.map(renderRemoteAccountSection)}
-                  {localAccounts.map(renderLocalAccountSection)}
-                </View>
-              ) : null}
+              {/* Lower sections in shared settings.layout.sidebar.sections order */}
+              {sectionOrder.map(renderLowerSection)}
             </ScrollView>
 
             {/* Single-row footer: Accounts on left + Settings on right (Liquid Glass on iOS 26+) */}
@@ -2280,9 +2604,31 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     paddingRight: 4,
+    marginBottom: 2,
+  },
+  sectionHeaderBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 8,
+    minWidth: 0,
   },
   sectionLabelInline: {
-    paddingBottom: 2,
+    paddingHorizontal: 0,
+    paddingBottom: 0,
+  },
+  sectionCollapsedCount: {
+    fontSize: 11,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+    marginLeft: "auto",
+    paddingRight: 2,
+  },
+  sectionBody: {
+    gap: 2,
   },
   sectionAddBtn: {
     width: 24,
@@ -2362,8 +2708,25 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     minWidth: 0,
   },
+  accountChevronBtn: {
+    width: 30,
+    height: 34,
+    borderRadius: 9,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  accountMainBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 6,
+    paddingVertical: 8,
+    borderRadius: 10,
+    minWidth: 0,
+  },
   emptyChevronSpacer: {
-    width: 14,
+    width: 30,
   },
   accountInitialIcon: {
     alignItems: "center",

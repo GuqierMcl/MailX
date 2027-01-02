@@ -10,6 +10,7 @@ import {
   ActivityIndicator,
   Alert,
   BackHandler,
+  Image,
   Platform,
   Pressable,
   RefreshControl,
@@ -50,6 +51,7 @@ import {
   GlassDockCapsule,
   GlassPillGroup,
 } from "@/components/glass/GlassPrimitives";
+import { findMobileProvider } from "@/features/accounts/providers";
 import { FolderDrawer } from "@/features/mail/FolderDrawer";
 import { MailFilterSheet } from "@/features/mail/MailFilterSheet";
 import { MailListSkeleton } from "@/features/mail/MailListSkeleton";
@@ -75,8 +77,23 @@ import {
   type DateGroupKey,
   type MailListRowItem,
 } from "@/lib/date-groups";
-import { countsUnread } from "@/lib/folder-tree";
+import {
+  accountFolderLabel,
+  countsUnread,
+  partitionFolderTree,
+} from "@/lib/folder-tree";
+import { classifyAccountAttention } from "@/lib/e2ee-sync-helpers";
 import { formatMobileError } from "@/lib/errors";
+import {
+  patchSidebarSettingsPreservingAll,
+  resolveMobileAccountScopeSpec,
+} from "@/lib/sidebar-helpers";
+import {
+  createManualSyncSession,
+  isManualSyncSessionSettled,
+  nextManualSyncWakeDelayMs,
+  type ManualSyncSession,
+} from "@/lib/sync-status";
 import {
   collectSelectedMembers,
   getAccountInlineColors,
@@ -156,7 +173,15 @@ export default function InboxScreen() {
   } = useMailxApp();
 
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
+  const [accountScopeSheetVisible, setAccountScopeSheetVisible] =
+    useState(false);
+  const [localRefreshing, setLocalRefreshing] = useState(false);
+  const [manualSyncSession, setManualSyncSession] =
+    useState<ManualSyncSession | null>(null);
+  const [manualSyncClock, setManualSyncClock] = useState(() => Date.now());
+  const refreshing = localRefreshing || manualSyncSession !== null;
+  const syncStatesRef = useRef(syncStates);
+  syncStatesRef.current = syncStates;
   const [listFilters, setListFilters] = useState<MailListFilters>(
     EMPTY_MAIL_LIST_FILTERS,
   );
@@ -201,12 +226,19 @@ export default function InboxScreen() {
     setSelectedIds(new Set());
     setListFilters(EMPTY_MAIL_LIST_FILTERS);
     setFilterSheetVisible(false);
+    setAccountScopeSheetVisible(false);
+    setManualSyncSession(null);
   }, [scope]);
 
   const accountsById = useMemo(() => {
     const map = new Map(accounts.map((acc) => [acc.id, acc]));
     return map;
   }, [accounts]);
+
+  const remoteAccounts = useMemo(
+    () => accounts.filter((acc) => acc.authentication.kind !== "local"),
+    [accounts],
+  );
 
   const folderQueries = useQueries({
     queries: accounts.map((account) => ({
@@ -215,6 +247,25 @@ export default function InboxScreen() {
       enabled: ready,
     })),
   });
+
+  const foldersByAccount = useMemo(() => {
+    const map = new Map<string, Folder[]>();
+    accounts.forEach((account, index) => {
+      map.set(account.id, folderQueries[index]?.data ?? []);
+    });
+    return map;
+  }, [accounts, folderQueries]);
+
+  const partitionedByAccount = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof partitionFolderTree>>();
+    for (const account of accounts) {
+      map.set(
+        account.id,
+        partitionFolderTree(foldersByAccount.get(account.id) ?? []),
+      );
+    }
+    return map;
+  }, [accounts, foldersByAccount]);
 
   const tagsQuery = useQuery({
     queryKey: ["tags"],
@@ -313,6 +364,35 @@ export default function InboxScreen() {
       ready && accounts.length > 0 && (isDraftsScope || isRemoteDraftsFolder),
   });
 
+  const allDraftsForScopeQuery = useQuery({
+    queryKey: ["drafts", null],
+    queryFn: () => mobileClient.draftsList(null),
+    enabled:
+      ready &&
+      isDraftsScope &&
+      draftsScopeAccountId !== null &&
+      remoteAccounts.length > 1,
+  });
+
+  const draftCountsByAccount = useMemo(() => {
+    if (!isDraftsScope) return null;
+    const source =
+      draftsScopeAccountId === null
+        ? draftsQuery.data
+        : allDraftsForScopeQuery.data;
+    if (!source) return null;
+    const counts = new Map<string, number>();
+    for (const draft of source) {
+      counts.set(draft.accountId, (counts.get(draft.accountId) ?? 0) + 1);
+    }
+    return counts;
+  }, [
+    allDraftsForScopeQuery.data,
+    draftsQuery.data,
+    draftsScopeAccountId,
+    isDraftsScope,
+  ]);
+
   const activeOutboxItems = useMemo(
     () => filterVisibleOutboxItems(activeOutboxQuery.data ?? []),
     [activeOutboxQuery.data],
@@ -379,11 +459,6 @@ export default function InboxScreen() {
     [emails, groupByDate, weekStartsOn],
   );
 
-  const isAnySyncing = useMemo(
-    () => Object.values(syncStates).some((s) => s.phase === "syncing"),
-    [syncStates],
-  );
-
   const headerTitle = useMemo(
     () => resolveScopeDisplayTitle(scope, t),
     [scope, t],
@@ -396,6 +471,7 @@ export default function InboxScreen() {
       case "unread":
       case "starred":
       case "snoozed":
+      case "setAside":
       case "archived":
       case "drafts":
       case "outbox":
@@ -405,31 +481,30 @@ export default function InboxScreen() {
     }
   }, [scope]);
 
-  const refreshAll = useCallback(async () => {
-    setRefreshing(true);
-    try {
-      if (scope.kind === "drafts") {
-        await queryClient.invalidateQueries({ queryKey: ["drafts"] });
-        return;
-      }
-      if (scope.kind === "outbox") {
-        await queryClient.invalidateQueries({ queryKey: ["outbox"] });
-        return;
-      }
-      const targetIds = scopeAccountId
-        ? [scopeAccountId]
-        : accounts.map((a) => a.id);
-      await Promise.allSettled(
-        targetIds.map((id) => mobileClient.accountsRefreshSync(id)),
-      );
-      await queryClient.invalidateQueries({ queryKey: ["emails"] });
-      await queryClient.invalidateQueries({ queryKey: ["folders"] });
-      await queryClient.invalidateQueries({ queryKey: ["tags"] });
-      await queryClient.invalidateQueries({ queryKey: ["outbox"] });
-    } finally {
-      setRefreshing(false);
-    }
-  }, [accounts, queryClient, scope.kind, scopeAccountId]);
+  const accountScopeSpec = useMemo(
+    () =>
+      resolveMobileAccountScopeSpec({
+        scope,
+        remoteAccounts,
+        foldersByAccount,
+        partitionedByAccount,
+        draftCountsByAccount,
+        activeOutboxItems,
+        allAccountsLabel: t("mail:accountScope.allAccounts", {
+          defaultValue: "All accounts",
+        }),
+        resolveFolderLabel: (folder) => accountFolderLabel(folder, t),
+      }),
+    [
+      activeOutboxItems,
+      draftCountsByAccount,
+      foldersByAccount,
+      partitionedByAccount,
+      remoteAccounts,
+      scope,
+      t,
+    ],
+  );
 
   const invalidateMail = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ["emails"] });
@@ -438,6 +513,82 @@ export default function InboxScreen() {
     void queryClient.invalidateQueries({ queryKey: ["drafts"] });
     void queryClient.invalidateQueries({ queryKey: ["outbox"] });
   }, [queryClient]);
+
+  // Keep native pull-to-refresh active until manually woken sync rounds settle
+  // (routine background / IDLE sync never sets `manualSyncSession`).
+  useEffect(() => {
+    if (!manualSyncSession) return;
+    const now = Date.now();
+    if (isManualSyncSessionSettled(manualSyncSession, syncStates, now)) {
+      setManualSyncSession(null);
+      invalidateMail();
+      return;
+    }
+    const delay = nextManualSyncWakeDelayMs(manualSyncSession, syncStates, now);
+    if (delay === null) {
+      setManualSyncSession(null);
+      invalidateMail();
+      return;
+    }
+    const timer = setTimeout(() => {
+      setManualSyncClock(Date.now());
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [invalidateMail, manualSyncClock, manualSyncSession, syncStates]);
+
+  const refreshAll = useCallback(async () => {
+    if (scope.kind === "drafts") {
+      setLocalRefreshing(true);
+      try {
+        await queryClient.invalidateQueries({ queryKey: ["drafts"] });
+      } finally {
+        setLocalRefreshing(false);
+      }
+      return;
+    }
+    if (scope.kind === "outbox") {
+      setLocalRefreshing(true);
+      try {
+        await queryClient.invalidateQueries({ queryKey: ["outbox"] });
+      } finally {
+        setLocalRefreshing(false);
+      }
+      return;
+    }
+
+    const candidates = scopeAccountId
+      ? [accountsById.get(scopeAccountId)].filter((acc): acc is NonNullable<typeof acc> => Boolean(acc))
+      : accounts;
+    const eligibleIds = candidates
+      .filter(
+        (acc) =>
+          acc.authentication.kind !== "local" &&
+          classifyAccountAttention(acc).kind === "ok",
+      )
+      .map((acc) => acc.id);
+
+    if (eligibleIds.length === 0) {
+      setLocalRefreshing(true);
+      try {
+        await queryClient.invalidateQueries({ queryKey: ["emails"] });
+        await queryClient.invalidateQueries({ queryKey: ["folders"] });
+        await queryClient.invalidateQueries({ queryKey: ["tags"] });
+        await queryClient.invalidateQueries({ queryKey: ["outbox"] });
+      } finally {
+        setLocalRefreshing(false);
+      }
+      return;
+    }
+
+    const now = Date.now();
+    setManualSyncClock(now);
+    setManualSyncSession(
+      createManualSyncSession(eligibleIds, syncStatesRef.current, now),
+    );
+    await Promise.allSettled(
+      eligibleIds.map((id) => mobileClient.accountsRefreshSync(id)),
+    );
+  }, [accounts, accountsById, queryClient, scope.kind, scopeAccountId]);
 
   const handleOpenCompose = useCallback(() => {
     if (Platform.OS === "ios") {
@@ -1421,7 +1572,12 @@ export default function InboxScreen() {
     (showMarkAllRead ? 1 : 0) +
     (showFilterButton ? 1 : 0) +
     (showSearchButton ? 1 : 0);
-  const headerSideWidth = !selectionMode && rightHeaderCount >= 3 ? 118 : 86;
+  const leftButtonWidth = 36;
+  const rightButtonsWidth =
+    rightHeaderCount === 0
+      ? 0
+      : rightHeaderCount * 36 + (rightHeaderCount - 1) * 5;
+  const titleBalanceBasis = Math.max(0, rightButtonsWidth - leftButtonWidth);
 
   const filterButtonEl = showFilterButton ? (
     <GlassButton
@@ -1536,7 +1692,11 @@ export default function InboxScreen() {
               />
             </View>
             <Text
-              style={[styles.headerTitle, { color: palette.text }]}
+              style={[
+                styles.headerTitle,
+                styles.selectionTitle,
+                { color: palette.text },
+              ]}
               numberOfLines={1}
             >
               {t("mail:selectedCount", {
@@ -1557,7 +1717,7 @@ export default function InboxScreen() {
           </View>
         ) : (
           <View style={styles.headerRow}>
-            <View style={[styles.headerSideLeft, { width: headerSideWidth }]}>
+            <View style={styles.headerSideLeft}>
               <GlassButton
                 compact
                 variant="nav"
@@ -1569,49 +1729,107 @@ export default function InboxScreen() {
               />
             </View>
 
+            <View
+              style={[
+                styles.headerBalanceSpacer,
+                { flexBasis: titleBalanceBasis },
+              ]}
+            />
+
             <View style={styles.titleBlock}>
-              <View style={styles.titleCenter}>
-                <View style={styles.syncIndicatorSlot} />
-                <Text
-                  style={[styles.headerTitle, { color: palette.text }]}
-                  numberOfLines={1}
+              {accountScopeSpec ? (
+                <Pressable
+                  onPress={() => {
+                    if (Platform.OS === "ios") {
+                      void Haptics.impactAsync(
+                        Haptics.ImpactFeedbackStyle.Light,
+                      );
+                    }
+                    setAccountScopeSheetVisible(true);
+                  }}
+                  hitSlop={{ top: 6, bottom: 6, left: 12, right: 12 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={t(
+                    "mail:accountScope.switchTriggerLabel",
+                    {
+                      current: accountScopeSpec.currentSubtitle,
+                      defaultValue: `Mailbox scope: ${accountScopeSpec.currentSubtitle}, tap to switch`,
+                    },
+                  )}
+                  style={({ pressed }) => [
+                    styles.titleTrigger,
+                    pressed
+                      ? { backgroundColor: palette.controlBg }
+                      : undefined,
+                  ]}
                 >
-                  {headerTitle}
-                </Text>
-                <View style={styles.syncIndicatorSlot}>
-                  {isAnySyncing ? (
-                    <ActivityIndicator
-                      size="small"
-                      color={palette.primary}
-                      style={styles.syncSpinnerScale}
-                    />
-                  ) : null}
-                </View>
-              </View>
-              {scopeAccount ? (
-                <View style={styles.accountSubtitleRow}>
-                  {scopeAccount.color ? (
-                    <View
-                      style={[
-                        styles.accountSubtitleBar,
-                        { backgroundColor: scopeAccount.color },
-                      ]}
-                    />
-                  ) : null}
                   <Text
-                    style={[
-                      styles.accountSubtitleText,
-                      { color: palette.textSubtle },
-                    ]}
+                    style={[styles.headerTitle, { color: palette.text }]}
                     numberOfLines={1}
                   >
-                    {scopeAccount.emailAddress}
+                    {headerTitle}
                   </Text>
+                  <View style={styles.accountSubtitleRow}>
+                    {accountScopeSpec.currentColor ? (
+                      <View
+                        style={[
+                          styles.accountSubtitleBar,
+                          { backgroundColor: accountScopeSpec.currentColor },
+                        ]}
+                      />
+                    ) : null}
+                    <Text
+                      style={[
+                        styles.accountSubtitleText,
+                        { color: palette.textSubtle },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {accountScopeSpec.currentSubtitle}
+                    </Text>
+                    <Ionicons
+                      name="chevron-down"
+                      size={11}
+                      color={palette.textSubtle}
+                    />
+                  </View>
+                </Pressable>
+              ) : (
+                <View style={styles.titleTrigger}>
+                  <Text
+                    style={[styles.headerTitle, { color: palette.text }]}
+                    numberOfLines={1}
+                  >
+                    {headerTitle}
+                  </Text>
+                  {scopeAccount ? (
+                    <View style={styles.accountSubtitleRow}>
+                      {scopeAccount.color ? (
+                        <View
+                          style={[
+                            styles.accountSubtitleBar,
+                            { backgroundColor: scopeAccount.color },
+                          ]}
+                        />
+                      ) : null}
+                      <Text
+                        style={[
+                          styles.accountSubtitleText,
+                          { color: palette.textSubtle },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {scopeAccount.displayName || scopeAccount.emailAddress}
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
-              ) : null}
+              )}
             </View>
 
-            <View style={[styles.headerSideRight, { width: headerSideWidth }]}>
+            <View style={styles.headerTrailingSpacer} />
+
+            <View style={styles.headerSideRight}>
               {rightHeaderButtons.length >= 2 ? (
                 <GlassPillGroup spacing={5}>
                   {rightHeaderButtons}
@@ -2616,7 +2834,21 @@ export default function InboxScreen() {
           />
         </View>
       ) : rows.length === 0 ? (
-        <View style={[styles.centered, styles.errorPad]}>
+        <ScrollView
+          style={styles.flexOne}
+          contentContainerStyle={[
+            styles.centered,
+            styles.errorPad,
+            styles.emptyScrollContent,
+          ]}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => void refreshAll()}
+              tintColor={palette.primary}
+            />
+          }
+        >
           <Ionicons
             name={activeFilterCount > 0 ? "filter-outline" : "file-tray-outline"}
             size={44}
@@ -2644,6 +2876,7 @@ export default function InboxScreen() {
           ) : (
             <GlassButton
               compact
+              disabled={refreshing}
               onPress={() => void refreshAll()}
               label={t("common:refresh", { defaultValue: "Refresh" })}
               accessibilityLabel={t("common:refresh", {
@@ -2651,7 +2884,7 @@ export default function InboxScreen() {
               })}
             />
           )}
-        </View>
+        </ScrollView>
       ) : (
         <FlashList
           data={rows}
@@ -3299,35 +3532,13 @@ export default function InboxScreen() {
                         ];
                     void patchSettings({
                       layout: {
-                        sidebar: {
-                          header: currentSidebar?.header ?? [],
-                          main: currentSidebar?.main ?? [],
-                          more: currentSidebar?.more ?? [],
-                          hidden: currentSidebar?.hidden ?? [],
-                          ...(currentSidebar?.sections
-                            ? { sections: currentSidebar.sections }
-                            : {}),
-                          ...(currentSidebar?.collapsedSections
-                            ? {
-                                collapsedSections:
-                                  currentSidebar.collapsedSections,
-                              }
-                            : {}),
-                          ...(currentSidebar?.hideTagsSection !== undefined
-                            ? {
-                                hideTagsSection: currentSidebar.hideTagsSection,
-                              }
-                            : {}),
-                          pinnedTagIds: nextPinnedTagIds,
-                          pinnedOrder: nextOrder,
-                          ...(currentSidebar?.archivedPlacement &&
-                          Object.keys(currentSidebar.archivedPlacement).length > 0
-                            ? {
-                                archivedPlacement:
-                                  currentSidebar.archivedPlacement,
-                              }
-                            : {}),
-                        },
+                        sidebar: patchSidebarSettingsPreservingAll(
+                          currentSidebar,
+                          {
+                            pinnedTagIds: nextPinnedTagIds,
+                            pinnedOrder: nextOrder,
+                          },
+                        ),
                       },
                     }).catch((error: unknown) =>
                       showToast(formatMobileError(error, t)),
@@ -3493,6 +3704,199 @@ export default function InboxScreen() {
         }}
       </BottomSheetModal>
 
+      {/* Top-Bar Quick Account Scope Switcher Sheet (mirrors desktop AccountScopeSubtitle) */}
+      <BottomSheetModal
+        visible={accountScopeSheetVisible && accountScopeSpec !== null}
+        onClose={() => setAccountScopeSheetVisible(false)}
+        title={headerTitle}
+        subtitle={t("mail:accountScope.sheetTitle", {
+          defaultValue: "Switch mailbox",
+        })}
+        closeAccessibilityLabel={t("common:close", { defaultValue: "Close" })}
+        cardStyle={styles.sheetCard}
+      >
+        {accountScopeSpec ? (
+          <ScrollView
+            style={styles.scopeSheetScroll}
+            showsVerticalScrollIndicator={false}
+          >
+            <View
+              style={[
+                styles.scopeSheetTray,
+                { backgroundColor: palette.surfaceMuted },
+              ]}
+            >
+              {accountScopeSpec.options.map((option) => {
+                const isSelected =
+                  (accountScopeSpec.selectedAccountId ?? null) ===
+                  option.accountId;
+                const provider = option.account
+                  ? findMobileProvider(option.account.providerId)
+                  : null;
+                const showEmailSubtitle = Boolean(
+                  option.subtitle &&
+                    option.subtitle.trim().toLowerCase() !==
+                      option.label.trim().toLowerCase(),
+                );
+                const avatarColors = option.account
+                  ? getTintedAvatarColors(
+                      option.account.emailAddress || option.account.displayName,
+                      palette.isDark,
+                    )
+                  : null;
+
+                return (
+                  <Pressable
+                    key={option.accountId ?? "__all__"}
+                    onPress={() => {
+                      if (Platform.OS === "ios") {
+                        void Haptics.impactAsync(
+                          Haptics.ImpactFeedbackStyle.Light,
+                        );
+                      }
+                      if (!isSelected) {
+                        setScope(option.target);
+                      }
+                      setAccountScopeSheetVisible(false);
+                    }}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: isSelected }}
+                    style={({ pressed }) => [
+                      styles.scopeSheetRow,
+                      pressed
+                        ? { backgroundColor: palette.rowPressBg }
+                        : undefined,
+                    ]}
+                  >
+                    {option.accountId === null ? (
+                      <View
+                        style={[
+                          styles.scopeAllIconBadge,
+                          { backgroundColor: palette.controlBg },
+                        ]}
+                      >
+                        <Ionicons
+                          name="layers-outline"
+                          size={16}
+                          color={
+                            isSelected ? palette.primary : palette.textMuted
+                          }
+                        />
+                      </View>
+                    ) : (
+                      <View style={styles.scopeAccountLeading}>
+                        {option.color ? (
+                          <View
+                            style={[
+                              styles.scopeAccountBar,
+                              { backgroundColor: option.color },
+                            ]}
+                          />
+                        ) : (
+                          <View style={styles.scopeAccountBarSpacer} />
+                        )}
+                        {option.account?.useProviderIcon !== false &&
+                        provider?.logo ? (
+                          <View
+                            style={[
+                              styles.scopeLogoWrap,
+                              { backgroundColor: palette.logoBadgeBg },
+                            ]}
+                          >
+                            <Image
+                              source={provider.logo}
+                              style={[
+                                styles.scopeLogoImg,
+                                provider.logoShape === "launcher"
+                                  ? styles.scopeLogoLauncher
+                                  : undefined,
+                              ]}
+                              resizeMode="contain"
+                            />
+                          </View>
+                        ) : (
+                          <View
+                            style={[
+                              styles.scopeInitialAvatar,
+                              {
+                                backgroundColor:
+                                  avatarColors?.bg ?? palette.controlBg,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.scopeInitialText,
+                                {
+                                  color: avatarColors?.fg ?? palette.text,
+                                },
+                              ]}
+                            >
+                              {getAvatarInitial(option.label)}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                    )}
+
+                    <View style={styles.scopeRowTextCol}>
+                      <Text
+                        style={[
+                          styles.scopeRowLabel,
+                          {
+                            color: isSelected
+                              ? palette.controlActiveText
+                              : palette.text,
+                            fontWeight: isSelected ? "600" : "500",
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {option.label}
+                      </Text>
+                      {showEmailSubtitle ? (
+                        <Text
+                          style={[
+                            styles.scopeRowSubtitle,
+                            { color: palette.textSubtle },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {option.subtitle}
+                        </Text>
+                      ) : null}
+                    </View>
+
+                    {option.badge ? (
+                      <Text
+                        style={[
+                          styles.scopeRowBadge,
+                          {
+                            color: isSelected
+                              ? palette.controlActiveText
+                              : palette.textSubtle,
+                          },
+                        ]}
+                      >
+                        {option.badge}
+                      </Text>
+                    ) : null}
+
+                    <Ionicons
+                      name={isSelected ? "checkmark-circle" : "ellipse-outline"}
+                      size={20}
+                      color={
+                        isSelected ? palette.primary : palette.controlBorder
+                      }
+                    />
+                  </Pressable>
+                );
+              })}
+            </View>
+          </ScrollView>
+        ) : null}
+      </BottomSheetModal>
+
       {/* Outbox Queue Item Detail & Resolution Sheet */}
       <OutboxDetailSheet
         visible={selectedOutboxItem !== null}
@@ -3546,6 +3950,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 12,
   },
+  emptyScrollContent: {
+    flexGrow: 1,
+  },
   errorPad: {
     paddingHorizontal: 28,
   },
@@ -3568,21 +3975,31 @@ const styles = StyleSheet.create({
   headerRow: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
     minHeight: 40,
     gap: 8,
   },
   headerSideLeft: {
-    width: 86,
+    flexShrink: 0,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "flex-start",
   },
   headerSideRight: {
-    width: 86,
+    flexShrink: 0,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "flex-end",
+  },
+  headerBalanceSpacer: {
+    flexGrow: 1,
+    flexShrink: 1000,
+    minWidth: 0,
+  },
+  headerTrailingSpacer: {
+    flexGrow: 1,
+    flexShrink: 1000,
+    flexBasis: 0,
+    minWidth: 0,
   },
   filterIconWrap: {
     width: 22,
@@ -3610,25 +4027,30 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   titleBlock: {
-    flex: 1,
+    flexShrink: 1,
     alignItems: "center",
     justifyContent: "center",
     minWidth: 0,
   },
-  titleCenter: {
-    flexDirection: "row",
+  titleTrigger: {
     alignItems: "center",
     justifyContent: "center",
-    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 10,
     maxWidth: "100%",
+  },
+  selectionTitle: {
+    flex: 1,
+    textAlign: "center",
   },
   accountSubtitleRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 5,
+    gap: 4,
     marginTop: 1,
-    maxWidth: "92%",
+    maxWidth: "100%",
   },
   accountSubtitleBar: {
     width: 3,
@@ -3640,19 +4062,88 @@ const styles = StyleSheet.create({
     fontWeight: "500",
     flexShrink: 1,
   },
-  syncIndicatorSlot: {
-    width: 18,
-    height: 18,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  syncSpinnerScale: {
-    transform: [{ scale: 0.78 }],
-  },
   headerTitle: {
     flexShrink: 1,
     fontSize: 17,
     fontWeight: "700",
+  },
+  scopeSheetScroll: {
+    maxHeight: 380,
+  },
+  scopeSheetTray: {
+    borderRadius: 16,
+    overflow: "hidden",
+    marginBottom: 8,
+  },
+  scopeSheetRow: {
+    minHeight: 52,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  scopeAllIconBadge: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+    marginLeft: 6,
+  },
+  scopeAccountLeading: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  scopeAccountBar: {
+    width: 3,
+    height: 16,
+    borderRadius: 1.5,
+  },
+  scopeAccountBarSpacer: {
+    width: 3,
+  },
+  scopeLogoWrap: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  scopeLogoImg: {
+    width: 19,
+    height: 19,
+  },
+  scopeLogoLauncher: {
+    borderRadius: 4,
+  },
+  scopeInitialAvatar: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  scopeInitialText: {
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  scopeRowTextCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 1,
+  },
+  scopeRowLabel: {
+    fontSize: 15,
+  },
+  scopeRowSubtitle: {
+    fontSize: 12,
+  },
+  scopeRowBadge: {
+    fontSize: 13,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
   },
   sheetCard: {
     paddingHorizontal: 14,

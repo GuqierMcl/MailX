@@ -8,10 +8,15 @@ import type {
 
 import {
   acceptsSyncState,
+  createManualSyncSession,
   failingSince,
   failureVisible,
   hasSyncRevisionAdvance,
+  isManualSyncSessionSettled,
   isTransientFailure,
+  MANUAL_SYNC_MAX_WAIT_MS,
+  MANUAL_SYNC_START_GRACE_MS,
+  nextManualSyncWakeDelayMs,
   nextSyncQuietWakeDelayMs,
   QUIET_FOR_MS,
   resolveMobileAccountSyncDisplay,
@@ -389,5 +394,159 @@ describe("mobile sync-status monotonic ordering & revision diffing", () => {
       foldersChanged: true,
       dataChanged: true,
     });
+  });
+});
+
+describe("manual pull-to-refresh sync settlement", () => {
+  test("stays active across idle -> syncing -> idle and settles immediately when finished", () => {
+    const t0 = NOW;
+    const initial: Record<string, AccountSyncState> = {
+      "acc-1": makeSyncState({
+        accountId: "acc-1",
+        generation: 1,
+        sequence: 4,
+        phase: "idle",
+      }),
+    };
+    const session = createManualSyncSession(["acc-1"], initial, t0);
+
+    // Still at baseline before worker wakes: unsettled within start grace
+    expect(isManualSyncSessionSettled(session, initial, t0 + 200)).toBe(false);
+    expect(nextManualSyncWakeDelayMs(session, initial, t0 + 200)).toBe(
+      MANUAL_SYNC_START_GRACE_MS - 200,
+    );
+
+    // Worker enters syncing (seq 5): stays unsettled even past start grace
+    const syncing: Record<string, AccountSyncState> = {
+      "acc-1": makeSyncState({
+        accountId: "acc-1",
+        generation: 1,
+        sequence: 5,
+        phase: "syncing",
+      }),
+    };
+    expect(
+      isManualSyncSessionSettled(
+        session,
+        syncing,
+        t0 + MANUAL_SYNC_START_GRACE_MS + 500,
+      ),
+    ).toBe(false);
+    expect(
+      nextManualSyncWakeDelayMs(
+        session,
+        syncing,
+        t0 + MANUAL_SYNC_START_GRACE_MS + 500,
+      ),
+    ).toBe(MANUAL_SYNC_MAX_WAIT_MS - (MANUAL_SYNC_START_GRACE_MS + 500));
+
+    // Worker finishes round (seq 6, idle): settles immediately
+    const finished: Record<string, AccountSyncState> = {
+      "acc-1": makeSyncState({
+        accountId: "acc-1",
+        generation: 1,
+        sequence: 6,
+        phase: "idle",
+      }),
+    };
+    expect(isManualSyncSessionSettled(session, finished, t0 + 2_500)).toBe(true);
+    expect(nextManualSyncWakeDelayMs(session, finished, t0 + 2_500)).toBeNull();
+  });
+
+  test("settles immediately on fast rounds where sequence advances straight to idle or failed", () => {
+    const t0 = NOW;
+    const initial: Record<string, AccountSyncState> = {
+      "acc-1": makeSyncState({
+        accountId: "acc-1",
+        generation: 1,
+        sequence: 2,
+        phase: "idle",
+      }),
+    };
+    const session = createManualSyncSession(["acc-1"], initial, t0);
+    const fastFailed: Record<string, AccountSyncState> = {
+      "acc-1": makeSyncState({
+        accountId: "acc-1",
+        generation: 1,
+        sequence: 4,
+        phase: "failed",
+      }),
+    };
+    expect(isManualSyncSessionSettled(session, fastFailed, t0 + 100)).toBe(true);
+  });
+
+  test("waits for an already-syncing account to leave syncing phase", () => {
+    const t0 = NOW;
+    const initial: Record<string, AccountSyncState> = {
+      "acc-1": makeSyncState({
+        accountId: "acc-1",
+        generation: 1,
+        sequence: 5,
+        phase: "syncing",
+      }),
+    };
+    const session = createManualSyncSession(["acc-1"], initial, t0);
+    expect(isManualSyncSessionSettled(session, initial, t0 + 3_000)).toBe(false);
+
+    const idle: Record<string, AccountSyncState> = {
+      "acc-1": makeSyncState({
+        accountId: "acc-1",
+        generation: 1,
+        sequence: 6,
+        phase: "idle",
+      }),
+    };
+    expect(isManualSyncSessionSettled(session, idle, t0 + 3_100)).toBe(true);
+  });
+
+  test("releases cleanly at start-grace deadline for unresponsive workers and at max-wait ceiling for stuck syncing", () => {
+    const t0 = NOW;
+    const idleStates: Record<string, AccountSyncState> = {
+      "acc-1": makeSyncState({
+        accountId: "acc-1",
+        generation: 1,
+        sequence: 1,
+        phase: "idle",
+      }),
+    };
+    const unresponsive = createManualSyncSession(["acc-1"], idleStates, t0);
+    expect(
+      isManualSyncSessionSettled(
+        unresponsive,
+        idleStates,
+        t0 + MANUAL_SYNC_START_GRACE_MS - 1,
+      ),
+    ).toBe(false);
+    expect(
+      isManualSyncSessionSettled(
+        unresponsive,
+        idleStates,
+        t0 + MANUAL_SYNC_START_GRACE_MS,
+      ),
+    ).toBe(true);
+
+    const stuckSyncing: Record<string, AccountSyncState> = {
+      "acc-1": makeSyncState({
+        accountId: "acc-1",
+        generation: 1,
+        sequence: 2,
+        phase: "syncing",
+      }),
+    };
+    const stuckSession = createManualSyncSession(["acc-1"], stuckSyncing, t0);
+    expect(
+      isManualSyncSessionSettled(
+        stuckSession,
+        stuckSyncing,
+        t0 + MANUAL_SYNC_MAX_WAIT_MS - 1,
+      ),
+    ).toBe(false);
+    expect(
+      isManualSyncSessionSettled(
+        stuckSession,
+        stuckSyncing,
+        t0 + MANUAL_SYNC_MAX_WAIT_MS,
+      ),
+    ).toBe(true);
   });
 });
