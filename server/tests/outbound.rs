@@ -1,6 +1,10 @@
 //! Exercise the hosted outbound policy through real loopback protocols.
 
+#[path = "outbound/notifications.rs"]
+mod notifications;
 mod support;
+#[path = "outbound/web_push.rs"]
+mod web_push;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -60,11 +64,36 @@ async fn create_pop3_account(
     owner: &Session,
     smtp_port: Option<u16>,
 ) -> (String, fake_pop3::Seen) {
+    create_with_maildrop(
+        harness,
+        owner,
+        smtp_port,
+        fake_pop3::Script::new("owner", PASSWORD),
+    )
+    .await
+}
+
+async fn create_with_maildrop(
+    harness: &Harness,
+    owner: &Session,
+    smtp_port: Option<u16>,
+    script: fake_pop3::Script,
+) -> (String, fake_pop3::Seen) {
     allow_loopback(harness, owner).await;
-    let (port, seen) = fake_pop3::start(fake_pop3::Script::new("owner", PASSWORD)).await;
+    add_maildrop(harness, owner, smtp_port, script, "owner@example.test").await
+}
+
+async fn add_maildrop(
+    harness: &Harness,
+    owner: &Session,
+    smtp_port: Option<u16>,
+    script: fake_pop3::Script,
+    address: &str,
+) -> (String, fake_pop3::Seen) {
+    let (port, seen) = fake_pop3::start(script).await;
     let mut config = json!({
         "displayName": "Inbox",
-        "emailAddress": "owner@example.test",
+        "emailAddress": address,
         "providerId": null,
         "backend": "pop3",
         "pop3": { "host": "127.0.0.1", "port": port, "tls": "none", "username": "owner" },
