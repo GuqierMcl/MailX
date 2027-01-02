@@ -44,6 +44,7 @@ function configuredSyncStatus(overrides: Partial<E2eeSyncStatus> = {}): E2eeSync
     lastSyncAt: null,
     lastError: null,
     accountsNeedingOauth: [],
+    accountsNeedingOauthIds: [],
     accountsNeedingSecurityConfirmation: [],
     skippedAttachmentsCount: 0,
     ...overrides,

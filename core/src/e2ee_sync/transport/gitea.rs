@@ -4,6 +4,8 @@
 //! private repository via `/api/v1/repos/{owner}/{repo}/contents/{filepath}`,
 //! using the file's Git blob `sha` for optimistic CAS conflict detection.
 
+use std::sync::Mutex;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use hyper::Method;
@@ -16,7 +18,7 @@ use crate::e2ee_sync::model::{DEFAULT_GITEA_SERVER_URL, DEFAULT_REPO_SYNC_FILE_P
 use crate::net::{CertificatePin, NetRoute};
 use crate::secrets::SecretValue;
 
-use super::http::{self, DEFAULT_TIMEOUT, MAX_SYNC_RESPONSE_BYTES, SyncHttpRequest};
+use super::http::{self, DEFAULT_TIMEOUT, MAX_SYNC_RESPONSE_BYTES, SyncHttpPool, SyncHttpRequest};
 use super::{
     BoxFuture, PutCondition, PutOutcome, RemoteDocument, RemoteProbe, SyncTransport,
     SyncTransportError,
@@ -43,6 +45,8 @@ pub struct GiteaTransport {
     route: NetRoute,
     allow_insecure_http: bool,
     certificate_pin: Option<CertificatePin>,
+    pool: SyncHttpPool,
+    cached_repo_info: Mutex<Option<GiteaRepoInfo>>,
 }
 
 fn parse_path_segments(raw: &str, min_segments: usize) -> Result<Vec<String>, SyncTransportError> {
@@ -123,6 +127,8 @@ impl GiteaTransport {
             route,
             allow_insecure_http,
             certificate_pin,
+            pool: SyncHttpPool::new(),
+            cached_repo_info: Mutex::new(None),
         })
     }
 
@@ -139,6 +145,31 @@ impl GiteaTransport {
             encode_segments(&self.repo_segments),
             encode_segments(&self.file_segments)
         );
+        let mut url = Url::parse(&raw).map_err(|_| SyncTransportError::InvalidConfig)?;
+        if let Some(b) = branch.filter(|s| !s.is_empty()) {
+            url.query_pairs_mut().append_pair("ref", b);
+        }
+        Ok(url)
+    }
+
+    fn dir_contents_url(
+        &self,
+        dir_segments: &[String],
+        branch: Option<&str>,
+    ) -> Result<Url, SyncTransportError> {
+        let base = self.api_v1_base.as_str().trim_end_matches('/');
+        let raw = if dir_segments.is_empty() {
+            format!(
+                "{base}/repos/{}/contents",
+                encode_segments(&self.repo_segments)
+            )
+        } else {
+            format!(
+                "{base}/repos/{}/contents/{}",
+                encode_segments(&self.repo_segments),
+                encode_segments(dir_segments)
+            )
+        };
         let mut url = Url::parse(&raw).map_err(|_| SyncTransportError::InvalidConfig)?;
         if let Some(b) = branch.filter(|s| !s.is_empty()) {
             url.query_pairs_mut().append_pair("ref", b);
@@ -171,19 +202,29 @@ impl GiteaTransport {
     }
 
     async fn fetch_repo_info(&self) -> Result<GiteaRepoInfo, SyncTransportError> {
+        if let Ok(guard) = self.cached_repo_info.lock()
+            && let Some(cached) = guard.as_ref()
+        {
+            return Ok(cached.clone());
+        }
         let url = self.repo_url()?;
-        let reply = http::send(SyncHttpRequest {
-            method: Method::GET,
-            url: &url,
-            route: &self.route,
-            allow_insecure_http: self.allow_insecure_http,
-            certificate_pin: self.certificate_pin.clone(),
-            headers: self.auth_headers(),
-            body: None,
-            timeout: DEFAULT_TIMEOUT,
-            max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
-        })
-        .await?;
+        let reply = self
+            .pool
+            .send(SyncHttpRequest {
+                method: Method::GET,
+                url: &url,
+                route: &self.route,
+                allow_insecure_http: self.allow_insecure_http,
+                certificate_pin: self.certificate_pin.clone(),
+                headers: self.auth_headers(),
+                body: None,
+                timeout: DEFAULT_TIMEOUT,
+                max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+            })
+            .await?;
+        if let Some(err) = http::rate_limit_error(&reply) {
+            return Err(err);
+        }
         match reply.status {
             200..=299 => {
                 let json: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
@@ -194,10 +235,17 @@ impl GiteaTransport {
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
                 let empty = json.get("empty").and_then(|v| v.as_bool()).unwrap_or(false);
-                Ok(GiteaRepoInfo {
+                let info = GiteaRepoInfo {
                     default_branch,
                     empty,
-                })
+                };
+                if !info.empty
+                    && info.default_branch.is_some()
+                    && let Ok(mut guard) = self.cached_repo_info.lock()
+                {
+                    *guard = Some(info.clone());
+                }
+                Ok(info)
             }
             401 | 403 => Err(SyncTransportError::AuthFailed),
             404 => Err(SyncTransportError::NotFound),
@@ -207,22 +255,141 @@ impl GiteaTransport {
 
     async fn fetch_raw_bytes(&self, branch: Option<&str>) -> Result<Vec<u8>, SyncTransportError> {
         let url = self.raw_file_url(branch)?;
-        let reply = http::send(SyncHttpRequest {
-            method: Method::GET,
-            url: &url,
-            route: &self.route,
-            allow_insecure_http: self.allow_insecure_http,
-            certificate_pin: self.certificate_pin.clone(),
-            headers: self.auth_headers(),
-            body: None,
-            timeout: DEFAULT_TIMEOUT,
-            max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
-        })
-        .await?;
+        let reply = self
+            .pool
+            .send(SyncHttpRequest {
+                method: Method::GET,
+                url: &url,
+                route: &self.route,
+                allow_insecure_http: self.allow_insecure_http,
+                certificate_pin: self.certificate_pin.clone(),
+                headers: self.auth_headers(),
+                body: None,
+                timeout: DEFAULT_TIMEOUT,
+                max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+            })
+            .await?;
+        if let Some(err) = http::rate_limit_error(&reply) {
+            return Err(err);
+        }
         match reply.status {
             200..=299 => Ok(reply.body),
             401 | 403 => Err(SyncTransportError::AuthFailed),
             404 => Err(SyncTransportError::NotFound),
+            _ => Err(SyncTransportError::Unavailable),
+        }
+    }
+
+    /// Lightweight metadata probe: lists the parent folder (returns entry `sha` without
+    /// base64 file content), falling back to file metadata without `/raw/` download.
+    async fn probe_contents_metadata(
+        &self,
+        repo_info: &GiteaRepoInfo,
+    ) -> Result<RemoteProbe, SyncTransportError> {
+        if repo_info.empty {
+            return Ok(RemoteProbe {
+                exists: false,
+                etag: None,
+                updated_at: None,
+            });
+        }
+        let branch = repo_info.default_branch.as_deref();
+        if let Some((filename, parent_dirs)) = self.file_segments.split_last() {
+            let dir_url = self.dir_contents_url(parent_dirs, branch)?;
+            let dir_reply = self
+                .pool
+                .send(SyncHttpRequest {
+                    method: Method::GET,
+                    url: &dir_url,
+                    route: &self.route,
+                    allow_insecure_http: self.allow_insecure_http,
+                    certificate_pin: self.certificate_pin.clone(),
+                    headers: self.auth_headers(),
+                    body: None,
+                    timeout: DEFAULT_TIMEOUT,
+                    max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+                })
+                .await?;
+            if let Some(err) = http::rate_limit_error(&dir_reply) {
+                return Err(err);
+            }
+            match dir_reply.status {
+                200..=299 => {
+                    if let Ok(Value::Array(entries)) =
+                        serde_json::from_slice::<Value>(&dir_reply.body)
+                    {
+                        if let Some(entry) = entries.iter().find(|item| {
+                            item.get("name").and_then(|v| v.as_str()) == Some(filename.as_str())
+                        }) {
+                            if entry.get("type").and_then(|v| v.as_str()) == Some("dir") {
+                                return Err(SyncTransportError::InvalidConfig);
+                            }
+                            let sha = entry
+                                .get("sha")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.trim().to_owned())
+                                .filter(|s| !s.is_empty());
+                            return Ok(RemoteProbe {
+                                exists: true,
+                                etag: sha,
+                                updated_at: None,
+                            });
+                        }
+                        return Ok(RemoteProbe {
+                            exists: false,
+                            etag: None,
+                            updated_at: None,
+                        });
+                    }
+                }
+                401 | 403 => return Err(SyncTransportError::AuthFailed),
+                _ => {}
+            }
+        }
+
+        // Fallback: query the file metadata endpoint without decoding or fetching `/raw/`.
+        let url = self.contents_url(branch)?;
+        let reply = self
+            .pool
+            .send(SyncHttpRequest {
+                method: Method::GET,
+                url: &url,
+                route: &self.route,
+                allow_insecure_http: self.allow_insecure_http,
+                certificate_pin: self.certificate_pin.clone(),
+                headers: self.auth_headers(),
+                body: None,
+                timeout: DEFAULT_TIMEOUT,
+                max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+            })
+            .await?;
+        if let Some(err) = http::rate_limit_error(&reply) {
+            return Err(err);
+        }
+        match reply.status {
+            200..=299 => {
+                let json: Value = serde_json::from_slice(&reply.body)
+                    .map_err(|_| SyncTransportError::Unavailable)?;
+                if json.is_array() {
+                    return Err(SyncTransportError::InvalidConfig);
+                }
+                let sha = json
+                    .get("sha")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                Ok(RemoteProbe {
+                    exists: true,
+                    etag: sha,
+                    updated_at: None,
+                })
+            }
+            404 => Ok(RemoteProbe {
+                exists: false,
+                etag: None,
+                updated_at: None,
+            }),
+            401 | 403 => Err(SyncTransportError::AuthFailed),
             _ => Err(SyncTransportError::Unavailable),
         }
     }
@@ -236,18 +403,23 @@ impl GiteaTransport {
         }
         let branch = repo_info.default_branch.as_deref();
         let url = self.contents_url(branch)?;
-        let reply = http::send(SyncHttpRequest {
-            method: Method::GET,
-            url: &url,
-            route: &self.route,
-            allow_insecure_http: self.allow_insecure_http,
-            certificate_pin: self.certificate_pin.clone(),
-            headers: self.auth_headers(),
-            body: None,
-            timeout: DEFAULT_TIMEOUT,
-            max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
-        })
-        .await?;
+        let reply = self
+            .pool
+            .send(SyncHttpRequest {
+                method: Method::GET,
+                url: &url,
+                route: &self.route,
+                allow_insecure_http: self.allow_insecure_http,
+                certificate_pin: self.certificate_pin.clone(),
+                headers: self.auth_headers(),
+                body: None,
+                timeout: DEFAULT_TIMEOUT,
+                max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+            })
+            .await?;
+        if let Some(err) = http::rate_limit_error(&reply) {
+            return Err(err);
+        }
         match reply.status {
             200..=299 => {
                 let json: Value = serde_json::from_slice(&reply.body)
@@ -290,18 +462,19 @@ impl GiteaTransport {
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/json; charset=utf-8"),
         ));
-        http::send(SyncHttpRequest {
-            method,
-            url,
-            route: &self.route,
-            allow_insecure_http: self.allow_insecure_http,
-            certificate_pin: self.certificate_pin.clone(),
-            headers,
-            body: Some(body_bytes),
-            timeout: DEFAULT_TIMEOUT,
-            max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
-        })
-        .await
+        self.pool
+            .send(SyncHttpRequest {
+                method,
+                url,
+                route: &self.route,
+                allow_insecure_http: self.allow_insecure_http,
+                certificate_pin: self.certificate_pin.clone(),
+                headers,
+                body: Some(body_bytes),
+                timeout: DEFAULT_TIMEOUT,
+                max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+            })
+            .await
     }
 }
 
@@ -320,18 +493,7 @@ impl SyncTransport for GiteaTransport {
     fn probe(&self) -> BoxFuture<'_, Result<RemoteProbe, SyncTransportError>> {
         Box::pin(async move {
             let repo_info = self.fetch_repo_info().await?;
-            match self.fetch_contents_raw(&repo_info).await? {
-                Some((_, sha)) => Ok(RemoteProbe {
-                    exists: true,
-                    etag: sha,
-                    updated_at: None,
-                }),
-                None => Ok(RemoteProbe {
-                    exists: false,
-                    etag: None,
-                    updated_at: None,
-                }),
-            }
+            self.probe_contents_metadata(&repo_info).await
         })
     }
 
@@ -367,15 +529,12 @@ impl SyncTransport for GiteaTransport {
             let current_sha = match condition {
                 PutCondition::IfMatch(expected) => Some(expected.to_owned()),
                 PutCondition::CreateNew => {
-                    if self.fetch_contents_raw(&repo_info).await?.is_some() {
+                    if self.probe_contents_metadata(&repo_info).await?.exists {
                         return Err(SyncTransportError::Conflict);
                     }
                     None
                 }
-                PutCondition::Unconditional => self
-                    .fetch_contents_raw(&repo_info)
-                    .await?
-                    .and_then(|(_, sha)| sha),
+                PutCondition::Unconditional => self.probe_contents_metadata(&repo_info).await?.etag,
             };
 
             let reply = if let Some(sha) = current_sha {
@@ -415,8 +574,16 @@ impl SyncTransport for GiteaTransport {
                 }
             };
 
+            if let Some(err) = http::rate_limit_error(&reply) {
+                return Err(err);
+            }
             match reply.status {
                 200..=299 => {
+                    if repo_info.empty
+                        && let Ok(mut guard) = self.cached_repo_info.lock()
+                    {
+                        *guard = None;
+                    }
                     let parsed: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
                     let new_sha = parsed
                         .get("content")
@@ -433,6 +600,14 @@ impl SyncTransport for GiteaTransport {
                 }
                 409 | 422 => Err(SyncTransportError::Conflict),
                 401 | 403 => Err(SyncTransportError::AuthFailed),
+                404 if matches!(condition, PutCondition::IfMatch(_)) => {
+                    // Distinguish an externally deleted sync file (Conflict) from a deleted repo (NotFound).
+                    if let Ok(mut guard) = self.cached_repo_info.lock() {
+                        *guard = None;
+                    }
+                    self.fetch_repo_info().await?;
+                    Err(SyncTransportError::Conflict)
+                }
                 404 => Err(SyncTransportError::NotFound),
                 _ => Err(SyncTransportError::Unavailable),
             }
@@ -550,7 +725,7 @@ mod tests {
                     };
 
                     let resp = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{resp_body}",
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{resp_body}",
                         resp_body.len()
                     );
                     let _ = sock.write_all(resp.as_bytes()).await;
@@ -653,7 +828,7 @@ mod tests {
                         _ => ("500 Internal Server Error", "{}".to_owned()),
                     };
                     let resp = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{resp_body}",
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{resp_body}",
                         resp_body.len()
                     );
                     let _ = sock.write_all(resp.as_bytes()).await;
@@ -687,5 +862,183 @@ mod tests {
         let doc = big_t.fetch_document().await.unwrap().unwrap();
         assert_eq!(doc.bytes, br#"{"vault":"from-raw-endpoint"}"#);
         assert_eq!(doc.etag.as_deref(), Some("big-sha-1"));
+    }
+
+    #[tokio::test]
+    async fn gitea_caches_repo_info_invalidates_empty_repo_and_uses_dir_listing_probe() {
+        let repo_gets = Arc::new(Mutex::new(0usize));
+        let dir_gets = Arc::new(Mutex::new(0usize));
+        let raw_gets = Arc::new(Mutex::new(0usize));
+        let is_empty = Arc::new(Mutex::new(true));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let repo_bg = repo_gets.clone();
+        let dir_bg = dir_gets.clone();
+        let raw_bg = raw_gets.clone();
+        let empty_bg = is_empty.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let repo_bg = repo_bg.clone();
+                let dir_bg = dir_bg.clone();
+                let raw_bg = raw_bg.clone();
+                let empty_bg = empty_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 32 * 1024];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or("");
+                    let mut parts = first.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("");
+                    let (status, body) = match (method, path) {
+                        ("GET", "/api/v1/repos/alice/cache-repo") => {
+                            *repo_bg.lock().unwrap() += 1;
+                            let empty_flag = *empty_bg.lock().unwrap();
+                            (
+                                "200 OK",
+                                serde_json::json!({
+                                    "full_name": "alice/cache-repo",
+                                    "empty": empty_flag,
+                                    "default_branch": "main"
+                                })
+                                .to_string(),
+                            )
+                        }
+                        (
+                            "POST",
+                            "/api/v1/repos/alice/cache-repo/contents/mailx/mailx-sync.v1.json",
+                        ) => {
+                            *empty_bg.lock().unwrap() = false;
+                            (
+                                "201 Created",
+                                r#"{"content":{"sha":"sha-created"}}"#.to_owned(),
+                            )
+                        }
+                        ("GET", "/api/v1/repos/alice/cache-repo/contents/mailx?ref=main") => {
+                            *dir_bg.lock().unwrap() += 1;
+                            (
+                                "200 OK",
+                                r#"[{"name":"mailx-sync.v1.json","type":"file","sha":"sha-created"}]"#.to_owned(),
+                            )
+                        }
+                        ("GET", p) if p.contains("/raw/") => {
+                            *raw_bg.lock().unwrap() += 1;
+                            ("200 OK", "{}".to_owned())
+                        }
+                        _ => ("404 Not Found", "{}".to_owned()),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let transport = GiteaTransport::new(
+            &format!("http://{addr}"),
+            "alice/cache-repo",
+            "",
+            SecretValue::new("tok".into()),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+
+        // Empty repo is intentionally not stale-cached so another device's first push is noticed.
+        assert!(!transport.probe().await.unwrap().exists);
+        assert!(!transport.probe().await.unwrap().exists);
+        assert_eq!(*repo_gets.lock().unwrap(), 2);
+
+        // First write populates the repo; subsequent probes cache non-empty repo_info and use
+        // lightweight parent directory listing without touching `/raw/`.
+        let out = transport
+            .put_document(br#"{"v":1}"#.to_vec(), PutCondition::CreateNew)
+            .await
+            .unwrap();
+        assert_eq!(out.etag.as_deref(), Some("sha-created"));
+        let repo_gets_after_put = *repo_gets.lock().unwrap();
+
+        let p1 = transport.probe().await.unwrap();
+        assert!(p1.exists);
+        assert_eq!(p1.etag.as_deref(), Some("sha-created"));
+        let repo_gets_after_first_probe = *repo_gets.lock().unwrap();
+        let p2 = transport.probe().await.unwrap();
+        assert_eq!(p2.etag.as_deref(), Some("sha-created"));
+        assert_eq!(
+            *repo_gets.lock().unwrap(),
+            repo_gets_after_first_probe,
+            "non-empty repo_info must be cached across repeated probes"
+        );
+        assert!(repo_gets_after_first_probe <= repo_gets_after_put + 1);
+        assert_eq!(*dir_gets.lock().unwrap(), 2);
+        assert_eq!(*raw_gets.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn gitea_if_match_put_on_externally_deleted_file_returns_conflict() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 32 * 1024];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or("");
+                    let mut parts = first.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("");
+                    let (status, body) = match (method, path) {
+                        ("GET", "/api/v1/repos/alice/deleted-file-repo") => (
+                            "200 OK",
+                            r#"{"full_name":"alice/deleted-file-repo","empty":false,"default_branch":"main"}"#,
+                        ),
+                        ("PUT", p) if p.contains("/contents/") => {
+                            ("404 Not Found", r#"{"message":"file not found"}"#)
+                        }
+                        _ => ("404 Not Found", "{}"),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let transport = GiteaTransport::new(
+            &format!("http://{addr}"),
+            "alice/deleted-file-repo",
+            "",
+            SecretValue::new("tok".into()),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+
+        let err = transport
+            .put_document(
+                br#"{"v":2}"#.to_vec(),
+                PutCondition::IfMatch("old-blob-sha"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            SyncTransportError::Conflict,
+            "PUT 404 on an existing repo under IfMatch must return Conflict, not fatal NotFound"
+        );
     }
 }

@@ -59,12 +59,20 @@ pub enum SyncTransportError {
     Certificate(Box<CertificateDetails>),
     Timeout,
     Network,
+    RateLimited { retry_after_secs: Option<u64> },
     Unavailable,
     InvalidConfig,
     RedirectBlocked,
 }
 
 impl SyncTransportError {
+    pub fn retry_after_secs(&self) -> Option<u64> {
+        match self {
+            Self::RateLimited { retry_after_secs } => *retry_after_secs,
+            _ => None,
+        }
+    }
+
     pub fn to_app_error(&self) -> AppError {
         match self {
             Self::AuthFailed => AppError::new(ErrorCode::SyncAuthFailed),
@@ -75,6 +83,7 @@ impl SyncTransportError {
             Self::Tls => AppError::new(ErrorCode::SyncTls),
             Self::Certificate(_) => AppError::new(ErrorCode::SyncCertificate),
             Self::Timeout => AppError::new(ErrorCode::SyncTimeout),
+            Self::RateLimited { .. } => AppError::new(ErrorCode::SyncRateLimited),
             Self::Unavailable => AppError::new(ErrorCode::SyncUnavailable),
             Self::InvalidConfig => AppError::validation("backend"),
             Self::Network | Self::RedirectBlocked => AppError::new(ErrorCode::SyncNetwork),
@@ -97,6 +106,21 @@ pub trait SyncTransport: Send + Sync {
 
     /// Lightweight check whether the remote sync document exists and its current version token.
     fn probe(&self) -> BoxFuture<'_, Result<RemoteProbe, SyncTransportError>>;
+
+    /// Optional hint-aware probe allowing backends (e.g. GitHub Gist `/commits?per_page=1`)
+    /// to confirm an unchanged known revision without downloading full payloads.
+    fn probe_with_hint<'a>(
+        &'a self,
+        _known_etag: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<RemoteProbe, SyncTransportError>> {
+        self.probe()
+    }
+
+    /// Whether `RemoteProbe::updated_at` is a cryptographically strong revision token
+    /// (such as a Git commit OID) rather than a coarse 1-second timestamp.
+    fn probe_updated_at_is_strong_version(&self) -> bool {
+        false
+    }
 
     /// Downloads the remote sync document bytes (or `Ok(None)` if not yet initialized).
     fn fetch_document(&self) -> BoxFuture<'_, Result<Option<RemoteDocument>, SyncTransportError>>;

@@ -22,10 +22,17 @@ use crate::ai::AiSettings;
 use crate::error::{AppError, ErrorCode};
 use crate::secrets::{SecretStore, SecretValue};
 use crate::settings::{
-    AppearanceSettings, AssistantSettings, CloseBehavior, ComposeSettings, GeneralSettings,
-    MailProfile, MailSettings, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings, NotificationScope,
-    NowSettings, OfflineWindow, ProfilesSettings, SecuritySettings, ServiceRoute, SettingsStore,
-    SidebarSettings, TranslationProviderId, TranslationSettings, UpdateSource,
+    AppIcon, AppSettings, AppearanceSettings, AssistantMode, AssistantSendMode, AssistantSettings,
+    AttachmentDisplay, AttachmentPosition, CloseBehavior, ComposeOpenMode, ComposeSettings,
+    ConversationDeleteSentPolicy, ConversationMode, GeneralSettings, InboxView, ListDensity,
+    MailProfile, MailSettings, MailTheme, MailboxLabel, NETWORK_PROXY_PASSWORD_SECRET,
+    NetworkSettings, NotificationScope, NowAmbientMode, NowArrangement, NowSettings, OfflineWindow,
+    PreviewLines, ProfilesSettings, QuoteFoldMode, RemoteImagePolicy, SecuritySettings,
+    ServiceRoute, SettingsStore, SidebarFolderStyle, SidebarMotion, SidebarSettings, StartupView,
+    SubjectChangeThreading, SummaryLanguage, SummaryStyle, SwipeAction, SyncInterval, SyncWindow,
+    TagIndicatorStyle, ThemeMode, ThreadExpand, ThreadOrder, TranslationComparisonLayout,
+    TranslationComparisonStyle, TranslationProviderId, TranslationSettings, UpdateSource,
+    WeekStartsOn,
 };
 use crate::storage::bodies::StoredBlob;
 use crate::storage::e2ee_sync::{
@@ -72,8 +79,8 @@ use super::crypto::{
 };
 use super::hlc::HlcTimestamp;
 use super::model::{
-    E2eeMergePreview, E2eeSyncCategories, StoredProfilesProjection, SyncDocument,
-    SyncRecordEnvelope, record_kinds,
+    E2eeMergePreview, E2eeSyncCategories, StoredAiOpaqueProjection, StoredProfilesProjection,
+    SyncDocument, SyncRecordEnvelope, record_kinds,
 };
 
 pub const CURRENT_SCHEMA_VERSION: u16 = 1;
@@ -114,6 +121,22 @@ enum SyncedPinnedItem {
     },
 }
 
+fn deserialize_pinned_items_lossy<'de, D>(
+    deserializer: D,
+) -> Result<Vec<SyncedPinnedItem>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw_items = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    let mut out = Vec::with_capacity(raw_items.len());
+    for item in raw_items {
+        if let Ok(parsed) = serde_json::from_value::<SyncedPinnedItem>(item) {
+            out.push(parsed);
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct SyncedSidebarPayload {
@@ -124,7 +147,1849 @@ struct SyncedSidebarPayload {
     sections: Vec<String>,
     hide_tags_section: bool,
     pinned_tag_ids: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_pinned_items_lossy")]
     pinned_items: Vec<SyncedPinnedItem>,
+}
+
+/// Returns the complete set of top-level JSON keys owned by this build for a
+/// singleton preference record kind, including optional `skip_serializing_if`
+/// keys and wire compatibility mirrors. Never derived from a single instance's
+/// emitted JSON, so default/omitted owned fields are never misclassified as opaque.
+fn owned_pref_keys(kind: &str) -> Option<HashSet<String>> {
+    let (sample, extra): (serde_json::Value, &[&str]) = match kind {
+        record_kinds::PREF_GENERAL => (
+            serde_json::to_value(GeneralSettings::default()).ok()?,
+            &["linuxGraphicsCompatibility", "downloadDirectory"],
+        ),
+        record_kinds::PREF_APPEARANCE => (
+            serde_json::to_value(AppearanceSettings::default()).ok()?,
+            &["quoteFoldMode", "windowTranslucency"],
+        ),
+        record_kinds::PREF_MAIL => (serde_json::to_value(MailSettings::default()).ok()?, &[]),
+        record_kinds::PREF_SECURITY => {
+            (serde_json::to_value(SecuritySettings::default()).ok()?, &[])
+        }
+        record_kinds::PREF_COMPOSE => (serde_json::to_value(ComposeSettings::default()).ok()?, &[]),
+        record_kinds::PREF_TRANSLATION => (
+            serde_json::to_value(TranslationSettings::default()).ok()?,
+            &["reasoning"],
+        ),
+        record_kinds::PREF_ASSISTANT => (
+            serde_json::to_value(AssistantSettings::default()).ok()?,
+            &[
+                "reasoning",
+                "summaryReasoning",
+                "summaryModel",
+                "summaryConsented",
+            ],
+        ),
+        record_kinds::PREF_NOW => (
+            serde_json::to_value(NowSettings::default()).ok()?,
+            &["ambientMode", "ambientScene"],
+        ),
+        record_kinds::PREF_AI => (serde_json::to_value(AiSettings::default()).ok()?, &[]),
+        record_kinds::PREF_NETWORK => (serde_json::to_value(NetworkSettings::default()).ok()?, &[]),
+        record_kinds::PREF_OFFLINE => (
+            serde_json::to_value(SyncedPrefOfflinePayload {
+                offline_window: OfflineWindow::Off,
+            })
+            .ok()?,
+            &[],
+        ),
+        record_kinds::ACCOUNT_ORDER => (
+            serde_json::to_value(SyncedAccountOrderPayload::default()).ok()?,
+            &[],
+        ),
+        record_kinds::PREF_SIDEBAR => (
+            serde_json::to_value(SyncedSidebarPayload::default()).ok()?,
+            &[],
+        ),
+        record_kinds::PREF_ALERT_RULES => (
+            serde_json::to_value(SyncedAlertRulesPayload::default()).ok()?,
+            &[],
+        ),
+        _ => return None,
+    };
+    let mut keys: HashSet<String> = sample.as_object()?.keys().cloned().collect();
+    for k in extra {
+        keys.insert((*k).to_owned());
+    }
+    Some(keys)
+}
+
+fn extract_pref_opaque_fields(
+    kind: &str,
+    raw_obj: &serde_json::Map<String, serde_json::Value>,
+) -> Option<serde_json::Value> {
+    let owned = owned_pref_keys(kind)?;
+    let mut unknown = serde_json::Map::new();
+    for (k, v) in raw_obj {
+        if !owned.contains(k) {
+            unknown.insert(k.clone(), v.clone());
+        }
+    }
+    if unknown.is_empty() {
+        None
+    } else {
+        Some(serde_json::Value::Object(unknown))
+    }
+}
+
+fn append_pref_opaque_fields(
+    kind: &str,
+    base_bytes: &mut Vec<u8>,
+    opaque: Option<&serde_json::Value>,
+) -> Result<(), AppError> {
+    let Some(opaque_map) = opaque.and_then(serde_json::Value::as_object) else {
+        return Ok(());
+    };
+    let owned = owned_pref_keys(kind).unwrap_or_default();
+    let extra: Vec<(&String, &serde_json::Value)> = opaque_map
+        .iter()
+        .filter(|(k, _)| !owned.contains(*k))
+        .collect();
+    if extra.is_empty() {
+        return Ok(());
+    }
+    if base_bytes.last() != Some(&b'}') {
+        return Err(AppError::new(ErrorCode::Internal));
+    }
+    let existing_keys: HashSet<String> = serde_json::from_slice::<serde_json::Value>(base_bytes)
+        .ok()
+        .and_then(|v| v.as_object().map(|m| m.keys().cloned().collect()))
+        .unwrap_or_default();
+    let filtered: Vec<(&String, &serde_json::Value)> = extra
+        .into_iter()
+        .filter(|(k, _)| !existing_keys.contains(*k))
+        .collect();
+    if filtered.is_empty() {
+        return Ok(());
+    }
+    base_bytes.pop();
+    let mut need_comma = base_bytes.iter().skip(1).any(|b| !b.is_ascii_whitespace());
+    for (k, v) in filtered {
+        if need_comma {
+            base_bytes.push(b',');
+        }
+        need_comma = true;
+        serde_json::to_writer(&mut *base_bytes, k)
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        base_bytes.push(b':');
+        serde_json::to_writer(&mut *base_bytes, v)
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+    }
+    base_bytes.push(b'}');
+    Ok(())
+}
+
+struct WireQuoteFoldMode(QuoteFoldMode);
+
+impl Serialize for WireQuoteFoldMode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Always emit a boolean on `foldQuotedReplies` so released `mobile-v0.1.0-beta.1`
+        // (`fold_quoted_replies: bool`) deserializes all 3 modes without failing sync.
+        serializer.serialize_bool(!matches!(self.0, QuoteFoldMode::Never))
+    }
+}
+
+/// Struct-field-order wire projection for `AppearanceSettings`, matching the exact
+/// field declaration order of `AppearanceSettings` in `v0.10.0` while keeping
+/// `foldQuotedReplies` strictly boolean on the wire:
+/// - `Always` (`true` + `quoteFoldMode: "always"`), `ConversationOnly` (`true` +
+///   `quoteFoldMode: "conversationOnly"`), and `Never` (`false`, no `quoteFoldMode`)
+///   all decode cleanly on `mobile-v0.1.0-beta.1`, `desktop v0.10.0`, and `v0.10.1+`.
+/// - Emitting `quoteFoldMode: "always"` for `Always` lets `v0.10.1+` peers distinguish
+///   an explicit `ConversationOnly -> Always` change from a legacy `mobile-v0.1.0-beta.1`
+///   `{ foldQuotedReplies: true }` write (which omits `quoteFoldMode`).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncedAppearanceWire<'a> {
+    theme: ThemeMode,
+    app_icon: AppIcon,
+    window_translucency: bool,
+    accent_color: &'a str,
+    interface_font: &'a str,
+    mail_font: &'a str,
+    mail_theme: MailTheme,
+    interface_font_size: u32,
+    mail_font_size: u32,
+    attachment_display: AttachmentDisplay,
+    attachment_position: AttachmentPosition,
+    list_density: ListDensity,
+    list_dividers: bool,
+    show_offline_marker: bool,
+    preview_lines: PreviewLines,
+    mailbox_label: MailboxLabel,
+    tag_indicator: TagIndicatorStyle,
+    conversation_mode: ConversationMode,
+    thread_order: ThreadOrder,
+    thread_expand: ThreadExpand,
+    collapse_long_threads: bool,
+    fold_quoted_replies: WireQuoteFoldMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quote_fold_mode: Option<&'static str>,
+    group_by_date: bool,
+    week_starts_on: WeekStartsOn,
+    sidebar_motion: SidebarMotion,
+    sidebar_folder_style: SidebarFolderStyle,
+}
+
+impl<'a> From<&'a AppearanceSettings> for SyncedAppearanceWire<'a> {
+    fn from(a: &'a AppearanceSettings) -> Self {
+        Self {
+            theme: a.theme,
+            app_icon: a.app_icon,
+            window_translucency: a.window_translucency,
+            accent_color: &a.accent_color,
+            interface_font: &a.interface_font,
+            mail_font: &a.mail_font,
+            mail_theme: a.mail_theme,
+            interface_font_size: a.interface_font_size,
+            mail_font_size: a.mail_font_size,
+            attachment_display: a.attachment_display,
+            attachment_position: a.attachment_position,
+            list_density: a.list_density,
+            list_dividers: a.list_dividers,
+            show_offline_marker: a.show_offline_marker,
+            preview_lines: a.preview_lines,
+            mailbox_label: a.mailbox_label,
+            tag_indicator: a.tag_indicator,
+            conversation_mode: a.conversation_mode,
+            thread_order: a.thread_order,
+            thread_expand: a.thread_expand,
+            collapse_long_threads: a.collapse_long_threads,
+            fold_quoted_replies: WireQuoteFoldMode(a.fold_quoted_replies),
+            quote_fold_mode: match a.fold_quoted_replies {
+                QuoteFoldMode::Always | QuoteFoldMode::Invalid => Some("always"),
+                QuoteFoldMode::ConversationOnly => Some("conversationOnly"),
+                QuoteFoldMode::Never => None,
+            },
+            group_by_date: a.group_by_date,
+            week_starts_on: a.week_starts_on,
+            sidebar_motion: a.sidebar_motion,
+            sidebar_folder_style: a.sidebar_folder_style,
+        }
+    }
+}
+
+fn encode_synced_appearance_bytes(appearance: &AppearanceSettings) -> Result<Vec<u8>, AppError> {
+    serde_json::to_vec(&SyncedAppearanceWire::from(appearance))
+        .map_err(|_| AppError::new(ErrorCode::Internal))
+}
+
+fn parse_quote_fold_mode_str(raw: &str, fallback: QuoteFoldMode) -> QuoteFoldMode {
+    match raw {
+        "always" => QuoteFoldMode::Always,
+        "conversationOnly" => QuoteFoldMode::ConversationOnly,
+        "never" => QuoteFoldMode::Never,
+        // Forward-compat: unknown future string enum variants fall back to local
+        // value instead of failing closed and pausing all sync.
+        _ => match fallback {
+            QuoteFoldMode::Invalid => QuoteFoldMode::Always,
+            valid => valid,
+        },
+    }
+}
+
+/// Replaces an unrecognized **string** value for a known enum field with the
+/// local setting's valid serialized fallback so newer MailX builds adding new
+/// enum variants never trigger `SyncCorruptData` on older peers.
+///
+/// Non-string values (e.g. numbers, arrays, objects, booleans) are deliberately
+/// left untouched so corrupt / wrong-typed wire payloads still fail closed.
+fn sanitize_enum_str<T>(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    fallback: &T,
+    is_valid: impl Fn(&T) -> bool,
+    default_valid: T,
+) where
+    T: Serialize + serde::de::DeserializeOwned,
+{
+    let Some(val) = obj.get(key) else {
+        return;
+    };
+    if !val.is_string() {
+        return;
+    }
+    let ok = serde_json::from_value::<T>(val.clone())
+        .map(|parsed| is_valid(&parsed))
+        .unwrap_or(false);
+    if !ok {
+        let replacement = if is_valid(fallback) {
+            serde_json::to_value(fallback)
+        } else {
+            serde_json::to_value(&default_valid)
+        };
+        if let Ok(fb) = replacement {
+            obj.insert(key.to_owned(), fb);
+        }
+    }
+}
+
+fn sanitize_optional_enum_str<T>(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    fallback: &Option<T>,
+) where
+    T: Serialize + serde::de::DeserializeOwned,
+{
+    let Some(val) = obj.get(key) else {
+        return;
+    };
+    if !val.is_string() {
+        return;
+    }
+    if serde_json::from_value::<T>(val.clone()).is_err()
+        && let Ok(fb) = serde_json::to_value(fallback)
+    {
+        obj.insert(key.to_owned(), fb);
+    }
+}
+
+fn sanitize_unknown_pref_enum_strings(
+    kind: &str,
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    current: &AppSettings,
+) {
+    match kind {
+        record_kinds::PREF_GENERAL => {
+            if let Some(serde_json::Value::String(lang)) = obj.get("language")
+                && !matches!(lang.as_str(), "system" | "zh-CN" | "en")
+            {
+                let fb = if matches!(current.general.language.as_str(), "system" | "zh-CN" | "en") {
+                    current.general.language.clone()
+                } else {
+                    "system".to_owned()
+                };
+                obj.insert("language".to_owned(), serde_json::Value::String(fb));
+            }
+            sanitize_enum_str(
+                obj,
+                "updateSource",
+                &current.general.update_source,
+                |_| true,
+                UpdateSource::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "closeBehavior",
+                &current.general.close_behavior,
+                |_| true,
+                CloseBehavior::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "startupView",
+                &current.general.startup_view,
+                |_| true,
+                StartupView::default(),
+            );
+        }
+        record_kinds::PREF_APPEARANCE => {
+            let a = &current.appearance;
+            sanitize_enum_str(obj, "theme", &a.theme, |_| true, ThemeMode::default());
+            sanitize_enum_str(
+                obj,
+                "appIcon",
+                &a.app_icon,
+                |v| *v != AppIcon::Invalid,
+                AppIcon::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "mailTheme",
+                &a.mail_theme,
+                |_| true,
+                MailTheme::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "attachmentDisplay",
+                &a.attachment_display,
+                |_| true,
+                AttachmentDisplay::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "attachmentPosition",
+                &a.attachment_position,
+                |v| *v != AttachmentPosition::Invalid,
+                AttachmentPosition::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "listDensity",
+                &a.list_density,
+                |_| true,
+                ListDensity::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "previewLines",
+                &a.preview_lines,
+                |_| true,
+                PreviewLines::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "mailboxLabel",
+                &a.mailbox_label,
+                |_| true,
+                MailboxLabel::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "tagIndicator",
+                &a.tag_indicator,
+                |v| *v != TagIndicatorStyle::Invalid,
+                TagIndicatorStyle::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "conversationMode",
+                &a.conversation_mode,
+                |v| *v != ConversationMode::Invalid,
+                ConversationMode::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "threadOrder",
+                &a.thread_order,
+                |v| *v != ThreadOrder::Invalid,
+                ThreadOrder::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "threadExpand",
+                &a.thread_expand,
+                |v| *v != ThreadExpand::Invalid,
+                ThreadExpand::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "weekStartsOn",
+                &a.week_starts_on,
+                |_| true,
+                WeekStartsOn::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "sidebarMotion",
+                &a.sidebar_motion,
+                |v| *v != SidebarMotion::Invalid,
+                SidebarMotion::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "sidebarFolderStyle",
+                &a.sidebar_folder_style,
+                |v| *v != SidebarFolderStyle::Invalid,
+                SidebarFolderStyle::default(),
+            );
+        }
+        record_kinds::PREF_MAIL => {
+            let m = &current.mail;
+            sanitize_enum_str(
+                obj,
+                "offlineWindow",
+                &m.offline_window,
+                |v| *v != OfflineWindow::Invalid,
+                OfflineWindow::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "syncWindow",
+                &m.sync_window,
+                |v| *v != SyncWindow::Invalid,
+                SyncWindow::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "syncInterval",
+                &m.sync_interval,
+                |v| *v != SyncInterval::Invalid,
+                SyncInterval::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "swipeLeft",
+                &m.swipe_left,
+                |_| true,
+                SwipeAction::Archive,
+            );
+            sanitize_enum_str(
+                obj,
+                "swipeRight",
+                &m.swipe_right,
+                |_| true,
+                SwipeAction::Read,
+            );
+            sanitize_enum_str(
+                obj,
+                "inboxView",
+                &m.inbox_view,
+                |_| true,
+                InboxView::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "subjectChangeThreading",
+                &m.subject_change_threading,
+                |v| *v != SubjectChangeThreading::Invalid,
+                SubjectChangeThreading::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "conversationDeleteSent",
+                &m.conversation_delete_sent,
+                |v| *v != ConversationDeleteSentPolicy::Invalid,
+                ConversationDeleteSentPolicy::default(),
+            );
+            if let Some(secs) = obj
+                .get("autoMarkAsReadDelaySeconds")
+                .and_then(serde_json::Value::as_u64)
+                && (1..=60).contains(&secs)
+                && !crate::settings::AUTO_MARK_AS_READ_DELAY_SECONDS.contains(&(secs as u32))
+            {
+                obj.insert(
+                    "autoMarkAsReadDelaySeconds".to_owned(),
+                    serde_json::Value::from(m.auto_mark_as_read_delay_seconds),
+                );
+            }
+        }
+        record_kinds::PREF_SECURITY => {
+            sanitize_enum_str(
+                obj,
+                "remoteImages",
+                &current.security.remote_images,
+                |_| true,
+                RemoteImagePolicy::default(),
+            );
+        }
+        record_kinds::PREF_COMPOSE => {
+            sanitize_enum_str(
+                obj,
+                "openMode",
+                &current.compose.open_mode,
+                |v| *v != ComposeOpenMode::Invalid,
+                ComposeOpenMode::default(),
+            );
+            if let Some(secs) = obj
+                .get("undoSendSeconds")
+                .and_then(serde_json::Value::as_u64)
+                && (1..=300).contains(&secs)
+                && !crate::settings::UNDO_SEND_SECONDS.contains(&(secs as u32))
+            {
+                obj.insert(
+                    "undoSendSeconds".to_owned(),
+                    serde_json::Value::from(current.compose.undo_send_seconds),
+                );
+            }
+        }
+        record_kinds::PREF_NOW => {
+            sanitize_enum_str(
+                obj,
+                "arrangement",
+                &current.now.arrangement,
+                |_| true,
+                NowArrangement::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "ambientMode",
+                &current.now.ambient_mode,
+                |_| true,
+                NowAmbientMode::default(),
+            );
+        }
+        record_kinds::PREF_ALERT_RULES => {
+            sanitize_enum_str(
+                obj,
+                "notificationScope",
+                &current.notifications.scope,
+                |_| true,
+                NotificationScope::default(),
+            );
+        }
+        record_kinds::PREF_OFFLINE => {
+            sanitize_enum_str(
+                obj,
+                "offlineWindow",
+                &current.mail.offline_window,
+                |v| *v != OfflineWindow::Invalid,
+                OfflineWindow::default(),
+            );
+        }
+        record_kinds::PREF_TRANSLATION => {
+            let t = &current.translation;
+            sanitize_thinking_level_map(obj, "reasoning");
+            sanitize_service_route(obj, "route", &t.route);
+            sanitize_optional_enum_str::<TranslationProviderId>(obj, "provider", &t.provider);
+            sanitize_optional_enum_str::<TranslationProviderId>(
+                obj,
+                "consentedProvider",
+                &t.consented_provider,
+            );
+            if let Some(code) = obj
+                .get("targetLanguage")
+                .and_then(serde_json::Value::as_str)
+                && !code.is_empty()
+                && code.len() <= 32
+                && !code.chars().any(char::is_control)
+                && code != "auto"
+                && !crate::translate::languages::is_target(code)
+            {
+                obj.insert(
+                    "targetLanguage".to_owned(),
+                    serde_json::Value::String(t.target_language.clone()),
+                );
+            }
+            sanitize_enum_str(
+                obj,
+                "comparisonLayout",
+                &t.comparison_layout,
+                |_| true,
+                TranslationComparisonLayout::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "comparisonStyle",
+                &t.comparison_style,
+                |_| true,
+                TranslationComparisonStyle::default(),
+            );
+        }
+        record_kinds::PREF_ASSISTANT => {
+            let a = &current.assistant;
+            sanitize_thinking_level_map(obj, "reasoning");
+            sanitize_thinking_level_map(obj, "summaryReasoning");
+            if let Some(v) = obj.get_mut("model") {
+                sanitize_ai_model_ref(v);
+            }
+            if let Some(v) = obj.get_mut("summaryModel") {
+                sanitize_ai_model_ref(v);
+            }
+            sanitize_enum_str(
+                obj,
+                "organize",
+                &a.organize,
+                |_| true,
+                AssistantMode::default(),
+            );
+            sanitize_enum_str(
+                obj,
+                "aiDrafts",
+                &a.ai_drafts,
+                |_| true,
+                AssistantMode::default(),
+            );
+            sanitize_enum_str(obj, "send", &a.send, |_| true, AssistantSendMode::default());
+            if let Some(summary) = obj
+                .get_mut("summary")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                sanitize_enum_str(
+                    summary,
+                    "style",
+                    &a.summary.style,
+                    |_| true,
+                    SummaryStyle::default(),
+                );
+                if let Some(lang) = summary.get("language")
+                    && let Some(mode) = lang.as_object().and_then(|m| m.get("mode"))
+                    && mode.is_string()
+                {
+                    let needs_fallback =
+                        match serde_json::from_value::<SummaryLanguage>(lang.clone()) {
+                            Err(_) => true,
+                            Ok(SummaryLanguage::Fixed { code }) => {
+                                !code.is_empty()
+                                    && code.len() <= 32
+                                    && !code.chars().any(char::is_control)
+                                    && !crate::translate::languages::is_target(&code)
+                            }
+                            Ok(SummaryLanguage::Interface | SummaryLanguage::Original) => false,
+                        };
+                    if needs_fallback && let Ok(fb) = serde_json::to_value(&a.summary.language) {
+                        summary.insert("language".to_owned(), fb);
+                    }
+                }
+            }
+        }
+        record_kinds::PREF_AI => {
+            sanitize_service_route(obj, "route", &current.ai.route);
+            if let Some(v) = obj.get_mut("defaultModel") {
+                sanitize_ai_model_ref(v);
+            }
+            if let Some(v) = obj.get_mut("translationModel") {
+                sanitize_ai_model_ref(v);
+            }
+            let mut dropped_conn_ids: HashSet<String> = HashSet::new();
+            if let Some(conns) = obj
+                .get_mut("connections")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                conns.retain_mut(|entry| {
+                    let Some(conn_obj) = entry.as_object_mut() else {
+                        return true;
+                    };
+                    if let Some(models) = conn_obj
+                        .get_mut("models")
+                        .and_then(serde_json::Value::as_array_mut)
+                    {
+                        for m in models.iter_mut() {
+                            if let Some(m_obj) = m.as_object_mut() {
+                                sanitize_ai_thinking_override(m_obj);
+                            }
+                        }
+                    }
+                    if is_valid_unknown_protocol_ai_connection(conn_obj) {
+                        if let Some(cid) = conn_obj.get("id").and_then(serde_json::Value::as_str) {
+                            dropped_conn_ids.insert(cid.to_owned());
+                        }
+                        return false;
+                    }
+                    true
+                });
+            }
+            if !dropped_conn_ids.is_empty() {
+                for mkey in ["defaultModel", "translationModel"] {
+                    if obj
+                        .get(mkey)
+                        .and_then(serde_json::Value::as_object)
+                        .and_then(|m| m.get("connectionId"))
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|cid| dropped_conn_ids.contains(cid))
+                    {
+                        obj.insert(mkey.to_owned(), serde_json::Value::Null);
+                    }
+                }
+            }
+        }
+        record_kinds::PREF_NETWORK => {
+            sanitize_default_network_route(obj, "route", &current.network.route);
+        }
+        _ => {}
+    }
+}
+
+fn sanitize_thinking_level_map(obj: &mut serde_json::Map<String, serde_json::Value>, key: &str) {
+    let Some(map) = obj.get_mut(key).and_then(serde_json::Value::as_object_mut) else {
+        return;
+    };
+    for val in map.values_mut() {
+        let is_enum_like = val.is_string() || val.as_object().is_some_and(|m| m.len() == 1);
+        if is_enum_like && serde_json::from_value::<crate::ai::ThinkingLevel>(val.clone()).is_err()
+        {
+            *val = serde_json::Value::String("default".to_owned());
+        }
+    }
+}
+
+fn sanitize_ai_model_ref(val: &mut serde_json::Value) {
+    let Some(efforts) = val
+        .as_object_mut()
+        .and_then(|m| m.get_mut("reasoning"))
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|r| r.get_mut("capabilities"))
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|c| c.get_mut("efforts"))
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    efforts.retain(|item| {
+        !item.is_string()
+            || serde_json::from_value::<crate::ai::ThinkingLevel>(item.clone()).is_ok()
+    });
+}
+
+fn sanitize_ai_thinking_override(model_obj: &mut serde_json::Map<String, serde_json::Value>) {
+    let mut remove_thinking = false;
+    if let Some(t_obj) = model_obj
+        .get_mut("thinking")
+        .and_then(serde_json::Value::as_object_mut)
+        && let Some(mode) = t_obj.get("mode").and_then(serde_json::Value::as_str)
+    {
+        match mode {
+            "unsupported" | "toggle" | "budget" => {}
+            "effort" => {
+                if let Some(levels) = t_obj
+                    .get_mut("levels")
+                    .and_then(serde_json::Value::as_array_mut)
+                {
+                    levels.retain(|item| {
+                        !item.is_string()
+                            || serde_json::from_value::<crate::ai::ThinkingLevel>(item.clone())
+                                .is_ok_and(|lvl| {
+                                    !matches!(
+                                        lvl,
+                                        crate::ai::ThinkingLevel::Default
+                                            | crate::ai::ThinkingLevel::Enabled
+                                            | crate::ai::ThinkingLevel::Budget(_)
+                                    )
+                                })
+                    });
+                }
+            }
+            _ => {
+                remove_thinking = true;
+            }
+        }
+    }
+    if remove_thinking {
+        model_obj.remove("thinking");
+    }
+}
+
+fn sanitize_service_route(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    fallback: &ServiceRoute,
+) {
+    let Some(r) = obj.get(key).and_then(serde_json::Value::as_object) else {
+        return;
+    };
+    let Some(kind_str) = r.get("kind").and_then(serde_json::Value::as_str) else {
+        return;
+    };
+    let unknown_kind = !matches!(kind_str, "inherit" | "direct" | "proxy");
+    let unknown_proxy_kind = kind_str == "proxy"
+        && r.get("proxyKind").is_some_and(|pk| {
+            pk.is_string()
+                && serde_json::from_value::<crate::accounts::types::ProxyKind>(pk.clone()).is_err()
+        });
+    if (unknown_kind || unknown_proxy_kind)
+        && let Ok(fb) = serde_json::to_value(fallback)
+    {
+        obj.insert(key.to_owned(), fb);
+    }
+}
+
+fn sanitize_default_network_route(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    fallback: &crate::settings::DefaultNetworkRoute,
+) {
+    let Some(r) = obj.get(key).and_then(serde_json::Value::as_object) else {
+        return;
+    };
+    let Some(kind_str) = r.get("kind").and_then(serde_json::Value::as_str) else {
+        return;
+    };
+    let unknown_kind = !matches!(kind_str, "system" | "direct" | "custom");
+    let unknown_proxy_kind = kind_str == "custom"
+        && r.get("proxyKind").is_some_and(|pk| {
+            pk.is_string()
+                && serde_json::from_value::<crate::accounts::types::ProxyKind>(pk.clone()).is_err()
+        });
+    if (unknown_kind || unknown_proxy_kind)
+        && let Ok(fb) = serde_json::to_value(fallback)
+    {
+        obj.insert(key.to_owned(), fb);
+    }
+}
+
+/// Decodes `PREF_APPEARANCE` from any supported client generation (`mobile-v0.1.0-beta.1`,
+/// `v0.10.0`, or `v0.10.1+`), preserving newer local fields when an older writer omits them,
+/// falling back unrecognized future string enum values to local values, and extracting
+/// unknown future top-level keys into the opaque map.
+fn decode_synced_appearance(
+    bytes: &[u8],
+    current_settings: &AppSettings,
+) -> Result<(AppearanceSettings, Option<serde_json::Value>), AppError> {
+    let current_local = &current_settings.appearance;
+    let raw_val: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+    let Some(map) = raw_val.as_object() else {
+        return Err(AppError::new(ErrorCode::SyncCorruptData));
+    };
+    if let Some(raw_fqr) = map.get("foldQuotedReplies")
+        && !raw_fqr.is_boolean()
+        && !raw_fqr.is_string()
+    {
+        return Err(AppError::new(ErrorCode::SyncCorruptData));
+    }
+    let resolved_mode = match (map.get("foldQuotedReplies"), map.get("quoteFoldMode")) {
+        // Explicit boolean `false` from any generation always means `Never` (even if an
+        // older client carried forward a stale `quoteFoldMode` key).
+        (Some(serde_json::Value::Bool(false)), _) => QuoteFoldMode::Never,
+        (_, Some(serde_json::Value::String(mode_str))) => {
+            parse_quote_fold_mode_str(mode_str, current_local.fold_quoted_replies)
+        }
+        (_, Some(_)) => return Err(AppError::new(ErrorCode::SyncCorruptData)),
+        // Legacy boolean `true` without `quoteFoldMode` (e.g. `mobile-v0.1.0-beta.1`):
+        // preserve `ConversationOnly` if the local device already chose it.
+        (Some(serde_json::Value::Bool(true)), None) => {
+            if current_local.fold_quoted_replies == QuoteFoldMode::ConversationOnly {
+                QuoteFoldMode::ConversationOnly
+            } else {
+                QuoteFoldMode::Always
+            }
+        }
+        // Desktop `v0.10.0` / hybrid `v0.10.1+` string wire format.
+        (Some(serde_json::Value::String(mode_str)), None) => {
+            parse_quote_fold_mode_str(mode_str, current_local.fold_quoted_replies)
+        }
+        (Some(_), None) => return Err(AppError::new(ErrorCode::SyncCorruptData)),
+        (None, None) => QuoteFoldMode::Always,
+    };
+    let mut normalized_val = raw_val.clone();
+    if let Some(obj) = normalized_val.as_object_mut() {
+        obj.insert(
+            "foldQuotedReplies".to_owned(),
+            serde_json::Value::Bool(true),
+        );
+        sanitize_unknown_pref_enum_strings(record_kinds::PREF_APPEARANCE, obj, current_settings);
+    }
+    let mut parsed: AppearanceSettings = serde_json::from_value(normalized_val)
+        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+    parsed.fold_quoted_replies = resolved_mode;
+    if !map.contains_key("windowTranslucency") {
+        parsed.window_translucency = current_local.window_translucency;
+    }
+    let opaque = extract_pref_opaque_fields(record_kinds::PREF_APPEARANCE, map);
+    Ok((parsed, opaque))
+}
+
+fn decode_synced_now(
+    bytes: &[u8],
+    current_settings: &AppSettings,
+) -> Result<(NowSettings, Option<serde_json::Value>), AppError> {
+    let current_local = &current_settings.now;
+    let raw_val: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+    let Some(map) = raw_val.as_object() else {
+        return Err(AppError::new(ErrorCode::SyncCorruptData));
+    };
+    let mut normalized_val = raw_val.clone();
+    if let Some(obj) = normalized_val.as_object_mut() {
+        sanitize_unknown_pref_enum_strings(record_kinds::PREF_NOW, obj, current_settings);
+    }
+    let mut parsed: NowSettings = serde_json::from_value(normalized_val)
+        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+    // Older pre-ambient writers (e.g. `mobile-v0.1.0-beta.1`) omit `ambientMode` entirely;
+    // keep the local device's ambient backdrop settings intact instead of resetting to default.
+    if !map.contains_key("ambientMode") {
+        parsed.ambient_mode = current_local.ambient_mode;
+        parsed.ambient_scene = current_local.ambient_scene.clone();
+    }
+    let opaque = extract_pref_opaque_fields(record_kinds::PREF_NOW, map);
+    Ok((parsed, opaque))
+}
+
+fn is_valid_unknown_protocol_ai_connection(
+    conn_obj: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    let has_unknown_proto_str = conn_obj.get("protocol").is_some_and(|p| {
+        p.is_string() && serde_json::from_value::<crate::ai::AiProtocol>(p.clone()).is_err()
+    });
+    if !has_unknown_proto_str {
+        return false;
+    }
+    let id_ok = conn_obj
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|s| Uuid::parse_str(s).is_ok());
+    let name_ok = conn_obj
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty() && !s.chars().any(char::is_control));
+    let url_ok = conn_obj
+        .get("baseUrl")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|u| crate::ai::validation::normalize_base_url(u).is_some());
+    let proxy_ok = conn_obj
+        .get("useProxy")
+        .is_some_and(serde_json::Value::is_boolean);
+    id_ok && name_ok && url_ok && proxy_ok
+}
+
+fn decode_synced_ai(
+    bytes: &[u8],
+    current_settings: &AppSettings,
+) -> Result<
+    (
+        AiSettings,
+        Option<serde_json::Value>,
+        Option<StoredAiOpaqueProjection>,
+    ),
+    AppError,
+> {
+    let raw_val: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+    let Some(map) = raw_val.as_object() else {
+        return Err(AppError::new(ErrorCode::SyncCorruptData));
+    };
+
+    let mut opaque_conns: Vec<serde_json::Value> = Vec::new();
+    let mut opaque_conn_ids: HashSet<String> = HashSet::new();
+    if let Some(conns) = map.get("connections").and_then(serde_json::Value::as_array) {
+        for entry in conns {
+            if let Some(conn_obj) = entry.as_object()
+                && is_valid_unknown_protocol_ai_connection(conn_obj)
+                && let Some(cid) = conn_obj.get("id").and_then(serde_json::Value::as_str)
+                && opaque_conn_ids.insert(cid.to_owned())
+            {
+                opaque_conns.push(entry.clone());
+            }
+        }
+    }
+    let extract_opaque_model = |key: &str| -> Option<serde_json::Value> {
+        let val = map.get(key)?;
+        let m_obj = val.as_object()?;
+        let cid = m_obj.get("connectionId")?.as_str()?;
+        let model_id_ok = m_obj
+            .get("modelId")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        let name_ok = m_obj
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        (opaque_conn_ids.contains(cid) && model_id_ok && name_ok).then(|| val.clone())
+    };
+    let ai_opaque = StoredAiOpaqueProjection {
+        connections: opaque_conns,
+        default_model: extract_opaque_model("defaultModel"),
+        translation_model: extract_opaque_model("translationModel"),
+    };
+    let ai_opaque_opt = (!ai_opaque.is_empty()).then_some(ai_opaque);
+
+    let mut normalized_val = raw_val.clone();
+    if let Some(obj) = normalized_val.as_object_mut() {
+        sanitize_unknown_pref_enum_strings(record_kinds::PREF_AI, obj, current_settings);
+    }
+    let parsed: AiSettings = serde_json::from_value(normalized_val)
+        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+    let opaque = extract_pref_opaque_fields(record_kinds::PREF_AI, map);
+    Ok((parsed, opaque, ai_opaque_opt))
+}
+
+fn decode_generic_pref<T: serde::de::DeserializeOwned>(
+    kind: &str,
+    bytes: &[u8],
+    current_settings: &AppSettings,
+) -> Result<(T, Option<serde_json::Value>), AppError> {
+    let raw_val: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+    let Some(map) = raw_val.as_object() else {
+        return Err(AppError::new(ErrorCode::SyncCorruptData));
+    };
+    let mut normalized_val = raw_val.clone();
+    if let Some(obj) = normalized_val.as_object_mut() {
+        sanitize_unknown_pref_enum_strings(kind, obj, current_settings);
+    }
+    let parsed: T = serde_json::from_value(normalized_val)
+        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+    let opaque = extract_pref_opaque_fields(kind, map);
+    Ok((parsed, opaque))
+}
+
+fn compute_remotely_tombstoned_accounts(
+    existing_rows: &HashMap<String, E2eeSyncRecordRow>,
+    account_aliases: &BTreeMap<String, String>,
+    pending_rebound_accounts: &BTreeSet<String>,
+) -> HashSet<String> {
+    let mut tombstoned: HashSet<String> = existing_rows
+        .values()
+        .filter(|r| r.kind == record_kinds::ACCOUNT && r.deleted && !r.dirty)
+        .map(|r| r.record_id.clone())
+        .collect();
+    // If a local account was remotely tombstoned under its own UUID and later rebound
+    // via `account_aliases` to a newly re-added remote vault account UUID that has NOT
+    // yet been applied locally, suppress both IDs during collection so the re-added
+    // remote account wins cleanly instead of being overwritten by a fresh local HLC.
+    for (local_id, vault_id) in account_aliases {
+        let local_key = format!("{}:{local_id}", record_kinds::ACCOUNT);
+        let vault_key = format!("{}:{vault_id}", record_kinds::ACCOUNT);
+        let local_tombstoned = existing_rows
+            .get(&local_key)
+            .is_some_and(|r| r.deleted && !r.dirty);
+        let vault_live = existing_rows.get(&vault_key).is_some_and(|r| !r.deleted);
+        if (local_tombstoned || pending_rebound_accounts.contains(vault_id)) && !vault_live {
+            tombstoned.insert(local_id.clone());
+            tombstoned.insert(vault_id.clone());
+        }
+    }
+    tombstoned
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WireAiItem<'a, T> {
+    Known(&'a T),
+    Opaque(&'a serde_json::Value),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncedAiWire<'a> {
+    connections: Vec<WireAiItem<'a, crate::ai::AiConnection>>,
+    default_model: Option<WireAiItem<'a, crate::ai::AiModelRef>>,
+    translation_model: Option<WireAiItem<'a, crate::ai::AiModelRef>>,
+    route: &'a ServiceRoute,
+}
+
+/// Single canonical projection for every JSON-object preference singleton.
+///
+/// Called by BOTH `collect_local_records` and `apply_remote_winners_inner` (post-apply
+/// `payload_hash` computation) so local tracking hashes always match the next collection
+/// byte-for-byte with zero spurious HLC ticks.
+#[allow(clippy::too_many_arguments)]
+fn project_pref_record_bytes(
+    kind: &str,
+    s: &AppSettings,
+    storage: &crate::storage::Storage,
+    categories: &E2eeSyncCategories,
+    account_aliases: &BTreeMap<String, String>,
+    remotely_tombstoned_accounts: &HashSet<String>,
+    opaque: Option<&serde_json::Value>,
+    ai_opaque: Option<&StoredAiOpaqueProjection>,
+) -> Result<Vec<u8>, AppError> {
+    let map_account_id = |local_id: &str| -> String {
+        account_aliases
+            .get(local_id)
+            .cloned()
+            .unwrap_or_else(|| local_id.to_owned())
+    };
+    let is_remote_account = |id: &str| {
+        !storage
+            .account_backend(id)
+            .ok()
+            .is_some_and(|b| b.backend == crate::accounts::backend::MailBackend::Local)
+    };
+
+    let mut bytes = match kind {
+        record_kinds::PREF_NETWORK => {
+            serde_json::to_vec(&s.network).map_err(|_| AppError::new(ErrorCode::Internal))?
+        }
+        record_kinds::PREF_OFFLINE => serde_json::to_vec(&SyncedPrefOfflinePayload {
+            offline_window: match s.mail.offline_window {
+                OfflineWindow::Invalid => OfflineWindow::Off,
+                valid => valid,
+            },
+        })
+        .map_err(|_| AppError::new(ErrorCode::Internal))?,
+        record_kinds::PREF_GENERAL => {
+            let mut general = s.general.clone();
+            // Normalize strictly device-local desktop lifecycle fields so local
+            // toggles never produce phantom `PREF_GENERAL` dirty diffs.
+            general.download_directory = None;
+            general.auto_update = true;
+            general.update_source = UpdateSource::Github;
+            general.close_behavior = CloseBehavior::Ask;
+            general.release_ui_in_background = false;
+            general.linux_graphics_compatibility = false;
+            general.show_menu_bar_icon = true;
+            general.show_menu_bar_unread_count = true;
+            general.hide_dock_in_background = false;
+            general.silent_start = false;
+            serde_json::to_vec(&general).map_err(|_| AppError::new(ErrorCode::Internal))?
+        }
+        record_kinds::PREF_APPEARANCE => encode_synced_appearance_bytes(&s.appearance)?,
+        record_kinds::PREF_MAIL => {
+            let mut mail_for_sync = s.mail.clone();
+            mail_for_sync.offline_window = OfflineWindow::Off;
+            serde_json::to_vec(&mail_for_sync).map_err(|_| AppError::new(ErrorCode::Internal))?
+        }
+        record_kinds::PREF_SECURITY => {
+            serde_json::to_vec(&s.security).map_err(|_| AppError::new(ErrorCode::Internal))?
+        }
+        record_kinds::PREF_COMPOSE => {
+            let mut compose = s.compose.clone();
+            if !compose.default_account_id.is_empty() {
+                compose.default_account_id = map_account_id(&compose.default_account_id);
+            }
+            serde_json::to_vec(&compose).map_err(|_| AppError::new(ErrorCode::Internal))?
+        }
+        record_kinds::PREF_TRANSLATION => {
+            let mut translation = s.translation.clone();
+            if !categories.network_routes {
+                translation.route = ServiceRoute::Inherit;
+            }
+            serde_json::to_vec(&translation).map_err(|_| AppError::new(ErrorCode::Internal))?
+        }
+        record_kinds::PREF_ASSISTANT => {
+            let mut assistant = s.assistant.clone();
+            assistant.excluded_accounts = assistant
+                .excluded_accounts
+                .into_iter()
+                .map(|id| map_account_id(&id))
+                .collect();
+            serde_json::to_vec(&assistant).map_err(|_| AppError::new(ErrorCode::Internal))?
+        }
+        record_kinds::PREF_NOW => {
+            serde_json::to_vec(&s.now).map_err(|_| AppError::new(ErrorCode::Internal))?
+        }
+        record_kinds::PREF_AI => {
+            let mut ai = s.ai.clone();
+            if !categories.network_routes {
+                ai.route = ServiceRoute::Inherit;
+            }
+            if let Some(proj) = ai_opaque.filter(|p| !p.is_empty()) {
+                let known_ids: HashSet<&str> =
+                    ai.connections.iter().map(|c| c.id.as_str()).collect();
+                let mut active_opaque_ids: HashSet<&str> = HashSet::new();
+                let mut wire_conns: Vec<WireAiItem<'_, crate::ai::AiConnection>> =
+                    ai.connections.iter().map(WireAiItem::Known).collect();
+                for raw_conn in &proj.connections {
+                    if let Some(cid) = raw_conn
+                        .as_object()
+                        .and_then(|o| o.get("id"))
+                        .and_then(serde_json::Value::as_str)
+                        && !known_ids.contains(cid)
+                        && active_opaque_ids.insert(cid)
+                    {
+                        wire_conns.push(WireAiItem::Opaque(raw_conn));
+                    }
+                }
+                let default_model = if let Some(dm) = ai.default_model.as_ref() {
+                    Some(WireAiItem::Known(dm))
+                } else {
+                    proj.default_model
+                        .as_ref()
+                        .filter(|v| {
+                            v.as_object()
+                                .and_then(|m| m.get("connectionId"))
+                                .and_then(serde_json::Value::as_str)
+                                .is_some_and(|cid| active_opaque_ids.contains(cid))
+                        })
+                        .map(WireAiItem::Opaque)
+                };
+                let translation_model = if let Some(tm) = ai.translation_model.as_ref() {
+                    Some(WireAiItem::Known(tm))
+                } else {
+                    proj.translation_model
+                        .as_ref()
+                        .filter(|v| {
+                            v.as_object()
+                                .and_then(|m| m.get("connectionId"))
+                                .and_then(serde_json::Value::as_str)
+                                .is_some_and(|cid| active_opaque_ids.contains(cid))
+                        })
+                        .map(WireAiItem::Opaque)
+                };
+                let wire = SyncedAiWire {
+                    connections: wire_conns,
+                    default_model,
+                    translation_model,
+                    route: &ai.route,
+                };
+                serde_json::to_vec(&wire).map_err(|_| AppError::new(ErrorCode::Internal))?
+            } else {
+                serde_json::to_vec(&ai).map_err(|_| AppError::new(ErrorCode::Internal))?
+            }
+        }
+        record_kinds::ACCOUNT_ORDER => {
+            let mut mapped_order = Vec::new();
+            let mut seen_order = HashSet::new();
+            for id in &s.layout.account_order {
+                if !is_remote_account(id) {
+                    continue;
+                }
+                let mapped = map_account_id(id);
+                if remotely_tombstoned_accounts.contains(&mapped) {
+                    continue;
+                }
+                if seen_order.insert(mapped.clone()) {
+                    mapped_order.push(mapped);
+                }
+            }
+            serde_json::to_vec(&SyncedAccountOrderPayload {
+                account_ids: mapped_order,
+            })
+            .map_err(|_| AppError::new(ErrorCode::Internal))?
+        }
+        record_kinds::PREF_SIDEBAR => {
+            let mut pinned_items = Vec::new();
+            for token in &s.layout.sidebar.pinned_order {
+                if let Some(tag_id) = token.strip_prefix("tag:") {
+                    pinned_items.push(SyncedPinnedItem::Tag {
+                        id: tag_id.to_owned(),
+                    });
+                } else if let Some(folder_id) = token.strip_prefix("folder:")
+                    && let Ok(Some((acct_id, remote_name))) = storage.remote_folder_by_id(folder_id)
+                {
+                    let mapped = map_account_id(&acct_id);
+                    if !remotely_tombstoned_accounts.contains(&mapped) {
+                        pinned_items.push(SyncedPinnedItem::Folder {
+                            account_id: mapped,
+                            remote_name,
+                        });
+                    }
+                }
+            }
+            let sidebar_payload = SyncedSidebarPayload {
+                header: s.layout.sidebar.header.clone(),
+                main: s.layout.sidebar.main.clone(),
+                more: s.layout.sidebar.more.clone(),
+                hidden: s.layout.sidebar.hidden.clone(),
+                sections: s.layout.sidebar.sections.clone(),
+                hide_tags_section: s.layout.sidebar.hide_tags_section,
+                pinned_tag_ids: s.layout.sidebar.pinned_tag_ids.clone(),
+                pinned_items,
+            };
+            serde_json::to_vec(&sidebar_payload).map_err(|_| AppError::new(ErrorCode::Internal))?
+        }
+        record_kinds::PREF_ALERT_RULES => {
+            let mut muted_accounts: Vec<String> = s
+                .notifications
+                .muted_accounts
+                .iter()
+                .filter(|id| is_remote_account(id))
+                .map(|id| map_account_id(id))
+                .filter(|id| !remotely_tombstoned_accounts.contains(id))
+                .collect();
+            muted_accounts.sort();
+            muted_accounts.dedup();
+            let mut badge_excluded_accounts: Vec<String> = s
+                .badge
+                .excluded_accounts
+                .iter()
+                .filter(|id| is_remote_account(id))
+                .map(|id| map_account_id(id))
+                .filter(|id| !remotely_tombstoned_accounts.contains(id))
+                .collect();
+            badge_excluded_accounts.sort();
+            badge_excluded_accounts.dedup();
+            let alert_rules = SyncedAlertRulesPayload {
+                muted_accounts,
+                muted_senders: s.notifications.muted_senders.clone(),
+                notification_scope: s.notifications.effective_scope(),
+                badge_excluded_accounts,
+                badge_include_reminders: s.badge.include_reminders,
+            };
+            serde_json::to_vec(&alert_rules).map_err(|_| AppError::new(ErrorCode::Internal))?
+        }
+        _ => return Err(AppError::new(ErrorCode::Internal)),
+    };
+
+    append_pref_opaque_fields(kind, &mut bytes, opaque)?;
+    Ok(bytes)
+}
+
+/// Validates wire syntax, cryptographic payloads, storage domain invariants,
+/// and scratch `AppSettings` normalization for every decrypted non-deleted
+/// record BEFORE any BlobStore, SQLite, SettingsStore, or SecretStore mutation
+/// occurs (Fail-Closed).
+fn prevalidate_wire_payloads(
+    decrypted: &[(String, SyncRecordEnvelope, Zeroizing<Vec<u8>>)],
+    categories: &E2eeSyncCategories,
+    current_settings: &AppSettings,
+    storage: &crate::storage::Storage,
+    account_id_remap: &HashMap<String, String>,
+    remote_has_pref_offline: bool,
+) -> Result<(), AppError> {
+    let mut pref_general: Option<GeneralSettings> = None;
+    let mut pref_appearance: Option<AppearanceSettings> = None;
+    let mut pref_mail: Option<MailSettings> = None;
+    let mut pref_security: Option<SecuritySettings> = None;
+    let mut pref_compose: Option<ComposeSettings> = None;
+    let mut pref_translation: Option<TranslationSettings> = None;
+    let mut pref_assistant: Option<AssistantSettings> = None;
+    let mut pref_now: Option<NowSettings> = None;
+    let mut pref_ai: Option<AiSettings> = None;
+    let mut pref_network: Option<NetworkSettings> = None;
+    let mut pref_offline: Option<OfflineWindow> = None;
+    let mut pref_account_order: Option<SyncedAccountOrderPayload> = None;
+    let mut pref_alert_rules: Option<SyncedAlertRulesPayload> = None;
+
+    for (_key, env, plain) in decrypted {
+        if env.deleted {
+            continue;
+        }
+        match env.kind.as_str() {
+            record_kinds::ACCOUNT => {
+                serde_json::from_slice::<SyncedAccountPayload>(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            }
+            record_kinds::SENDER_IDENTITY => {
+                serde_json::from_slice::<SyncedIdentityPayload>(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            }
+            record_kinds::IDENTITY_DISMISSAL => {
+                serde_json::from_slice::<SyncedIdentityDismissalPayload>(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            }
+            record_kinds::SIGNATURE => {
+                serde_json::from_slice::<SyncedSignaturePayload>(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            }
+            record_kinds::SIGNATURE_BINDING => {
+                let p: SyncedSignatureBindingPayload = serde_json::from_slice(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                if !matches!(p.scope.as_str(), "account" | "identity") {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+            }
+            record_kinds::SIGNATURE_REPLY_BINDING => {
+                let p: SyncedSignatureBindingPayload = serde_json::from_slice(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                let valid = match p.scope.as_str() {
+                    "global" => matches!(
+                        (p.mode.as_str(), p.signature_id.is_some()),
+                        ("none", false) | ("specific", true)
+                    ),
+                    "account" => matches!(
+                        (p.mode.as_str(), p.signature_id.is_some()),
+                        ("followGlobal" | "sameAsNew" | "none", false) | ("specific", true)
+                    ),
+                    "identity" => matches!(
+                        (p.mode.as_str(), p.signature_id.is_some()),
+                        ("followAccount" | "sameAsNew" | "none", false) | ("specific", true)
+                    ),
+                    _ => false,
+                };
+                if !valid {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+            }
+            record_kinds::TEMPLATE => {
+                serde_json::from_slice::<SyncedTemplatePayload>(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            }
+            record_kinds::TEMPLATE_BINDING => {
+                let p: SyncedTemplateBindingPayload = serde_json::from_slice(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                let valid = match p.scope.as_str() {
+                    "default" => true,
+                    "account" | "identity" => p.target_id.is_some(),
+                    _ => false,
+                };
+                if !valid {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+            }
+            record_kinds::MAIL_CATEGORY => {
+                let p: crate::storage::categories::SyncedMailCategoryPayload =
+                    serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                crate::storage::categories::validate_synced_mail_category(&p)?;
+            }
+            record_kinds::MAIL_TAG => {
+                let p: SyncedMailTagPayload = serde_json::from_slice(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                let name = p.name.trim();
+                let color = p.color.trim().to_ascii_lowercase();
+                let valid_uuid = Uuid::parse_str(&p.id).is_ok() && p.id.len() == 36;
+                let valid_name = !name.is_empty() && name.chars().count() <= 64 && name.len() <= 64;
+                let valid_color = color.len() == 7
+                    && color.starts_with('#')
+                    && color[1..]
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+                if !valid_uuid || !valid_name || !valid_color {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+            }
+            record_kinds::MESSAGE_TAG => {
+                serde_json::from_slice::<SyncedMessageTagPayload>(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            }
+            record_kinds::SENDER_RULE => {
+                let p: SyncedSenderRulePayload = serde_json::from_slice(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                let addr = p.address.trim();
+                if addr.is_empty() || (p.is_priority && p.is_blocked) {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+            }
+            record_kinds::MAIL_RULE => {
+                let p: SyncedMailRulePayload = serde_json::from_slice(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                crate::storage::rules::validate_synced_mail_rule(&p)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                if let Some(acct_id) = p.account_id.as_deref() {
+                    let target_acct = account_id_remap
+                        .get(acct_id)
+                        .map(String::as_str)
+                        .unwrap_or(acct_id);
+                    if storage
+                        .account_backend(target_acct)
+                        .ok()
+                        .is_some_and(|b| b.backend == crate::accounts::backend::MailBackend::Local)
+                    {
+                        return Err(AppError::new(ErrorCode::SyncCorruptData));
+                    }
+                }
+            }
+            record_kinds::CONTACT_GROUP => {
+                let p: SyncedContactGroupPayload = serde_json::from_slice(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                let name = p.name.trim();
+                if p.id.trim().is_empty()
+                    || name.is_empty()
+                    || name.chars().count() > crate::contacts::MAX_CONTACT_GROUP_NAME_CHARS
+                    || name.chars().any(char::is_control)
+                {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+            }
+            record_kinds::CONTACT => {
+                let p: SyncedContactPayload = serde_json::from_slice(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                let display_name = p.display_name.trim();
+                if p.id.trim().is_empty()
+                    || display_name.is_empty()
+                    || display_name.chars().count()
+                        > crate::contacts::MAX_CONTACT_DISPLAY_NAME_CHARS
+                    || display_name.chars().any(char::is_control)
+                    || p.emails.is_empty()
+                    || p.emails.len() > crate::contacts::MAX_CONTACT_EMAILS
+                {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+                let check_field = |raw: &str, max: usize, allow_newlines: bool| -> bool {
+                    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+                    let trimmed = normalized.trim();
+                    let invalid = if allow_newlines {
+                        trimmed
+                            .chars()
+                            .any(|c| c.is_control() && c != '\n' && c != '\t')
+                    } else {
+                        trimmed.chars().any(char::is_control)
+                    };
+                    trimmed.chars().count() <= max && !invalid
+                };
+                if !check_field(&p.company, crate::contacts::MAX_CONTACT_FIELD_CHARS, false)
+                    || !check_field(&p.title, crate::contacts::MAX_CONTACT_FIELD_CHARS, false)
+                    || !check_field(&p.phone, crate::contacts::MAX_CONTACT_FIELD_CHARS, false)
+                    || !check_field(&p.notes, crate::contacts::MAX_CONTACT_NOTES_CHARS, true)
+                {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+                if let Some(extra) = p.vcard_extra.as_deref().filter(|v| !v.trim().is_empty())
+                    && (extra.len() > crate::contacts::MAX_VCARD_EXTRA_BYTES
+                        || serde_json::from_str::<Vec<String>>(extra).is_err())
+                {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+                for email in &p.emails {
+                    if crate::accounts::contacts::normalize_exact_sender_address(
+                        &email.address,
+                        "emails",
+                    )
+                    .is_err()
+                    {
+                        return Err(AppError::new(ErrorCode::SyncCorruptData));
+                    }
+                }
+            }
+            record_kinds::SENT_FOLDER_TARGET => {
+                let p: SyncedSentFolderTargetPayload = serde_json::from_slice(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                if !matches!(p.scope.as_str(), "account" | "identity") {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+            }
+            record_kinds::FOLDER_ROLE_OVERRIDE => {
+                let p: SyncedFolderRoleOverridePayload = serde_json::from_slice(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                if !matches!(
+                    p.role.as_str(),
+                    "sent" | "drafts" | "archive" | "junk" | "trash"
+                ) {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+            }
+            record_kinds::FOLDER_PREF => {
+                serde_json::from_slice::<SyncedFolderPrefPayload>(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            }
+            record_kinds::CONTACT_AGGREGATION => {
+                let p: SyncedContactAggregationPayload = serde_json::from_slice(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                let address = p.address.trim().to_ascii_lowercase();
+                if address.is_empty() || !address.contains('@') {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+                if !p.exempt
+                    && !p.sender_name_key.is_empty()
+                    && p.sender_name.as_deref().is_none_or(str::is_empty)
+                {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+            }
+            record_kinds::CONTACT_SUPPRESSION => {
+                let p: SyncedContactSuppressionPayload = serde_json::from_slice(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                let normalized = p.address.trim().to_ascii_lowercase();
+                if !normalized
+                    .split_once('@')
+                    .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty())
+                {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+            }
+            record_kinds::OPENPGP_KEY => {
+                let payload: SyncedOpenPgpKeyPayload = serde_json::from_slice(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                if payload.fingerprint != env.id {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+                let raw = B64
+                    .decode(&payload.public_key_b64)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                let parsed = crate::openpgp::public_from_bytes(&raw)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                let cleaned = crate::openpgp::clean(parsed)
+                    .ok_or_else(|| AppError::new(ErrorCode::SyncCorruptData))?;
+                if crate::openpgp::fingerprint_hex(&cleaned) != payload.fingerprint {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+            }
+            record_kinds::SECRET_OPENPGP if categories.openpgp && categories.secrets => {
+                let payload: SyncedOpenPgpSecretPayload = serde_json::from_slice(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                if payload.fingerprint != env.id {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+                let raw = Zeroizing::new(
+                    B64.decode(&payload.secret_key_b64)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?,
+                );
+                crate::openpgp::validate_synced_secret(&raw, &payload.fingerprint)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            }
+            record_kinds::OPENPGP_SENDER_KEY => {
+                let p: SyncedOpenPgpSenderKeyPayload = serde_json::from_slice(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                crate::openpgp::normalize_fingerprint(&p.fingerprint, "fingerprint")
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            }
+            record_kinds::ACCOUNT_ORDER => {
+                let (parsed, _) = decode_generic_pref::<SyncedAccountOrderPayload>(
+                    &env.kind,
+                    plain,
+                    current_settings,
+                )?;
+                pref_account_order = Some(parsed);
+            }
+            record_kinds::PREF_SIDEBAR => {
+                decode_generic_pref::<SyncedSidebarPayload>(&env.kind, plain, current_settings)?;
+            }
+            record_kinds::PREF_ALERT_RULES => {
+                let (parsed, _) = decode_generic_pref::<SyncedAlertRulesPayload>(
+                    &env.kind,
+                    plain,
+                    current_settings,
+                )?;
+                pref_alert_rules = Some(parsed);
+            }
+            record_kinds::PREF_GENERAL => {
+                let (parsed, _) =
+                    decode_generic_pref::<GeneralSettings>(&env.kind, plain, current_settings)?;
+                pref_general = Some(parsed);
+            }
+            record_kinds::PREF_APPEARANCE => {
+                let (parsed, _) = decode_synced_appearance(plain, current_settings)?;
+                pref_appearance = Some(parsed);
+            }
+            record_kinds::PREF_MAIL => {
+                let (parsed, _) =
+                    decode_generic_pref::<MailSettings>(&env.kind, plain, current_settings)?;
+                pref_mail = Some(parsed);
+            }
+            record_kinds::PREF_SECURITY => {
+                let (parsed, _) =
+                    decode_generic_pref::<SecuritySettings>(&env.kind, plain, current_settings)?;
+                pref_security = Some(parsed);
+            }
+            record_kinds::PREF_COMPOSE => {
+                let (parsed, _) =
+                    decode_generic_pref::<ComposeSettings>(&env.kind, plain, current_settings)?;
+                pref_compose = Some(parsed);
+            }
+            record_kinds::PREF_TRANSLATION => {
+                let (parsed, _) =
+                    decode_generic_pref::<TranslationSettings>(&env.kind, plain, current_settings)?;
+                pref_translation = Some(parsed);
+            }
+            record_kinds::PREF_ASSISTANT => {
+                let (parsed, _) =
+                    decode_generic_pref::<AssistantSettings>(&env.kind, plain, current_settings)?;
+                pref_assistant = Some(parsed);
+            }
+            record_kinds::PREF_NOW => {
+                let (parsed, _) = decode_synced_now(plain, current_settings)?;
+                pref_now = Some(parsed);
+            }
+            record_kinds::PREF_PROFILES => {
+                decode_profile_bytes(plain)?
+                    .normalized()
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            }
+            record_kinds::PREF_AI => {
+                let (parsed, _, _) = decode_synced_ai(plain, current_settings)?;
+                pref_ai = Some(parsed);
+            }
+            record_kinds::PREF_NETWORK if categories.network_routes => {
+                let (parsed, _) =
+                    decode_generic_pref::<NetworkSettings>(&env.kind, plain, current_settings)?;
+                pref_network = Some(parsed.sanitized());
+            }
+            record_kinds::PREF_OFFLINE if categories.offline_cache => {
+                let (parsed, _) = decode_generic_pref::<SyncedPrefOfflinePayload>(
+                    &env.kind,
+                    plain,
+                    current_settings,
+                )?;
+                pref_offline = Some(parsed.offline_window);
+            }
+            record_kinds::ACCOUNT_OFFLINE if categories.offline_cache => {
+                let raw: serde_json::Value = serde_json::from_slice(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                if let Some(v) = raw.as_object().and_then(|m| m.get("offlineWindow"))
+                    && !v.is_null()
+                    && !v.is_string()
+                {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+                serde_json::from_value::<SyncedAccountOfflinePayload>(raw)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            }
+            record_kinds::SECRET_ACCOUNT if categories.secrets => {
+                serde_json::from_slice::<AccountSecretPayload>(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            }
+            record_kinds::SECRET_IDENTITY_SMTP if categories.secrets => {
+                serde_json::from_slice::<IdentitySmtpSecretPayload>(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            }
+            record_kinds::SECRET_AI if categories.secrets => {
+                serde_json::from_slice::<AiSecretPayload>(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            }
+            record_kinds::SECRET_TRANSLATION if categories.secrets => {
+                serde_json::from_slice::<TranslationSecretPayload>(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            }
+            record_kinds::SECRET_NETWORK if categories.network_routes && categories.secrets => {
+                serde_json::from_slice::<NetworkSecretPayload>(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            }
+            _ => {}
+        }
+    }
+
+    let any_pref = pref_general.is_some()
+        || pref_appearance.is_some()
+        || pref_mail.is_some()
+        || pref_security.is_some()
+        || pref_compose.is_some()
+        || pref_translation.is_some()
+        || pref_assistant.is_some()
+        || pref_now.is_some()
+        || pref_ai.is_some()
+        || pref_network.is_some()
+        || pref_offline.is_some()
+        || pref_account_order.is_some()
+        || pref_alert_rules.is_some();
+
+    if any_pref {
+        let synced_offline_window = if !categories.offline_cache {
+            None
+        } else if let Some(explicit) = pref_offline {
+            Some(explicit)
+        } else if let Some(mail) = pref_mail.as_ref() {
+            if remote_has_pref_offline {
+                None
+            } else {
+                Some(mail.offline_window)
+            }
+        } else {
+            None
+        };
+        crate::settings::merge_synced_settings(
+            current_settings,
+            categories.network_routes,
+            synced_offline_window,
+            |app| {
+                if let Some(v) = pref_general {
+                    app.general = v;
+                }
+                if let Some(v) = pref_appearance {
+                    app.appearance = v;
+                }
+                if let Some(v) = pref_mail {
+                    app.mail = v;
+                }
+                if let Some(v) = pref_security {
+                    app.security = v;
+                }
+                if let Some(mut v) = pref_compose {
+                    if let Some(local_id) = account_id_remap.get(&v.default_account_id) {
+                        v.default_account_id = local_id.clone();
+                    }
+                    app.compose = v;
+                }
+                if let Some(mut v) = pref_translation {
+                    if !categories.network_routes {
+                        v.route = app.translation.route.clone();
+                    }
+                    app.translation = v;
+                }
+                if let Some(mut v) = pref_assistant {
+                    v.excluded_accounts = v
+                        .excluded_accounts
+                        .into_iter()
+                        .map(|id| account_id_remap.get(&id).cloned().unwrap_or(id))
+                        .collect();
+                    app.assistant = v;
+                }
+                if let Some(v) = pref_now {
+                    app.now = v;
+                }
+                if let Some(mut v) = pref_ai {
+                    if !categories.network_routes {
+                        v.route = app.ai.route.clone();
+                    }
+                    app.ai = v;
+                }
+                if let Some(v) = pref_network {
+                    app.network = v;
+                }
+                if let Some(order) = pref_account_order {
+                    let mut next_order = Vec::new();
+                    let mut seen = HashSet::new();
+                    for id in order.account_ids {
+                        let local_id = account_id_remap.get(&id).cloned().unwrap_or(id);
+                        if seen.insert(local_id.clone()) {
+                            next_order.push(local_id);
+                        }
+                    }
+                    for local_id in &app.layout.account_order {
+                        if seen.insert(local_id.clone()) {
+                            next_order.push(local_id.clone());
+                        }
+                    }
+                    app.layout.account_order = next_order;
+                }
+                if let Some(rules) = pref_alert_rules {
+                    app.notifications.muted_accounts = rules
+                        .muted_accounts
+                        .into_iter()
+                        .map(|id| account_id_remap.get(&id).cloned().unwrap_or(id))
+                        .collect();
+                    app.notifications.muted_senders = rules.muted_senders;
+                    app.notifications.scope = rules.notification_scope;
+                    app.notifications.priority_only =
+                        rules.notification_scope == NotificationScope::PriorityOnly;
+                    app.badge.excluded_accounts = rules
+                        .badge_excluded_accounts
+                        .into_iter()
+                        .map(|id| account_id_remap.get(&id).cloned().unwrap_or(id))
+                        .collect();
+                    app.badge.include_reminders = rules.badge_include_reminders;
+                }
+            },
+        )
+        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+    }
+
+    Ok(())
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -512,11 +2377,11 @@ pub(super) fn collect_local_records(
     // Accounts remotely tombstoned on another device are kept in local SQLite
     // for cached-mail safety, so do not re-export them as live unless the user
     // explicitly mutated them locally (`row.dirty == true`).
-    let remotely_tombstoned_accounts: HashSet<String> = existing_rows
-        .values()
-        .filter(|r| r.kind == record_kinds::ACCOUNT && r.deleted && !r.dirty)
-        .map(|r| r.record_id.clone())
-        .collect();
+    let remotely_tombstoned_accounts = compute_remotely_tombstoned_accounts(
+        &existing_rows,
+        account_aliases,
+        &state_row.config.pending_rebound_accounts,
+    );
     // OpenPGP keys holding a local private key are likewise preserved locally
     // when another device deletes its copy, so do not re-export them as live
     // unless the user explicitly mutates/re-imports them locally.
@@ -745,10 +2610,19 @@ pub(super) fn collect_local_records(
                 || !mapped_order.is_empty()
                 || existing_rows.get(&order_key).is_some_and(|r| !r.deleted)
             {
-                let bytes = serde_json::to_vec(&SyncedAccountOrderPayload {
-                    account_ids: mapped_order,
-                })
-                .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                let opaque = matches!(transfer, ProfileTransfer::Cloud(_))
+                    .then(|| state_row.config.pref_opaque_fields.get(&order_key))
+                    .flatten();
+                let bytes = project_pref_record_bytes(
+                    record_kinds::ACCOUNT_ORDER,
+                    &snap.settings,
+                    storage,
+                    categories,
+                    account_aliases,
+                    &remotely_tombstoned_accounts,
+                    opaque,
+                    None,
+                )?;
                 plain_entries.push((
                     record_kinds::ACCOUNT_ORDER.to_owned(),
                     "singleton".to_owned(),
@@ -1068,6 +2942,8 @@ pub(super) fn collect_local_records(
     }
 
     // 4. Preferences, opt-in Network Routes / Offline Cache & AI/Translation/Proxy secrets
+    let mut legacy_v010_appearance_hash: Option<String> = None;
+    let mut current_settings_for_appearance: Option<AppSettings> = None;
     if categories.preferences
         || categories.secrets
         || categories.network_routes
@@ -1075,9 +2951,36 @@ pub(super) fn collect_local_records(
     {
         let snap = settings.get()?;
         let s = &snap.settings;
+        let opaque_for = |kind: &str| -> Option<&serde_json::Value> {
+            if matches!(transfer, ProfileTransfer::Cloud(_)) {
+                let key = format!("{kind}:singleton");
+                state_row.config.pref_opaque_fields.get(&key)
+            } else {
+                None
+            }
+        };
+        if categories.preferences {
+            current_settings_for_appearance = Some(s.clone());
+            if opaque_for(record_kinds::PREF_APPEARANCE).is_none() {
+                legacy_v010_appearance_hash = serde_json::to_vec(&s.appearance)
+                    .ok()
+                    .map(|b| sha256_hex(&b));
+            }
+        }
+        let ai_opaque_ref = matches!(transfer, ProfileTransfer::Cloud(_))
+            .then_some(state_row.config.ai_opaque.as_ref())
+            .flatten();
         if categories.network_routes {
-            let bytes =
-                serde_json::to_vec(&s.network).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            let bytes = project_pref_record_bytes(
+                record_kinds::PREF_NETWORK,
+                s,
+                storage,
+                categories,
+                account_aliases,
+                &remotely_tombstoned_accounts,
+                opaque_for(record_kinds::PREF_NETWORK),
+                None,
+            )?;
             plain_entries.push((
                 record_kinds::PREF_NETWORK.to_owned(),
                 "singleton".to_owned(),
@@ -1085,14 +2988,16 @@ pub(super) fn collect_local_records(
             ));
         }
         if categories.offline_cache {
-            let payload = SyncedPrefOfflinePayload {
-                offline_window: match s.mail.offline_window {
-                    OfflineWindow::Invalid => OfflineWindow::Off,
-                    valid => valid,
-                },
-            };
-            let bytes =
-                serde_json::to_vec(&payload).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            let bytes = project_pref_record_bytes(
+                record_kinds::PREF_OFFLINE,
+                s,
+                storage,
+                categories,
+                account_aliases,
+                &remotely_tombstoned_accounts,
+                opaque_for(record_kinds::PREF_OFFLINE),
+                None,
+            )?;
             plain_entries.push((
                 record_kinds::PREF_OFFLINE.to_owned(),
                 "singleton".to_owned(),
@@ -1100,37 +3005,6 @@ pub(super) fn collect_local_records(
             ));
         }
         if categories.preferences {
-            let mut general = s.general.clone();
-            // Normalize strictly device-local desktop lifecycle fields so local
-            // toggles never produce phantom `PREF_GENERAL` dirty diffs.
-            general.download_directory = None;
-            general.auto_update = true;
-            general.update_source = UpdateSource::Github;
-            general.close_behavior = CloseBehavior::Ask;
-            general.release_ui_in_background = false;
-            general.linux_graphics_compatibility = false;
-            general.show_menu_bar_icon = true;
-            general.show_menu_bar_unread_count = true;
-            general.hide_dock_in_background = false;
-            general.silent_start = false;
-            let mut compose = s.compose.clone();
-            if !compose.default_account_id.is_empty() {
-                compose.default_account_id = map_account_id(&compose.default_account_id);
-            }
-            let mut assistant = s.assistant.clone();
-            assistant.excluded_accounts = assistant
-                .excluded_accounts
-                .into_iter()
-                .map(|id| map_account_id(&id))
-                .collect();
-            let mut translation = s.translation.clone();
-            if !categories.network_routes {
-                translation.route = ServiceRoute::Inherit;
-            }
-            let mut ai = s.ai.clone();
-            if !categories.network_routes {
-                ai.route = ServiceRoute::Inherit;
-            }
             if matches!(transfer, ProfileTransfer::Backup)
                 || !s.profiles.profiles.is_empty()
                 || existing_rows
@@ -1203,105 +3077,70 @@ pub(super) fn collect_local_records(
                 ));
             }
 
-            let mut mail_for_sync = s.mail.clone();
-            // `offline_window` syncs exclusively via the opt-in `PREF_OFFLINE`
-            // record when `categories.offline_cache` is enabled; normalizing it
-            // in `PREF_MAIL` prevents leaking local choices when disabled and
-            // avoids HLC ping-pong between devices with differing opt-in states.
-            mail_for_sync.offline_window = OfflineWindow::Off;
-            let pref_items: Vec<(&str, Vec<u8>)> = vec![
-                (
-                    record_kinds::PREF_GENERAL,
-                    serde_json::to_vec(&general).map_err(|_| AppError::new(ErrorCode::Internal))?,
-                ),
-                (
-                    record_kinds::PREF_APPEARANCE,
-                    serde_json::to_vec(&s.appearance)
-                        .map_err(|_| AppError::new(ErrorCode::Internal))?,
-                ),
-                (
-                    record_kinds::PREF_MAIL,
-                    serde_json::to_vec(&mail_for_sync)
-                        .map_err(|_| AppError::new(ErrorCode::Internal))?,
-                ),
-                (
-                    record_kinds::PREF_SECURITY,
-                    serde_json::to_vec(&s.security)
-                        .map_err(|_| AppError::new(ErrorCode::Internal))?,
-                ),
-                (
-                    record_kinds::PREF_COMPOSE,
-                    serde_json::to_vec(&compose).map_err(|_| AppError::new(ErrorCode::Internal))?,
-                ),
-                (
-                    record_kinds::PREF_TRANSLATION,
-                    serde_json::to_vec(&translation)
-                        .map_err(|_| AppError::new(ErrorCode::Internal))?,
-                ),
-                (
-                    record_kinds::PREF_ASSISTANT,
-                    serde_json::to_vec(&assistant)
-                        .map_err(|_| AppError::new(ErrorCode::Internal))?,
-                ),
-                (
-                    record_kinds::PREF_NOW,
-                    serde_json::to_vec(&s.now).map_err(|_| AppError::new(ErrorCode::Internal))?,
-                ),
-                (
-                    record_kinds::PREF_AI,
-                    serde_json::to_vec(&ai).map_err(|_| AppError::new(ErrorCode::Internal))?,
-                ),
-            ];
-            for (kind, bytes) in pref_items {
+            for kind in [
+                record_kinds::PREF_GENERAL,
+                record_kinds::PREF_APPEARANCE,
+                record_kinds::PREF_MAIL,
+                record_kinds::PREF_SECURITY,
+                record_kinds::PREF_COMPOSE,
+                record_kinds::PREF_TRANSLATION,
+                record_kinds::PREF_ASSISTANT,
+                record_kinds::PREF_NOW,
+                record_kinds::PREF_AI,
+            ] {
+                let bytes = project_pref_record_bytes(
+                    kind,
+                    s,
+                    storage,
+                    categories,
+                    account_aliases,
+                    &remotely_tombstoned_accounts,
+                    opaque_for(kind),
+                    (kind == record_kinds::PREF_AI)
+                        .then_some(ai_opaque_ref)
+                        .flatten(),
+                )?;
                 plain_entries.push((kind.to_owned(), "singleton".to_owned(), bytes));
             }
 
             // Portable sidebar customization (excluding local collapsed section state
             // and resolving `folder:<id>` tokens to `(account_id, remote_name)`).
             let sidebar_key = format!("{}:singleton", record_kinds::PREF_SIDEBAR);
-            let mut pinned_items = Vec::new();
-            for token in &s.layout.sidebar.pinned_order {
-                if let Some(tag_id) = token.strip_prefix("tag:") {
-                    pinned_items.push(SyncedPinnedItem::Tag {
-                        id: tag_id.to_owned(),
-                    });
-                } else if let Some(folder_id) = token.strip_prefix("folder:")
-                    && let Ok(Some((acct_id, remote_name))) = storage.remote_folder_by_id(folder_id)
-                {
-                    let mapped = map_account_id(&acct_id);
-                    if !remotely_tombstoned_accounts.contains(&mapped) {
-                        pinned_items.push(SyncedPinnedItem::Folder {
-                            account_id: mapped,
-                            remote_name,
-                        });
-                    }
-                }
-            }
-            let sidebar_payload = SyncedSidebarPayload {
-                header: s.layout.sidebar.header.clone(),
-                main: s.layout.sidebar.main.clone(),
-                more: s.layout.sidebar.more.clone(),
-                hidden: s.layout.sidebar.hidden.clone(),
-                sections: s.layout.sidebar.sections.clone(),
-                hide_tags_section: s.layout.sidebar.hide_tags_section,
-                pinned_tag_ids: s.layout.sidebar.pinned_tag_ids.clone(),
-                pinned_items,
-            };
-            let sidebar_non_default = !sidebar_payload.header.is_empty()
-                || !sidebar_payload.main.is_empty()
-                || !sidebar_payload.more.is_empty()
-                || !sidebar_payload.hidden.is_empty()
-                || !sidebar_payload.sections.is_empty()
-                || sidebar_payload.hide_tags_section
-                || !sidebar_payload.pinned_tag_ids.is_empty()
-                || !sidebar_payload.pinned_items.is_empty();
+            let sidebar_non_default = !s.layout.sidebar.header.is_empty()
+                || !s.layout.sidebar.main.is_empty()
+                || !s.layout.sidebar.more.is_empty()
+                || !s.layout.sidebar.hidden.is_empty()
+                || !s.layout.sidebar.sections.is_empty()
+                || s.layout.sidebar.hide_tags_section
+                || !s.layout.sidebar.pinned_tag_ids.is_empty()
+                || s.layout.sidebar.pinned_order.iter().any(|token| {
+                    token.starts_with("tag:")
+                        || token.strip_prefix("folder:").is_some_and(|folder_id| {
+                            storage
+                                .remote_folder_by_id(folder_id)
+                                .ok()
+                                .flatten()
+                                .is_some_and(|(acct_id, _)| {
+                                    !remotely_tombstoned_accounts
+                                        .contains(&map_account_id(&acct_id))
+                                })
+                        })
+                });
             if matches!(transfer, ProfileTransfer::Backup)
                 || (!pending_keys.contains(&sidebar_key)
                     && (sidebar_non_default
                         || existing_rows.get(&sidebar_key).is_some_and(|r| !r.deleted)))
             {
-                let bytes = serde_json::to_vec(&sidebar_payload)
-                    .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                let bytes = project_pref_record_bytes(
+                    record_kinds::PREF_SIDEBAR,
+                    s,
+                    storage,
+                    categories,
+                    account_aliases,
+                    &remotely_tombstoned_accounts,
+                    opaque_for(record_kinds::PREF_SIDEBAR),
+                    None,
+                )?;
                 plain_entries.push((
                     record_kinds::PREF_SIDEBAR.to_owned(),
                     "singleton".to_owned(),
@@ -1314,51 +3153,26 @@ pub(super) fn collect_local_records(
                 prebuilt_envelopes.insert(sidebar_key, (remote_env.clone(), None));
             }
 
-            // Cross-device alert/mute rules (keeps OS notification toggles/sound/tray and
-            // local-only MailBackend::Local accounts strictly device-local).
-            let is_remote_account = |id: &str| {
-                !storage
-                    .account_backend(id)
-                    .ok()
-                    .is_some_and(|b| b.backend == crate::accounts::backend::MailBackend::Local)
-            };
-            let mut muted_accounts: Vec<String> = s
-                .notifications
-                .muted_accounts
-                .iter()
-                .filter(|id| is_remote_account(id))
-                .map(|id| map_account_id(id))
-                .filter(|id| !remotely_tombstoned_accounts.contains(id))
-                .collect();
-            muted_accounts.sort();
-            muted_accounts.dedup();
-            let mut badge_excluded_accounts: Vec<String> = s
-                .badge
-                .excluded_accounts
-                .iter()
-                .filter(|id| is_remote_account(id))
-                .map(|id| map_account_id(id))
-                .filter(|id| !remotely_tombstoned_accounts.contains(id))
-                .collect();
-            badge_excluded_accounts.sort();
-            badge_excluded_accounts.dedup();
-            let alert_rules = SyncedAlertRulesPayload {
-                muted_accounts,
-                muted_senders: s.notifications.muted_senders.clone(),
-                notification_scope: s.notifications.effective_scope(),
-                badge_excluded_accounts,
-                badge_include_reminders: s.badge.include_reminders,
-            };
-            let bytes =
-                serde_json::to_vec(&alert_rules).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            let alert_bytes = project_pref_record_bytes(
+                record_kinds::PREF_ALERT_RULES,
+                s,
+                storage,
+                categories,
+                account_aliases,
+                &remotely_tombstoned_accounts,
+                opaque_for(record_kinds::PREF_ALERT_RULES),
+                None,
+            )?;
             plain_entries.push((
                 record_kinds::PREF_ALERT_RULES.to_owned(),
                 "singleton".to_owned(),
-                bytes,
+                alert_bytes,
             ));
         }
         if categories.secrets {
+            let mut collected_ai_secret_ids: HashSet<String> = HashSet::new();
             for conn in &s.ai.connections {
+                collected_ai_secret_ids.insert(conn.id.clone());
                 let api_key = secrets
                     .get(&ai_key_secret_name(&conn.id))
                     .ok()
@@ -1381,6 +3195,93 @@ pub(super) fn collect_local_records(
                         conn.id.clone(),
                         bytes,
                     ));
+                }
+            }
+            // Preserve `secret_ai:<id>` for unknown-protocol AI connections stored in
+            // `ai_opaque` so older builds never emit tombstones deleting newer peers' keys.
+            if let Some(proj) = ai_opaque_ref {
+                for opaque_id in proj.connection_ids() {
+                    if !collected_ai_secret_ids.insert(opaque_id.to_owned()) {
+                        continue;
+                    }
+                    let api_key = secrets
+                        .get(&ai_key_secret_name(opaque_id))
+                        .ok()
+                        .flatten()
+                        .map(|v| v.expose_secret().to_owned());
+                    let headers_json = secrets
+                        .get(&ai_headers_secret_name(opaque_id))
+                        .ok()
+                        .flatten()
+                        .map(|v| v.expose_secret().to_owned());
+                    if api_key.is_some() || headers_json.is_some() {
+                        let sec = AiSecretPayload {
+                            api_key,
+                            headers_json,
+                        };
+                        let bytes = serde_json::to_vec(&sec)
+                            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                        plain_entries.push((
+                            record_kinds::SECRET_AI.to_owned(),
+                            opaque_id.to_owned(),
+                            bytes,
+                        ));
+                    } else {
+                        let sec_key = format!("{}:{opaque_id}", record_kinds::SECRET_AI);
+                        preserved_live_keys.insert(sec_key.clone());
+                        if let Some(remote_env) = transfer
+                            .manifest()
+                            .and_then(|m| m.get(&sec_key))
+                            .filter(|e| !e.deleted)
+                        {
+                            prebuilt_envelopes.insert(
+                                sec_key.clone(),
+                                (
+                                    remote_env.clone(),
+                                    existing_rows
+                                        .get(&sec_key)
+                                        .and_then(|r| r.payload_hash.clone()),
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            // When `preferences` sync is disabled while `secrets` is enabled, keep
+            // previously synced `secret_ai` credentials whose secret still exists in
+            // local SecretStore instead of tombstoning them due to missing `pref_ai`.
+            if !categories.preferences && matches!(transfer, ProfileTransfer::Cloud(_)) {
+                for row in existing_rows.values() {
+                    if row.kind != record_kinds::SECRET_AI
+                        || row.deleted
+                        || row.dirty
+                        || !collected_ai_secret_ids.insert(row.record_id.clone())
+                    {
+                        continue;
+                    }
+                    let api_key = secrets
+                        .get(&ai_key_secret_name(&row.record_id))
+                        .ok()
+                        .flatten()
+                        .map(|v| v.expose_secret().to_owned());
+                    let headers_json = secrets
+                        .get(&ai_headers_secret_name(&row.record_id))
+                        .ok()
+                        .flatten()
+                        .map(|v| v.expose_secret().to_owned());
+                    if api_key.is_some() || headers_json.is_some() {
+                        let sec = AiSecretPayload {
+                            api_key,
+                            headers_json,
+                        };
+                        let bytes = serde_json::to_vec(&sec)
+                            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                        plain_entries.push((
+                            record_kinds::SECRET_AI.to_owned(),
+                            row.record_id.clone(),
+                            bytes,
+                        ));
+                    }
                 }
             }
             for provider in translation_key_providers() {
@@ -1445,26 +3346,71 @@ pub(super) fn collect_local_records(
             untracked_keys.insert(record_key.clone());
         }
 
-        // Preserve the canonical encrypted record when the local projection
-        // is unchanged. Missing mailboxes may exist on another device, and a
-        // lossy projection must not be mistaken for a local edit.
+        let hash_matches = existing_rows.get(&record_key).is_some_and(|row| {
+            !row.deleted
+                && (row.payload_hash.as_deref() == Some(p_hash.as_str())
+                    || (kind == record_kinds::PREF_APPEARANCE
+                        && legacy_v010_appearance_hash
+                            .as_deref()
+                            .is_some_and(|lh| row.payload_hash.as_deref() == Some(lh))))
+        });
+
+        // Reuse the canonical remote encrypted envelope when this local record is clean
+        // and unchanged (same HLC and payload hash, including legacy v0.10.0 appearance
+        // hash on upgrade). Avoids random-nonce churn, upgrade mass re-ticks, and
+        // pointless PUTs on no-op syncs.
         if matches!(transfer, ProfileTransfer::Cloud(_))
-            && kind == record_kinds::PREF_PROFILES
-            && let Some(remote) = remote_profiles
+            && hash_matches
+            && (kind != record_kinds::PREF_PROFILES
+                || profiles_for_publication.is_none()
+                || remote_profiles.is_some())
             && let Some(row) = existing_rows.get(&record_key)
-            && !row.deleted
             && !row.dirty
-            && row.hlc == remote.hlc
-            && row.payload_hash.as_deref() == Some(p_hash.as_str())
+            && let Some(remote_env) = transfer.manifest().and_then(|m| m.get(&record_key))
+            && !remote_env.deleted
+            && remote_env.schema_version <= CURRENT_SCHEMA_VERSION
+            && row.hlc == remote_env.hlc
         {
-            records.insert(record_key, remote.clone());
+            records.insert(record_key, remote_env.clone());
+            continue;
+        }
+
+        // Cross-version semantic envelope reuse for `pref_appearance`: if a remote peer
+        // (e.g. `mobile-v0.1.0-beta.1` or `desktop v0.10.0`) encoded identical appearance
+        // settings using an older wire format, preserve the remote envelope verbatim on
+        // clean/first-join syncs instead of ticking HLC and pushing a re-encoded copy.
+        if matches!(transfer, ProfileTransfer::Cloud(_))
+            && kind == record_kinds::PREF_APPEARANCE
+            && !hash_matches
+            && !existing_rows.get(&record_key).is_some_and(|r| r.dirty)
+            && let Some(ref cur_s) = current_settings_for_appearance
+            && let Some(remote_env) = transfer.manifest().and_then(|m| m.get(&record_key))
+            && !remote_env.deleted
+            && remote_env.schema_version <= CURRENT_SCHEMA_VERSION
+            && let Ok(remote_plain) = decrypt_record(
+                dek,
+                vault_id,
+                &record_key,
+                &remote_env.kind,
+                &remote_env.id,
+                &remote_env.hlc,
+                false,
+                remote_env.schema_version,
+                &remote_env.nonce_b64,
+                &remote_env.ciphertext_b64,
+            )
+            && let (Ok(local_decoded), Ok(remote_decoded)) = (
+                decode_synced_appearance(plaintext.as_slice(), cur_s),
+                decode_synced_appearance(remote_plain.as_slice(), cur_s),
+            )
+            && local_decoded == remote_decoded
+        {
+            records.insert(record_key, remote_env.clone());
             continue;
         }
 
         let hlc = match existing_rows.get(&record_key) {
-            Some(row) if !row.deleted && row.payload_hash.as_deref() == Some(p_hash.as_str()) => {
-                row.hlc.clone()
-            }
+            Some(row) if hash_matches => row.hlc.clone(),
             Some(row) if !row.deleted && !row.dirty && row.payload_hash.is_none() => {
                 // First time hashing a pre-existing row: tick once.
                 clock = HlcTimestamp::tick(&clock, now_ms, &device_id);
@@ -1522,6 +3468,17 @@ pub(super) fn collect_local_records(
             // Defensive metadata-privacy guard: never emit an unhashed email,
             // folder path, or Message-ID key into the remote document for HMAC-keyed kinds.
             if is_hmac_record_kind(&row.kind) && !is_valid_hmac_hex(&row.record_id) {
+                continue;
+            }
+            if row.deleted
+                && !row.dirty
+                && !row.hlc.is_empty()
+                && let Some(remote_env) = transfer.manifest().and_then(|m| m.get(record_key))
+                && remote_env.deleted
+                && remote_env.schema_version <= CURRENT_SCHEMA_VERSION
+                && remote_env.hlc == row.hlc
+            {
+                records.insert(record_key.clone(), remote_env.clone());
                 continue;
             }
             let (hlc, deleted_at_ms) = if row.deleted && !row.hlc.is_empty() {
@@ -1818,7 +3775,78 @@ fn apply_remote_winners_inner(
         decrypted.push((key.clone(), env.clone(), plain));
     }
 
-    // 2. Store any newly downloaded plaintext blobs into BlobStore after decryption succeeds.
+    // Build duplicate-account remap map (`remote_account_id -> local_account_id`)
+    // BEFORE pre-validation so settings normalization sees the exact remapped IDs.
+    // Start with persisted vault->local aliases, then apply strictly 1:1 unambiguous
+    // dedup matches by `(email, backend, host)`.
+    let mut account_id_remap: HashMap<String, String> = HashMap::new();
+    let mut used_local_ids: HashSet<String> = HashSet::new();
+    let mut discovered_aliases: Vec<(String, String)> = Vec::new();
+    for (local_id, vault_acct_id) in account_aliases {
+        account_id_remap.insert(vault_acct_id.clone(), local_id.clone());
+        used_local_ids.insert(local_id.clone());
+    }
+    if decrypted
+        .iter()
+        .any(|(_, env, _)| env.kind == record_kinds::ACCOUNT && !env.deleted)
+    {
+        let local_accounts = service.storage().export_synced_accounts()?;
+        let local_ids: HashSet<String> = local_accounts.iter().map(|(a, _)| a.id.clone()).collect();
+        let mut local_dedup_groups: HashMap<_, Vec<String>> = HashMap::new();
+        for (a, _) in &local_accounts {
+            local_dedup_groups
+                .entry(account_dedup_key(a))
+                .or_default()
+                .push(a.id.clone());
+        }
+        let mut remote_dedup_groups: HashMap<_, Vec<String>> = HashMap::new();
+        for (_, env, plain) in &decrypted {
+            if env.kind == record_kinds::ACCOUNT
+                && !env.deleted
+                && !account_id_remap.contains_key(&env.id)
+                && !local_ids.contains(&env.id)
+                && let Ok(acct) = serde_json::from_slice::<SyncedAccountPayload>(plain)
+            {
+                remote_dedup_groups
+                    .entry(account_dedup_key(&acct))
+                    .or_default()
+                    .push(acct.id);
+            }
+        }
+        for (dedup_key, mut remote_ids) in remote_dedup_groups {
+            if remote_ids.len() != 1 {
+                continue;
+            }
+            let Some(local_group) = local_dedup_groups.get(&dedup_key) else {
+                continue;
+            };
+            if local_group.len() != 1 {
+                continue;
+            }
+            let local_id = &local_group[0];
+            let remote_id = remote_ids.remove(0);
+            if local_id != &remote_id && !used_local_ids.contains(local_id) {
+                account_id_remap.insert(remote_id.clone(), local_id.clone());
+                used_local_ids.insert(local_id.clone());
+                discovered_aliases.push((local_id.clone(), remote_id));
+            }
+        }
+    }
+
+    // 1b. Pre-validate wire syntax, cryptographic invariants, storage domain rules,
+    // and scratch AppSettings normalization for ALL decrypted payloads BEFORE storing
+    // any blobs or mutating SQLite / SettingsStore / SecretStore!
+    let current_settings = settings.get()?.settings;
+    prevalidate_wire_payloads(
+        &decrypted,
+        categories,
+        &current_settings,
+        service.storage(),
+        &account_id_remap,
+        remote_has_pref_offline,
+    )?;
+
+    // 2. Store any newly downloaded plaintext blobs into BlobStore after decryption & pre-validation succeed.
     for raw in decrypted_blobs.values() {
         let _ = service.storage().blobs.put(raw)?;
     }
@@ -1877,33 +3905,7 @@ fn apply_remote_winners_inner(
         })
         .transpose()?;
 
-    // Build duplicate-account remap map (`remote_account_id -> local_account_id`).
-    // Start with any persisted vault->local aliases, then scan by `(email, backend, host)`.
-    let mut account_id_remap: HashMap<String, String> = HashMap::new();
-    for (local_id, vault_acct_id) in account_aliases {
-        account_id_remap.insert(vault_acct_id.clone(), local_id.clone());
-    }
-    if decrypted
-        .iter()
-        .any(|(_, env, _)| env.kind == record_kinds::ACCOUNT && !env.deleted)
-    {
-        let local_accounts = service.storage().export_synced_accounts()?;
-        let local_by_dedup: HashMap<_, String> = local_accounts
-            .iter()
-            .map(|(a, _)| (account_dedup_key(a), a.id.clone()))
-            .collect();
-        for (_, env, plain) in &decrypted {
-            if env.kind == record_kinds::ACCOUNT
-                && !env.deleted
-                && !account_id_remap.contains_key(&env.id)
-                && let Ok(acct) = serde_json::from_slice::<SyncedAccountPayload>(plain)
-                && let Some(local_id) = local_by_dedup.get(&account_dedup_key(&acct))
-                && local_id != &acct.id
-            {
-                account_id_remap.insert(acct.id.clone(), local_id.clone());
-            }
-        }
-    }
+    let mut applied_live_account_vault_ids: Vec<String> = Vec::new();
 
     let mut report = ApplyReport::default();
     let mut account_secret_refs: HashMap<String, crate::storage::e2ee_sync::AccountSecretRefs> =
@@ -1921,12 +3923,18 @@ fn apply_remote_winners_inner(
     let mut pref_assistant: Option<AssistantSettings> = None;
     let mut pref_now: Option<NowSettings> = None;
     let mut pref_ai: Option<AiSettings> = None;
+    let mut pending_ai_opaque: Option<Option<StoredAiOpaqueProjection>> = None;
     let mut pref_network: Option<NetworkSettings> = None;
     let mut pref_offline: Option<OfflineWindow> = None;
     let mut pref_account_order: Option<SyncedAccountOrderPayload> = None;
     let mut pref_sidebar: Option<SidebarSettings> = None;
     let mut pref_alert_rules: Option<SyncedAlertRulesPayload> = None;
     let mut default_network_secret_changed = false;
+    // Deferred tracking rows & wholesale opaque unknown-field updates for applied
+    // singleton preferences (persisted AFTER `apply_synced_settings` using the exact
+    // same canonical projection as `collect_local_records` to guarantee zero HLC ping-pong).
+    let mut deferred_pref_tracking: Vec<(&String, &SyncRecordEnvelope, Option<serde_json::Value>)> =
+        Vec::new();
 
     for (key, env, plain) in &decrypted {
         let payload_hash = (!env.deleted).then(|| sha256_hex(plain));
@@ -1983,6 +3991,7 @@ fn apply_remote_winners_inner(
                     }
                     let refs = service.storage_mut().apply_synced_account(&acct, &now)?;
                     account_secret_refs.insert(acct.id.clone(), refs);
+                    applied_live_account_vault_ids.push(env.id.clone());
                     report.accounts_changed = true;
                     report.affected_account_ids.push(acct.id);
                     report.applied_records += 1;
@@ -2728,15 +4737,22 @@ fn apply_remote_winners_inner(
                 }
             }
             record_kinds::ACCOUNT_ORDER if !env.deleted => {
-                pref_account_order = Some(
-                    serde_json::from_slice(plain)
-                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?,
-                );
+                let (parsed, opaque) = decode_generic_pref::<SyncedAccountOrderPayload>(
+                    &env.kind,
+                    plain,
+                    &current_settings,
+                )?;
+                pref_account_order = Some(parsed);
+                deferred_pref_tracking.push((key, env, opaque));
                 report.applied_records += 1;
+                continue;
             }
             record_kinds::PREF_SIDEBAR if !env.deleted => {
-                let parsed: SyncedSidebarPayload = serde_json::from_slice(plain)
-                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                let (parsed, opaque) = decode_generic_pref::<SyncedSidebarPayload>(
+                    &env.kind,
+                    plain,
+                    &current_settings,
+                )?;
                 let mut pinned_order = Vec::new();
                 let mut unresolved_folder = false;
                 for item in &parsed.pinned_items {
@@ -2800,97 +4816,115 @@ fn apply_remote_winners_inner(
                         .upsert_e2ee_pending(key, &env.kind, &env.hlc, env)?;
                     applied_ok = false;
                 } else {
+                    deferred_pref_tracking.push((key, env, opaque));
                     report.applied_records += 1;
+                    continue;
                 }
             }
             record_kinds::PREF_ALERT_RULES if !env.deleted => {
-                pref_alert_rules = Some(
-                    serde_json::from_slice(plain)
-                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?,
-                );
+                let (parsed, opaque) = decode_generic_pref::<SyncedAlertRulesPayload>(
+                    &env.kind,
+                    plain,
+                    &current_settings,
+                )?;
+                pref_alert_rules = Some(parsed);
+                deferred_pref_tracking.push((key, env, opaque));
                 report.applied_records += 1;
+                continue;
             }
             record_kinds::PREF_GENERAL if !env.deleted => {
-                pref_general = Some(
-                    serde_json::from_slice(plain)
-                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?,
-                );
+                let (parsed, opaque) =
+                    decode_generic_pref::<GeneralSettings>(&env.kind, plain, &current_settings)?;
+                pref_general = Some(parsed);
+                deferred_pref_tracking.push((key, env, opaque));
                 report.applied_records += 1;
+                continue;
             }
             record_kinds::PREF_APPEARANCE if !env.deleted => {
-                pref_appearance = Some(
-                    serde_json::from_slice(plain)
-                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?,
-                );
+                let (parsed, opaque) = decode_synced_appearance(plain, &current_settings)?;
+                pref_appearance = Some(parsed);
+                deferred_pref_tracking.push((key, env, opaque));
                 report.applied_records += 1;
+                continue;
             }
             record_kinds::PREF_MAIL if !env.deleted => {
-                pref_mail = Some(
-                    serde_json::from_slice(plain)
-                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?,
-                );
+                let (parsed, opaque) =
+                    decode_generic_pref::<MailSettings>(&env.kind, plain, &current_settings)?;
+                pref_mail = Some(parsed);
+                deferred_pref_tracking.push((key, env, opaque));
                 report.applied_records += 1;
+                continue;
             }
             record_kinds::PREF_SECURITY if !env.deleted => {
-                pref_security = Some(
-                    serde_json::from_slice(plain)
-                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?,
-                );
+                let (parsed, opaque) =
+                    decode_generic_pref::<SecuritySettings>(&env.kind, plain, &current_settings)?;
+                pref_security = Some(parsed);
+                deferred_pref_tracking.push((key, env, opaque));
                 report.applied_records += 1;
+                continue;
             }
             record_kinds::PREF_COMPOSE if !env.deleted => {
-                pref_compose = Some(
-                    serde_json::from_slice(plain)
-                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?,
-                );
+                let (parsed, opaque) =
+                    decode_generic_pref::<ComposeSettings>(&env.kind, plain, &current_settings)?;
+                pref_compose = Some(parsed);
+                deferred_pref_tracking.push((key, env, opaque));
                 report.applied_records += 1;
+                continue;
             }
             record_kinds::PREF_TRANSLATION if !env.deleted => {
-                pref_translation = Some(
-                    serde_json::from_slice(plain)
-                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?,
-                );
+                let (parsed, opaque) = decode_generic_pref::<TranslationSettings>(
+                    &env.kind,
+                    plain,
+                    &current_settings,
+                )?;
+                pref_translation = Some(parsed);
+                deferred_pref_tracking.push((key, env, opaque));
                 report.applied_records += 1;
+                continue;
             }
             record_kinds::PREF_ASSISTANT if !env.deleted => {
-                pref_assistant = Some(
-                    serde_json::from_slice(plain)
-                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?,
-                );
+                let (parsed, opaque) =
+                    decode_generic_pref::<AssistantSettings>(&env.kind, plain, &current_settings)?;
+                pref_assistant = Some(parsed);
+                deferred_pref_tracking.push((key, env, opaque));
                 report.applied_records += 1;
+                continue;
             }
             record_kinds::PREF_NOW if !env.deleted => {
-                pref_now = Some(
-                    serde_json::from_slice(plain)
-                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?,
-                );
+                let (parsed, opaque) = decode_synced_now(plain, &current_settings)?;
+                pref_now = Some(parsed);
+                deferred_pref_tracking.push((key, env, opaque));
                 report.applied_records += 1;
+                continue;
             }
             // Persist this tracking row only after the settings write succeeds.
             record_kinds::PREF_PROFILES => continue,
             record_kinds::PREF_AI if !env.deleted => {
-                pref_ai = Some(
-                    serde_json::from_slice(plain)
-                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?,
-                );
+                let (parsed, opaque, ai_opaque) = decode_synced_ai(plain, &current_settings)?;
+                pref_ai = Some(parsed);
+                pending_ai_opaque = Some(ai_opaque);
+                deferred_pref_tracking.push((key, env, opaque));
                 report.applied_records += 1;
+                continue;
             }
             record_kinds::PREF_NETWORK if !env.deleted && categories.network_routes => {
-                pref_network = Some(
-                    serde_json::from_slice::<NetworkSettings>(plain)
-                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?
-                        .sanitized(),
-                );
+                let (parsed, opaque) =
+                    decode_generic_pref::<NetworkSettings>(&env.kind, plain, &current_settings)?;
+                pref_network = Some(parsed.sanitized());
+                deferred_pref_tracking.push((key, env, opaque));
                 report.applied_records += 1;
+                continue;
             }
             record_kinds::PREF_OFFLINE if !env.deleted && categories.offline_cache => {
-                let parsed = serde_json::from_slice::<SyncedPrefOfflinePayload>(plain)
-                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
-                pref_offline = Some(match parsed.offline_window {
-                    OfflineWindow::Invalid => OfflineWindow::Off,
-                    valid => valid,
-                });
+                let (parsed, opaque) = decode_generic_pref::<SyncedPrefOfflinePayload>(
+                    &env.kind,
+                    plain,
+                    &current_settings,
+                )?;
+                pref_offline = Some(parsed.offline_window);
+                deferred_pref_tracking.push((key, env, opaque));
                 report.applied_records += 1;
+                continue;
             }
             record_kinds::ACCOUNT_OFFLINE if categories.offline_cache => {
                 let target_id = account_id_remap.get(&env.id).unwrap_or(&env.id);
@@ -3164,6 +5198,7 @@ fn apply_remote_winners_inner(
         || pref_account_order.is_some()
         || pref_sidebar.is_some()
         || pref_alert_rules.is_some();
+    let mut post_apply_settings: Option<AppSettings> = None;
     if any_pref {
         let sync_routes = categories.network_routes;
         let mut migrated_legacy_offline = false;
@@ -3298,6 +5333,132 @@ fn apply_remote_winners_inner(
             report.recollect_needed = true;
         }
         let _ = service.set_subject_change_threading(snap.settings.mail.subject_change_threading);
+        post_apply_settings = Some(snap.settings);
+    }
+
+    if matches!(transfer, ProfileTransfer::Cloud(_))
+        && (!discovered_aliases.is_empty() || !applied_live_account_vault_ids.is_empty())
+    {
+        let mut state = service.storage().ensure_e2ee_sync_state()?;
+        let mut state_changed = false;
+        for (local_id, vault_acct_id) in &discovered_aliases {
+            if !state.config.account_id_aliases.contains_key(local_id)
+                && !state
+                    .config
+                    .account_id_aliases
+                    .values()
+                    .any(|v| v == vault_acct_id)
+            {
+                state
+                    .config
+                    .account_id_aliases
+                    .insert(local_id.clone(), vault_acct_id.clone());
+                state_changed = true;
+            }
+        }
+        for vault_acct_id in &applied_live_account_vault_ids {
+            if state.config.pending_rebound_accounts.remove(vault_acct_id) {
+                state_changed = true;
+            }
+        }
+        if state_changed {
+            service.storage().save_e2ee_sync_state(&state)?;
+        }
+    }
+
+    if !deferred_pref_tracking.is_empty() {
+        let final_settings = match post_apply_settings {
+            Some(s) => s,
+            None => settings.get()?.settings,
+        };
+        let mut effective_aliases = account_aliases.clone();
+        for (vault_id, local_id) in &account_id_remap {
+            effective_aliases
+                .entry(local_id.clone())
+                .or_insert_with(|| vault_id.clone());
+        }
+        let mut state_opaque = BTreeMap::new();
+        let mut state_ai_opaque: Option<StoredAiOpaqueProjection> = None;
+        let mut post_pending_rebound = BTreeSet::new();
+        if matches!(transfer, ProfileTransfer::Cloud(_)) {
+            let mut state = service.storage().ensure_e2ee_sync_state()?;
+            let mut opaque_changed = false;
+            for (key, _env, opaque) in &deferred_pref_tracking {
+                match opaque {
+                    Some(val) => {
+                        if state.config.pref_opaque_fields.get(*key) != Some(val) {
+                            state
+                                .config
+                                .pref_opaque_fields
+                                .insert((*key).clone(), val.clone());
+                            opaque_changed = true;
+                        }
+                    }
+                    None => {
+                        if state.config.pref_opaque_fields.remove(*key).is_some() {
+                            opaque_changed = true;
+                        }
+                    }
+                }
+            }
+            if let Some(next_ai_opaque) = pending_ai_opaque.take()
+                && state.config.ai_opaque != next_ai_opaque
+            {
+                state.config.ai_opaque = next_ai_opaque;
+                opaque_changed = true;
+            }
+            if opaque_changed {
+                service.storage().save_e2ee_sync_state(&state)?;
+            }
+            state_opaque = state.config.pref_opaque_fields;
+            state_ai_opaque = state.config.ai_opaque;
+            post_pending_rebound = state.config.pending_rebound_accounts;
+        }
+        let post_existing_rows: HashMap<String, E2eeSyncRecordRow> = service
+            .storage()
+            .list_e2ee_sync_records()?
+            .into_iter()
+            .map(|r| (r.record_key.clone(), r))
+            .collect();
+        let post_tombstoned = compute_remotely_tombstoned_accounts(
+            &post_existing_rows,
+            &effective_aliases,
+            &post_pending_rebound,
+        );
+        for (key, env, _opaque) in &deferred_pref_tracking {
+            let opaque_ref = matches!(transfer, ProfileTransfer::Cloud(_))
+                .then(|| state_opaque.get(*key))
+                .flatten();
+            let ai_opaque_arg = (matches!(transfer, ProfileTransfer::Cloud(_))
+                && env.kind == record_kinds::PREF_AI)
+                .then_some(state_ai_opaque.as_ref())
+                .flatten();
+            let projected_bytes = project_pref_record_bytes(
+                &env.kind,
+                &final_settings,
+                service.storage(),
+                categories,
+                &effective_aliases,
+                &post_tombstoned,
+                opaque_ref,
+                ai_opaque_arg,
+            )?;
+            let canonical_hash = sha256_hex(&projected_bytes);
+            service.storage().delete_e2ee_pending(key)?;
+            service
+                .storage()
+                .upsert_e2ee_sync_record(&E2eeSyncRecordRow {
+                    record_key: (*key).clone(),
+                    kind: env.kind.clone(),
+                    record_id: env.id.clone(),
+                    hlc: env.hlc.clone(),
+                    deleted: env.deleted,
+                    deleted_at_ms: env.deleted_at_ms,
+                    dirty: false,
+                    payload_hash: Some(canonical_hash),
+                })?;
+            report.applied_keys.insert((*key).clone());
+        }
     }
     let network_route_changed = applied_network
         .map(|network| service.set_default_route(network.route))

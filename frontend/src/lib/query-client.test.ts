@@ -1,7 +1,7 @@
 import { QueryObserver } from '@tanstack/react-query'
 import { describe, expect, it, vi } from 'vitest'
 import { emailQuery } from '@/features/mail/format'
-import { createQueryClient, MAIL_AFTER_SYNC, mailKeys, markMailStaleAfterSync, rereadMailAfterSync, tagKeys } from './query-client'
+import { createQueryClient, invalidateSyncedCaches, MAIL_AFTER_SYNC, mailKeys, markMailStaleAfterSync, rereadMailAfterSync, settingsKeys, tagKeys } from './query-client'
 
 const query = emailQuery({ folderRole: 'inbox', limit: 100 })
 /** One key from every builder in `mailKeys`. A new builder does not compile until it is added here. */
@@ -65,5 +65,18 @@ describe('what a sync does to cached mail data', () => {
     expect(having('markStale')).toEqual(expect.arrayContaining(['emails', 'palette', 'correspondence']))
     await Promise.resolve()
     expect(reads.size).toBe(0)
+  })
+
+  it('invalidates the accounts list alongside settings and mail tree after E2EE sync', () => {
+    const client = createQueryClient()
+    client.setQueryData(['accounts'], [])
+    client.setQueryData(mailKeys.tree(), [])
+    client.setQueryData(settingsKeys.all, {})
+
+    invalidateSyncedCaches(client)
+
+    expect(client.getQueryState(['accounts'])?.isInvalidated).toBe(true)
+    expect(client.getQueryState(mailKeys.tree())?.isInvalidated).toBe(true)
+    expect(client.getQueryState(settingsKeys.all)?.isInvalidated).toBe(true)
   })
 })

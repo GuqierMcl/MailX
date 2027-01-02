@@ -773,13 +773,17 @@ pub fn import_backup_bytes(
             .upsert_e2ee_pending(k, &env.kind, &env.hlc, env)?;
     }
 
-    let (accounts_needing_oauth, accounts_needing_security_confirmation) =
-        service.storage().account_attention_lists(secrets)?;
+    let (
+        accounts_needing_oauth,
+        accounts_needing_oauth_ids,
+        accounts_needing_security_confirmation,
+    ) = service.storage().account_attention_lists(secrets, false)?;
 
     Ok((
         E2eeBackupImportOutcome {
             applied_records: report.applied_records,
             accounts_needing_oauth,
+            accounts_needing_oauth_ids,
             accounts_needing_security_confirmation,
         },
         report.settings_revision,

@@ -218,28 +218,39 @@ RPC 层面新增 `e2ee_sync_recovery_key`（查看）与 `e2ee_sync_reset_passph
 
 单轮同步执行严格的 **Pull → Merge → Apply → Push** 流程：
 
-1. **拓扑顺序应用**：解密并合并后，所有数据库变更在**同一个 SQLite 短事务**内按依赖顺序写入，避免外键违约：
+1. **Fail-Closed 全量前置校验与拓扑顺序应用**：在写入任何 Blob、SQLite 表、系统凭据或 `settings.json` 之前，先调用 `prevalidate_wire_payloads` 完整解密并按线格式、领域约束与暂存 `AppSettings::normalized()` 校验本轮所有待应用的远端记录；任意单条记录损坏或解码失败即立即返回 `SyncCorruptData` 且保证本地状态零副作用。通过校验后，先写入二进制 Blob，再按依赖拓扑顺序逐条写入各实体的 SQLite 事务，最后将全部偏好单例合并进单次原子 `settings.json` 写入并同步凭据至 `SecretStore`：
    `accounts / connections / auth_profiles / routes` → `sender_identities / identity_smtp` → `signatures` / `templates` → `account_signatures` / `identity_signatures` / `signature_reply_default` / `account_reply_signatures` / `identity_reply_signatures` / `template_defaults` / `account_templates` / `identity_templates` → `mail_tags` → `sender_rules` → `settings.json` 偏好组。
-   若因分类开关差异（例如关闭了“账号配置”但开启了“签名与模板”）导致某条绑定记录引用的父实体在本机不存在，该绑定记录保留在 `sync_pending_records` 中且不影响其他记录应用。
+   若因分类开关差异（例如关闭了“账号配置”但开启了“签名与模板”）导致某条绑定记录引用的父实体在本机不存在，该绑定记录保留在 `sync_pending_records` 中且不影响其他记录应用；对于已经被远端墓碑删除但仍保留本机缓存邮件的 OAuth 账号，`account_attention_lists` 在云同步状态统计中自动将其排除，并在另一台设备重新添加同一邮箱时通过非歧义去重键无损重绑远端 UUID。
 2. **首次接入双已有设备去重**：
    - 首次接入已有 Vault 时，若本机没有可同步的邮箱账号，解锁后直接按所选分类合并。若已有账号，下载并解密远端元数据做**预检（Dry-Run Preview）**，向用户展示摘要（远端账号数/签名数/规则数）并检测潜在重复账号（按规范化 `email_address + protocol + host` 匹配但 `account.id` 不同）。
    - 提供清晰选择：**智能合并（推荐，重复账号保留本机 UUID 或对齐远端 UUID 后统一绑定） / 以远端覆盖本机配置 / 以本机覆盖远端**。
    - 本机已有可同步的邮箱账号时，首次合并前会尝试保存本机加密配置快照。从远端恢复或导入 `.mailxbak` 前也会尝试保存快照。快照存放在 `<data-dir>/sync-backups/`，最多保留最近 3 份。
-3. **跨版本前向兼容**：
+3. **跨版本双向兼容与未知字段无损透传**：
    - `formatVersion > SUPPORTED_FORMAT_VERSION`：立即 **fail-closed** 停止同步，提示“远端同步格式版本较新，请升级 MailX 后再试”，绝不覆盖远端文件。
    - 单条记录出现当前版本不认识的 `kind` 或高于本机支持的 `schemaVersion`：本机跳过应用，但在 `sync_passthrough_records` 表中原样保留其原始密文信封；本机推送合并文档时**原样带回**，避免旧版客户端顺手抹掉新版客户端新增的数据类型。
+   - **已知偏好记录内的增量字段前向兼容（Opaque JSON Preservation）**：针对全部偏好单例（`pref_*`、`account_order`），按静态已知字段表（涵盖全部 `skip_serializing_if` 可选字段）提取未知顶层键并按记录类型整体持久化到 `StoredSyncConfig::pref_opaque_fields`（下次应用同一记录时整份替换，支持远端删除键）；`project_pref_record_bytes` 直接按结构体字段声明顺序序列化 JSON（并在末尾确定性追加未知键），确保升级不触发全量重推、与旧客户端不因键排序差异产生 HLC 回弹，也不复活已清空字段。
+   - **已发布旧客户端线格式兼容与枚举演进规则**：`pref_appearance` 通过字段顺序一致的线格式投影让 `foldQuotedReplies` 在三态下始终写出布尔值（`Always` 为 `true` + `quoteFoldMode: "always"`、`ConversationOnly` 为 `true` + `quoteFoldMode: "conversationOnly"`、`Never` 为 `false` 且省略 `quoteFoldMode`），确保已发布的 `mobile-v0.1.0-beta.1`（`bool` 反序列化）在全部三态下均可无错拉取；同时 `quoteFoldMode: "always"` 使新端能够准确区分“新版显式将 `ConversationOnly` 改回 `Always`”与“旧版 `beta.1` 回推无 `quoteFoldMode` 的 `true`”（仅后者保留本机 `ConversationOnly`，避免旧端降级）；未升级的桌面端/服务端 `v0.10.0` 在升级前会将 `ConversationOnly` 暂按 `Always` 处理，且拉取/首次接入遇到不同线编码但语义等价的远端 `pref_appearance` 时直接复用远端密文信封、不触发 HLC 递增或无意义回推。读取端同时兼容布尔、字符串与 `quoteFoldMode` 键，并在收到省略新字段（如 `windowTranslucency`、`ambientMode`）的旧客户端写入时保留本机值（旧版客户端因不持有新字段会产生至多一次有界回写后收敛）。非向后兼容的枚举语义变更必须递增 `schema_version`；对于同一 `schema_version` 内未来客户端新增的未知**字符串**枚举变体（涵盖顶层偏好枚举及嵌套的 `AiProtocol`、`ThinkingLevel`、`ServiceRoute` / `DefaultNetworkRoute`、`AiThinkingOverride` 与离散等待秒数/目标语言白名单），读取端宽容处理而非以 `FatalFailure` 永久暂停同步——其中未知 `AiProtocol` 连接（连同指向它的 `defaultModel`/`translationModel` 与 `secret_ai:<id>` 凭据）经 `StoredSyncConfig::ai_opaque` 无损透传保存，不会在本机后续同步或编辑 AI 设置时被抹除或误发凭据墓碑；其余标量/枚举级字段回退会在本机 `settings.json` 中落盘为当前版本合法默认值，仅当用户随后在旧版本客户端显式修改该偏好分组时才会以回退值写回远端。`pref_sidebar` 的 `pinnedItems` 逐项宽容解码，忽略未来新增的未知置顶变体。
 
 ---
 
 ## 5. 远端存储抽象与后端适配
 
-在 `core/src/e2ee_sync/transport/` 中定义统一的异步抽象：
+在 `core/src/e2ee_sync/transport/` 中定义统一的异步抽象与共享传输基座：
+
+- **单传输实例 HTTP/1.1 Keep-Alive 连接池（`SyncHttpPool`）**：按 `(scheme, host, port, certificate_pin)` 隔离复用同一 `NetRoute` 下的长连接，降低多步探测/拉取/推送的 TLS 握手开销；仅在 `ready()` 失败、`try_send_request` 尚未发出请求体或 RFC 幂等方法（`GET` / `HEAD` / `PROPFIND` / `MKCOL` / `PUT`）遇到过期长连接断开时自动重建连接，绝不重发中途断开的 `POST` / `PATCH` 非幂等写请求；对 `PUT` / `POST` / `PATCH` / `MKCOL` 显式补齐 `Content-Length`（含空请求体 `0`）以兼容严格反向代理与 WebDAV 服务器。
+- **统一限流识别与退避（`SyncRateLimited`）**：统一识别 7 家后端的 `429 Too Many Requests`、`503 SlowDown` / `RequestLimitExceeded` 与携带 `Retry-After` / `X-RateLimit-Remaining: 0` / 明确限流正文的 `403`（绝不将 `401` 或普通权限 `403` 误判为限流），向上传递 `Retry-After` 秒数供调度器按瞬态限流退避，不触发致命暂停。
+- **全路径 CAS 重试闭环**：不仅常规同步循环，修改同步口令、恢复密钥重设口令（`push_rewrapped_slot`，同时防范并发口令槽位变更）与清除云端凭据（`clear_remote_secrets`，每轮单调推进远端凭据 HLC）均走统一 `MAX_CONFLICT_RETRIES` 乐观锁重试闭环，并在确认重拉后 ETag 未变化时安全降级规避损坏条件代理的假 `412`；若操作期间远端含未应用记录，自动清空本地远端水位以确保下次同步完整拉取。
+- **结构化零 PII 诊断事件**：同步、连接测试、改口令、清凭据、远端恢复与备份导入失败时发射 `DiagnosticEvent::E2eeSyncFailure`，后续恢复时发射 `DiagnosticEvent::E2eeSyncRecovery`，仅记录后端枚举、操作阶段、固定 `ErrorCode` 与耗时，不含 URL、路径、仓库名、邮箱、证书或 ETag。
 
 ```rust
 pub trait SyncTransport: Send + Sync {
     fn supports_external_blobs(&self) -> bool;
     fn test_access(&self) -> BoxFuture<'_, Result<(), SyncTransportError>>;
     fn probe(&self) -> BoxFuture<'_, Result<RemoteProbe, SyncTransportError>>;
+    fn probe_with_hint<'a>(
+        &'a self,
+        known_etag: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<RemoteProbe, SyncTransportError>>;
     fn fetch_document(&self) -> BoxFuture<'_, Result<Option<RemoteDocument>, SyncTransportError>>;
     fn put_document<'a>(
         &'a self,
@@ -262,13 +273,13 @@ pub trait SyncTransport: Send + Sync {
 
 面向 Nextcloud、坚果云、群晖、Nginx DAV、OpenList / AList、InfiniCLOUD 等常见服务：
 
-- **目录创建与坚果云 `409` 兼容**（吸取 `dbx` `#6448` 与 `motty` 经验）：集合目录路径统一以单个 `/` 结尾；`MKCOL` 收到 `409` 时不提前中断（坚果云对已存在目录及禁止自动创建的顶级目录均返回 `409`），而是交由后续 `PUT` 或 `test_access` 中的 `PROPFIND Depth: 0` 区分“目录已存在”与“父目录缺失（返回 `SyncDirectoryMissing`）”；读取端（`GET`/`HEAD`）遇到未创建父目录返回的 `409` 视作远端尚未初始化。
+- **按需目录创建与坚果云 `409` 兼容**（吸取 `dbx` `#6448` 与 `motty` 经验）：集合目录路径统一以单个 `/` 结尾；已确认父目录存在或携带 `IfMatch` 更新现有文件时跳过前置 `MKCOL`（同样按需缓存 `blobs/` 目录确认状态），避免在坚果云等限流严格的 WebDAV 上每次同步产生冗余 `MKCOL 409`；当 `PUT` 返回 `404` / `409` 时经 `PROPFIND Depth: 0` 核实父目录是否真实存在——父目录确实缺失才自动创建并重试或返回 `SyncDirectoryMissing`，父目录已存在时对 `IfMatch 404` 映射为 `Conflict`、对瞬态 `409` 映射为可重试 `Unavailable`。读取端（`GET`/`HEAD`）遇到未创建父目录返回的 `409` 视作远端尚未初始化。
 - **乐观锁与 ETag 兼容**（吸取 `motty` 经验）：
   - 首次创建（`PutCondition::CreateNew`）发送 `If-None-Match: *`，并在服务端对不存在路径误返 `412` 时经 `probe` 二次确认后回退；
   - 强 ETag（`"..."`）使用标准 `If-Match: <etag>`；
   - 弱 ETag（`W/"..."`，如 Apache `mod_dav` / InfiniCLOUD）完整保留 `W/` 前缀写入 WebDAV `If: ([W/"..."])` 条件头；
   - `HEAD` 返回 `405` 或缺失 `ETag` 响应头时，经 `PROPFIND Depth: 0` 解析 `207 Multi-Status` XML 中的 `<getetag>`；
-  - 写入收到 `412 Precondition Failed` 时自动重拉、重合并并重试（最多 3 次）；若重拉后 ETag 与前一次完全一致（损坏的条件写代理），下一次重试降级为 `PutCondition::Unconditional`。
+  - 写入收到 `412 Precondition Failed` 时在最外层 CAS 循环（同步、改口令、重设口令、清凭据统一复用）自动重拉、重合并并重试（最多 3 次）；若重拉后 ETag 与前一次完全一致（损坏的条件写代理），下一次重试才降级为 `PutCondition::Unconditional`，不在传输层内部盲目无条件覆写。
 - **重定向安全边界**（吸取 `motty` AList 302 经验）：同源 `301/302/307/308` 最多跟随 5 跳；非 `GET` 的跨主机重定向一律拒绝（`RedirectBlocked`）；跨主机 `GET` 下载（如 AList / OpenList 302 CDN 直链）先通过 `PROPFIND` 获取 `<getetag>`，**剥离 `Authorization` 与 `Cookie` 请求头**后仅跟随 HTTPS（或显式开启允许 HTTP 时）下载，下载完成后复核 `<getetag>`。
 - **`.zip` 容器兼容**（吸取 `dbx` Zotero/严格 WebDAV 经验）：当用户配置的远端路径以 `.zip` 结尾时，自动将 `sync.json` 打包为 `application/zip` 上传，下载时按魔数自动识别 JSON 或 ZIP。
 
@@ -276,18 +287,18 @@ pub trait SyncTransport: Send + Sync {
 
 面向 Cloudflare R2、Backblaze B2、MinIO、阿里云 OSS、腾讯云 COS、AWS S3：
 
-- 复用 `core` 现有 `hyper` + `core/src/net/`，手写轻量 **AWS Signature Version 4（SigV4）**，不引入重型 AWS SDK。
+- 复用 `core` 现有 `hyper` + `core/src/net/` + `SyncHttpPool`，手写轻量 **AWS Signature Version 4（SigV4）**，不引入重型 AWS SDK。
 - 空 Region 默认回退 `us-east-1`（避免 MinIO / AWS S3 / OSS 拒绝 `auto`；Cloudflare R2 同时接受 `auto` 与 `us-east-1`）。
 - 表单默认启用 **Path-Style**；同时当 Bucket 名含 `.` 或大写、Endpoint 为 IP / `localhost`、或域名为 `*.r2.cloudflarestorage.com`（通配证书不覆盖双级子域）时自动强制 Path-Style；Virtual-Hosted 模式下若 Endpoint 主机名已带 `<bucket>.` 前缀则不重复拼接。
-- `test_access` 与 `GET` 收到 `404` 时解析 S3 XML `<Code>`，严格区分 `NoSuchBucket`（映射 `SyncResourceNotFound`）与 `NoSuchKey`（远端尚未初始化）。
-- 支持条件写（`If-None-Match: *` / `If-Match`），仅当服务端返回 `501` 或 `400` 且错误码为 `NotImplemented` / `UnsupportedHeader` 时经 `HEAD` 复核 ETag 后优雅降级。
+- `test_access` 同时将 `416 Range Not Satisfiable`（0 字节对象上的 `Range: bytes=0-0` 探测）视作可达；`test_access` 与 `GET` 收到 `404` 时解析 S3 XML `<Code>`，严格区分 `NoSuchBucket`（映射 `SyncResourceNotFound`）与 `NoSuchKey`（远端尚未初始化）。
+- 支持条件写（`If-None-Match: *` / `If-Match`），同时将 S3 `409 Conflict`（如 `ConditionalRequestConflict`）与 `IfMatch` 下的 `404 NoSuchKey` 统一映射为 `Conflict` 触发 CAS 重试；仅当服务端返回 `501` 或 `400` 且错误码为 `NotImplemented` / `UnsupportedHeader` 时经 `HEAD` 复核 ETag 后优雅降级；若网关 `PUT 200` 未回传 `ETag`，清空本机远端水位以迫使下次探测重新拉取（避免 `PUT` 后额外 `probe()` 误将并发他机写入的 ETag 记为本机版本）。
 - 二进制资产独立存放于 `<prefix>/blobs/<blob_id>.enc`，幂等上传。
 
 ### 5.3 GitHub Gist / Gitee 代码片段适配器
 
 - 使用个人访问令牌（PAT，写入 `SecretStore`，最小权限仅需 `gist` / `gists` scope）与私有 Gist/Snippet ID（支持粘贴完整 URL 自动提取 ID，留空则首次同步自动创建私密片段并回填 ID），并支持可选自定义 `apiUrl`（如 GitHub Enterprise Server）。
 - **Gitee API v5 兼容**：鉴权通过 `access_token` 查询参数传递（并在同域 `gitee.com` 截断大文件 `raw_url` 下载时附带，绝不向第三方域名泄露）；`PATCH` 更新固定携带 `description`；响应解析兼容单元素数组 `[{...}]` 与字符串化 `files` 字段。
-- **连接测试与版本校验**：留空 ID 时 `test_access` 请求 `GET /gists?per_page=1` 真实校验令牌与代理；已填写 ID 遇到 `404` 返回 `SyncResourceNotFound`（不误报连接成功）；`PATCH` 前校验最新修订标识（GitHub `history[0].version` / `updated_at`，Gitee 文件内容 SHA-256），降低并发覆盖窗口。
+- **连接测试、轻量探测与版本校验**：留空 ID 时 `test_access` 请求 `GET /gists?per_page=1` 真实校验令牌与代理；已填写 ID 遇到 `404` 返回 `SyncResourceNotFound`（不误报连接成功）；GitHub 模式下 `probe_with_hint`（当本地水位为 40 位十六进制提交 SHA）与 `PATCH` 前的 `IfMatch` 优先请求轻量端点 `GET /gists/{id}/commits?per_page=1` 比对最新提交版本，避免每次前台探测与推送前置校验重复下载整份 Gist 正文（历史版本回退 `GET /gists/{id}`）；Gitee 按文件内容 SHA-256 校验并发修改。
 - **桌面端 GitHub CLI（`gh`）免存令牌**：桌面宿主向 `CloudSyncManager` 注入 `GithubCliTokenResolver`；当 GitHub Gist 留空访问令牌时，按需静默执行 `gh auth token --hostname <host>`（Windows 附加 `CREATE_NO_WINDOW`、3 秒超时、关闭 stdin）仅在内存中获取令牌，不落盘；实际 Gist 请求仍经 MailX 独立 `NetRoute` 发起。
 - **体积与资产约束**：
   - GitHub Gist API 对单文件超过 ~1 MiB 会截断内容（需走 `raw_url`），Gitee 限制更严格；
@@ -297,9 +308,9 @@ pub trait SyncTransport: Send + Sync {
 
 三者采用统一交互模型（访问令牌 + 可选服务器地址 + 已有私密仓库 `owner/repo` + 文件路径 `mailx/mailx-sync.v1.json`，支持直接粘贴仓库完整 URL 并自动清理 `/api/v1`、`/api/v4`、`api.cnb.*` 及网页路径后缀），每次同步形成一次 Git 提交，旧版本保留在仓库历史中：
 
-- **Gitea（兼 Forgejo / Gogs）**：默认 `https://gitea.com`，令牌仅需 `write:repository`，走 `/api/v1/repos/{owner}/{repo}/contents/{filepath}`（`Authorization: token <PAT>`）。先查询仓库元数据识别 0 提交空仓库（`empty: true`）与默认分支；当大文件内联 `content` 为空且 `size > 0` 时自动回退 `/raw/` 接口下载；利用文件 `sha` 实现原生乐观锁 CAS（`409`/`422` 触发自动重拉合并）。
-- **GitLab 项目**：默认 `https://gitlab.com`，令牌仅需 `write_repository`，优先使用 `Authorization: Bearer <token>` 调用 `/api/v4/projects/{encoded_repo}/repository/files/{encoded_path}`，写入前校验远端文件是否存在以准确选择 `POST`/`PUT` 并携带 `last_commit_id`；若仅具 `write_repository` 权限的令牌被 REST API 返回 `403`，自动无缝回退至内置 `GitSmartHttpTransport`（`oauth2:<token>`）。
-- **CNB 仓库**：默认 `https://cnb.cool`，令牌仅需 `repo-code:rw`。采用 `core` 内置的**纯 Rust 内存级 Git Smart HTTP v1 传输器**（`transport/git_http.rs`，基于 `flate2` + `sha1` 与 `SyncHttpRequest`，`upload-pack` 响应上限提升至 128 MiB），无需安装外部 `git` 客户端也不在磁盘建立临时克隆目录；兼容 `0001`/`0002`/`ERR ` pkt-line 与标准 `receive-pack` 能力行格式（`\0 report-status agent=MailX ...`，无尾换行）；`test_access` 直接验证 `git-receive-pack` 写权限；在 `refs_map` 中按准确分支名匹配并采用目标文件 **Git Blob OID** 做文件级 CAS（同一仓库其他文件产生无关提交时自动重试保留，静态权限/保护分支拒绝则直接报鉴权或不可用错误）。
+- **Gitea（兼 Forgejo / Gogs）**：默认 `https://gitea.com`，令牌仅需 `write:repository`，走 `/api/v1/repos/{owner}/{repo}/contents/{filepath}`（`Authorization: token <PAT>`）。在单传输实例内缓存仓库元数据（`default_branch` / `empty`，并在向空仓库首次写入成功后自动失效缓存）；`probe()` 优先请求父目录列表获取目标文件 `sha`（不下载 Base64 正文与 `/raw/`），仅在大目录未命中时回退单文件元数据；当 `fetch_document` 遇到大文件内联 `content` 为空且 `size > 0` 时自动回退 `/raw/` 下载；利用文件 `sha` 实现原生乐观锁 CAS（`409`/`422` 触发自动重拉合并）。
+- **GitLab 项目**：默认 `https://gitlab.com`，令牌仅需 `write_repository`，优先使用 `Authorization: Bearer <token>` 调用 `/api/v4/projects/{encoded_repo}/repository/files/{encoded_path}` 并缓存项目默认分支，写入前校验远端文件是否存在以准确选择 `POST`/`PUT` 并携带 `last_commit_id`；先判限流（`429` 或限流 `403` 直接返回 `RateLimited`，不误走回退），仅在权限不足类 `403`（如仅具 `write_repository` scope）时自动无缝回退至内置 `GitSmartHttpTransport`（`oauth2:<token>`）。
+- **CNB 仓库**：默认 `https://cnb.cool`，令牌仅需 `repo-code:rw`。采用 `core` 内置的**纯 Rust 内存级 Git Smart HTTP v1 传输器**（`transport/git_http.rs`，基于 `flate2` + `sha1` 与 `SyncHttpPool`，`upload-pack` 响应上限提升至 128 MiB），无需安装外部 `git` 客户端也不在磁盘建立临时克隆目录；兼容 `0001`/`0002`/`ERR ` pkt-line 与标准 `receive-pack` 能力行格式（`\0 report-status agent=MailX ...`，无尾换行）；`test_access` 直接验证 `git-receive-pack` 写权限；在 `refs_map` 中按准确分支名匹配、`fetch_document` 顺带缓存单次 `RepoSnapshot`（供随后 `put_document` 在远端分支头未变化时直接复用、免去第二次 `git-upload-pack` 并在取出后立即释放内存），采用目标文件 **Git Blob OID** 做文件级 CAS（先校验 `CreateNew`/`IfMatch` 条件再执行同内容短回路，保留普通文件 `100644`/`100755` 权限位；同一仓库其他文件产生无关提交时自动重试保留，静态权限/保护分支拒绝则直接报鉴权或不可用错误）。
 
 ### 5.5 离线加密备份（`.mailxbak`）
 
@@ -359,11 +370,11 @@ pub trait SyncTransport: Send + Sync {
 | --- | --- | --- |
 | **冷启动** | 启动后延迟 **5 秒**执行一次同步（先 `probe` + 有本地 `dirty` 则合并推送） | 避开冷启动窗口渲染与首轮 IMAP 连接高峰 |
 | **本地配置变更** | **Debounce 10 秒 / Max-Wait 30 秒** 后触发一次同步 | 连续调整多个设置或反复编辑签名时自动合批，避免请求风暴与 Gist 版本膨胀 |
-| **前台低频轮询** | 窗口在前台时每 **15 分钟**调用一次 `probe()`（仅查 `ETag` / `updated_at`） | 远端无变化时几乎零流量、零解密开销；发现变化再拉取合并 |
-| **前台唤醒** | 窗口从后台/休眠切回前台，且距上次同步超过 **2 分钟**，执行一次 `probe()` | 切到另一台电脑工作时迅速感知刚刚同步的配置 |
+| **前台低频轮询** | 窗口在前台时每 **15 分钟**调用一次 `probe_with_hint()`（仅查 `ETag` / 提交版本，仅当两侧均无 ETag 时才回退 `updated_at` 比对） | 远端无变化时几乎零流量、零解密开销；发现变化再拉取合并，规避 1 秒时间戳精度碰撞 |
+| **前台唤醒** | 窗口从后台/休眠切回前台，且距上次同步超过 **2 分钟**，执行一次 `probe_with_hint()` | 切到另一台电脑工作时迅速感知刚刚同步的配置 |
 | **应用退出** | 若仍有未推 `dirty` 变更处于防抖等待期，立即冲刷并设 **3 秒超时** | 尽力送出临关闭前的改动；超时绝不卡死退出，`dirty` 已持久化在 SQLite，下次启动自动补推 |
 | **用户手动触发** | 「设置 → 同步与备份」点“立即同步”，取消等待立即执行并重置退避 | 即时反馈 |
-| **失败退避** | 网络/5xx 按 `30s → 2m → 10m → 30m` 指数退避；`401/403`、口令不匹配、`formatVersion` 过高则停止自动重试并暴露需人工处理状态 | 不刷爆远端限额、不弹窗打扰读信 |
+| **失败退避** | 网络/5xx 按 `30s → 2m → 10m → 30m` 指数退避；`SyncRateLimited` 优先遵循服务端 `Retry-After`（裁剪至 `30s..=3600s`）作为瞬态退避；`401/403`、口令不匹配、`formatVersion` 过高则停止自动重试并暴露需人工处理状态 | 不刷爆远端限额、不弹窗打扰读信 |
 
 ### 7.2 本地 SQLite 同步元数据表（新增迁移草案）
 

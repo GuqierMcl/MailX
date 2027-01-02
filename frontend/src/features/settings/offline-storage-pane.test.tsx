@@ -208,6 +208,7 @@ describe('offline storage settings', () => {
       lastSyncAt: null,
       lastError: null,
       accountsNeedingOauth: [],
+      accountsNeedingOauthIds: [],
       accountsNeedingSecurityConfirmation: [],
       skippedAttachmentsCount: 0,
     }

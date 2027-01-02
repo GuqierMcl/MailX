@@ -14,7 +14,7 @@ use url::{Host, Url};
 use crate::net::{CertificatePin, NetRoute};
 use crate::secrets::SecretValue;
 
-use super::http::{self, DEFAULT_TIMEOUT, MAX_SYNC_RESPONSE_BYTES, SyncHttpRequest};
+use super::http::{self, DEFAULT_TIMEOUT, MAX_SYNC_RESPONSE_BYTES, SyncHttpPool, SyncHttpRequest};
 use super::{
     BoxFuture, PutCondition, PutOutcome, RemoteDocument, RemoteProbe, SyncTransport,
     SyncTransportError,
@@ -42,6 +42,7 @@ pub struct S3Transport {
     route: NetRoute,
     allow_insecure_http: bool,
     certificate_pin: Option<CertificatePin>,
+    pool: SyncHttpPool,
 }
 
 impl S3Transport {
@@ -86,6 +87,7 @@ impl S3Transport {
             route,
             allow_insecure_http,
             certificate_pin,
+            pool: SyncHttpPool::new(),
         })
     }
 
@@ -238,18 +240,19 @@ impl S3Transport {
             payload_ref,
             extra_headers,
         )?;
-        http::send(SyncHttpRequest {
-            method,
-            url: &url,
-            route: &self.route,
-            allow_insecure_http: self.allow_insecure_http,
-            certificate_pin: self.certificate_pin.clone(),
-            headers,
-            body,
-            timeout: DEFAULT_TIMEOUT,
-            max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
-        })
-        .await
+        self.pool
+            .send(SyncHttpRequest {
+                method,
+                url: &url,
+                route: &self.route,
+                allow_insecure_http: self.allow_insecure_http,
+                certificate_pin: self.certificate_pin.clone(),
+                headers,
+                body,
+                timeout: DEFAULT_TIMEOUT,
+                max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+            })
+            .await
     }
 }
 
@@ -354,8 +357,12 @@ impl SyncTransport for S3Transport {
                     None,
                 )
                 .await?;
+            if let Some(err) = http::rate_limit_error(&reply) {
+                return Err(err);
+            }
             match reply.status {
-                200 | 206 => Ok(()),
+                // 416 indicates an existing 0-byte object when probing with `Range: bytes=0-0`.
+                200 | 206 | 416 => Ok(()),
                 404 => {
                     if parse_s3_error_code(&reply.body).as_deref() == Some("NoSuchBucket") {
                         Err(SyncTransportError::NotFound)
@@ -374,6 +381,9 @@ impl SyncTransport for S3Transport {
             let reply = self
                 .send_object(Method::HEAD, &self.document_key(), Vec::new(), None)
                 .await?;
+            if let Some(err) = http::rate_limit_error(&reply) {
+                return Err(err);
+            }
             match reply.status {
                 200..=299 => Ok(RemoteProbe {
                     exists: true,
@@ -404,6 +414,9 @@ impl SyncTransport for S3Transport {
             let reply = self
                 .send_object(Method::GET, &self.document_key(), Vec::new(), None)
                 .await?;
+            if let Some(err) = http::rate_limit_error(&reply) {
+                return Err(err);
+            }
             match reply.status {
                 200..=299 => Ok(Some(RemoteDocument {
                     etag: reply
@@ -501,19 +514,41 @@ impl SyncTransport for S3Transport {
                 reply
             };
 
+            if let Some(err) = http::rate_limit_error(&reply) {
+                return Err(err);
+            }
+
             match reply.status {
-                200..=299 => Ok(PutOutcome {
-                    etag: reply
+                200..=299 => {
+                    let etag = reply
                         .headers
                         .get(header::ETAG)
                         .and_then(|v| v.to_str().ok())
-                        .map(|s| s.trim().to_owned()),
-                    updated_at: None,
-                    created_gist_id: None,
-                }),
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty());
+                    let updated_at = reply
+                        .headers
+                        .get(header::LAST_MODIFIED)
+                        .and_then(|v| v.to_str().ok())
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty());
+                    Ok(PutOutcome {
+                        etag,
+                        updated_at,
+                        created_gist_id: None,
+                    })
+                }
                 412 => Err(SyncTransportError::Conflict),
+                409 if parse_s3_error_code(&reply.body).as_deref()
+                    == Some("ConditionalRequestConflict") =>
+                {
+                    Err(SyncTransportError::Conflict)
+                }
                 404 if parse_s3_error_code(&reply.body).as_deref() == Some("NoSuchBucket") => {
                     Err(SyncTransportError::NotFound)
+                }
+                404 if matches!(condition, PutCondition::IfMatch(_)) => {
+                    Err(SyncTransportError::Conflict)
                 }
                 401 | 403 => Err(SyncTransportError::AuthFailed),
                 400 if matches!(
@@ -536,6 +571,9 @@ impl SyncTransport for S3Transport {
             let reply = self
                 .send_object(Method::GET, &self.blob_key(blob_id), Vec::new(), None)
                 .await?;
+            if let Some(err) = http::rate_limit_error(&reply) {
+                return Err(err);
+            }
             match reply.status {
                 200..=299 => Ok(Some(reply.body)),
                 404 => Ok(None),
@@ -562,6 +600,9 @@ impl SyncTransport for S3Transport {
                     Some(bytes),
                 )
                 .await?;
+            if let Some(err) = http::rate_limit_error(&reply) {
+                return Err(err);
+            }
             match reply.status {
                 200..=299 => Ok(()),
                 401 | 403 => Err(SyncTransportError::AuthFailed),
@@ -610,32 +651,32 @@ mod tests {
                     let resp = match method {
                         "PUT" => {
                             store.lock().unwrap().insert(path, body);
-                            b"HTTP/1.1 200 OK\r\nETag: \"s3-etag-1\"\r\nContent-Length: 0\r\n\r\n"
+                            b"HTTP/1.1 200 OK\r\nETag: \"s3-etag-1\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                                 .to_vec()
                         }
                         "HEAD" => {
                             if store.lock().unwrap().contains_key(&path) {
-                                b"HTTP/1.1 200 OK\r\nETag: \"s3-etag-1\"\r\nContent-Length: 0\r\n\r\n"
+                                b"HTTP/1.1 200 OK\r\nETag: \"s3-etag-1\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                                     .to_vec()
                             } else {
-                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
                             }
                         }
                         "GET" => {
                             if let Some(data) = store.lock().unwrap().get(&path).cloned() {
                                 let mut r = format!(
-                                    "HTTP/1.1 200 OK\r\nETag: \"s3-etag-1\"\r\nContent-Length: {}\r\n\r\n",
+                                    "HTTP/1.1 200 OK\r\nETag: \"s3-etag-1\"\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
                                     data.len()
                                 )
                                 .into_bytes();
                                 r.extend_from_slice(&data);
                                 r
                             } else {
-                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
                             }
                         }
                         _ => {
-                            b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n".to_vec()
+                            b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
                         }
                     };
                     let _ = sock.write_all(&resp).await;
@@ -759,7 +800,7 @@ mod tests {
                         "<Error><Code>NoSuchKey</Code></Error>"
                     };
                     let resp = format!(
-                        "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\n\r\n{xml}",
+                        "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{xml}",
                         xml.len()
                     );
                     let _ = sock.write_all(resp.as_bytes()).await;
@@ -804,5 +845,113 @@ mod tests {
         .unwrap();
         existing_bucket.test_access().await.unwrap();
         assert!(existing_bucket.fetch_document().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn s3_handles_416_probe_409_404_conflicts_missing_put_etag_and_503_slowdown() {
+        #[derive(Default)]
+        struct MockS3 {
+            put_mode: &'static str,
+        }
+        let state = Arc::new(Mutex::new(MockS3 {
+            put_mode: "no-etag",
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state_bg = state.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let state = state_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 32 * 1024];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or("");
+                    let method = first.split_whitespace().next().unwrap_or("");
+                    let mode = state.lock().unwrap().put_mode;
+                    let resp = match method {
+                        "GET" => "HTTP/1.1 416 Range Not Satisfiable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_owned(),
+                        "HEAD" => "HTTP/1.1 200 OK\r\nETag: \"backfilled-etag\"\r\nLast-Modified: Wed, 01 Jan 2027 00:00:00 GMT\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_owned(),
+                        "PUT" => match mode {
+                            "no-etag" => "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_owned(),
+                            "409" => {
+                                let xml = "<Error><Code>ConditionalRequestConflict</Code></Error>";
+                                format!("HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{xml}", xml.len())
+                            }
+                            "404-nosuchkey" => {
+                                let xml = "<Error><Code>NoSuchKey</Code></Error>";
+                                format!("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{xml}", xml.len())
+                            }
+                            "503-slowdown" => {
+                                let xml = "<Error><Code>SlowDown</Code></Error>";
+                                format!("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 35\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{xml}", xml.len())
+                            }
+                            _ => "HTTP/1.1 200 OK\r\nETag: \"ok\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_owned(),
+                        },
+                        _ => "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_owned(),
+                    };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let transport = S3Transport::new(
+            &format!("http://{addr}"),
+            "us-east-1".into(),
+            "vault-bucket".into(),
+            "mailx".into(),
+            "ak".into(),
+            SecretValue::new("sk".into()),
+            true,
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+
+        // 1. 416 Range Not Satisfiable on 0-byte object counts as reachable.
+        transport.test_access().await.unwrap();
+
+        // 2. PUT 200 without ETag leaves etag=None (avoiding post-PUT probe race against foreign writes).
+        let put = transport
+            .put_document(br#"{"v":1}"#.to_vec(), PutCondition::Unconditional)
+            .await
+            .unwrap();
+        assert!(put.etag.is_none());
+
+        // 3. PUT 409 ConditionalRequestConflict -> Conflict.
+        state.lock().unwrap().put_mode = "409";
+        assert_eq!(
+            transport
+                .put_document(br#"{"v":2}"#.to_vec(), PutCondition::IfMatch("\"v1\""))
+                .await
+                .unwrap_err(),
+            SyncTransportError::Conflict
+        );
+
+        // 4. PUT 404 NoSuchKey on IfMatch -> Conflict.
+        state.lock().unwrap().put_mode = "404-nosuchkey";
+        assert_eq!(
+            transport
+                .put_document(br#"{"v":2}"#.to_vec(), PutCondition::IfMatch("\"v1\""))
+                .await
+                .unwrap_err(),
+            SyncTransportError::Conflict
+        );
+
+        // 5. PUT 503 SlowDown -> RateLimited.
+        state.lock().unwrap().put_mode = "503-slowdown";
+        assert_eq!(
+            transport
+                .put_document(br#"{"v":2}"#.to_vec(), PutCondition::Unconditional)
+                .await
+                .unwrap_err(),
+            SyncTransportError::RateLimited {
+                retry_after_secs: Some(35)
+            }
+        );
     }
 }

@@ -3317,13 +3317,85 @@ impl SettingsStore {
         };
         Ok(result)
     }
+}
 
-    /// Applies cross-device synced preference groups while keeping strictly
-    /// device-local settings (window geometry, desktop lifecycle toggles, `mcp`,
-    /// OS notification delivery controls, `general.download_directory`,
-    /// `translation.route`, `ai.route`) untouched.
-    /// `mail.offline_window` always stays local unless the caller passes an
-    /// authorized `synced_offline_window`.
+/// Applies synced preference mutations onto `current` while preserving every
+/// device-local field (window geometry, desktop lifecycle toggles, MCP, OS
+/// notification delivery, and optionally network routes / offline window), then
+/// validates via [`AppSettings::normalized`].
+pub(crate) fn merge_synced_settings(
+    current: &AppSettings,
+    sync_network_routes: bool,
+    synced_offline_window: Option<OfflineWindow>,
+    mutate: impl FnOnce(&mut AppSettings),
+) -> Result<AppSettings, AppError> {
+    let mut next = current.clone();
+    let local_download_dir = current.general.download_directory.clone();
+    let local_auto_update = current.general.auto_update;
+    let local_update_source = current.general.update_source;
+    let local_close_behavior = current.general.close_behavior;
+    let local_release_ui = current.general.release_ui_in_background;
+    let local_menu_bar_icon = current.general.show_menu_bar_icon;
+    let local_menu_bar_unread = current.general.show_menu_bar_unread_count;
+    let local_hide_dock = current.general.hide_dock_in_background;
+    let local_silent_start = current.general.silent_start;
+    let local_layout = current.layout.clone();
+    let local_mcp = current.mcp;
+    let local_notifications = current.notifications.clone();
+    let local_badge_enabled = current.badge.enabled;
+    let local_network = current.network.clone();
+    let local_translation_route = current.translation.route.clone();
+    let local_ai_route = current.ai.route.clone();
+    let local_offline_window = current.mail.offline_window;
+
+    mutate(&mut next);
+
+    next.general.download_directory = local_download_dir;
+    next.general.auto_update = local_auto_update;
+    next.general.update_source = local_update_source;
+    next.general.close_behavior = local_close_behavior;
+    next.general.release_ui_in_background = local_release_ui;
+    next.general.linux_graphics_compatibility = current.general.linux_graphics_compatibility;
+    next.general.show_menu_bar_icon = local_menu_bar_icon;
+    next.general.show_menu_bar_unread_count = local_menu_bar_unread;
+    next.general.hide_dock_in_background = local_hide_dock;
+    next.general.silent_start = local_silent_start;
+    // Preserve device-local window/panel geometry and temporary section collapse,
+    // while keeping synced `account_order` and sidebar customization from `mutate`.
+    next.layout.nav_width = local_layout.nav_width;
+    next.layout.nav_collapsed = local_layout.nav_collapsed;
+    next.layout.list_width = local_layout.list_width;
+    next.layout.reader_collapsed = local_layout.reader_collapsed;
+    next.layout.reading_mode = local_layout.reading_mode;
+    next.layout.assistant_width = local_layout.assistant_width;
+    next.layout.contacts_list_width = local_layout.contacts_list_width;
+    next.layout.context_inspector_open = local_layout.context_inspector_open;
+    next.layout.sidebar.collapsed_sections = local_layout.sidebar.collapsed_sections;
+    next.mcp = local_mcp;
+    // Preserve device-local OS notification delivery toggles, sound, and tray flash,
+    // while keeping synced mute lists and notification scope from `mutate`.
+    next.notifications.enabled = local_notifications.enabled;
+    next.notifications.show_preview = local_notifications.show_preview;
+    next.notifications.when_focused = local_notifications.when_focused;
+    next.notifications.sound = local_notifications.sound;
+    next.notifications.tray_flash = local_notifications.tray_flash;
+    next.notifications.actions = local_notifications.actions;
+    next.notifications.reminders_enabled = local_notifications.reminders_enabled;
+    next.notifications.reminders_in_app_banner = local_notifications.reminders_in_app_banner;
+    next.notifications.reminders_tray_flash = local_notifications.reminders_tray_flash;
+    // Preserve device-local badge master switch while keeping synced account exclusions.
+    next.badge.enabled = local_badge_enabled;
+    next.mail.offline_window = synced_offline_window.unwrap_or(local_offline_window);
+    if !sync_network_routes {
+        next.network = local_network;
+        next.translation.route = local_translation_route;
+        next.ai.route = local_ai_route;
+    }
+
+    next.normalized()
+}
+
+impl SettingsStore {
     pub(crate) fn apply_synced_settings(
         &self,
         sync_network_routes: bool,
@@ -3331,71 +3403,12 @@ impl SettingsStore {
         mutate: impl FnOnce(&mut AppSettings),
     ) -> Result<SettingsSnapshot, AppError> {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
-        let mut next = state.settings.clone();
-        let local_download_dir = state.settings.general.download_directory.clone();
-        let local_auto_update = state.settings.general.auto_update;
-        let local_update_source = state.settings.general.update_source;
-        let local_close_behavior = state.settings.general.close_behavior;
-        let local_release_ui = state.settings.general.release_ui_in_background;
-        let local_menu_bar_icon = state.settings.general.show_menu_bar_icon;
-        let local_menu_bar_unread = state.settings.general.show_menu_bar_unread_count;
-        let local_hide_dock = state.settings.general.hide_dock_in_background;
-        let local_silent_start = state.settings.general.silent_start;
-        let local_layout = state.settings.layout.clone();
-        let local_mcp = state.settings.mcp;
-        let local_notifications = state.settings.notifications.clone();
-        let local_badge_enabled = state.settings.badge.enabled;
-        let local_network = state.settings.network.clone();
-        let local_translation_route = state.settings.translation.route.clone();
-        let local_ai_route = state.settings.ai.route.clone();
-        let local_offline_window = state.settings.mail.offline_window;
-
-        mutate(&mut next);
-
-        next.general.download_directory = local_download_dir;
-        next.general.auto_update = local_auto_update;
-        next.general.update_source = local_update_source;
-        next.general.close_behavior = local_close_behavior;
-        next.general.release_ui_in_background = local_release_ui;
-        next.general.linux_graphics_compatibility =
-            state.settings.general.linux_graphics_compatibility;
-        next.general.show_menu_bar_icon = local_menu_bar_icon;
-        next.general.show_menu_bar_unread_count = local_menu_bar_unread;
-        next.general.hide_dock_in_background = local_hide_dock;
-        next.general.silent_start = local_silent_start;
-        // Preserve device-local window/panel geometry and temporary section collapse,
-        // while keeping synced `account_order` and sidebar customization from `mutate`.
-        next.layout.nav_width = local_layout.nav_width;
-        next.layout.nav_collapsed = local_layout.nav_collapsed;
-        next.layout.list_width = local_layout.list_width;
-        next.layout.reader_collapsed = local_layout.reader_collapsed;
-        next.layout.reading_mode = local_layout.reading_mode;
-        next.layout.assistant_width = local_layout.assistant_width;
-        next.layout.contacts_list_width = local_layout.contacts_list_width;
-        next.layout.context_inspector_open = local_layout.context_inspector_open;
-        next.layout.sidebar.collapsed_sections = local_layout.sidebar.collapsed_sections;
-        next.mcp = local_mcp;
-        // Preserve device-local OS notification delivery toggles, sound, and tray flash,
-        // while keeping synced mute lists and notification scope from `mutate`.
-        next.notifications.enabled = local_notifications.enabled;
-        next.notifications.show_preview = local_notifications.show_preview;
-        next.notifications.when_focused = local_notifications.when_focused;
-        next.notifications.sound = local_notifications.sound;
-        next.notifications.tray_flash = local_notifications.tray_flash;
-        next.notifications.actions = local_notifications.actions;
-        next.notifications.reminders_enabled = local_notifications.reminders_enabled;
-        next.notifications.reminders_in_app_banner = local_notifications.reminders_in_app_banner;
-        next.notifications.reminders_tray_flash = local_notifications.reminders_tray_flash;
-        // Preserve device-local badge master switch while keeping synced account exclusions.
-        next.badge.enabled = local_badge_enabled;
-        next.mail.offline_window = synced_offline_window.unwrap_or(local_offline_window);
-        if !sync_network_routes {
-            next.network = local_network;
-            next.translation.route = local_translation_route;
-            next.ai.route = local_ai_route;
-        }
-
-        let normalized = next.normalized()?;
+        let normalized = merge_synced_settings(
+            &state.settings,
+            sync_network_routes,
+            synced_offline_window,
+            mutate,
+        )?;
         write_file(&self.directory, &normalized)?;
         *state = State {
             revision: state.revision.saturating_add(1),

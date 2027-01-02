@@ -490,6 +490,49 @@ pub(crate) struct StoredSyncConfig {
     /// onto this device. Keep them across edits until the profile can show them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profiles_projection: Option<StoredProfilesProjection>,
+    /// Unknown JSON fields received from newer MailX builds on `pref_*` singleton
+    /// records, keyed by `record_key` (e.g. `"pref_now:singleton"`), preserved
+    /// across local re-collection so older clients neither erase newer settings
+    /// nor enter HLC ping-pong loops. Replaced wholesale per key on each apply.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pref_opaque_fields: BTreeMap<String, serde_json::Value>,
+    /// Unknown-protocol `AiConnection` entries (and any `defaultModel` /
+    /// `translationModel` referencing them) received from newer MailX builds on
+    /// `pref_ai:singleton`, preserved losslessly across local edits so older
+    /// clients neither tombstone `secret_ai:<id>` credentials nor drop future
+    /// connections on write-back. Replaced wholesale on each `pref_ai` apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_opaque: Option<StoredAiOpaqueProjection>,
+    /// Vault account IDs rebound from a previously-tombstoned alias (`V1 -> V2`)
+    /// whose live remote `V2` record has not yet been applied locally. Suppresses
+    /// stale local re-collection of `V2` without inserting phantom tombstones.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub pending_rebound_accounts: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StoredAiOpaqueProjection {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_model: Option<serde_json::Value>,
+}
+
+impl StoredAiOpaqueProjection {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.connections.is_empty()
+            && self.default_model.is_none()
+            && self.translation_model.is_none()
+    }
+
+    pub(crate) fn connection_ids(&self) -> impl Iterator<Item = &str> {
+        self.connections
+            .iter()
+            .filter_map(|v| v.as_object()?.get("id")?.as_str())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -749,6 +792,9 @@ pub struct E2eeSyncStatus {
     pub last_sync_at: Option<String>,
     pub last_error: Option<AppError>,
     pub accounts_needing_oauth: Vec<String>,
+    /// Account UUIDs corresponding to `accounts_needing_oauth` for unambiguous client matching.
+    #[serde(default)]
+    pub accounts_needing_oauth_ids: Vec<String>,
     pub accounts_needing_security_confirmation: Vec<String>,
     #[ts(type = "number")]
     pub skipped_attachments_count: u32,
@@ -924,6 +970,9 @@ pub struct E2eeBackupImportOutcome {
     #[ts(type = "number")]
     pub applied_records: u32,
     pub accounts_needing_oauth: Vec<String>,
+    /// Account UUIDs corresponding to `accounts_needing_oauth` for unambiguous client matching.
+    #[serde(default)]
+    pub accounts_needing_oauth_ids: Vec<String>,
     pub accounts_needing_security_confirmation: Vec<String>,
 }
 

@@ -237,6 +237,7 @@ export const e2eeSyncKeys = {
 }
 
 export function invalidateSyncedCaches(queryClient: QueryClient) {
+  void queryClient.invalidateQueries({ queryKey: ['accounts'] })
   void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
   void queryClient.invalidateQueries({ queryKey: settingsKeys.all })
   void queryClient.invalidateQueries({ queryKey: signatureKeys.all })

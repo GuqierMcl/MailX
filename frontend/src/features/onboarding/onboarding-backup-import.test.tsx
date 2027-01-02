@@ -71,6 +71,7 @@ describe('onboarding storage scoping and .mailxbak restore dialog', () => {
     const importSpy = vi.spyOn(client, 'e2eeBackupImport').mockResolvedValue({
       appliedRecords: 12,
       accountsNeedingOauth: [],
+      accountsNeedingOauthIds: [],
       accountsNeedingSecurityConfirmation: [],
     })
 

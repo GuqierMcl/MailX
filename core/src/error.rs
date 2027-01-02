@@ -174,6 +174,8 @@ pub enum ErrorCode {
     SyncTimeout,
     /// Sync backend is temporarily unavailable or over quota.
     SyncUnavailable,
+    /// Sync backend rate-limited requests (429, 503 SlowDown, or 403 with rate-limit headers).
+    SyncRateLimited,
     /// No usable OpenPGP key was found in the data.
     OpenPgpNoKeys,
     /// The key data is larger than the importer accepts.
@@ -356,6 +358,7 @@ impl AppError {
             }
             ErrorCode::SyncTimeout => "同步后端响应超时，请稍后重试。",
             ErrorCode::SyncUnavailable => "同步后端暂时不可用或配额不足，请稍后重试。",
+            ErrorCode::SyncRateLimited => "同步后端请求过于频繁，已触发限流，稍后将自动重试。",
             ErrorCode::OpenPgpNoKeys => "没有找到可用的 OpenPGP 密钥。",
             ErrorCode::OpenPgpKeyTooLarge => "密钥文件太大，无法导入。",
             ErrorCode::OpenPgpPassphraseRequired => "这个私钥受密码保护，请输入密码。",

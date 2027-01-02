@@ -1111,30 +1111,44 @@ impl Storage {
             })
             .collect())
     }
+}
 
+pub(crate) fn validate_synced_mail_category(
+    payload: &SyncedMailCategoryPayload,
+) -> Result<(String, String, String), AppError> {
+    let id = payload.id.trim();
+    if id.is_empty() || id.len() > 64 || id.chars().any(char::is_control) {
+        return Err(AppError::new(ErrorCode::SyncCorruptData));
+    }
+    let is_builtin = matches!(
+        id,
+        PERSONAL_CATEGORY_ID | NOTIFICATIONS_CATEGORY_ID | NEWSLETTERS_CATEGORY_ID
+    );
+    let name = if is_builtin {
+        validate_builtin_name(&payload.name)
+            .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?
+    } else {
+        validate_custom_name(&payload.name)
+            .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?
+    };
+    let color = validate_category_color(&payload.color, "color")
+        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+    Ok((id.to_owned(), name, color))
+}
+
+impl Storage {
     pub(crate) fn apply_synced_mail_category(
         &mut self,
         payload: &SyncedMailCategoryPayload,
         timestamp: &str,
     ) -> Result<(), AppError> {
-        let id = payload.id.trim();
-        if id.is_empty() || id.len() > 64 || id.chars().any(char::is_control) {
-            return Err(AppError::new(ErrorCode::SyncCorruptData));
-        }
+        let (id, name, color) = validate_synced_mail_category(payload)?;
+        let id = id.as_str();
         let is_builtin = matches!(
             id,
             PERSONAL_CATEGORY_ID | NOTIFICATIONS_CATEGORY_ID | NEWSLETTERS_CATEGORY_ID
         );
         let is_personal = id == PERSONAL_CATEGORY_ID;
-        let name = if is_builtin {
-            validate_builtin_name(&payload.name)
-                .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?
-        } else {
-            validate_custom_name(&payload.name)
-                .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?
-        };
-        let color = validate_category_color(&payload.color, "color")
-            .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
         let enabled = if is_personal { true } else { payload.enabled };
         let fold_in_focused = if is_personal {
             false

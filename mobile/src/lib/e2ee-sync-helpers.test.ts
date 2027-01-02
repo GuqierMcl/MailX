@@ -7,6 +7,7 @@ import {
   backendUsesHttpUrl,
   buildBackendConfigInput,
   classifyAccountAttention,
+  classifyAccountsNeedingOauth,
   createBackendFormFromSummary,
   formatBackendShortSummary,
   formatRecoveryKeyDocument,
@@ -391,6 +392,98 @@ describe("e2ee-sync-helpers", () => {
     expect(classifyAccountAttention(graphNeedsReauth)).toEqual({
       kind: "oauthReauth",
       protocolBadge: "Graph",
+    });
+  });
+
+  test("classifies accounts needing OAuth by account ID with display-label fallback", () => {
+    const accounts = [
+      {
+        id: "acc-ms",
+        providerId: "microsoft-personal",
+        emailAddress: "alice@outlook.com",
+        displayName: "Personal",
+      },
+      {
+        id: "acc-gmail",
+        providerId: "gmail",
+        emailAddress: "alice@gmail.com",
+        displayName: "Work",
+      },
+    ];
+
+    expect(
+      classifyAccountsNeedingOauth(
+        accounts,
+        ["Personal (alice@outlook.com)", "Work (alice@gmail.com)"],
+        ["acc-ms", "acc-gmail"],
+      ),
+    ).toEqual({
+      reauthMobileOauthCount: 1,
+      unsupportedCustomOauthCount: 1,
+    });
+
+    // Legacy fallback when accountsNeedingOauthIds is omitted or empty (matches displayName, email, or formatted label)
+    expect(
+      classifyAccountsNeedingOauth(
+        accounts,
+        ["Personal", "Work"],
+        [],
+      ),
+    ).toEqual({
+      reauthMobileOauthCount: 1,
+      unsupportedCustomOauthCount: 1,
+    });
+
+    expect(
+      classifyAccountsNeedingOauth(
+        accounts,
+        ["Personal (alice@outlook.com)", "alice@gmail.com"],
+        [],
+      ),
+    ).toEqual({
+      reauthMobileOauthCount: 1,
+      unsupportedCustomOauthCount: 1,
+    });
+
+    // Empty lists produce zero counts
+    expect(classifyAccountsNeedingOauth(accounts, [], [])).toEqual({
+      reauthMobileOauthCount: 0,
+      unsupportedCustomOauthCount: 0,
+    });
+
+    // Unmatched account IDs and stale legacy labels are ignored instead of
+    // falsely reporting synced Microsoft accounts.
+    expect(
+      classifyAccountsNeedingOauth(
+        accounts,
+        ["Unknown", "stale@example.com"],
+        ["acc-missing", "acc-stale"],
+      ),
+    ).toEqual({
+      reauthMobileOauthCount: 0,
+      unsupportedCustomOauthCount: 0,
+    });
+
+    expect(
+      classifyAccountsNeedingOauth(
+        accounts,
+        ["Personal", "Unknown", "Work"],
+        ["acc-ms", "acc-missing", "acc-gmail"],
+      ),
+    ).toEqual({
+      reauthMobileOauthCount: 1,
+      unsupportedCustomOauthCount: 1,
+    });
+
+    expect(
+      classifyAccountsNeedingOauth(
+        accounts,
+        ["Outlook", "missing@example.com", ""],
+        [],
+      ),
+    ).toEqual({
+      reauthMobileOauthCount: 0,
+      unsupportedCustomOauthCount: 0,
     });
   });
 });
