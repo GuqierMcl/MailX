@@ -21,19 +21,14 @@ pub enum SendAction {
 pub struct SendEmailInput {
     pub action: SendAction,
     /// Required only for send.
-    #[serde(default, deserialize_with = "non_null")]
     pub draft_id: Option<String>,
     /// Required only for send; use the revision from draft_read.
-    #[serde(default, deserialize_with = "non_null")]
     pub expected_revision: Option<u32>,
     /// Required UUID for send. Reuse it for the same request after a timeout.
-    #[serde(default, deserialize_with = "non_null")]
     pub client_mutation_id: Option<String>,
     /// Required only for retry; the item must still be queued.
-    #[serde(default, deserialize_with = "non_null")]
     pub outbox_id: Option<String>,
     /// Optional RFC 3339 future timestamp for scheduled sending (only for send).
-    #[serde(default, deserialize_with = "non_null")]
     pub scheduled_at: Option<String>,
 }
 
@@ -50,7 +45,6 @@ pub struct OutboxIdInput {
 pub struct GetOutboxInput {
     /// Omit to list tasks.
     pub outbox_id: Option<String>,
-    #[serde(default, deserialize_with = "non_null")]
     pub account_id: Option<String>,
     pub states: Option<Vec<OutboxState>>,
     pub limit: Option<u32>,
@@ -257,14 +251,6 @@ pub(super) fn register(tools: &mut Tools) {
             Ok(call.core.outbox_cancel(&input.outbox_id)?.into())
         },
     );
-}
-
-fn non_null<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
 }
 
 fn uuid(field: &str, value: &str) -> Result<(), ToolError> {

@@ -37,6 +37,9 @@ pub enum ToolErrorCode {
     UnsupportedImage,
     FileUnavailable,
     FileWriteFailed,
+    /// The mail account needs sign-in or re-authorization in MailX; retrying
+    /// automatically will not fix it.
+    AuthRequired,
     /// Storage or the core is not ready; retrying later may work.
     Unavailable,
     Internal,
@@ -61,7 +64,9 @@ impl ToolErrorCode {
                 "The item changed or is not in a state that allows this action. Read it again."
             }
             Self::DraftLocked => "The draft is queued for sending and cannot be changed.",
-            Self::DraftOpen => "The user is editing this draft in MailX.",
+            Self::DraftOpen => {
+                "The user currently has this draft open in MailX. Ask the user to close the draft editor first, or create a new draft instead."
+            }
             Self::AlreadySending => "Sending has already started and cannot be canceled.",
             Self::AttachmentTooLarge => "The attachments exceed the allowed size.",
             Self::TooManyAttachments => "The draft has too many attachments.",
@@ -70,6 +75,9 @@ impl ToolErrorCode {
             }
             Self::FileUnavailable => "The attachment file could not be read.",
             Self::FileWriteFailed => "The attachment could not be exported.",
+            Self::AuthRequired => {
+                "The mail account requires sign-in or re-authorization in MailX. Ask the user to check account settings in MailX; do not retry automatically."
+            }
             Self::Unavailable => "MailX is temporarily unavailable. Try again later.",
             Self::Internal => "An internal error occurred.",
         }
@@ -144,6 +152,11 @@ impl From<AppError> for ToolError {
             ErrorCode::BodyNotCached => Self::new(ToolErrorCode::BodyNotCached),
             ErrorCode::BodyFetchFailed => Self::new(ToolErrorCode::DownloadFailed),
             ErrorCode::Forbidden => Self::new(ToolErrorCode::NotPermitted),
+            ErrorCode::Authentication
+            | ErrorCode::SignInRequired
+            | ErrorCode::ProviderPolicy
+            | ErrorCode::CredentialUntrusted
+            | ErrorCode::CredentialMissing => Self::new(ToolErrorCode::AuthRequired),
             ErrorCode::StorageUnavailable
             | ErrorCode::StorageCorrupt
             | ErrorCode::StorageIncompatible
@@ -156,12 +169,7 @@ impl From<AppError> for ToolError {
             | ErrorCode::Tls
             | ErrorCode::Certificate
             | ErrorCode::Timeout
-            | ErrorCode::Authentication
-            | ErrorCode::SignInRequired
             | ErrorCode::ServerBusy
-            | ErrorCode::ProviderPolicy
-            | ErrorCode::CredentialUntrusted
-            | ErrorCode::CredentialMissing
             | ErrorCode::Protocol
             | ErrorCode::FolderUnavailable => Self::new(ToolErrorCode::Unavailable),
             _ => Self::new(ToolErrorCode::Internal),

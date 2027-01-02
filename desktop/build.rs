@@ -393,6 +393,7 @@ fn main() {
             "mcp_get_status",
             "mcp_set_enabled",
             "mcp_set_allow_trash",
+            "mcp_set_read_html",
             "mcp_client_config",
             "mcp_agents",
             "mcp_agent_setup",

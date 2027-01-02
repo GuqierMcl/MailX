@@ -54,7 +54,7 @@
 | AI 中途取消、重连、草稿已改 | 不自动重跑收费请求，不覆盖新草稿 |
 | MCP 关闭开关后继续调用、token 错误、发现文件属于其他实例 | 拒绝连接或调用，关闭即时生效 |
 | MCP 列出未声明对外可见的工具、内置 Agent 调用 MCP 专属工具 | 工具列表不出现，调用被拒 |
-| MCP 废纸篓权限关闭时调用、客户端缓存了开启前的工具列表、总开关关闭时残留 | 调用被拒；已连接客户端收到工具列表变更通知；残留权限不生效且可拨回关闭 |
+| MCP 废纸篓与读取 HTML 权限关闭时调用、客户端缓存了开启前的工具列表、总开关关闭时残留 | 调用被拒；`allowTrash` 变化时已连接客户端收到工具列表变更通知；`readHtml` 关闭时 `includeHtml: true` 报 `notPermitted`，开启后仅返回经 `bind_for_model` 去除远程追踪图片地址与宿主标记的按页 HTML；残留权限不生效且可拨回关闭 |
 | 按文件夹离线保存（迁移 0074） | `folder_preferences.keep_offline` 持久化、重命名保留、删除级联清理；本地 / POP3 / 虚拟镜像 / 不可选目录拒绝；完整正文落盘后置 `pinned` 且不改写 `authoritative`；离线下载不改变已读、星标 |
 | 局部缓存升级与失败分类 | `is_partial = 1` 的可读局部缓存经 `BODY.PEEK[]` 异步升级为完整原文；`tooLarge` / `corrupt` / `stale` 永久跳过并列出原因且不反复重试；`network` / `authentication` / `providerPolicy` 等瞬时失败暂停整个账号队列，恢复后退避续传 |
 | 离线队列续传、去重与抢占 | 重启 / 断网后从数据库推导待下载清单继续；同一封前台打开与离线下载共享 flight，前台打开另一封可抢占后台离线任务后队列重试；`sync_paused` 文件夹的离线下载同步暂停并说明原因；信头同步 / 回填新邮件自动入队 |
@@ -751,7 +751,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 <a id="mcp-send-attachments"></a>
 <a id="28-mcp-整理工具扩展2026-11-03"></a>
 
-契约见 [MCP](../contracts/mcp.md)。自动测试覆盖 Unix socket 与 stdio bridge 的端到端握手、工具目录、默认授权、逐字段错误、超时与权限、发现文件生命周期、关闭即断开、废纸篓权限默认关闭与开关前后的一致性（`tools/list` 可见性、调用拒绝、`notifications/tools/list_changed` 推送、关闭总开关后清零），客户端配置（JSON / JSONC、TOML、YAML）的无损读写、冲突修复与路径降级，以及整理工具、发送与附件工具的授权范围、账号隔离、幂等键、撤销与草稿版本绑定；Windows 命名管道与 DACL 代码只在 Windows CI 编译并运行。真实环境检查：
+契约见 [MCP](../contracts/mcp.md)。自动测试覆盖 Unix socket 与 stdio bridge 的端到端握手、工具目录、默认授权、逐字段错误、超时与权限、发现文件生命周期、关闭即断开、废纸篓权限与读取 HTML 权限（`mcp.allowTrash` / `mcp.readHtml`）默认关闭与开关前后的一致性（`tools/list` 可见性、调用拒绝、`notifications/tools/list_changed` 推送、关闭总开关后清零、`bind_for_model` 去除远程追踪图片地址与宿主标记、可信 `message_bodies.links` 链接提取与防伪造）、纯缓存批量读取 `mail_read_batch`、线性时间 `bodyMarkdown` 转换、受控富 HTML 块 `<div data-mailx-html-block>`（含隐藏文本 CSS 过滤与嵌套引用隔离）、`draft_reply` 原子覆盖字段及内置 Agent 确认卡核对、`MoveMode::Tool` 省略源参数与废纸篓恢复/禁止移入废纸篓或垃圾邮件校验，客户端配置（JSON / JSONC、TOML、YAML）的无损读写、冲突修复与路径降级，以及整理工具、发送与附件工具的授权范围、账号隔离、幂等键、撤销与草稿版本绑定；Windows 命名管道与 DACL 代码只在 Windows CI 编译并运行。真实环境检查：
 
 - 各支持的客户端在 macOS、Windows、Linux 上的完整接入：一键写入配置（含 Hermes 在 Unix `~/.hermes/config.yaml` 与 Windows `%LOCALAPPDATA%\hermes\config.yaml` 下的写入、`/reload mcp` 生效与干净移除，Kimi Code 在 `~/.kimi-code/mcp.json` 下的写入、新建会话后生效与干净移除，以及 ZCode 在 `~/.zcode/cli/config.json` 下的写入、已打开任务 `/reload` 生效与干净移除，Antigravity 在 `~/.gemini/config/mcp_config.json` 下的写入、重载生效与干净移除）、备份与冲突处理、导入后需要用户确认、bridge 连接诊断、应用移动或数据目录迁移后的修复。
 - 平台、客户端与服务商组合：逐个记录客户端名称与版本、工具与账号，Linux 单独确认。

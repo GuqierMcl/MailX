@@ -873,7 +873,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "now": { "arrangement": "auto", "order": [], "hidden": [], "ambientMode": "full" },
                 "profiles": { "profiles": [], "activeProfileId": null, "shortcutSlots": [] },
                 "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "autoSaveContacts": false, "autoSaveContactsPromptDismissed": false, "collapseHeader": true, "signatureDivider": true },
-                "mcp": { "enabled": false, "allowTrash": false },
+                "mcp": { "enabled": false, "allowTrash": false, "readHtml": false },
                 "assistant": {
                     "enabled": true,
                     "model": null,
@@ -3789,6 +3789,66 @@ fn mcp_allow_trash_is_off_by_default_and_only_its_own_setter_changes_it() {
     let enabled_clean = stale_again.set_mcp_enabled(true).unwrap();
     assert!(enabled_clean.settings.mcp.enabled);
     assert!(!enabled_clean.settings.mcp.allow_trash);
+}
+
+#[test]
+fn mcp_read_html_is_off_by_default_and_only_its_own_setter_changes_it() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let initial = store.get().unwrap();
+    assert!(!initial.settings.mcp.read_html);
+
+    // Enabling readHtml while MCP is off must be rejected without writing.
+    let denied = store.set_mcp_read_html(true).unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Conflict);
+    assert_eq!(store.get().unwrap(), initial);
+
+    let mcp_on = store.set_mcp_enabled(true).unwrap();
+    let allowed = store.set_mcp_read_html(true).unwrap();
+    assert!(allowed.settings.mcp.read_html);
+    assert_eq!(allowed.revision, mcp_on.revision + 1);
+
+    // Generic settings update preserves mcp.read_html (cannot overwrite it).
+    let mut sent = allowed.settings.clone();
+    sent.mcp.read_html = false;
+    let saved = store.update(sent).unwrap();
+    assert!(saved.settings.mcp.read_html);
+
+    let reopened = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(reopened.settings.mcp.read_html);
+    assert!(
+        !store
+            .set_mcp_read_html(false)
+            .unwrap()
+            .settings
+            .mcp
+            .read_html
+    );
+
+    // Turning MCP off clears readHtml so re-enabling MCP starts clean.
+    let _ = store.set_mcp_read_html(true).unwrap();
+    let mcp_off = store.set_mcp_enabled(false).unwrap();
+    assert!(!mcp_off.settings.mcp.enabled);
+    assert!(!mcp_off.settings.mcp.read_html);
+    let re_enabled = store.set_mcp_enabled(true).unwrap();
+    assert!(re_enabled.settings.mcp.enabled);
+    assert!(!re_enabled.settings.mcp.read_html);
+
+    // Turning off a stale readHtml: true while MCP is disabled still succeeds.
+    let stale_dir = TempDir::new().unwrap();
+    fs::write(
+        stale_dir.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"mcp":{"enabled":false,"readHtml":true}}}"#,
+    )
+    .unwrap();
+    let stale_store = SettingsStore::open(stale_dir.path()).unwrap();
+    assert!(stale_store.set_mcp_read_html(true).is_err());
+    let turned_off = stale_store.set_mcp_read_html(false).unwrap();
+    assert!(!turned_off.settings.mcp.enabled);
+    assert!(!turned_off.settings.mcp.read_html);
 }
 
 fn translation(edit: impl FnOnce(&mut TranslationSettings)) -> TranslationSettings {

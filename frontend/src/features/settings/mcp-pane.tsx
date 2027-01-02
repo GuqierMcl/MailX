@@ -40,11 +40,13 @@ export function McpPane({ client, onNavigate }: { client: MailxClient; onNavigat
   const status = useMcpStatus(client)
   const enabled = settings.data?.settings.mcp.enabled ?? false
   const allowTrash = settings.data?.settings.mcp.allowTrash ?? false
+  const readHtml = settings.data?.settings.mcp.readHtml ?? false
   const [confirming, setConfirming] = useState(false)
   const [confirmingTrash, setConfirmingTrash] = useState(false)
+  const [confirmingReadHtml, setConfirmingReadHtml] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<unknown>(null)
-  const [errorAction, setErrorAction] = useState<'mcp' | 'trash'>('mcp')
+  const [errorAction, setErrorAction] = useState<'mcp' | 'trash' | 'readHtml'>('mcp')
   const config = useQuery({
     queryKey: ['mcp', 'clientConfig'],
     queryFn: () => client.getMcpClientConfig(),
@@ -81,6 +83,20 @@ export function McpPane({ client, onNavigate }: { client: MailxClient; onNavigat
       setPending(false)
     }
   }
+  const applyReadHtml = async (next: boolean) => {
+    setConfirmingReadHtml(false)
+    setPending(true)
+    setError(null)
+    setErrorAction('readHtml')
+    try {
+      await client.setMcpReadHtml(next)
+      await queryClient.invalidateQueries({ queryKey: settingsKeys.all })
+    } catch (cause) {
+      setError(cause)
+    } finally {
+      setPending(false)
+    }
+  }
   const copy = async () => {
     try {
       const snippet = mcpClientSnippet(config.data ?? await client.getMcpClientConfig())
@@ -99,7 +115,7 @@ export function McpPane({ client, onNavigate }: { client: MailxClient; onNavigat
   return <SettingsPage>
     <SettingsGroup title={t('mcp')}>
       {(settings.isError || error !== null) && <McpFeedback tone="error">
-        <span className="block">{t(settings.isError ? 'readFailed' : errorAction === 'trash' ? 'mcpAllowTrashToggleFailed' : 'mcpToggleFailed')}</span>
+        <span className="block">{t(settings.isError ? 'readFailed' : errorAction === 'trash' ? 'mcpAllowTrashToggleFailed' : errorAction === 'readHtml' ? 'mcpReadHtmlToggleFailed' : 'mcpToggleFailed')}</span>
         {errorText(settings.error ?? error)}
       </McpFeedback>}
       {web && instance.isError && (
@@ -125,6 +141,13 @@ export function McpPane({ client, onNavigate }: { client: MailxClient; onNavigat
       </SettingsRow>
       {allowTrash && <p data-settings-notice="" role="note" className="text-xs text-amber-700 dark:text-amber-400">
         {t(enabled ? 'mcpAllowTrashEnabledNotice' : 'mcpAllowTrashIdleNotice')}
+      </p>}
+      <SettingsRow label={t('mcpReadHtml')} description={t('mcpReadHtmlHint')} htmlFor="mcp.readHtml" anchor="mcp.readHtml">
+        <Switch id="mcp.readHtml" checked={readHtml} disabled={((toolsUnavailable || !enabled) && !readHtml) || !settings.data || pending}
+          onCheckedChange={(next) => { if (next) setConfirmingReadHtml(true); else void applyReadHtml(false) }} />
+      </SettingsRow>
+      {readHtml && <p data-settings-notice="" role="note" className="text-xs text-amber-700 dark:text-amber-400">
+        {t(enabled ? 'mcpReadHtmlEnabledNotice' : 'mcpReadHtmlIdleNotice')}
       </p>}
       <SettingsRow label={t('mcpStatus')}>
         <span role="status" aria-label={t('mcpStatus')} className="text-sm text-muted-foreground">
@@ -206,6 +229,22 @@ export function McpPane({ client, onNavigate }: { client: MailxClient; onNavigat
         <AlertDialogFooter>
           <AlertDialogCancel>{t('mcpConfirmCancel')}</AlertDialogCancel>
           <AlertDialogAction onClick={() => void applyAllowTrash(true)}>{t('mcpAllowTrashConfirmEnable')}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+    <AlertDialog open={confirmingReadHtml} onOpenChange={setConfirmingReadHtml}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t('mcpReadHtmlConfirmTitle')}</AlertDialogTitle>
+          <AlertDialogDescription render={<div />} className="space-y-2">
+            <p>{t(web ? 'webMcp.readHtmlScope' : 'mcpReadHtmlConfirmScope')}</p>
+            <p>{t('mcpReadHtmlConfirmLimits')}</p>
+            <p>{t('mcpReadHtmlConfirmOff')}</p>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t('mcpConfirmCancel')}</AlertDialogCancel>
+          <AlertDialogAction onClick={() => void applyReadHtml(true)}>{t('mcpReadHtmlConfirmEnable')}</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

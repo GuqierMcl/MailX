@@ -921,7 +921,11 @@ fn execute(
             let mut addresses = Vec::new();
             if matches!(
                 call.name.as_str(),
-                "mail_read" | "mail_search" | "mail_conversation" | "mail_contacts"
+                "mail_read"
+                    | "mail_read_batch"
+                    | "mail_search"
+                    | "mail_conversation"
+                    | "mail_contacts"
             ) {
                 collect_addresses(&output, &mut addresses);
             }
@@ -1114,6 +1118,21 @@ fn summarize(
                 .get("emailId")
                 .and_then(Value::as_str)
                 .map(|id| vec![id.chars().take(64).collect()])
+                .unwrap_or_default(),
+        },
+        "mail_read_batch" => ToolActivitySummary::Read {
+            email_ids: output
+                .get("items")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter(|item| item.get("errorCode").is_none())
+                        .filter_map(|item| item.get("emailId").and_then(Value::as_str))
+                        .take(MAX_SUMMARY_ITEMS)
+                        .map(|id| id.chars().take(64).collect())
+                        .collect()
+                })
                 .unwrap_or_default(),
         },
         "mail_flags" => {

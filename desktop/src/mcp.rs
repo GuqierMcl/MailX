@@ -151,11 +151,13 @@ impl McpManager {
 
         let wanted = state.mcp_enabled();
         let allow_trash = wanted && state.mcp_allow_trash();
+        let read_html = wanted && state.mcp_read_html();
         let core = state.core().ok();
         match plan(wanted, core.is_some(), slot.handle.is_some()) {
             Action::Keep => {
                 if let Some(handle) = slot.handle.as_ref() {
                     handle.set_allow_trash(allow_trash).await;
+                    handle.set_read_html(read_html).await;
                 }
             }
             Action::Stop => self.stop_slot(app, &mut slot, true).await,
@@ -223,6 +225,7 @@ impl McpManager {
                     data_dir,
                     tools: Arc::new(tools),
                     allow_trash,
+                    read_html,
                 };
                 match McpServer::start(config).await {
                     Ok(handle) => {
@@ -269,6 +272,14 @@ impl McpManager {
         }
     }
 
+    /// Updates HTML-reading permission on any running server handle.
+    pub(crate) async fn set_read_html_live(&self, read_html: bool) {
+        let slot = self.0.slot.lock().await;
+        if let Some(handle) = slot.handle.as_ref() {
+            handle.set_read_html(read_html).await;
+        }
+    }
+
     /// Stops the server and waits; called once on real exit.
     pub(crate) fn shutdown(&self, app: &tauri::AppHandle) {
         let manager = self.clone();
@@ -310,6 +321,12 @@ struct SetAllowTrashArgs {
     allow_trash: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetReadHtmlArgs {
+    read_html: bool,
+}
+
 #[tauri::command]
 pub(crate) async fn mcp_get_status(
     window: WebviewWindow,
@@ -349,6 +366,22 @@ pub(crate) async fn mcp_set_allow_trash(
         .and_then(|_| parse::<SetAllowTrashArgs>(request.body()));
     Ok(respond(match args {
         Ok(args) => set_allow_trash(&app, &state, &manager, args.allow_trash).await,
+        Err(error) => Err(error),
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn mcp_set_read_html(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    manager: State<'_, McpManager>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<McpStatus>, ()> {
+    let args = authorize(&window, "mcp_set_read_html")
+        .and_then(|_| parse::<SetReadHtmlArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => set_read_html(&app, &state, &manager, args.read_html).await,
         Err(error) => Err(error),
     }))
 }
@@ -396,6 +429,20 @@ async fn set_allow_trash(
     Ok(manager.status())
 }
 
+async fn set_read_html(
+    app: &tauri::AppHandle,
+    state: &DesktopState,
+    manager: &McpManager,
+    read_html: bool,
+) -> Result<McpStatus, AppError> {
+    let snapshot = state
+        .settings(move |store| store.set_mcp_read_html(read_html))
+        .await?;
+    crate::commands::emit_settings_changed(app, &snapshot);
+    manager.set_read_html_live(read_html).await;
+    Ok(manager.status())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,5 +479,7 @@ mod tests {
         assert!(!mailx_core::AppSettings::default().mcp.enabled);
         assert!(!mailx_core::McpSettings::default().allow_trash);
         assert!(!mailx_core::AppSettings::default().mcp.allow_trash);
+        assert!(!mailx_core::McpSettings::default().read_html);
+        assert!(!mailx_core::AppSettings::default().mcp.read_html);
     }
 }

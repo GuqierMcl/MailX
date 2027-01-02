@@ -250,6 +250,31 @@ describe('ToolRow', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: mailKeys.overviews() })
   })
 
+  it('hides Undo for multi-source local moves without batchId or sourceFolderId', () => {
+    const env = setup()
+    render(env.view(<ToolRow tool={tool({
+      callId: 'mv-multi',
+      name: 'mail_move',
+      summary: {
+        type: 'changed',
+        count: 2,
+        emailIds: ['m1', 'm2'],
+        undo: { type: 'move', batchId: null, undoUntil: null, emailIds: ['m1', 'm2'], sourceFolderId: null },
+      },
+    })} />))
+    expect(screen.queryByRole('button', { name: '撤销' })).not.toBeInTheDocument()
+  })
+
+  it('renders mail_read_batch label cleanly', () => {
+    const env = setup()
+    render(env.view(<ToolRow tool={tool({
+      callId: 'rb1',
+      name: 'mail_read_batch',
+      summary: { type: 'read', emailIds: ['m1', 'm2', 'm3'] },
+    })} />))
+    expect(screen.getByText('批量阅读了 3 封邮件')).toBeInTheDocument()
+  })
+
   it('handles partial notFound, transient retry without replaying one-use tokens, and all-notFound on compound undo', async () => {
     const notFound = new MailxClientError({ code: 'notFound', message: 'gone', field: null })
     const transient = new MailxClientError({ code: 'internal', message: 'busy', field: null })

@@ -60,7 +60,7 @@ tools.register(spec, handler)        // 注册 / 替换工具，handler: Fn(&Too
 
 本地 MCP 首版的简化及其风险说明见 [MCP 草案](../contracts/mcp.md#首版授权有意简化)。
 
-`RequestContext { principal, grant, request_id }` 由宿主用公有构造函数创建：`Principal::{BuiltinAgent { run_id }, LocalMcp { connection_id, client_name }}`（`client_name` 自报，只用于显示和审计），`Grant { accounts: AccountScope::{All, Only(ids)}, actions }`，`Action::{AccountsRead, MailRead, DraftCreate, DraftWrite, MailOrganize, MailArchive, MailTrash, MailSync, MailSend, OutboxRead, OutboxWrite, FilesRead, FilesWrite}`（序列化为 `accounts:read`、`mail:read`、`draft:create`、`draft:write`、`mail:organize`、`mail:archive`、`mail:trash`、`mail:sync`、`mail:send`、`outbox:read`、`outbox:write`、`files:read`、`files:write`）。`Grant::mcp_default()` 是本地 MCP 首版默认授权（全部账号、读取邮件与草稿、创建 / 修改 / 删除草稿，包含整理、归档、刷新、发送、发件箱与受控附件导出动作，不包含 `mail:trash`）；移入废纸篓默认关闭，仅在用户开启 `mcp.allowTrash` 后额外授予 `mail:trash`，且工具层始终不提供永久删除邮件或清空废纸篓动作。界面状态由宿主提供：`Tools::with_draft_open_check`（草稿是否正开在写信窗口或主窗口内嵌写信区，默认从不）、`Tools::with_ui_opener`（把窗口带到前台并打开邮件，默认 `unavailable`）与 `Tools::with_draft_opener`（打开已有草稿，默认 `unavailable`），均在调用时读取。
+`RequestContext { principal, grant, request_id }` 由宿主用公有构造函数创建：`Principal::{BuiltinAgent { run_id }, LocalMcp { connection_id, client_name }}`（`client_name` 自报，只用于显示和审计），`Grant { accounts: AccountScope::{All, Only(ids)}, actions }`，`Action::{AccountsRead, MailRead, MailReadHtml, DraftCreate, DraftWrite, MailOrganize, MailArchive, MailMove, MailTrash, MailSync, MailSend, OutboxRead, OutboxWrite, FilesRead, FilesWrite}`（序列化为 `accounts:read`、`mail:read`、`mail:readHtml`、`draft:create`、`draft:write`、`mail:organize`、`mail:archive`、`mail:move`、`mail:trash`、`mail:sync`、`mail:send`、`outbox:read`、`outbox:write`、`files:read`、`files:write`）。`Grant::mcp_default()` 是本地 MCP 首版默认授权（全部账号、读取邮件与草稿、创建 / 修改 / 删除草稿，包含整理、归档、移动、刷新、发送、发件箱与受控附件导出动作，不包含 `mail:trash` 与 `mail:readHtml`）；移入废纸篓与读取原始 HTML 均默认关闭，分别在用户弹窗确认开启 `mcp.allowTrash` / `mcp.readHtml` 后额外授予 `mail:trash` / `mail:readHtml`，且工具层始终不提供永久删除邮件或清空废纸篓动作。界面状态由宿主提供：`Tools::with_draft_open_check`（草稿是否正开在写信窗口或主窗口内嵌写信区，默认从不）、`Tools::with_ui_opener`（把窗口带到前台并打开邮件，默认 `unavailable`）与 `Tools::with_draft_opener`（打开已有草稿，默认 `unavailable`），均在调用时读取。
 
 发送路径中的 `send::Caller` 由宿主提供：`LocalMcp` → `Caller::Mcp`，`BuiltinAgent` → `Caller::Model`。两者在工具层检查 `mail:send` 与账号范围后走正常队列，不能通过输入伪造为 `Composer`。`MainWindow` 只因主窗口内写信可以入队（见[发信设计 17.7](sending.md#177-写信打开方式)），处理 `unknown` 仍限用户 UI。宿主通过 `with_undo_send_seconds` 注入撤销窗口，读取失败会阻止发送。
 
@@ -78,12 +78,13 @@ core 目前没有日志后端，存储中也没有审计表；工具层因此把
 
 | 工具 | 内置 Agent | MCP | 说明 |
 | --- | --- | --- | --- |
-| `accounts_list` | ✓ | ✓ | 范围内账号 id、显示名、邮箱地址、实际默认标记 `isDefault`、同步状态 `syncStatus`（`ok` / `syncing` / `authError` / `connectionError` / `unknown`，取自同步管理器，不含服务器原文）与 `lastSyncedAt?` |
+| `accounts_list` | ✓ | ✓ | 范围内账号 id、显示名、邮箱地址、实际默认标记 `isDefault`、能力标记（`isLocal` / `canSend` / `canCreateFolders`）、同步状态 `syncStatus`（`ok` / `syncing` / `authError` / `connectionError` / `unknown`，取自同步管理器，不含服务器原文）与 `lastSyncedAt?` |
 | `mail_search` | ✓ | ✓ | 本地检索，限量摘要与游标；默认排除 trash / junk 文件夹，可选 `folderRole` 只搜某一角色（含 trash / junk）；可选 `folderId`（取自 `mail_folders`）只搜某个文件夹且不再默认排除 trash / junk |
-| `mail_read` | ✓ | ✓ | 纯文本片段（带 `textSource`：`plain` 或由 HTML 展平的 `html`）、发件方、附件元信息（含内嵌图片 `isInline`，报告被拦截的远程图片 `remoteImagesBlocked`），按字符分页；仅内置 Agent 且设置 `assistant.readHtml` 开启时另带净化后的 `html`；可选 `download` 在正文未缓存时按需下载（不标已读、60 秒上限） |
+| `mail_read` | ✓ | ✓ | 纯文本片段（带 `textSource`：`plain` 或由 HTML 展平的 `html`）、发件方、收件方（含 `replyTo` / `receivedAs`）、首页从可信 `message_bodies.links` 提取的安全超链接 `links[]`、附件元信息（含内嵌图片 `isInline`，报告被拦截的远程图片 `remoteImagesBlocked`），按字符分页；内置 Agent 在 `assistant.readHtml` 开启时或 MCP 在 `mcp.readHtml` 开启且显式传 `includeHtml: true` 时返回经 `bind_for_model` 去除远程追踪属性后的分页 `html`；可选 `download` 在正文未缓存时按需下载（不标已读、60 秒上限） |
+| `mail_read_batch` | ✓ | ✓ | 仅读本机缓存的批量读信（1–10 个 ID，不联网下载）；按账号范围先校验，逐条返回信头、`links` 与截断纯文本，未缓存单条返回 `errorCode: bodyNotCached` |
 | `mail_folders` | ✓ | ✓ | 范围内账号的已同步文件夹：`id`、`accountId`、`name`、`role`，计数已知时带未读 / 总数；只读本地，需要 `mail:read` |
-| `draft_reply` | ✓ | ✓ | 回复 / 全部回复 / 转发 / 再次编辑（`editAsNew`）草稿，调用方文字放在引用之上，原邮件超出引用预算被截断时 `quoteTruncated` 为 true，来源标记随主体；`editAsNew` 以原邮件为蓝本创建全新新邮件草稿（保留收件人、主题、正文、内嵌图片与附件，不加引用与串联头）；原邮件正文须已缓存，永不发送 |
-| `draft_create` | ✓ | ✓ | 只建本地草稿，不代表发送；UI 标出创建来源：MCP 主体写 `mcp`，内置 Agent 主体写 `ai`（`Draft.origin` 与界面标记已有） |
+| `draft_reply` | ✓ | ✓ | 回复 / 全部回复 / 转发 / 再次编辑（`editAsNew`）草稿，支持 `bodyHtml` / `bodyMarkdown` / `richHtml: true` 与同一事务内原子覆盖 `to`/`cc`/`bcc`/`subject`，原邮件超出引用预算被截断时 `quoteTruncated` 为 true，来源标记随主体；原邮件正文须已缓存，永不发送 |
+| `draft_create` | ✓ | ✓ | 只建本地草稿，支持 `bodyHtml` / `bodyMarkdown` / `richHtml: true`（`<div data-mailx-html-block>` 保留受控被动内联样式与排版表格），不代表发送；UI 标出创建来源：MCP 主体写 `mcp`，内置 Agent 主体写 `ai` |
 | `draft_list` | ✓ | ✓ | 范围内全部草稿（不限来源）的摘要，按账号 / 来源 / 主题筛选，每页最多 100 条，支持游标，含 `revision`、`origin`、`locked`、`open`，无正文；`mail:read`；已实现 |
 | `draft_read` | ✓ | ✓ | 单个草稿的收件人、`bodyHtml`、`bodyText`、附件元信息与 `revision`；`mail:read`；已实现 |
 | `draft_update` | ✓ | ✓ | 按 `expectedRevision` 修改给出的字段，不改 `origin` 与附件；`conflict` / `draftLocked` / `draftOpen`；`draft:write`；已实现 |
@@ -95,7 +96,7 @@ core 目前没有日志后端，存储中也没有审计表；工具层因此把
 | `show_in_app` | | ✓ | `emailId` 或 `draftId` 二选一：邮件先检查范围，再让宿主把 MailX 带到前台并打开（只读，但会移动用户焦点）；草稿检查账号范围后打开已有草稿窗口，不发送；`mail:read`；已实现 |
 | `mail_flags` | ✓ | ✓ | 1–50 封、已读与星标分别报告 queued / unchanged / localOnly / failed，允许部分成功 |
 | `mail_archive` | ✓ | ✓ | 1–50 个目标，必填布尔 `archive`：true 本机归档、false 恢复，整批原子；真实计数与 UI 精确撤销 |
-| `mail_move` | ✓ | ✓ | 1–50 封同账号同文件夹邮件移入目标普通文件夹（`sourceFolderId` / `targetFolderId`）；内置 Agent 远端移动带 60 秒排队撤销窗口，本机文件夹移动支持反向移回撤销 |
+| `mail_move` | ✓ | ✓ | 1–50 封同账号邮件移入目标普通文件夹（`targetFolderId` 必填，`accountId` / `sourceFolderId` 可选；允许从废纸篓恢复，始终禁止移入废纸篓或垃圾邮件）；内置 Agent 远端移动带 60 秒排队撤销窗口，单源本机文件夹移动支持反向移回撤销 |
 | `mail_folder_create` | ✓ | ✓ | 在授权账号（IMAP / EWS / Graph / 本机文件夹）新建文件夹或子文件夹（内置 Agent 恒需确认卡；永不暴露删/清空文件夹） |
 | `mail_save_to_local` | ✓ | ✓ | 将 1–20 封完整邮件（未缓存时自动拉取完整 MIME）备份复制到可选自定义「本机文件夹」，永不删除源邮件（内置 Agent 恒需确认卡） |
 | `mail_snooze` | ✓ | ✓ | 1–50 封收件箱邮件，传未来带时区偏移 RFC 3339 时间戳（1 分钟–366 天）延后，省略 `snoozedUntil` 取消延后（运行时亦兼容 `null`），仅本机、支持 UI 一键撤销 |
@@ -121,7 +122,7 @@ core 目前没有日志后端，存储中也没有审计表；工具层因此把
 | `mail_save_attachment` | | ✓ | 将指定收到的附件写入宿主提供的导出目录，创建唯一文件，不覆盖，不暴露内部 blob 路径；需要 `mail:read` 与 `files:write`（自托管 Web 端通过 `without_local_filesystem` 移除） |
 | `mail_help` | ✓ | ✓ | `tool?`：返回调用方可用的工具目录，给出 `tool` 时附该工具的长说明与 `inputSchema`（长说明在 `core/src/tools/help.rs`，工具列表里的描述保持简短）；`mail:read` |
 
-四十五个 MCP 工具（其中四十二个也对内置 Agent 可见；`mail_trash` 仅对 MCP 提供，默认关闭并在弹窗确认开启 `mcp.allowTrash` 后开放移入废纸篓；`show_in_app` 与 `mail_save_attachment` 仅对 MCP 提供；自托管服务端 `mailx-server` 经 `without_local_filesystem()` 与 `Grant::remote_mcp_for` 隐藏本机导出工具 `mail_save_attachment` 并禁止 `files:read` / `files:write`）已实现，输入输出与限制见 [MCP 草案](../contracts/mcp.md#3-工具草案)（schema 以 `ToolDescriptor` 为准）。其余为候选，进入实现前单独补齐 schema。MCP 的 resources / prompts 等协议特有能力若后续提供，只存在于 MCP 适配层。
+四十六个 MCP 工具（默认 45 个，开启 `mcp.allowTrash` 后为 46 个；其中四十三个也对内置 Agent 可见；`mail_trash` 仅对 MCP 提供，默认关闭并在弹窗确认开启 `mcp.allowTrash` 后开放移入废纸篓；`mail:readHtml` 同样默认关闭，确认开启 `mcp.readHtml` 后允许 `mail_read` 带 `includeHtml: true` 读取经去追踪清理的分页 HTML；`show_in_app` 与 `mail_save_attachment` 仅对 MCP 提供；自托管服务端 `mailx-server` 经 `without_local_filesystem()` 与 `Grant::remote_mcp_with` 隐藏本机导出工具 `mail_save_attachment` 并禁止 `files:read` / `files:write`）已实现，输入输出与限制见 [MCP 草案](../contracts/mcp.md#3-工具草案)（schema 以 `ToolDescriptor` 为准）。其余为候选，进入实现前单独补齐 schema。MCP 的 resources / prompts 等协议特有能力若后续提供，只存在于 MCP 适配层。
 
 发送工具随本地 MCP 总开关授权，直接发信无需逐封确认。首次发送核对草稿版本和幂等键，复用现有快照、发送队列与事件；规则见[发送与附件工具](mail-send-tools.md)。
 

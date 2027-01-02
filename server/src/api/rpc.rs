@@ -189,6 +189,12 @@ struct AllowTrashArgs {
     allow_trash: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReadHtmlArgs {
+    read_html: bool,
+}
+
 async fn update_mcp_tools(
     session: crate::body_server::BodySession<'_>,
     runtime: &Arc<InstanceRuntime>,
@@ -555,6 +561,10 @@ pub(crate) async fn dispatch(
         "mcp_set_allow_trash" => {
             let args: AllowTrashArgs = parse_args(payload)?;
             return update_mcp_tools(body_session, runtime, ToolSetting::AllowTrash(args.allow_trash)).await;
+        }
+        "mcp_set_read_html" => {
+            let args: ReadHtmlArgs = parse_args(payload)?;
+            return update_mcp_tools(body_session, runtime, ToolSetting::ReadHtml(args.read_html)).await;
         }
         "mcp_client_config" => {
             let endpoint = state.mcp_resource();

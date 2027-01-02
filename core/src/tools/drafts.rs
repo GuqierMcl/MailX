@@ -40,11 +40,24 @@ pub struct CreateDraftInput {
     /// At most 998 characters.
     #[schemars(length(max = 998))]
     pub subject: String,
-    /// HTML body, at most 200000 bytes. MailX sanitizes it to its composer
-    /// whitelist (paragraphs, headings h1-h3, emphasis, lists, quotes, code,
-    /// dividers, links, `cid:` images, and HTML tables with `colspan`/`rowspan`;
-    /// scripts, arbitrary inline styles and remote content are removed).
-    pub body_html: String,
+    /// HTML body, at most 200000 bytes. Mutually exclusive with `bodyMarkdown`.
+    /// By default sanitized to MailX's composer whitelist (paragraphs, headings
+    /// h1-h3, emphasis, lists, quotes, code, dividers, links, `cid:` images, and
+    /// HTML tables with `colspan`/`rowspan`). Pass `richHtml: true` (or wrap a
+    /// section in `<div data-mailx-html-block>`) to preserve controlled inline
+    /// styles and email layout tables as a read-only styled block in the composer
+    /// (passive vocabulary only; scripts, remote images, positioning, and common
+    /// hidden-text CSS such as zero/tiny font sizes, transparent text, and
+    /// off-screen indents/margins are stripped).
+    pub body_html: Option<String>,
+    /// Markdown body, at most 200000 bytes. Mutually exclusive with `bodyHtml`.
+    /// Converted to safe composer HTML (headings, lists, links, blockquotes,
+    /// code blocks, GFM tables); raw HTML inside Markdown is escaped.
+    pub body_markdown: Option<String>,
+    /// When true with `bodyHtml`, wraps the body in `<div data-mailx-html-block>`
+    /// so passive inline styles and email layout tables are preserved. Cannot be
+    /// combined with `bodyMarkdown`.
+    pub rich_html: Option<bool>,
     /// UUID that makes retries return the same draft. Generated when omitted.
     pub client_mutation_id: Option<String>,
     /// Whether to append a signature (default true). Set to false to omit any signature.
@@ -102,11 +115,31 @@ pub struct CreateReplyDraftInput {
     /// account's default address. For editAsNew, omit to use the address the
     /// original From belongs to, else the account's default address.
     pub sender_address: Option<String>,
-    /// Your own text, HTML, at most 200000 bytes. It is placed above the
-    /// quoted original and sanitized to the composer whitelist. Omit for an
-    /// empty reply. Recipients, subject and quote follow MailX's reply rules
-    /// and cannot be set here; the user edits them in the draft.
+    /// Your own text above the quoted original, HTML, at most 200000 bytes.
+    /// Mutually exclusive with `bodyMarkdown`. Omit for an empty reply.
+    /// Pass `richHtml: true` to preserve controlled inline styles and layout tables.
     pub body_html: Option<String>,
+    /// Your own text above the quoted original, Markdown, at most 200000 bytes.
+    /// Mutually exclusive with `bodyHtml`.
+    pub body_markdown: Option<String>,
+    /// When true with `bodyHtml`, wraps your text in `<div data-mailx-html-block>`
+    /// so passive inline styles and layout tables are preserved.
+    pub rich_html: Option<bool>,
+    /// Optional recipient override (at most 50). Useful especially for `forward`,
+    /// which otherwise starts without recipients, or to adjust reply recipients
+    /// atomically without a follow-up `draft_update`.
+    #[schemars(length(max = 50))]
+    pub to: Option<Vec<Address>>,
+    /// Optional Cc override (at most 50).
+    #[schemars(length(max = 50))]
+    pub cc: Option<Vec<Address>>,
+    /// Optional Bcc override (at most 50).
+    #[schemars(length(max = 50))]
+    pub bcc: Option<Vec<Address>>,
+    /// Optional subject override (at most 998 characters). Omit to keep MailX's
+    /// reply/forward subject.
+    #[schemars(length(max = 998))]
+    pub subject: Option<String>,
     /// UUID that makes retries return the same draft. Generated when omitted.
     pub client_mutation_id: Option<String>,
     /// Whether to append a signature (default true; editAsNew adds none unless
@@ -239,13 +272,11 @@ pub(super) fn register(tools: &mut Tools) {
     let reply = ToolSpec::new::<CreateReplyDraftInput, CreateReplyDraftOutput>(
         "draft_reply",
         "Create a reply, reply-all, forward or edit-as-new draft",
-        "Create a reply, reply-all or forward draft without sending it. MailX fills recipients, subject and quote; \
-         a forward carries the original's attachments. bodyHtml goes above the quote. A forward starts without a \
-         recipient: set one with draft_update on the returned draftId and revision. Use mode editAsNew to reuse \
-         a message (for example a Sent mail) as a brand-new draft: recipients, subject, body, inline images and \
-         attachments are kept as they were, with no quote and no thread headers. Use this rather than \
-         draft_create for any mail that answers, passes on or reuses another one. If bodyNotCached, use mail_read \
-         with download: true first.",
+        "Create a reply, reply-all, forward or edit-as-new draft without sending it. MailX fills recipients, \
+         subject and quote by default; a forward carries the original's attachments. Provide bodyHtml or \
+         bodyMarkdown (above the quote), and optionally override to/cc/bcc/subject atomically (for example to set \
+         recipients directly on a forward). Use mode editAsNew to reuse a message as a brand-new draft without a \
+         quote or thread headers. If bodyNotCached, use mail_read with download: true first.",
         Annotations::WRITES_LOCAL,
     )
     .requires(&[Action::DraftCreate, Action::MailRead])
@@ -375,7 +406,7 @@ fn templates_list(
 ) -> Result<ListTemplatesOutput, ToolError> {
     let state = call.core.templates_state()?;
     let mut account_defaults = Vec::new();
-    for account in call.core.accounts()?.list()? {
+    for account in call.core.account_identities()? {
         if call.require_account(&account.id).is_err() {
             continue;
         }
@@ -566,7 +597,7 @@ fn signatures_list(
         .into_iter()
         .map(|item| (item.account_id, item.selection))
         .collect();
-    let accounts = call.core.accounts()?.list()?;
+    let accounts = call.core.account_identities()?;
     let mut account_defaults = Vec::new();
     for account in accounts {
         if call.require_account(&account.id).is_err() {
@@ -592,6 +623,77 @@ fn signatures_list(
     })
 }
 
+enum PreparedBodyInput {
+    MarkdownHtml(String),
+    RawHtml { html: String, rich: bool },
+}
+
+impl PreparedBodyInput {
+    fn into_html(self, existing_draft_html: Option<&str>) -> String {
+        match self {
+            Self::MarkdownHtml(html) => html,
+            Self::RawHtml { html, rich } => {
+                let cleaned = crate::drafts::body::sanitize_agent_signature_markup(
+                    &html,
+                    existing_draft_html,
+                );
+                if rich {
+                    crate::drafts::body::wrap_rich_html_block(
+                        &cleaned,
+                        existing_draft_html.is_some(),
+                    )
+                } else {
+                    cleaned
+                }
+            }
+        }
+    }
+}
+
+/// Validates mutually exclusive `bodyHtml` / `bodyMarkdown` plus `richHtml`
+/// before any storage lookup so input validation precedence stays stable.
+fn prepare_body_input(
+    body_html: Option<String>,
+    body_markdown: Option<String>,
+    rich_html: Option<bool>,
+) -> Result<Option<PreparedBodyInput>, ToolError> {
+    let rich = rich_html.unwrap_or(false);
+    match (body_html, body_markdown) {
+        (Some(_), Some(_)) => Err(ToolError::invalid(
+            "bodyMarkdown",
+            "cannot provide both bodyHtml and bodyMarkdown",
+        )),
+        (None, Some(md)) => {
+            if rich {
+                return Err(ToolError::invalid(
+                    "richHtml",
+                    "richHtml can only be used with bodyHtml, not bodyMarkdown",
+                ));
+            }
+            if md.len() > MAX_BODY_BYTES {
+                return Err(ToolError::invalid("bodyMarkdown", "too long"));
+            }
+            let html = crate::drafts::markdown::markdown_to_html(&md)?;
+            if html.len() > MAX_BODY_BYTES {
+                return Err(ToolError::invalid("bodyMarkdown", "too long"));
+            }
+            Ok(Some(PreparedBodyInput::MarkdownHtml(html)))
+        }
+        (Some(html), None) => {
+            if html.len() > MAX_BODY_BYTES {
+                return Err(ToolError::invalid("bodyHtml", "too long"));
+            }
+            Ok(Some(PreparedBodyInput::RawHtml { html, rich }))
+        }
+        (None, None) => {
+            if rich {
+                return Err(ToolError::invalid("richHtml", "richHtml requires bodyHtml"));
+            }
+            Ok(None)
+        }
+    }
+}
+
 fn draft_create(
     call: &ToolCall<'_>,
     input: CreateDraftInput,
@@ -599,9 +701,9 @@ fn draft_create(
     if input.subject.chars().count() > MAX_SUBJECT_CHARS {
         return Err(ToolError::invalid("subject", "too long"));
     }
-    if input.body_html.len() > MAX_BODY_BYTES {
-        return Err(ToolError::invalid("bodyHtml", "too long"));
-    }
+    let body_html = prepare_body_input(input.body_html, input.body_markdown, input.rich_html)?
+        .map(|prepared| prepared.into_html(None))
+        .unwrap_or_default();
     if input
         .client_mutation_id
         .as_ref()
@@ -632,7 +734,7 @@ fn draft_create(
             cc,
             bcc,
             subject: input.subject,
-            body_html: input.body_html,
+            body_html,
             client_mutation_id: input
                 .client_mutation_id
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
@@ -664,12 +766,17 @@ fn draft_reply(
         return Err(ToolError::invalid("emailId", "invalid"));
     }
     if input
-        .body_html
+        .subject
         .as_ref()
-        .is_some_and(|body| body.len() > MAX_BODY_BYTES)
+        .is_some_and(|s| s.chars().count() > MAX_SUBJECT_CHARS)
     {
-        return Err(ToolError::invalid("bodyHtml", "too long"));
+        return Err(ToolError::invalid("subject", "too long"));
     }
+    let intro_html = prepare_body_input(input.body_html, input.body_markdown, input.rich_html)?
+        .map(|prepared| prepared.into_html(None));
+    let to_override = input.to.map(|l| addresses("to", Some(l))).transpose()?;
+    let cc_override = input.cc.map(|l| addresses("cc", Some(l))).transpose()?;
+    let bcc_override = input.bcc.map(|l| addresses("bcc", Some(l))).transpose()?;
     if input
         .client_mutation_id
         .as_ref()
@@ -700,6 +807,12 @@ fn draft_reply(
                 .collect(),
         ),
     };
+    let overrides = crate::accounts::ReplyDraftOverrides {
+        to: to_override,
+        cc: cc_override,
+        bcc: bcc_override,
+        subject: input.subject,
+    };
     let (draft, quote_truncated) = call.core.create_draft_from_reporting_scoped(
         CreateDraftFromRequest {
             sender_address,
@@ -714,7 +827,8 @@ fn draft_reply(
         },
         call.locale(),
         origin_of(&call.ctx.principal),
-        input.body_html.as_deref(),
+        intro_html.as_deref(),
+        &overrides,
         Some(&default),
         permitted.as_deref(),
     )?;
@@ -856,8 +970,16 @@ pub struct UpdateDraftInput {
     pub bcc: Option<Vec<Address>>,
     /// At most 998 characters.
     pub subject: Option<String>,
-    /// Replaces the HTML body, at most 200000 bytes; sanitized by MailX.
+    /// Replaces the HTML body, at most 200000 bytes; mutually exclusive with
+    /// `bodyMarkdown`. Sanitized by MailX (or pass `richHtml: true` for passive
+    /// inline styles and layout tables).
     pub body_html: Option<String>,
+    /// Replaces the body with Markdown converted to safe composer HTML, at most
+    /// 200000 bytes. Mutually exclusive with `bodyHtml`.
+    pub body_markdown: Option<String>,
+    /// When true with `bodyHtml`, wraps the body in `<div data-mailx-html-block>`
+    /// so passive inline styles and layout tables are preserved.
+    pub rich_html: Option<bool>,
     /// A concrete address matching the draft account's senderAddresses.
     pub sender_address: Option<String>,
 }
@@ -1055,19 +1177,14 @@ fn draft_update(
     {
         return Err(ToolError::invalid("subject", "too long"));
     }
-    if input
-        .body_html
-        .as_ref()
-        .is_some_and(|b| b.len() > MAX_BODY_BYTES)
-    {
-        return Err(ToolError::invalid("bodyHtml", "too long"));
-    }
+    let prepared_body = prepare_body_input(input.body_html, input.body_markdown, input.rich_html)?;
     let to = input.to.map(|l| addresses("to", Some(l))).transpose()?;
     let cc = input.cc.map(|l| addresses("cc", Some(l))).transpose()?;
     let bcc = input.bcc.map(|l| addresses("bcc", Some(l))).transpose()?;
     let sender_address = sender_input(input.sender_address)?;
     let current = load_draft(call, &input.draft_id)?;
     ensure_editable(call, &current.id)?;
+    let body_html = prepared_body.map(|prepared| prepared.into_html(Some(&current.body_html)));
     let updated = call.core.draft_update(UpdateDraftRequest {
         sender_address: sender_address.map(Some),
         id: current.id,
@@ -1077,7 +1194,7 @@ fn draft_update(
         cc: cc.unwrap_or(current.cc),
         bcc: bcc.unwrap_or(current.bcc),
         subject: input.subject.unwrap_or(current.subject),
-        body_html: input.body_html.unwrap_or(current.body_html),
+        body_html: body_html.unwrap_or(current.body_html),
         detach_thread: None,
     })?;
     Ok(UpdateDraftOutput {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { draftHtmlIsEmpty, draftIsUntouched, untouchedFingerprint } from './draft-html'
+import { draftHtmlIsEmpty, draftIsUntouched, extractSignatureBlock, untouchedFingerprint } from './draft-html'
 
 describe('untouchedFingerprint', () => {
   it('matches the core for the shared vector', () => {
@@ -64,5 +64,15 @@ describe('untouchedFingerprint', () => {
     const coloredPending = untouchedFingerprint('', '<p><span data-color="red"><span data-mailx-var="recipientName">收件人姓名</span>，您好</span></p>')
     const coloredFilled = untouchedFingerprint('', '<p><span data-color="red"><span data-mailx-var="recipientName" data-mailx-value="张三">张三</span>，您好</span></p>')
     expect(coloredFilled).toBe(coloredPending)
+  })
+
+  it('restricts own-signature helpers to top-level blocks and counts quoted signatures inside blockquote', () => {
+    const quotedOnly = '<blockquote><div data-mailx-signature="quoted-1" data-mailx-signature-mode="source"><p>Quoted Sig</p></div></blockquote>'
+    expect(extractSignatureBlock(quotedOnly)).toBeNull()
+    expect(draftHtmlIsEmpty(quotedOnly)).toBe(false)
+    expect(untouchedFingerprint('', quotedOnly)).not.toBe(untouchedFingerprint('', ''))
+
+    const withOwn = `<p>Hi</p><div data-mailx-signature="own-1"><p>Own Sig</p></div>${quotedOnly}`
+    expect(extractSignatureBlock(withOwn)).toEqual({ signatureId: 'own-1', innerHtml: '<p>Own Sig</p>' })
   })
 })

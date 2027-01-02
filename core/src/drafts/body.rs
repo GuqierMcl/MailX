@@ -548,7 +548,7 @@ fn signature_block_declares_source(element: ElementRef<'_>) -> bool {
     element.value().attr("data-mailx-signature-mode") == Some("source")
 }
 
-/// A top-level block that may carry tables and controlled inline styles.
+/// A block that may carry tables and controlled inline styles.
 /// `source_ids` holds saved signatures whose editor is the HTML source one, so
 /// a block whose mode attribute went missing still keeps its content. A forged
 /// block only changes its own appearance: its contents still pass the same
@@ -560,6 +560,176 @@ fn source_signature_block(
     let id = signature_block_id(element)?;
     (signature_block_declares_source(element) || source_ids.is_some_and(|ids| ids.contains(&id)))
         .then_some(id)
+}
+
+/// An isolated rich-HTML block authored via MCP / AI (`<div data-mailx-html-block>`).
+/// Passes the stricter `StyleProfileMode::RichBlock` passive vocabulary.
+fn is_rich_html_block(element: ElementRef<'_>) -> bool {
+    element.value().name() == "div" && element.value().attr("data-mailx-html-block").is_some()
+}
+
+/// Strips `data-mailx-signature` and `data-mailx-signature-mode` attributes
+/// from agent-supplied HTML so tools cannot forge saved source-signature
+/// markup. When updating an existing draft (`existing_draft_html = Some`),
+/// top-level `<div data-mailx-signature="...">` blocks whose serialized
+/// subtree matches a stored top-level signature block byte-for-byte are kept
+/// intact; all other occurrences (created, modified, or nested) have their
+/// signature marker attributes removed.
+pub(crate) fn sanitize_agent_signature_markup(
+    html: &str,
+    existing_draft_html: Option<&str>,
+) -> String {
+    if !html.to_ascii_lowercase().contains("data-mailx-signature") {
+        return html.to_owned();
+    }
+    let mut allowed_top_signatures: HashMap<String, usize> = HashMap::new();
+    if let Some(existing) = existing_draft_html {
+        let existing_doc = Html::parse_fragment(existing);
+        for node in top_level_nodes(&existing_doc) {
+            if ElementRef::wrap(node).is_some_and(is_signature_div) {
+                *allowed_top_signatures
+                    .entry(serialize_subtree(node))
+                    .or_insert(0) += 1;
+            }
+        }
+    }
+    let mut document = Html::parse_fragment(html);
+    let mut kept_sig_ids: HashSet<ego_tree::NodeId> = HashSet::new();
+    if !allowed_top_signatures.is_empty() {
+        for node in top_level_nodes(&document) {
+            if ElementRef::wrap(node).is_some_and(is_signature_div) {
+                let serialized = serialize_subtree(node);
+                if let Some(remaining) = allowed_top_signatures.get_mut(&serialized)
+                    && *remaining > 0
+                {
+                    *remaining -= 1;
+                    kept_sig_ids.insert(node.id());
+                }
+            }
+        }
+    }
+    let ids: Vec<_> = document
+        .tree
+        .root()
+        .descendants()
+        .map(|node| node.id())
+        .collect();
+    for id in ids {
+        if kept_sig_ids.contains(&id) {
+            continue;
+        }
+        if let Some(mut node) = document.tree.get_mut(id)
+            && let Node::Element(element) = node.value()
+        {
+            element.attrs.retain(|(name, _)| {
+                !matches!(
+                    name.local.as_ref(),
+                    "data-mailx-signature" | "data-mailx-signature-mode"
+                )
+            });
+        }
+    }
+    document.root_element().inner_html()
+}
+
+/// Wraps agent-supplied rich HTML in `<div data-mailx-html-block="">...</div>`.
+/// Already-wrapped `<div data-mailx-html-block>` elements are never
+/// double-wrapped. When `preserve_existing_structure` is true (`draft_update`),
+/// top-level `<div data-mailx-signature>` and `<blockquote>` elements are left
+/// outside the wrapper so updating a draft does not swallow its existing
+/// signature or reply quote into a read-only atom; when false (`draft_create` /
+/// `draft_reply`), agent-authored top-level `<blockquote>` callouts are wrapped
+/// inside the rich HTML block so their passive inline styles survive.
+pub(crate) fn wrap_rich_html_block(html: &str, preserve_existing_structure: bool) -> String {
+    let trimmed = html.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let document = Html::parse_fragment(trimmed);
+    let nodes = top_level_nodes(&document);
+    let mut out = String::new();
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut String| {
+        let segment = run.trim();
+        if !segment.is_empty() {
+            out.push_str("<div data-mailx-html-block=\"\">");
+            out.push_str(segment);
+            out.push_str("</div>");
+        }
+        run.clear();
+    };
+    for node in nodes {
+        if let Some(el) = ElementRef::wrap(node)
+            && (is_rich_html_block(el)
+                || (preserve_existing_structure
+                    && (is_signature_div(el) || el.value().name() == "blockquote")))
+        {
+            flush(&mut run, &mut out);
+            out.push_str(&serialize_subtree(node));
+            continue;
+        }
+        run.push_str(&serialize_subtree(node));
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
+const MAX_BLOCKQUOTE_PARTITION_DEPTH: usize = 8;
+
+enum SpecialBlock {
+    SourceSignature {
+        id: String,
+        style_mode: signature_profile::StyleProfileMode,
+    },
+    RichHtml,
+}
+
+fn special_block(
+    element: ElementRef<'_>,
+    source_ids: Option<&HashSet<String>>,
+    depth: usize,
+) -> Option<SpecialBlock> {
+    // Only a top-level source signature may use the source-signature path;
+    // nested `<div data-mailx-signature>` inside `<blockquote>` always crosses
+    // the strict composer profile. During normalization (`source_ids: Some`),
+    // only saved user source signatures in `source_ids` receive the full
+    // `Signature` CSS profile; any self-declared/unverified UUID is hardened
+    // with `RichBlock`.
+    if depth == 0
+        && let Some(id) = source_signature_block(element, source_ids)
+    {
+        let style_mode = match source_ids {
+            Some(ids) if !ids.contains(&id) => signature_profile::StyleProfileMode::RichBlock,
+            _ => signature_profile::StyleProfileMode::Signature,
+        };
+        return Some(SpecialBlock::SourceSignature { id, style_mode });
+    }
+    if is_rich_html_block(element) {
+        return Some(SpecialBlock::RichHtml);
+    }
+    None
+}
+
+fn contains_special_block(
+    nodes: &[ego_tree::NodeRef<'_, Node>],
+    source_ids: Option<&HashSet<String>>,
+    depth: usize,
+) -> bool {
+    for &node in nodes {
+        let Some(element) = ElementRef::wrap(node) else {
+            continue;
+        };
+        if special_block(element, source_ids, depth).is_some() {
+            return true;
+        }
+        if depth < MAX_BLOCKQUOTE_PARTITION_DEPTH && element.value().name() == "blockquote" {
+            let children: Vec<_> = node.children().collect();
+            if contains_special_block(&children, source_ids, depth + 1) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Tags shared by the composer and a source signature.
@@ -620,11 +790,40 @@ fn is_signature_div(element: ElementRef<'_>) -> bool {
     element.value().name() == "div" && element.value().attr("data-mailx-signature").is_some()
 }
 
+fn is_top_level_element(element: ElementRef<'_>) -> bool {
+    match element.parent() {
+        None => true,
+        Some(parent) => match ElementRef::wrap(parent) {
+            None => true,
+            Some(parent_el) => parent_el.value().name() == "html",
+        },
+    }
+}
+
+fn is_top_level_signature_div(element: ElementRef<'_>) -> bool {
+    is_signature_div(element) && is_top_level_element(element)
+}
+
 fn inside_signature(element: ElementRef<'_>) -> bool {
     let mut current = element.parent();
     while let Some(node) = current {
         if let Some(el) = ElementRef::wrap(node)
             && is_signature_div(el)
+        {
+            return true;
+        }
+        current = node.parent();
+    }
+    false
+}
+
+/// True when `element` sits inside the draft's own top-level signature block
+/// (as opposed to a quoted signature preserved inside a `<blockquote>`).
+fn inside_own_signature(element: ElementRef<'_>) -> bool {
+    let mut current = element.parent();
+    while let Some(node) = current {
+        if let Some(el) = ElementRef::wrap(node)
+            && is_top_level_signature_div(el)
         {
             return true;
         }
@@ -644,7 +843,7 @@ fn referenced_cids_filtered(html: &str, exclude_signature: bool) -> Vec<String> 
         if element.value().name() != "img" {
             continue;
         }
-        if exclude_signature && inside_signature(element) {
+        if exclude_signature && inside_own_signature(element) {
             continue;
         }
         if let Some(cid) = element.value().attr("src").and_then(cid_of)
@@ -656,15 +855,17 @@ fn referenced_cids_filtered(html: &str, exclude_signature: bool) -> Vec<String> 
     found
 }
 
-/// Number of `<td>` / `<th>` cells outside `<div data-mailx-signature>` blocks.
+/// Number of `<td>` / `<th>` cells outside the draft's own top-level
+/// `<div data-mailx-signature>` blocks.
 pub(crate) fn table_cells_outside_signature(html: &str) -> usize {
     let document = Html::parse_fragment(html);
     document
         .tree
         .nodes()
         .filter(|node| {
-            ElementRef::wrap(*node)
-                .is_some_and(|el| matches!(el.value().name(), "td" | "th") && !inside_signature(el))
+            ElementRef::wrap(*node).is_some_and(|el| {
+                matches!(el.value().name(), "td" | "th") && !inside_own_signature(el)
+            })
         })
         .count()
 }
@@ -1011,7 +1212,11 @@ struct FingerprintState {
     format_parts: Vec<String>,
 }
 
-fn walk_fingerprint_node(node: ego_tree::NodeRef<'_, Node>, state: &mut FingerprintState) {
+fn walk_fingerprint_node(
+    node: ego_tree::NodeRef<'_, Node>,
+    state: &mut FingerprintState,
+    is_top_level: bool,
+) {
     match node.value() {
         Node::Text(text) => {
             for c in text.text.chars() {
@@ -1025,7 +1230,7 @@ fn walk_fingerprint_node(node: ego_tree::NodeRef<'_, Node>, state: &mut Fingerpr
             let Some(el) = ElementRef::wrap(node) else {
                 return;
             };
-            if is_signature_div(el) {
+            if is_top_level && is_signature_div(el) {
                 return;
             }
             let tag = el.value().name();
@@ -1045,7 +1250,7 @@ fn walk_fingerprint_node(node: ego_tree::NodeRef<'_, Node>, state: &mut Fingerpr
             // value the app filled stays out until the user edits it.
             if !app_variable(el) {
                 for child in node.children() {
-                    walk_fingerprint_node(child, state);
+                    walk_fingerprint_node(child, state, false);
                 }
             }
             let span_len = state.text_chars - start_offset;
@@ -1084,7 +1289,7 @@ pub(crate) fn untouched_fingerprint(
     let document = Html::parse_fragment(body_html);
     let mut state = FingerprintState::default();
     for node in top_level_nodes(&document) {
-        walk_fingerprint_node(node, &mut state);
+        walk_fingerprint_node(node, &mut state, true);
     }
     let mut canonical: String = subject
         .chars()
@@ -1229,9 +1434,9 @@ pub(crate) fn normalize(html: &str) -> Result<NormalizedBody, AppError> {
     normalize_with_source_ids(html, &HashSet::new())
 }
 
-/// Normalizes a draft body. Top-level source signature blocks keep their own
-/// profile (tables, controlled styles); everything else, including a signature
-/// block that is not top level, still crosses the strict composer profile.
+/// Normalizes a draft body. Source signature blocks and `<div data-mailx-html-block>`
+/// blocks at top level or nested inside `<blockquote>` (up to depth 8) keep their
+/// controlled passive profile; everything else crosses the strict composer profile.
 pub(crate) fn normalize_with_source_ids(
     html: &str,
     source_signature_ids: &HashSet<String>,
@@ -1241,33 +1446,10 @@ pub(crate) fn normalize_with_source_ids(
     }
     let document = Html::parse_fragment(html);
     let nodes = top_level_nodes(&document);
-    let partitioned = nodes.iter().any(|node| {
-        ElementRef::wrap(*node)
-            .and_then(|el| source_signature_block(el, Some(source_signature_ids)))
-            .is_some()
-    });
-    let html = if partitioned {
-        let mut out = String::new();
-        let mut run = String::new();
-        for node in &nodes {
-            if let Some(element) = ElementRef::wrap(*node)
-                && let Some(id) = source_signature_block(element, Some(source_signature_ids))
-            {
-                if !run.is_empty() {
-                    out.push_str(&normalize_run(&run));
-                    run.clear();
-                }
-                out.push_str(&serialize_source_block(*node, &id, Mode::Draft, None));
-            } else {
-                run.push_str(&serialize_subtree(*node));
-            }
-        }
-        if !run.is_empty() {
-            out.push_str(&normalize_run(&run));
-        }
-        out
+    let html = if contains_special_block(&nodes, Some(source_signature_ids), 0) {
+        normalize_partitioned_nodes(&nodes, source_signature_ids, 0)
     } else {
-        // Without a source block this is exactly one sanitize + serialize pass,
+        // Without a special block this is exactly one sanitize + serialize pass,
         // so existing drafts keep their byte-for-byte canonical form.
         let clean = sanitize(html);
         let document = Html::parse_fragment(&clean);
@@ -1281,9 +1463,55 @@ pub(crate) fn normalize_with_source_ids(
     Ok(NormalizedBody { html, text })
 }
 
-/// The strict pass over a run of ordinary top-level nodes.
-fn normalize_run(raw: &str) -> String {
-    let clean = sanitize(raw);
+fn normalize_partitioned_nodes(
+    nodes: &[ego_tree::NodeRef<'_, Node>],
+    source_signature_ids: &HashSet<String>,
+    depth: usize,
+) -> String {
+    let allow_signature_block = depth == 0;
+    let mut out = String::new();
+    let mut run = String::new();
+    for &node in nodes {
+        if let Some(element) = ElementRef::wrap(node) {
+            if let Some(block) = special_block(element, Some(source_signature_ids), depth) {
+                if !run.is_empty() {
+                    out.push_str(&normalize_run(&run, allow_signature_block));
+                    run.clear();
+                }
+                out.push_str(&serialize_special_block(node, block, Mode::Draft, None));
+                continue;
+            }
+            if depth < MAX_BLOCKQUOTE_PARTITION_DEPTH && element.value().name() == "blockquote" {
+                let children: Vec<_> = node.children().collect();
+                if contains_special_block(&children, Some(source_signature_ids), depth + 1) {
+                    if !run.is_empty() {
+                        out.push_str(&normalize_run(&run, allow_signature_block));
+                        run.clear();
+                    }
+                    out.push_str("<blockquote>");
+                    out.push_str(&normalize_partitioned_nodes(
+                        &children,
+                        source_signature_ids,
+                        depth + 1,
+                    ));
+                    out.push_str("</blockquote>");
+                    continue;
+                }
+            }
+        }
+        run.push_str(&serialize_subtree(node));
+    }
+    if !run.is_empty() {
+        out.push_str(&normalize_run(&run, allow_signature_block));
+    }
+    out
+}
+
+/// The strict pass over a run of ordinary nodes. Nested runs inside `<blockquote>`
+/// disable `data-mailx-signature` markers so forged nested signatures cross the
+/// strict composer profile.
+fn normalize_run(raw: &str, allow_signature_block: bool) -> String {
+    let clean = sanitize_with_signature(raw, allow_signature_block);
     let document = Html::parse_fragment(&clean);
     serialize(&document, Mode::Draft, None, usize::MAX, None, None)
 }
@@ -2942,7 +3170,8 @@ fn serialize_nodes(
     output
 }
 
-/// Serializes top-level nodes, letting source signature blocks use their own
+/// Serializes nodes, letting source signature blocks and `<div data-mailx-html-block>`
+/// blocks (at top level or inside nested `<blockquote>` up to depth 8) use their own
 /// profile. Without one it is the same single pass as `serialize`.
 fn serialize_document_with_signatures(
     document: &Html,
@@ -2950,37 +3179,75 @@ fn serialize_document_with_signatures(
     known: Option<&HashSet<&str>>,
 ) -> String {
     let nodes = top_level_nodes(document);
-    if !nodes.iter().any(|node| {
-        ElementRef::wrap(*node)
-            .and_then(|el| source_signature_block(el, None))
-            .is_some()
-    }) {
+    if !contains_special_block(&nodes, None, 0) {
         return serialize(document, mode, None, usize::MAX, known, None);
     }
+    serialize_partitioned_nodes(&nodes, mode, known, 0)
+}
+
+fn serialize_partitioned_nodes(
+    nodes: &[ego_tree::NodeRef<'_, Node>],
+    mode: Mode,
+    known: Option<&HashSet<&str>>,
+    depth: usize,
+) -> String {
     let mut output = String::new();
     let mut run: Vec<ego_tree::NodeRef<'_, Node>> = Vec::new();
-    for node in nodes {
-        if let Some(element) = ElementRef::wrap(node)
-            && let Some(id) = source_signature_block(element, None)
-        {
-            if !run.is_empty() {
-                output.push_str(&serialize_nodes(
-                    &run,
-                    mode,
-                    None,
-                    usize::MAX,
-                    known,
-                    None,
-                    true,
-                    false,
-                    None,
-                ));
-                run.clear();
+    for &node in nodes {
+        if let Some(element) = ElementRef::wrap(node) {
+            if let Some(block) = special_block(element, None, depth) {
+                if !run.is_empty() {
+                    output.push_str(&serialize_nodes(
+                        &run,
+                        mode,
+                        None,
+                        usize::MAX,
+                        known,
+                        None,
+                        true,
+                        false,
+                        None,
+                    ));
+                    run.clear();
+                }
+                output.push_str(&serialize_special_block(node, block, mode, known));
+                continue;
             }
-            output.push_str(&serialize_source_block(node, &id, mode, known));
-        } else {
-            run.push(node);
+            if depth < MAX_BLOCKQUOTE_PARTITION_DEPTH && element.value().name() == "blockquote" {
+                let children: Vec<_> = node.children().collect();
+                if contains_special_block(&children, None, depth + 1) {
+                    if !run.is_empty() {
+                        output.push_str(&serialize_nodes(
+                            &run,
+                            mode,
+                            None,
+                            usize::MAX,
+                            known,
+                            None,
+                            true,
+                            false,
+                            None,
+                        ));
+                        run.clear();
+                    }
+                    match mode {
+                        Mode::Email => output.push_str(
+                            "<blockquote style=\"margin:0 0 0 0.8ex;border-left:1px solid #ccc;padding-left:1ex\">",
+                        ),
+                        _ => output.push_str("<blockquote>"),
+                    }
+                    output.push_str(&serialize_partitioned_nodes(
+                        &children,
+                        mode,
+                        known,
+                        depth + 1,
+                    ));
+                    output.push_str("</blockquote>");
+                    continue;
+                }
+            }
         }
+        run.push(node);
     }
     if !run.is_empty() {
         output.push_str(&serialize_nodes(
@@ -2998,6 +3265,20 @@ fn serialize_document_with_signatures(
     output
 }
 
+fn serialize_special_block(
+    node: ego_tree::NodeRef<'_, Node>,
+    block: SpecialBlock,
+    mode: Mode,
+    known: Option<&HashSet<&str>>,
+) -> String {
+    match block {
+        SpecialBlock::SourceSignature { id, style_mode } => {
+            serialize_source_block(node, &id, mode, known, style_mode)
+        }
+        SpecialBlock::RichHtml => serialize_rich_html_block(node, mode, known),
+    }
+}
+
 /// The signature block itself. A draft keeps the identifier that tells a later
 /// save which profile to use; a sent message keeps the block but none of the
 /// application's attributes.
@@ -3006,13 +3287,30 @@ fn serialize_source_block(
     id: &str,
     mode: Mode,
     known: Option<&HashSet<&str>>,
+    style_mode: signature_profile::StyleProfileMode,
 ) -> String {
-    let inner = serialize_signature_children(node, known);
+    let inner = serialize_profile_children(node, known, style_mode);
     match mode {
         Mode::Email => format!("<div style=\"white-space:normal\">{inner}</div>"),
         _ => format!(
             "<div data-mailx-signature=\"{id}\" data-mailx-signature-mode=\"source\">{inner}</div>"
         ),
+    }
+}
+
+/// An isolated rich HTML block (`<div data-mailx-html-block>`). Drafts keep the
+/// marker for Tiptap and subsequent saves; outgoing mail strips the marker and
+/// resets `white-space:normal` so table layouts do not inherit `pre-wrap`.
+fn serialize_rich_html_block(
+    node: ego_tree::NodeRef<'_, Node>,
+    mode: Mode,
+    known: Option<&HashSet<&str>>,
+) -> String {
+    let inner =
+        serialize_profile_children(node, known, signature_profile::StyleProfileMode::RichBlock);
+    match mode {
+        Mode::Email => format!("<div style=\"white-space:normal\">{inner}</div>"),
+        _ => format!("<div data-mailx-html-block=\"\">{inner}</div>"),
     }
 }
 
@@ -3050,18 +3348,29 @@ fn collapse_source_whitespace(text: &str, trim_start: bool, trim_end: bool) -> S
     out
 }
 
-/// Rebuilds a source signature's descendants from a passive vocabulary. Text is
-/// escaped; only allowlisted tags, validated attributes and sanitized styles
-/// come out. A `data-mailx-signature` on a nested div is dropped, so blocks
-/// never nest.
 fn serialize_signature_children(
     root: ego_tree::NodeRef<'_, Node>,
     known: Option<&HashSet<&str>>,
 ) -> String {
+    serialize_profile_children(root, known, signature_profile::StyleProfileMode::Signature)
+}
+
+/// Rebuilds a source signature's or rich HTML block's descendants from a passive
+/// vocabulary. Text is escaped; only allowlisted tags, validated attributes and
+/// sanitized styles come out. Both `data-mailx-signature` and
+/// `data-mailx-html-block` on nested divs are dropped, so blocks never nest.
+fn serialize_profile_children(
+    root: ego_tree::NodeRef<'_, Node>,
+    known: Option<&HashSet<&str>>,
+    style_mode: signature_profile::StyleProfileMode,
+) -> String {
     let mut output = String::new();
-    let mut pending: Vec<(ego_tree::NodeRef<'_, Node>, Option<String>)> =
-        root.children().rev().map(|child| (child, None)).collect();
-    while let Some((node, close)) = pending.pop() {
+    let mut pending: Vec<(ego_tree::NodeRef<'_, Node>, Option<String>, bool)> = root
+        .children()
+        .rev()
+        .map(|child| (child, None, false))
+        .collect();
+    while let Some((node, close, shrunk_ancestor)) = pending.pop() {
         if let Some(close) = close {
             output.push_str(&close);
             continue;
@@ -3092,7 +3401,11 @@ fn serialize_signature_children(
             continue;
         }
         let Some(element) = ElementRef::wrap(node) else {
-            pending.extend(node.children().rev().map(|child| (child, None)));
+            pending.extend(
+                node.children()
+                    .rev()
+                    .map(|child| (child, None, shrunk_ancestor)),
+            );
             continue;
         };
         let original = element.value().name();
@@ -3108,13 +3421,24 @@ fn serialize_signature_children(
             }
         }
         let tag = canonical_tag(original);
+        // Inside RichBlock, UA default stylesheets render `<small>`, `<sub>`,
+        // and `<sup>` as `font-size: smaller` (~0.83x per nesting level). Cap
+        // these tags to a single nesting level so chained tags cannot compound
+        // text down to sub-pixel sizes while preserving legitimate single-level
+        // footnotes, subscripts, and captions.
+        let is_shrink_tag = matches!(tag, "small" | "sub" | "sup");
+        let allow_tag = signature_tag_allowed(tag)
+            && !(style_mode == signature_profile::StyleProfileMode::RichBlock
+                && is_shrink_tag
+                && shrunk_ancestor);
+        let child_shrunk = shrunk_ancestor || (is_shrink_tag && allow_tag);
         let mut open = String::new();
         let mut close = String::new();
-        if signature_tag_allowed(tag) {
+        if allow_tag {
             open.push('<');
             open.push_str(tag);
             for (name, value) in element.value().attrs() {
-                if let Some(value) = signature_attribute(tag, name, value) {
+                if let Some(value) = signature_attribute(tag, name, value, style_mode) {
                     open.push(' ');
                     open.push_str(name);
                     open.push_str("=\"");
@@ -3129,19 +3453,28 @@ fn serialize_signature_children(
         }
         output.push_str(&open);
         if !close.is_empty() {
-            pending.push((node, Some(close)));
+            pending.push((node, Some(close), shrunk_ancestor));
         }
-        pending.extend(node.children().rev().map(|child| (child, None)));
+        pending.extend(
+            node.children()
+                .rev()
+                .map(|child| (child, None, child_shrunk)),
+        );
     }
     output
 }
 
-/// Attributes allowed on a source signature, with their values validated.
-fn signature_attribute<'a>(tag: &str, name: &str, value: &'a str) -> Option<Cow<'a, str>> {
+/// Attributes allowed on a source signature or rich HTML block, with their values validated.
+fn signature_attribute<'a>(
+    tag: &str,
+    name: &str,
+    value: &'a str,
+    style_mode: signature_profile::StyleProfileMode,
+) -> Option<Cow<'a, str>> {
     if name == "style" {
         return signature_profile::STYLE_TAGS
             .contains(&tag)
-            .then(|| signature_profile::style(value))
+            .then(|| signature_profile::style_with_mode(value, style_mode))
             .flatten()
             .map(Cow::Owned);
     }
@@ -3169,16 +3502,16 @@ fn signature_attribute<'a>(tag: &str, name: &str, value: &'a str) -> Option<Cow<
             "top" | "middle" | "bottom" | "baseline"
         )
         .then(|| Cow::Borrowed(value.trim())),
-        ("table" | "td" | "th", "bgcolor") => clean_color(value).map(Cow::Owned),
+        ("table" | "td" | "th", "bgcolor") => clean_bg_color(value, style_mode).map(Cow::Owned),
         ("td" | "th", "colspan" | "rowspan") => bounded_digits(value, 1, 1000),
         ("td" | "th", "nowrap") => {
             matches!(value.trim().to_ascii_lowercase().as_str(), "" | "nowrap")
                 .then_some(Cow::Borrowed("nowrap"))
         }
-        ("font", "color") => clean_color(value).map(Cow::Owned),
-        ("font", "size") => clean_font_size(value).map(Cow::Owned),
+        ("font", "color") => clean_color(value, style_mode).map(Cow::Owned),
+        ("font", "size") => clean_font_size(value, style_mode).map(Cow::Owned),
         ("font", "face") => clean_font_family(value).map(Cow::Owned),
-        ("hr", "color") => clean_color(value).map(Cow::Owned),
+        ("hr", "color") => clean_bg_color(value, style_mode).map(Cow::Owned),
         ("hr", "width") => signature_dimension(value).map(Cow::Owned),
         ("hr", "size") => bounded_digits(value, 1, 10),
         ("hr", "align") => matches!(
@@ -3219,17 +3552,28 @@ fn signature_dimension(value: &str) -> Option<String> {
     bounded_digits(value, 1, 4096).map(Cow::into_owned)
 }
 
-fn clean_color(value: &str) -> Option<String> {
+fn clean_color(value: &str, style_mode: signature_profile::StyleProfileMode) -> Option<String> {
     if value.contains(';') || value.len() > 128 {
         return None;
     }
-    let cleaned = signature_profile::style(&format!("color:{value}"))?;
+    let cleaned = signature_profile::style_with_mode(&format!("color:{value}"), style_mode)?;
     cleaned
         .strip_prefix("color:")
         .map(|value| value.trim().to_owned())
 }
 
-fn clean_font_size(value: &str) -> Option<String> {
+fn clean_bg_color(value: &str, style_mode: signature_profile::StyleProfileMode) -> Option<String> {
+    if value.contains(';') || value.len() > 128 {
+        return None;
+    }
+    let cleaned =
+        signature_profile::style_with_mode(&format!("background-color:{value}"), style_mode)?;
+    cleaned
+        .strip_prefix("background-color:")
+        .map(|value| value.trim().to_owned())
+}
+
+fn clean_font_size(value: &str, style_mode: signature_profile::StyleProfileMode) -> Option<String> {
     let value = value.trim();
     let (sign, digits) = match value.strip_prefix('+') {
         Some(digits) => ('+', digits),
@@ -3242,6 +3586,24 @@ fn clean_font_size(value: &str) -> Option<String> {
         return None;
     }
     let number = digits.parse::<u8>().ok()?;
+    if style_mode == signature_profile::StyleProfileMode::RichBlock {
+        // Prevent compounding `<font size="-3">` or tiny `<font size="1">` in rich blocks.
+        if sign == '-' {
+            return None;
+        }
+        let ok = if sign == '+' {
+            (1..=4).contains(&number)
+        } else {
+            (2..=7).contains(&number)
+        };
+        return ok.then(|| {
+            if sign == ' ' {
+                number.to_string()
+            } else {
+                format!("{sign}{number}")
+            }
+        });
+    }
     (1..=7).contains(&number).then(|| {
         if sign == ' ' {
             number.to_string()
@@ -5304,5 +5666,343 @@ mod tests {
                 "non-empty cell was silently wiped at limit={limit}: {cut}"
             );
         }
+    }
+
+    #[test]
+    fn rich_html_block_round_trips_blocks_hidden_css_and_counts_as_user_content() {
+        let cid = "0123456789abcdef0123456789abcdef@example.test";
+        let raw = format!(
+            concat!(
+                "<div data-mailx-html-block=\"\">",
+                "<table width=\"100%\" cellpadding=\"8\" style=\"border-collapse:collapse;background-color:#f8fafc\">",
+                "<tr><td style=\"color:#1f2937;font-size:14px;margin-left:16px\">Summary<span style=\"font-size:0.875rem\">Note</span></td>",
+                "<td style=\"color:transparent;font-size:0px;line-height:0;width:0;letter-spacing:-5px;position:fixed\">",
+                "HiddenAttempt",
+                "<font color=\"transparent\" size=\"-3\">FontHidden</font>",
+                "<font size=\"1\">SmallFont</font>",
+                "<span style=\"font-size:0.5em;line-height:0.5em;margin-left:4000px;padding-right:300px\">Compounding</span>",
+                "</td></tr>",
+                "</table>",
+                "<img src=\"cid:{cid}\" alt=\"Chart\">",
+                "<img src=\"https://tracker.invalid/pixel.gif\">",
+                "<script>alert(1)</script>",
+                "</div>",
+            ),
+            cid = cid,
+        );
+        let normalized = normalize(&raw).unwrap();
+        assert!(
+            normalized
+                .html
+                .starts_with("<div data-mailx-html-block=\"\">"),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            normalized.html.contains("border-collapse:collapse"),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            normalized
+                .html
+                .contains("color:#1f2937;font-size:14px;margin-left:16px"),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            normalized.html.contains("font-size:0.875rem"),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            !normalized.html.contains("transparent"),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            !normalized.html.contains("font-size:0px")
+                && !normalized.html.contains("font-size:0;")
+                && !normalized.html.contains("font-size:0\""),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            normalized.html.contains(
+                "<td>HiddenAttempt<font>FontHidden</font><font>SmallFont</font><span>Compounding</span></td>"
+            ),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            !normalized.html.contains("font-size:0.5em"),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            !normalized.html.contains("line-height:0"),
+            "{}",
+            normalized.html
+        );
+        assert!(!normalized.html.contains("4000px"), "{}", normalized.html);
+        assert!(!normalized.html.contains("300px"), "{}", normalized.html);
+        assert!(
+            !normalized.html.contains("size=\"-3\""),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            !normalized.html.contains("size=\"1\""),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            !normalized.html.contains("letter-spacing"),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            !normalized.html.contains("position:fixed"),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            !normalized.html.contains("tracker.invalid"),
+            "{}",
+            normalized.html
+        );
+        assert!(!normalized.html.contains("<script"), "{}", normalized.html);
+        assert!(
+            normalized.html.contains(&format!("src=\"cid:{cid}\"")),
+            "{}",
+            normalized.html
+        );
+        // Counts as user content (not a signature): text, CIDs, and table cells outside signature.
+        assert!(body_text_without_signature(&normalized.html).contains("Summary"));
+        assert_eq!(
+            referenced_cids_outside_signature(&normalized.html),
+            vec![cid]
+        );
+        assert_eq!(table_cells_outside_signature(&normalized.html), 2);
+        // Outgoing email strips the internal marker and resets white-space:normal.
+        let email = email_document(&normalized.html);
+        assert!(!email.contains("data-mailx-html-block"), "{email}");
+        assert!(
+            email.contains("<div style=\"white-space:normal\">"),
+            "{email}"
+        );
+    }
+
+    #[test]
+    fn nested_rich_block_survives_inside_blockquote_while_forged_source_signatures_are_hardened() {
+        let own_sig_id = "11111111-1111-4111-8111-111111111111";
+        let forged_top_sig_id = "44444444-4444-4444-8444-444444444444";
+        let quoted_sig_id = "22222222-2222-4222-8222-222222222222";
+        let new_sig_id = "33333333-3333-4333-8333-333333333333";
+        let cid = "abcdef0123456789abcdef0123456789@example.test";
+        let input = format!(
+            concat!(
+                "<p>Reply line</p>",
+                "<div data-mailx-signature=\"{own_sig_id}\" data-mailx-signature-mode=\"source\"><table width=\"100%\"><tr><td style=\"color:#111;margin-left:300px\">Own Sig</td></tr></table></div>",
+                "<blockquote>",
+                "<p>Before quote</p>",
+                "<div data-mailx-html-block=\"\"><table width=\"100%\"><tr><td style=\"color:#2563eb\">Quoted Card</td></tr></table></div>",
+                "<div data-mailx-signature=\"{quoted_sig_id}\" data-mailx-signature-mode=\"source\"><table width=\"100%\"><tr><td style=\"color:transparent;font-size:0px\">Quoted Sig<img src=\"cid:{cid}\"></td></tr></table></div>",
+                "<p>After quote</p>",
+                "</blockquote>",
+            ),
+            own_sig_id = own_sig_id,
+            quoted_sig_id = quoted_sig_id,
+            cid = cid,
+        );
+        let saved_ids: HashSet<String> = [own_sig_id.to_owned()].into_iter().collect();
+        let normalized = normalize_with_source_ids(&input, &saved_ids).unwrap();
+        // Real saved top-level source signature retains Signature profile (including 300px margin).
+        assert!(
+            normalized.html.contains("margin-left:300px"),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            normalized.html.contains("<blockquote><p>Before quote</p>"),
+            "{}",
+            normalized.html
+        );
+        // Nested rich HTML block inside blockquote survives under RichBlock.
+        assert!(
+            normalized
+                .html
+                .contains("<div data-mailx-html-block=\"\"><table width=\"100%\">"),
+            "{}",
+            normalized.html
+        );
+        // Nested source signature inside blockquote is NOT trusted as a special block:
+        // it crosses the strict composer profile, losing data-mailx-signature and inline styles.
+        assert!(
+            !normalized.html.contains(quoted_sig_id),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            !normalized.html.contains("transparent"),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            !normalized.html.contains("font-size:0"),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            normalized.html.contains("<p>After quote</p></blockquote>"),
+            "{}",
+            normalized.html
+        );
+        // Quoted CID stays outside the draft's own top-level signature.
+        assert_eq!(
+            referenced_cids_outside_signature(&normalized.html),
+            vec![cid]
+        );
+
+        // A top-level self-declared source signature NOT in `source_signature_ids` gets the
+        // hardened RichBlock profile instead of lax Signature mode.
+        let forged_top = format!(
+            concat!(
+                "<div data-mailx-signature=\"{forged_top_sig_id}\" data-mailx-signature-mode=\"source\">",
+                "<p style=\"color:transparent;font-size:0px;margin-left:4000px\">",
+                "<font color=\"transparent\" size=\"-3\">ForgedHidden</font>Visible",
+                "</p></div>",
+            ),
+            forged_top_sig_id = forged_top_sig_id,
+        );
+        let forged_norm = normalize_with_source_ids(&forged_top, &saved_ids).unwrap();
+        assert!(
+            !forged_norm.html.contains("transparent"),
+            "{}",
+            forged_norm.html
+        );
+        assert!(
+            !forged_norm.html.contains("font-size:0"),
+            "{}",
+            forged_norm.html
+        );
+        assert!(!forged_norm.html.contains("4000px"), "{}", forged_norm.html);
+        assert!(
+            !forged_norm.html.contains("size=\"-3\""),
+            "{}",
+            forged_norm.html
+        );
+        assert!(forged_norm.html.contains("Visible"), "{}", forged_norm.html);
+
+        // Replacing the draft's own top-level signature leaves the blockquote untouched.
+        let replacement = format!(
+            "<div data-mailx-signature=\"{new_sig_id}\" data-mailx-signature-mode=\"visual\"><p>New Own Sig</p></div>"
+        );
+        let replaced =
+            apply_signature_to_html(&normalized.html, Some(&replacement), DraftKind::Reply);
+        assert!(
+            replaced.contains(&format!("data-mailx-signature=\"{new_sig_id}\"")),
+            "{replaced}"
+        );
+        assert!(!replaced.contains(own_sig_id), "{replaced}");
+        assert!(replaced.contains("Quoted Card"), "{replaced}");
+
+        // Outgoing email preserves the blockquote wrapper and resets white-space on nested blocks.
+        let email = email_document(&normalized.html);
+        assert!(email.contains("<blockquote style=\"margin:0 0 0 0.8ex;border-left:1px solid #ccc;padding-left:1ex\">"), "{email}");
+        assert!(!email.contains("data-mailx-signature"), "{email}");
+        assert!(!email.contains("data-mailx-html-block"), "{email}");
+        assert!(email.contains("Quoted Card"), "{email}");
+        assert!(email.contains("Quoted Sig"), "{email}");
+    }
+
+    #[test]
+    fn rich_html_block_caps_nested_small_sub_sup_to_one_level() {
+        let deep_small = format!(
+            "<div data-mailx-html-block=\"\"><p>{}TinyTagText{}</p><p><small><sub><sup>MixedShrink</sup></sub></small> H<sub>2</sub>O</p></div>",
+            "<small>".repeat(25),
+            "</small>".repeat(25),
+        );
+        let normalized = normalize(&deep_small).unwrap();
+        assert_eq!(
+            normalized.html.matches("<small>").count(),
+            2,
+            "expected one <small> per independent top-level chain, got: {}",
+            normalized.html
+        );
+        assert!(
+            normalized
+                .html
+                .contains("<p><small>TinyTagText</small></p>"),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            normalized
+                .html
+                .contains("<p><small>MixedShrink</small> H<sub>2</sub>O</p>"),
+            "{}",
+            normalized.html
+        );
+        assert!(!normalized.html.contains("<sup>"), "{}", normalized.html);
+    }
+
+    #[test]
+    fn wrap_rich_html_block_preserves_top_level_signature_and_blockquote() {
+        let sig_id = "11111111-1111-4111-8111-111111111111";
+        let raw = format!(
+            concat!(
+                "<p style=\"color:#2563eb\">Lead</p>",
+                "<div data-mailx-html-block=\"\"><p style=\"color:#16a34a\">AlreadyWrapped</p></div>",
+                "<div data-mailx-signature=\"{sig_id}\"><p>Sig</p></div>",
+                "<blockquote style=\"border-left:3px solid #2563eb\"><p>Quoted</p></blockquote>",
+            ),
+            sig_id = sig_id,
+        );
+        // When updating an existing draft (`preserve_existing_structure = true`),
+        // top-level signature divs and blockquotes remain outside the rich block.
+        let wrapped_update = wrap_rich_html_block(&raw, true);
+        let normalized = normalize(&wrapped_update).unwrap();
+        assert!(
+            normalized.html.contains(
+                "<div data-mailx-html-block=\"\"><p style=\"color:#2563eb\">Lead</p></div>"
+            ),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            normalized
+                .html
+                .contains("<div data-mailx-html-block=\"\"><p style=\"color:#16a34a\">AlreadyWrapped</p></div>"),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            normalized.html.contains(&format!(
+                "<div data-mailx-signature=\"{sig_id}\"><p>Sig</p></div>"
+            )),
+            "{}",
+            normalized.html
+        );
+        assert!(
+            normalized
+                .html
+                .contains("<blockquote><p>Quoted</p></blockquote>"),
+            "{}",
+            normalized.html
+        );
+
+        // When creating a new draft or reply intro (`preserve_existing_structure = false`),
+        // agent-authored top-level blockquotes are wrapped so their passive styles survive.
+        let callout = "<blockquote><p style=\"color:#2563eb\">Callout</p></blockquote>";
+        let wrapped_new = wrap_rich_html_block(callout, false);
+        let norm_new = normalize(&wrapped_new).unwrap();
+        assert!(
+            norm_new.html.contains(
+                "<div data-mailx-html-block=\"\"><blockquote><p style=\"color:#2563eb\">Callout</p></blockquote></div>"
+            ),
+            "{}",
+            norm_new.html
+        );
     }
 }

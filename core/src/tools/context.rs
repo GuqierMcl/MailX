@@ -68,6 +68,9 @@ pub enum Action {
     AccountsRead,
     #[serde(rename = "mail:read")]
     MailRead,
+    /// Opt-in permission to read sanitized HTML bodies via `mail_read`.
+    #[serde(rename = "mail:readHtml")]
+    MailReadHtml,
     #[serde(rename = "mail:organize")]
     MailOrganize,
     #[serde(rename = "mail:archive")]
@@ -152,21 +155,34 @@ impl Grant {
 
     /// Local MCP grant parameterized by whether moving mail to Trash is allowed.
     pub fn mcp_for(allow_trash: bool) -> Self {
+        Self::mcp_with(allow_trash, false)
+    }
+
+    /// Local MCP grant parameterized by opt-in elevated capabilities (`allow_trash`
+    /// and `read_html`).
+    pub fn mcp_with(allow_trash: bool, read_html: bool) -> Self {
         let mut grant = Self::mcp_default();
         if allow_trash {
             grant.actions.insert(Action::MailTrash);
+        }
+        if read_html {
+            grant.actions.insert(Action::MailReadHtml);
         }
         grant
     }
 
     /// Hosted Remote MCP grant for `mailx-server`: permits mail, draft, and outbox
-    /// operations within the tenant's isolated store (and `mail:trash` only when
-    /// explicitly enabled in user settings) while strictly forbidding host
+    /// operations within the tenant's isolated store (and `mail:trash` / `mail:readHtml`
+    /// only when explicitly enabled in user settings) while strictly forbidding host
     /// filesystem reads (`files:read`) and exports (`files:write`).
     pub fn remote_mcp_for(allow_trash: bool) -> Self {
+        Self::remote_mcp_with(allow_trash, false)
+    }
+
+    pub fn remote_mcp_with(allow_trash: bool, read_html: bool) -> Self {
         Self::new(
             AccountScope::All,
-            Self::mcp_for(allow_trash)
+            Self::mcp_with(allow_trash, read_html)
                 .actions
                 .into_iter()
                 .filter(|action| !matches!(action, Action::FilesRead | Action::FilesWrite)),

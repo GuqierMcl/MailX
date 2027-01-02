@@ -1199,6 +1199,7 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
     getMcpStatus: () => rpc<McpStatus>('mcp_get_status'),
     setMcpEnabled: (enabled) => rpc<McpStatus>('mcp_set_enabled', { enabled }),
     setMcpAllowTrash: (allowTrash) => rpc<McpStatus>('mcp_set_allow_trash', { allowTrash }),
+    setMcpReadHtml: (readHtml) => rpc<McpStatus>('mcp_set_read_html', { readHtml }),
     getMcpClientConfig: () => rpc<McpClientConfig>('mcp_client_config'),
     getMcpAgents: async (): Promise<McpAgent[]> => [],
     async setupMcpAgent(id: McpAgentId): Promise<McpSetupResult> {

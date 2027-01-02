@@ -1897,6 +1897,9 @@ pub struct McpSettings {
     /// Lets connected MCP clients move mail to Trash (never permanent delete).
     /// Off until the user explicitly turns it on in Settings.
     pub allow_trash: bool,
+    /// Lets connected MCP clients request sanitized HTML bodies via
+    /// `mailx_mail_read` (`includeHtml: true`). Off until explicitly confirmed.
+    pub read_html: bool,
 }
 
 impl ComposeSettings {
@@ -3203,15 +3206,16 @@ impl SettingsStore {
 
     /// Turns local MCP access on or off. This is the only writer of
     /// `mcp.enabled`; `patch` and `update` keep the stored value. Every change
-    /// also clears `mcp.allowTrash`: turning MCP off revokes the Trash
-    /// permission at once, and turning it on starts from a clean state so the
-    /// user has to confirm Trash again (a leftover `allowTrash` in a hand-edited
-    /// file never becomes live without that confirmation).
+    /// also clears `mcp.allowTrash` and `mcp.readHtml`: turning MCP off revokes
+    /// elevated permissions at once, and turning it on starts from a clean
+    /// state so the user has to confirm them again (a leftover flag in a
+    /// hand-edited file never becomes live without that confirmation).
     pub fn set_mcp_enabled(&self, enabled: bool) -> Result<SettingsSnapshot, AppError> {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
         let mut settings = state.settings.clone();
         settings.mcp.enabled = enabled;
         settings.mcp.allow_trash = false;
+        settings.mcp.read_html = false;
         write_file(&self.directory, &settings)?;
         *state = State {
             revision: state.revision.saturating_add(1),
@@ -3222,9 +3226,9 @@ impl SettingsStore {
         Ok(state.snapshot(self.system_locale))
     }
 
-    /// Turns MCP Trash access on or off. Only the desktop host's dedicated
-    /// command changes it; `patch` and `update` keep the stored value.
-    /// Enabling requires `mcp.enabled` to be on; disabling is always permitted.
+    /// Turns MCP Trash access on or off. Only the host's dedicated command
+    /// changes it; `patch` and `update` keep the stored value. Enabling
+    /// requires `mcp.enabled` to be on; disabling is always permitted.
     pub fn set_mcp_allow_trash(&self, allow_trash: bool) -> Result<SettingsSnapshot, AppError> {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
         let mut settings = state.settings.clone();
@@ -3232,6 +3236,27 @@ impl SettingsStore {
             return Err(AppError::new(ErrorCode::Conflict));
         }
         settings.mcp.allow_trash = allow_trash;
+        write_file(&self.directory, &settings)?;
+        *state = State {
+            revision: state.revision.saturating_add(1),
+            settings,
+            stored: true,
+            recovered: false,
+        };
+        Ok(state.snapshot(self.system_locale))
+    }
+
+    /// Turns MCP opt-in HTML body reading (`mail_read` with `includeHtml: true`)
+    /// on or off. Only the host's dedicated command changes it; `patch` and
+    /// `update` keep the stored value. Enabling requires `mcp.enabled` to be on;
+    /// disabling is always permitted.
+    pub fn set_mcp_read_html(&self, read_html: bool) -> Result<SettingsSnapshot, AppError> {
+        let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let mut settings = state.settings.clone();
+        if read_html && !settings.mcp.enabled {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        settings.mcp.read_html = read_html;
         write_file(&self.directory, &settings)?;
         *state = State {
             revision: state.revision.saturating_add(1),

@@ -8,6 +8,7 @@ export const CHIP_LIMIT = 5
 type CountedTool =
   | 'mail_search'
   | 'mail_read'
+  | 'mail_read_batch'
   | 'mail_read_attachment'
   | 'mail_conversation'
   | 'mail_contacts'
@@ -33,6 +34,7 @@ type PlainTool = 'accounts_list' | 'mail_folders' | 'categories_list' | 'tags_li
 const COUNTED: ReadonlySet<string> = new Set<CountedTool>([
   'mail_search',
   'mail_read',
+  'mail_read_batch',
   'mail_read_attachment',
   'mail_conversation',
   'mail_contacts',

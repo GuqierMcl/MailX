@@ -126,6 +126,12 @@ pub struct AccountInfo {
     pub default_sender_address: String,
     /// Used for a new draft when accountId is omitted, within this grant.
     pub is_default: bool,
+    /// True for MailX's built-in offline "Local Folders" container (not a remote mail account).
+    pub is_local: bool,
+    /// Whether this account can send mail (false for Local Folders or receive-only accounts).
+    pub can_send: bool,
+    /// Whether `mail_folder_create` is supported on this account (false for POP3).
+    pub can_create_folders: bool,
     pub sync_status: SyncStatus,
     /// RFC 3339 time of the last successful sync round since MailX started.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -184,6 +190,10 @@ fn accounts_list(
                 .iter()
                 .filter(|identity| identity.account_id == account.id)
                 .collect();
+            let backend = call.core.account_backend(&account.id).ok();
+            let is_local = backend == Some(crate::accounts::backend::MailBackend::Local);
+            let can_create_folders =
+                backend.is_some_and(|kind| kind != crate::accounts::backend::MailBackend::Pop3);
             AccountInfo {
                 sender_addresses: own
                     .iter()
@@ -197,6 +207,9 @@ fn accounts_list(
                         |identity| identity.address.clone(),
                     ),
                 is_default: default.as_deref() == Some(account.id.as_str()),
+                is_local,
+                can_send: account.can_send,
+                can_create_folders,
                 sync_status: SyncStatus::of(state),
                 last_synced_at: state.and_then(|s| s.last_synced_at.clone()),
                 id: account.id,

@@ -6,16 +6,18 @@ import { isTemplateVariable } from './template-variables'
 export function draftHtmlIsEmpty(html: string): boolean {
   const template = document.createElement('template')
   template.innerHTML = html
-  // An untouched default signature block does not count as user-authored body content.
-  template.content.querySelectorAll('div[data-mailx-signature]').forEach((node) => node.remove())
+  // Only the draft's own top-level signature block is excluded; quoted signatures inside `<blockquote>` count as content.
+  Array.from(template.content.children)
+    .filter((node) => node.matches('div[data-mailx-signature]'))
+    .forEach((node) => node.remove())
   return !template.content.textContent?.trim() && !template.content.querySelector('a[href], img[src^="cid:"], table')
 }
 
-/** Extracts the first signature block's id and normalized inner HTML, or `null` if none exists. */
+/** Extracts the draft's own top-level signature block's id and normalized inner HTML, or `null` if none exists. */
 export function extractSignatureBlock(html: string): { signatureId: string; innerHtml: string } | null {
   const template = document.createElement('template')
   template.innerHTML = html
-  const block = template.content.querySelector('div[data-mailx-signature]')
+  const block = Array.from(template.content.children).find((node) => node.matches('div[data-mailx-signature]'))
   if (!block) return null
   return {
     signatureId: block.getAttribute('data-mailx-signature') ?? '',
@@ -86,7 +88,7 @@ function isAppVariableElement(el: Element): boolean {
   return recorded === null || (el.textContent ?? '') === recorded
 }
 
-function walkFingerprintNode(node: Node, state: FingerprintState) {
+function walkFingerprintNode(node: Node, state: FingerprintState, isTopLevel: boolean) {
   if (node.nodeType === Node.TEXT_NODE) {
     for (const ch of node.nodeValue ?? '') {
       if (!FINGERPRINT_IGNORED_CHAR.test(ch)) {
@@ -99,7 +101,7 @@ function walkFingerprintNode(node: Node, state: FingerprintState) {
   if (node.nodeType !== Node.ELEMENT_NODE) return
   const el = node as Element
   const tag = el.tagName.toLowerCase()
-  if (tag === 'div' && el.hasAttribute('data-mailx-signature')) return
+  if (isTopLevel && tag === 'div' && el.hasAttribute('data-mailx-signature')) return
   if (tag === 'img' && (el.getAttribute('src') ?? '').startsWith('cid:')) {
     state.images += 1
   }
@@ -111,7 +113,7 @@ function walkFingerprintNode(node: Node, state: FingerprintState) {
   // only their presence is content. An edited value counts as text (the core demotes it on the next save).
   if (!isAppVariableElement(el)) {
     for (const child of Array.from(el.childNodes)) {
-      walkFingerprintNode(child, state)
+      walkFingerprintNode(child, state, false)
     }
   }
   const spanLen = state.textChars - startOffset
@@ -139,7 +141,7 @@ export function untouchedFingerprint(subject: string, html: string, templateFile
   template.innerHTML = html
   const state: FingerprintState = { textPart: '', textChars: 0, images: 0, tableCells: 0, formatParts: [] }
   for (const child of Array.from(template.content.childNodes)) {
-    walkFingerprintNode(child, state)
+    walkFingerprintNode(child, state, true)
   }
   const filesPart = templateFiles > 0 ? `\u001f${templateFiles}` : ''
   const recipientsPart = templateRecipients > 0 ? `\u001fr${templateRecipients}` : ''

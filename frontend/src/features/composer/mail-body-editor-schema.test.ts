@@ -1,7 +1,7 @@
 import { Editor } from '@tiptap/core'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DraftAttachmentSummary } from '@/generated/accounts'
-import { mailEditorOptions } from './mail-body-editor-schema'
+import { filterClipboardHtml, mailEditorOptions } from './mail-body-editor-schema'
 import { extractSignatureBlock } from './draft-html'
 import { InlineImageController } from './inline-image'
 import {
@@ -488,5 +488,25 @@ describe('styled horizontal rules', () => {
     editor.commands.setTextSelection(1)
     typeText(editor, '---')
     expect(editor.getHTML()).toContain('<hr>')
+  })
+})
+
+describe('rich HTML block atom', () => {
+  it('preserves rich HTML block markup and reapplies inline styles through CSSOM', () => {
+    const html = '<p>Intro</p><div data-mailx-html-block=""><table width="100%"><tbody><tr><td style="color: rgb(37, 99, 235); padding: 8px">Card</td></tr></tbody></table></div><p>Outro</p>'
+    const editor = engine(html)
+    const saved = editor.getHTML()
+    expect(saved).toContain('<div data-mailx-html-block="">')
+    expect(saved).toContain('Card')
+    const cell = editor.view.dom.querySelector<HTMLTableCellElement>('.mail-rich-html-block td')!
+    expect(cell.style.color).toBe('rgb(37, 99, 235)')
+    expect(cell.style.padding).toBe('8px')
+  })
+
+  it('strips data-mailx-html-block when pasted from clipboard', () => {
+    const filtered = filterClipboardHtml('<div data-mailx-html-block=""><p style="color:#ff0000">Pasted</p></div>')
+    expect(filtered).not.toContain('data-mailx-html-block')
+    expect(filtered).not.toContain('style=')
+    expect(filtered).toContain('Pasted')
   })
 })

@@ -43,6 +43,13 @@ use crate::sync::previews::PreviewManager;
 
 mod action_items;
 mod ai;
+
+/// Single-snapshot cached body payload returned by `MailxCore::body_cache_for_model`.
+pub(crate) struct ModelBodyCache {
+    pub sanitized_html: Option<String>,
+    pub links: Vec<String>,
+    pub is_current: bool,
+}
 mod attachment_store;
 mod attachments;
 mod avatars;
@@ -2353,14 +2360,57 @@ impl MailxCore {
         self.read_accounts()?.is_message_sender_blocked(email_id)
     }
 
-    /// The sanitized HTML the reader shows for a message whose body is cached,
-    /// for the built-in agent when the user allows it (`mail_read`).
-    pub(crate) fn body_cache_for(&self, email_id: &str) -> Result<Option<String>, AppError> {
+    /// Pure read-only single-snapshot lookup of cached reader HTML, validated
+    /// links, and whether `sanitizer_version` matches `SANITIZER_VERSION`.
+    /// Never triggers a write/rebuild (used by `mail_read_batch`).
+    pub(crate) fn body_cache_for_model_readonly(
+        &self,
+        email_id: &str,
+    ) -> Result<Option<ModelBodyCache>, AppError> {
         let service = self.read_accounts()?;
         let identity = service.body_identity(email_id)?;
-        Ok(service
-            .body_cache(&identity)?
-            .and_then(|body| body.rendered.sanitized_html))
+        let Some(cached) = service.body_cache(&identity)? else {
+            return Ok(None);
+        };
+        let is_current = cached.sanitizer_version == crate::mail::render::SANITIZER_VERSION;
+        let links = if is_current
+            && cached
+                .rendered
+                .links
+                .iter()
+                .all(|url| crate::mail::render::is_allowed_link(url))
+        {
+            cached.rendered.links
+        } else {
+            Vec::new()
+        };
+        Ok(Some(ModelBodyCache {
+            sanitized_html: cached.rendered.sanitized_html,
+            links,
+            is_current,
+        }))
+    }
+
+    /// Consistent single-snapshot read of cached reader HTML, validated links,
+    /// and whether `sanitizer_version` matches `SANITIZER_VERSION`, for
+    /// `mail_read`. If a cached body has an older `sanitizer_version`,
+    /// attempts a local-only blocking rebuild (no network) once so links and
+    /// HTML stay aligned with the current sanitizer.
+    pub(crate) fn body_cache_for_model(
+        &self,
+        email_id: &str,
+    ) -> Result<Option<ModelBodyCache>, AppError> {
+        let first = self.body_cache_for_model_readonly(email_id)?;
+        if let Some(ModelBodyCache {
+            is_current: false, ..
+        }) = &first
+        {
+            let _ = self
+                .bodies
+                .refresh_blocking(email_id.to_owned(), std::time::Duration::from_secs(10));
+            return self.body_cache_for_model_readonly(email_id);
+        }
+        Ok(first)
     }
 
     pub(crate) fn email_summary(&self, email_id: &str) -> Result<crate::EmailSummary, AppError> {
@@ -2890,6 +2940,13 @@ impl MailxCore {
                     Err(BlockingFetchError::App(error)) => {
                         return Err(match error.code {
                             ErrorCode::NotFound => ToolError::new(ToolErrorCode::NotFound),
+                            ErrorCode::Authentication
+                            | ErrorCode::SignInRequired
+                            | ErrorCode::ProviderPolicy
+                            | ErrorCode::CredentialUntrusted
+                            | ErrorCode::CredentialMissing => {
+                                ToolError::new(ToolErrorCode::AuthRequired)
+                            }
                             _ => ToolError::new(ToolErrorCode::DownloadFailed),
                         });
                     }
@@ -3115,18 +3172,29 @@ impl MailxCore {
         origin: DraftOrigin,
         intro_html: Option<&str>,
     ) -> Result<(Draft, bool), AppError> {
-        self.create_draft_from_reporting_scoped(request, locale, origin, intro_html, None, None)
+        self.create_draft_from_reporting_scoped(
+            request,
+            locale,
+            origin,
+            intro_html,
+            &crate::accounts::ReplyDraftOverrides::default(),
+            None,
+            None,
+        )
     }
 
     /// Like [`Self::create_draft_from_reporting`], restricting fallback sender
     /// resolution for non-sendable source accounts to `permitted_accounts` when
-    /// supplied (for scoped MCP / assistant grants).
+    /// supplied (for scoped MCP / assistant grants) and applying optional
+    /// recipient/subject `overrides` atomically in the same transaction.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn create_draft_from_reporting_scoped(
         &self,
         request: CreateDraftFromRequest,
         locale: crate::SupportedLocale,
         origin: DraftOrigin,
         intro_html: Option<&str>,
+        overrides: &crate::accounts::ReplyDraftOverrides,
         default_account_override: Option<&str>,
         permitted_accounts: Option<&[String]>,
     ) -> Result<(Draft, bool), AppError> {
@@ -3135,6 +3203,7 @@ impl MailxCore {
             locale,
             origin,
             intro_html,
+            overrides,
             default_account_override,
             permitted_accounts,
         );
@@ -3149,21 +3218,27 @@ impl MailxCore {
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create_draft_from_reporting_inner(
         &self,
         request: CreateDraftFromRequest,
         locale: crate::SupportedLocale,
         origin: DraftOrigin,
         intro_html: Option<&str>,
+        overrides: &crate::accounts::ReplyDraftOverrides,
         default_account_override: Option<&str>,
         permitted_accounts: Option<&[String]>,
     ) -> Result<(Draft, bool), AppError> {
         let default_account_id = default_account_override
             .map(str::to_owned)
             .unwrap_or_else(|| self.default_compose_account_id());
-        let mut source =
-            self.accounts()?
-                .draft_source(&request, &default_account_id, permitted_accounts)?;
+        let mut source = self.accounts()?.draft_source(
+            &request,
+            &default_account_id,
+            permitted_accounts,
+            intro_html,
+            overrides,
+        )?;
         let mut deferred_attachments = false;
         // A forward and an edit-as-new draft carry the original's attachments
         // and inline images, which a partial body cache does not hold.
@@ -3189,6 +3264,8 @@ impl MailxCore {
                     &request,
                     &default_account_id,
                     permitted_accounts,
+                    intro_html,
+                    overrides,
                 )?;
             }
             // Above the bound a whole-message upgrade cannot succeed: forward
@@ -3268,6 +3345,7 @@ impl MailxCore {
             locale,
             origin,
             intro_html,
+            overrides,
         )?;
         self.announce_draft(&draft, DraftChange::Created);
         Ok((draft, truncated))

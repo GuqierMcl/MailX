@@ -1256,6 +1256,8 @@ export interface MailxClient {
   setMcpEnabled(enabled: boolean): Promise<McpStatus>
   /** Persists `mcp.allowTrash`, updates any running server, and returns the resulting status. */
   setMcpAllowTrash(allowTrash: boolean): Promise<McpStatus>
+  /** Persists `mcp.readHtml`, updates any running server, and returns the resulting status. */
+  setMcpReadHtml(readHtml: boolean): Promise<McpStatus>
   /** Command and arguments for a client's `mcpServers` entry; `--discovery` is always among them. */
   getMcpClientConfig(): Promise<McpClientConfig>
   /** Lists host-owned client adapters and their configuration state, not live connections. */
@@ -1636,6 +1638,7 @@ export function createDesktopClient(): MailxClient {
     getMcpStatus: () => call<McpStatus>('mcp_get_status'),
     setMcpEnabled: (enabled) => call<McpStatus>('mcp_set_enabled', { enabled }),
     setMcpAllowTrash: (allowTrash) => call<McpStatus>('mcp_set_allow_trash', { allowTrash }),
+    setMcpReadHtml: (readHtml) => call<McpStatus>('mcp_set_read_html', { readHtml }),
     getMcpClientConfig: () => call<McpClientConfig>('mcp_client_config'),
     getMcpAgents: () => call<McpAgent[]>('mcp_agents'),
     setupMcpAgent: (id, replace = false) => call<McpSetupResult>('mcp_agent_setup', { id, replace }),

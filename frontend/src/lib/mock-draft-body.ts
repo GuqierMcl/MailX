@@ -118,11 +118,36 @@ function signatureAttribute(tag: string, name: string, value: string): string | 
   }
 }
 
-/** Top-level `div[data-mailx-signature]` with a non-empty id: the only element that may carry a signature profile. */
+/** `div[data-mailx-signature]` with a non-empty UUID: eligible for the signature profile at top level or inside `<blockquote>`. */
 function signatureBlockId(node: Element): string | null {
   if (node.tagName !== 'DIV') return null
   const id = node.getAttribute('data-mailx-signature')?.trim() ?? ''
   return /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id) ? id : null
+}
+
+function isRichHtmlBlock(node: Element): boolean {
+  return node.tagName === 'DIV' && node.hasAttribute('data-mailx-html-block')
+}
+
+function collectSpecialBlocks(
+  children: Iterable<Element>,
+  signatureRoots: Set<Element>,
+  richRoots: Set<Element>,
+  depth = 0,
+) {
+  for (const block of children) {
+    if (depth === 0 && signatureBlockId(block) && block.getAttribute('data-mailx-signature-mode') === 'source') {
+      signatureRoots.add(block)
+      continue
+    }
+    if (isRichHtmlBlock(block)) {
+      richRoots.add(block)
+      continue
+    }
+    if (depth < 8 && block.tagName === 'BLOCKQUOTE') {
+      collectSpecialBlocks(Array.from(block.children), signatureRoots, richRoots, depth + 1)
+    }
+  }
 }
 
 /** Browser-preview approximation only. Production HTML/text are owned by Rust. */
@@ -133,13 +158,13 @@ export function mockDraftBody(
   const template = document.createElement('template')
   template.innerHTML = html
 
-  // A block that declares the HTML-source editor keeps tables and inline styles; a visual block does not.
+  // Source signatures and rich HTML blocks (at top level or inside nested `<blockquote>` up to depth 8)
+  // keep tables and controlled inline styles; visual blocks stay on the strict composer whitelist.
   const signatureRoots = new Set<Element>()
-  for (const block of Array.from(template.content.children)) {
-    if (signatureBlockId(block) && block.getAttribute('data-mailx-signature-mode') === 'source') signatureRoots.add(block)
-  }
+  const richRoots = new Set<Element>()
+  collectSpecialBlocks(Array.from(template.content.children), signatureRoots, richRoots)
   const signatureScopes = new Set<Element>()
-  for (const root of signatureRoots) {
+  for (const root of [...signatureRoots, ...richRoots]) {
     signatureScopes.add(root)
     for (const element of Array.from(root.querySelectorAll('*'))) signatureScopes.add(element)
   }
@@ -160,14 +185,17 @@ export function mockDraftBody(
       continue
     }
     if (signatureScopes.has(node)) {
-      const root = signatureRoots.has(node)
+      const sigRoot = signatureRoots.has(node)
+      const richRoot = richRoots.has(node)
       const kept: [string, string][] = []
       for (const attribute of Array.from(node.attributes)) {
-        const value = root && attribute.name === 'data-mailx-signature'
+        const value = sigRoot && attribute.name === 'data-mailx-signature'
           ? signatureBlockId(node)
-          : root && attribute.name === 'data-mailx-signature-mode'
+          : sigRoot && attribute.name === 'data-mailx-signature-mode'
             ? (attribute.value === 'source' || attribute.value === 'visual' ? attribute.value : null)
-            : signatureAttribute(node.tagName, attribute.name, attribute.value)
+            : richRoot && attribute.name === 'data-mailx-html-block'
+              ? ''
+              : signatureAttribute(node.tagName, attribute.name, attribute.value)
         if (value !== null) kept.push([attribute.name, value])
       }
       for (const attribute of Array.from(node.attributes)) node.removeAttribute(attribute.name)

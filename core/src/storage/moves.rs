@@ -35,11 +35,22 @@ pub(crate) const MAX_MOVE_ATTEMPTS: u32 = 5;
 pub(crate) enum MoveMode<'a> {
     All,
     Partial,
-    FromFolder(&'a str),
+    /// Tool-layer move (`mail_move`): unconditionally requires a selectable
+    /// ordinary filing target (`inbox`, `archive`, `other`, never `\All`,
+    /// `trash`, or `junk`) while permitting recovery out of `trash` as well as
+    /// moves from `inbox`/`archive`/`other`. When `source_folder_id` is `Some`,
+    /// every message must also live in that exact folder.
+    Tool {
+        source_folder_id: Option<&'a str>,
+    },
 }
 
 fn is_filing_folder(role: &str) -> bool {
     matches!(role, "inbox" | "archive" | "other")
+}
+
+fn is_tool_move_source_folder(role: &str) -> bool {
+    matches!(role, "inbox" | "archive" | "other" | "trash")
 }
 
 /// What a move request turned into.
@@ -381,7 +392,7 @@ impl Storage {
             return Err(AppError::new(ErrorCode::Validation));
         }
         let partial = matches!(mode, MoveMode::Partial);
-        if matches!(mode, MoveMode::FromFolder(_))
+        if matches!(mode, MoveMode::Tool { .. })
             && (!is_filing_folder(&target_role) || target_is_all_mail)
         {
             return Err(AppError::new(ErrorCode::Unsupported));
@@ -440,13 +451,18 @@ impl Storage {
             if message_account != account_id || message_source != source_id {
                 return Err(AppError::new(ErrorCode::Validation));
             }
-            if let MoveMode::FromFolder(expected) = mode {
-                if folder_id != expected {
-                    return Err(AppError::new(ErrorCode::Validation));
+            match mode {
+                MoveMode::Tool { source_folder_id } => {
+                    if let Some(expected) = source_folder_id
+                        && folder_id != expected
+                    {
+                        return Err(AppError::new(ErrorCode::Validation));
+                    }
+                    if !is_tool_move_source_folder(&role) || source_is_all_mail {
+                        return Err(AppError::new(ErrorCode::Unsupported));
+                    }
                 }
-                if !is_filing_folder(&role) || source_is_all_mail {
-                    return Err(AppError::new(ErrorCode::Unsupported));
-                }
+                MoveMode::All | MoveMode::Partial => {}
             }
             if folder_id == target_folder_id || role == "drafts" {
                 if partial {

@@ -58,7 +58,7 @@ async function runSingleUndo(client: MailxClient, undo: SingleToolUndo) {
   if (undo.type === 'move') {
     if (undo.batchId) {
       await client.undoMove(undo.batchId)
-    } else {
+    } else if (undo.sourceFolderId) {
       await client.moveEmails(undo.emailIds, undo.sourceFolderId, true)
     }
     return
@@ -311,7 +311,8 @@ export function ToolRow({ tool }: { tool: RunTool }) {
   const { summary } = tool
   if (tool.status === 'done' && summary.type === 'draft' && tool.name !== 'draft_delete') return <DraftCard draftId={summary.draftId} subject={summary.subject} />
   const ids = tool.status === 'done' ? toolEmailIds(tool) : []
-  const undo = tool.status === 'done' && summary.type === 'changed' ? summary.undo : null
+  const rawUndo = tool.status === 'done' && summary.type === 'changed' ? summary.undo : null
+  const undo = rawUndo?.type === 'move' && !rawUndo.batchId && !rawUndo.sourceFolderId ? null : rawUndo
   const label = toolLabel(tool)
   const running = tool.status === 'running'
   const bad = tool.status === 'failed' || tool.status === 'denied'

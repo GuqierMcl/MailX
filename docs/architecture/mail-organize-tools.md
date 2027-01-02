@@ -12,7 +12,7 @@ MCP 开启时全部本机连接获得相同默认授权，客户端自报名称�
 
 ## 2. 工具接口
 
-工具层 ID 对外加 `mailx_` 前缀。字段使用 camelCase，拒绝未知字段，可选值用省略而非 null。
+工具层 ID 对外加 `mailx_` 前缀。字段使用 camelCase，拒绝未知字段，可选值推荐省略（工具层 `Option` 字段同时兼容严格 JSON Schema 客户端传入的 `null` 并视为省略）。
 
 ### 批量已读与星标
 
@@ -32,7 +32,7 @@ core 返回真实变更回执；MCP 结果不包含界面撤销凭据。可信�
 
 ### 移至服务器文件夹
 
-`mail_move({ accountId, sourceFolderId, targetFolderId, emailIds })` 仅对 MCP 开放，由 `mail:move` 和账号范围授权。一次请求处理同账号、同源文件夹的 1–50 封邮件，源与目标由 `mail_folders` 提供。支持普通 IMAP 的收件箱、归档及自建文件夹，排除 All Mail、垃圾邮件、废纸篓、已发送和草稿。对有独立服务器归档文件夹的账号，可用该文件夹作为目标。Gmail 原生归档和 Exchange 移动另行设计。
+`mail_move({ targetFolderId, emailIds, accountId?, sourceFolderId? })` 同时对 MCP 与内置 Agent 开放，由 `mail:move` 和账号范围授权。一次请求处理同账号、同源文件夹的 1–50 封邮件，目标由 `mail_folders` 提供；`accountId` 与 `sourceFolderId` 可省略，省略时由工具层从目标文件夹与源邮件自动推导并校验全部邮件同源同账号。经 `MoveMode::Tool` 支持普通 IMAP / EWS / Microsoft Graph 的收件箱、归档、普通自建文件夹及从废纸篓恢复移出（亦支持本机文件夹间移动），始终排除以垃圾邮件（Junk）或废纸篓（Trash）作为目标，且禁止从垃圾邮件移出（移入废纸篓须经单独的 `mail_trash` 工具）。对有独立服务器归档文件夹的账号，可用该文件夹作为目标。
 
 本地批次在事务中核对原位置并入队，随后逐封落地。返回 `batchId, undoUntil` 表示已入队。移动中的邮件乐观显示在目标文件夹，`pendingChanges` 为 true。只有 MCP 结果把排队中的移动计入 `pendingChanges`；桌面端的同名字段只反映已读、星标写回，移动中的邮件打开后照常自动标为已读。检查结果时用 `mail_search`、`archive:include` 和精确源、目标文件夹定位原邮件，等待待写回状态消失。写回可能退回原处。同步窗口不足或状态不确定时先核对服务器。底层语义及失败恢复见[移动到文件夹](mail-move.md)。
 

@@ -42,6 +42,7 @@ const READ_TOOLS: &[&str] = &[
     "accounts_list",
     "mail_search",
     "mail_read",
+    "mail_read_batch",
     "mail_folders",
     "categories_list",
     "tags_list",
@@ -157,14 +158,16 @@ pub(crate) fn grant(settings: &AssistantSettings, all_accounts: &[String]) -> Gr
                 .collect(),
         )
     };
-    Grant::new(
-        accounts,
-        Grant::mcp_default()
-            .actions
-            .iter()
-            .copied()
-            .filter(|action| *action != crate::tools::Action::FilesWrite),
-    )
+    let mut actions: Vec<_> = Grant::mcp_default()
+        .actions
+        .iter()
+        .copied()
+        .filter(|action| *action != crate::tools::Action::FilesWrite)
+        .collect();
+    if settings.read_html {
+        actions.push(crate::tools::Action::MailReadHtml);
+    }
+    Grant::new(accounts, actions)
 }
 
 /// Every action a grant holds, for tests.
