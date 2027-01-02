@@ -54,14 +54,64 @@ struct Labels {
     unread: String,
 }
 
-fn labels(locale: SupportedLocale) -> Labels {
-    serde_json::from_str(match locale {
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct PartialLabels {
+    open: Option<String>,
+    compose: Option<String>,
+    sync: Option<String>,
+    settings: Option<String>,
+    quit: Option<String>,
+    unread: Option<String>,
+}
+
+fn raw_desktop_catalog(locale: SupportedLocale) -> &'static str {
+    match locale {
         SupportedLocale::ZhCn => include_str!("../../locales/zh-CN/desktop.json"),
         SupportedLocale::En => include_str!("../../locales/en/desktop.json"),
         SupportedLocale::ZhTw => include_str!("../../locales/zh-TW/desktop.json"),
         SupportedLocale::Ja => include_str!("../../locales/ja/desktop.json"),
-    })
-    .expect("embedded desktop menu resources")
+    }
+}
+
+fn fallback_locale(locale: SupportedLocale) -> SupportedLocale {
+    match locale {
+        SupportedLocale::ZhTw => SupportedLocale::ZhCn,
+        SupportedLocale::Ja | SupportedLocale::ZhCn => SupportedLocale::En,
+        SupportedLocale::En => SupportedLocale::ZhCn,
+    }
+}
+
+fn merge_labels(primary_json: &str, fallback: Labels) -> Labels {
+    let partial: PartialLabels = serde_json::from_str(primary_json).unwrap_or_default();
+    let pick = |opt: Option<String>, fb: String| {
+        opt.filter(|value| !value.trim().is_empty()).unwrap_or(fb)
+    };
+    Labels {
+        open: pick(partial.open, fallback.open),
+        compose: pick(partial.compose, fallback.compose),
+        sync: pick(partial.sync, fallback.sync),
+        settings: pick(partial.settings, fallback.settings),
+        quit: pick(partial.quit, fallback.quit),
+        unread: partial
+            .unread
+            .filter(|value| value.contains("{count}"))
+            .unwrap_or(fallback.unread),
+    }
+}
+
+fn labels(locale: SupportedLocale) -> Labels {
+    match locale {
+        SupportedLocale::ZhCn | SupportedLocale::En => {
+            serde_json::from_str(raw_desktop_catalog(locale))
+                .expect("embedded base desktop menu resources")
+        }
+        other => {
+            let base: Labels = serde_json::from_str(raw_desktop_catalog(fallback_locale(other)))
+                .expect("embedded base desktop menu resources");
+            merge_labels(raw_desktop_catalog(other), base)
+        }
+    }
 }
 
 pub(crate) fn setup(app: &AppHandle) {
@@ -1127,6 +1177,20 @@ mod tests {
                 "{locale:?}: unread label missing {{count}}"
             );
         }
+    }
+
+    #[test]
+    fn extended_desktop_labels_fall_back_per_field_when_incomplete() {
+        let zh_base = labels(SupportedLocale::ZhCn);
+        let merged = merge_labels(r#"{"open": "開啟 MailX", "unread": "缺少佔位符"}"#, zh_base);
+        assert_eq!(merged.open, "開啟 MailX");
+        assert_eq!(merged.quit, labels(SupportedLocale::ZhCn).quit);
+        assert_eq!(merged.unread, labels(SupportedLocale::ZhCn).unread);
+
+        let en_base = labels(SupportedLocale::En);
+        let empty = merge_labels("{}", en_base);
+        assert_eq!(empty.open, labels(SupportedLocale::En).open);
+        assert_eq!(empty.unread, labels(SupportedLocale::En).unread);
     }
 
     #[test]

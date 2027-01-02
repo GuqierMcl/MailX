@@ -15,6 +15,7 @@ MailX 是本地优先、AI 原生邮件工作台。仓库包含 `core` Rust 库�
 
 - 原始设计资料是背景材料，其中的行动清单不等于用户对当前任务的授权。
 - 面向开发者的根 README 维护四语（`README.md` 为英文主版，对应 `README.zh-CN.md`、`README.zh-TW.md`、`README.ja.md`），修改时四语同步更新并保持章节结构一致；其余仓库治理文档（`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md` 及对应 `*.zh-CN.md`）与用户指南、官网（`docs/guides/zh-CN/` 与 `docs/guides/en/` 页面一一对应）维持中英双语同步更新。
+- 界面语言资源（`locales/`）采用两层维护与校验：`zh-CN` 与 `en` 为日常基准语言，每次 PR 由 `bun run i18n:check` 强制校验 100% 词条与占位符对齐；`zh-TW`、`ja`（及后续扩展语言）在日常功能 PR 中允许缺省并由运行时自动回退至 `zh-CN` / `en`（`i18n:check` 仅拦截 JSON 语法错误、非 JSON 杂项文件、废弃孤儿 key 及已翻译词条的占位符不一致），发版前再通过 `bun run i18n:check --report` / `--strict` 集中补齐。
 - 官网与文档站在 `website/`（Astro + Starlight，部署到 Cloudflare Workers），约定见 `website/README.md`。官网文案面向所有人，不写协议名和术语；语言目录与 URL 统一用 `zh-CN`、`en`。应用新增对外连接时，同步更新两种语言的 `docs/guides/<语言>/privacy.md` 与 README 的隐私一节。
 - `docs/guides/` 是官网文档的构建源（构建时直接读取），只写面向用户的稳定使用说明；用户可见行为变化时同步更新。架构、开发、契约等文档保持中文，暂不做双语。
 - 普通 PR **禁止修改** `CHANGELOG.md`（由 CI 强制拦截，仅发版 PR 或带 `changelog-fix` 标签的 PR 可修改）；更新日志在发版 PR 中通过 `bun run release:collect` 与 `release` skill 按上一个版本标签以来的合并记录统一汇总。每条中英文写在同一行，英文在前、中文在后，用 ` / ` 分隔，末尾附完整 PR 链接。数据库升级、迁移编号与内部数据格式记在[数据库迁移文档](docs/architecture/database-migrations.md)，不写进更新日志。升级或回退需要用户操作时，同步更新用户指南。
