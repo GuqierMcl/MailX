@@ -17,6 +17,7 @@ use tokio::time::{Duration, timeout};
 
 mod graph;
 mod originals;
+mod retention;
 
 pub(crate) struct Fixture {
     pub(crate) _directory: TempDir,
