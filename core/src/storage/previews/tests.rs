@@ -61,6 +61,8 @@ fn targets_skip_resolved_and_unknown_rows() {
         .preview_commit(&[PreviewOutcome {
             identity: target,
             preview: Some("hello".into()),
+            list_unsubscribe: None,
+            list_unsubscribe_post: None,
         }])
         .unwrap();
     store
@@ -93,10 +95,14 @@ fn commit_marks_ready_or_failed_and_reports_each() {
             PreviewOutcome {
                 identity: first,
                 preview: Some("first line".into()),
+                list_unsubscribe: None,
+                list_unsubscribe_post: None,
             },
             PreviewOutcome {
                 identity: second,
                 preview: None,
+                list_unsubscribe: None,
+                list_unsubscribe_post: None,
             },
         ])
         .unwrap();
@@ -135,6 +141,8 @@ fn partial_preview_never_overwrites_a_full_body_preview() {
         .preview_commit(&[PreviewOutcome {
             identity: target,
             preview: Some("partial".into()),
+            list_unsubscribe: None,
+            list_unsubscribe_post: None,
         }])
         .unwrap();
     assert!(written.is_empty());
@@ -158,6 +166,8 @@ fn stale_identity_is_skipped() {
         .preview_commit(&[PreviewOutcome {
             identity: target,
             preview: Some("late".into()),
+            list_unsubscribe: None,
+            list_unsubscribe_post: None,
         }])
         .unwrap();
     assert!(written.is_empty());
@@ -257,6 +267,8 @@ fn stale_cached_base64_preview_is_hidden_and_retried_until_replaced() {
         .preview_commit(&[PreviewOutcome {
             identity: targets.into_iter().next().unwrap(),
             preview: Some("42284随机短信验证码，尊敬的用户".into()),
+            list_unsubscribe: None,
+            list_unsubscribe_post: None,
         }])
         .unwrap();
     assert_eq!(written.len(), 1);
@@ -281,6 +293,8 @@ fn verified_literal_base64_and_non_imap_previews_do_not_refetch_or_wipe() {
         .preview_commit(&[PreviewOutcome {
             identity: target,
             preview: Some(literal_b64.clone()),
+            list_unsubscribe: None,
+            list_unsubscribe_post: None,
         }])
         .unwrap();
     assert!(store.preview_targets(&ids(&["m1"])).unwrap().is_empty());
@@ -341,4 +355,73 @@ fn verified_literal_base64_and_non_imap_previews_do_not_refetch_or_wipe() {
     assert_eq!(by_id["m1"].preview_state, PreviewState::Ready);
     assert_eq!(by_id["m-graph"].preview, literal_b64);
     assert_eq!(by_id["m-graph"].preview_state, PreviewState::Ready);
+}
+
+#[test]
+fn preview_commit_backfills_missing_unsubscribe_headers_without_clobbering() {
+    let (_directory, mut store) = fixture();
+    let targets = store.preview_targets(&ids(&["m1", "m2"])).unwrap();
+    let t1 = targets
+        .iter()
+        .find(|t| t.message_id == "m1")
+        .unwrap()
+        .clone();
+    let t2 = targets
+        .iter()
+        .find(|t| t.message_id == "m2")
+        .unwrap()
+        .clone();
+    store
+        .db
+        .execute(
+            "UPDATE messages SET list_unsubscribe = '<https://keep.example.test/u>' WHERE id = 'm2'",
+            [],
+        )
+        .unwrap();
+    store
+        .db
+        .execute(
+            "INSERT INTO message_unsubscribe_post (message_id, one_click) VALUES ('m2', 1)",
+            [],
+        )
+        .unwrap();
+
+    store
+        .preview_commit(&[
+            PreviewOutcome {
+                identity: t1,
+                preview: Some("hello".into()),
+                list_unsubscribe: Some("<https://new.example.test/u>".into()),
+                list_unsubscribe_post: Some(true),
+            },
+            PreviewOutcome {
+                identity: t2,
+                preview: Some("world".into()),
+                list_unsubscribe: Some("<https://overwrite.example.test/u>".into()),
+                list_unsubscribe_post: Some(false),
+            },
+        ])
+        .unwrap();
+
+    let row = |id: &str| -> (Option<String>, Option<i32>) {
+        store
+            .db
+            .query_row(
+                "SELECT m.list_unsubscribe, up.one_click
+                 FROM messages m
+                 LEFT JOIN message_unsubscribe_post up ON up.message_id = m.id
+                 WHERE m.id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        row("m1"),
+        (Some("<https://new.example.test/u>".into()), Some(1))
+    );
+    assert_eq!(
+        row("m2"),
+        (Some("<https://keep.example.test/u>".into()), Some(1))
+    );
 }

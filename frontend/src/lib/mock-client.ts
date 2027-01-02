@@ -106,6 +106,15 @@ import type {
   SenderRuleState,
   SenderRulesSnapshot,
   SetAsideOutcome,
+  CleanupSubscriptionsRequest,
+  ListSubscriptionsRequest,
+  OneClickUnsubscribeOutcome,
+  OneClickUnsubscribeRequest,
+  SetSubscriptionStateRequest,
+  SubscriptionCleanupOutcome,
+  SubscriptionState,
+  SubscriptionSummary,
+  UnsubscribeMethod,
   SnoozeDue,
   SnoozeOutcome,
   RemindersDue,
@@ -1853,6 +1862,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   }
   /** Global exact-address priority/block/category rules. */
   const senderRules = new Map<string, { isPriority: boolean; isBlocked: boolean; categoryOverride: MailCategory | null; showInMainList: boolean; updatedAt: string }>()
+  /** Local per-(accountId, senderAddress) unsubscribe states for mock mode. */
+  const subscriptionStates = new Map<string, { method: UnsubscribeMethod; unsubscribedAt: string }>()
   /** Local mail tags and email -> tagIds bindings. */
   const mailTags: Array<{ id: string; name: string; color: string; sortOrder: number; createdAt: string; updatedAt: string }> = []
   const mailRules: MailRule[] = []
@@ -5042,6 +5053,201 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         return { processedCount: 0, changedCount: 0, undoToken: null, skippedIds: [] }
       }
       return changeArchive(matching.map((row) => row.summary.id), true, false, false)
+    },
+    async listSubscriptions(request: ListSubscriptionsRequest = {}): Promise<SubscriptionSummary[]> {
+      const excludedRoles = new Set(['junk', 'trash', 'drafts', 'sent'])
+      const eligibleFolderIds = new Set(
+        folders
+          .filter((folder) => folder.selectable && !excludedRoles.has(folder.role))
+          .map((folder) => folder.id),
+      )
+      const localAccounts = new Set(
+        accounts.filter((a) => a.authentication.kind === 'local').map((a) => a.id),
+      )
+      const ownAddresses = new Set(
+        accounts
+          .filter((a) => a.authentication.kind !== 'local')
+          .map((a) => a.emailAddress.trim().toLowerCase()),
+      )
+      const allowedAccounts = request.accountId
+        ? new Set([request.accountId])
+        : request.accountIds
+          ? new Set(request.accountIds)
+          : null
+      const cutoff30d = Date.now() - 30 * 24 * 3600 * 1000
+      const buckets = new Map<string, {
+        accountId: string
+        senderAddress: string
+        senderName: string | null
+        totalCount: number
+        unreadCount: number
+        recent30dCount: number
+        latestReceivedAt: string | null
+        sampleEmailId: string | null
+        unsubscribeEmailId: string | null
+        hasValidUnsub: boolean
+        hasNewsletter: boolean
+        capabilities: SubscriptionSummary['capabilities']
+      }>()
+      for (const row of emails) {
+        const s = row.summary
+        if (s.localOnly || localAccounts.has(s.accountId) || !eligibleFolderIds.has(s.folderId)) continue
+        if (allowedAccounts && !allowedAccounts.has(s.accountId)) continue
+        const addr = s.from.address.trim().toLowerCase()
+        if (!addr || ownAddresses.has(addr)) continue
+        const key = `${s.accountId}:${addr}`
+        const acc = buckets.get(key) ?? {
+          accountId: s.accountId,
+          senderAddress: addr,
+          senderName: s.from.name?.trim() || null,
+          totalCount: 0,
+          unreadCount: 0,
+          recent30dCount: 0,
+          latestReceivedAt: null,
+          sampleEmailId: null,
+          unsubscribeEmailId: null,
+          hasValidUnsub: false,
+          hasNewsletter: false,
+          capabilities: { oneClick: false, webUrl: null, webIsHttp: false, mailtoUrl: null },
+        }
+        acc.totalCount += 1
+        if (!s.isRead) acc.unreadCount += 1
+        if (Date.parse(s.receivedAt) >= cutoff30d) acc.recent30dCount += 1
+        if (!acc.senderName && s.from.name?.trim()) acc.senderName = s.from.name.trim()
+        if (!acc.latestReceivedAt || s.receivedAt > acc.latestReceivedAt) {
+          acc.latestReceivedAt = s.receivedAt
+          acc.sampleEmailId = s.id
+        }
+        if (effectiveCategoryOf(s) === 'newsletters') acc.hasNewsletter = true
+        if (row.unsubscribe && (row.unsubscribe.webUrl || row.unsubscribe.mailtoUrl)) {
+          const oneClick = Boolean(row.unsubscribe.oneClick && row.unsubscribe.webUrl?.startsWith('https://'))
+          if (!acc.hasValidUnsub || (!acc.capabilities.oneClick && oneClick)) {
+            acc.hasValidUnsub = true
+            acc.unsubscribeEmailId = s.id
+            acc.capabilities = {
+              oneClick,
+              webUrl: row.unsubscribe.webUrl,
+              webIsHttp: Boolean(row.unsubscribe.webUrl?.startsWith('http://')),
+              mailtoUrl: row.unsubscribe.mailtoUrl,
+            }
+          }
+        }
+        buckets.set(key, acc)
+      }
+      const remaining = new Map(subscriptionStates)
+      const items: SubscriptionSummary[] = []
+      for (const [key, acc] of buckets) {
+        const saved = remaining.get(key)
+        remaining.delete(key)
+        if (!acc.hasValidUnsub && !acc.hasNewsletter && !saved) continue
+        const state: SubscriptionState = saved ? 'unsubscribed' : 'active'
+        const resumed = Boolean(
+          saved
+          && acc.latestReceivedAt
+          && Date.parse(acc.latestReceivedAt) > Date.parse(saved.unsubscribedAt) + 48 * 3600 * 1000,
+        )
+        items.push({
+          accountId: acc.accountId,
+          senderAddress: acc.senderAddress,
+          senderName: acc.senderName,
+          totalCount: acc.totalCount,
+          unreadCount: acc.unreadCount,
+          recent30dCount: acc.recent30dCount,
+          latestReceivedAt: acc.latestReceivedAt,
+          sampleEmailId: acc.sampleEmailId,
+          unsubscribeEmailId: acc.unsubscribeEmailId,
+          capabilities: acc.capabilities,
+          state,
+          method: saved?.method ?? null,
+          unsubscribedAt: saved?.unsubscribedAt ?? null,
+          resumedAfterUnsubscribe: resumed,
+          isBlocked: senderRules.get(acc.senderAddress)?.isBlocked ?? false,
+        })
+      }
+      for (const [key, saved] of remaining) {
+        const sep = key.indexOf(':')
+        const accountId = key.slice(0, sep)
+        const senderAddress = key.slice(sep + 1)
+        if (localAccounts.has(accountId)) continue
+        if (allowedAccounts && !allowedAccounts.has(accountId)) continue
+        items.push({
+          accountId,
+          senderAddress,
+          senderName: null,
+          totalCount: 0,
+          unreadCount: 0,
+          recent30dCount: 0,
+          latestReceivedAt: null,
+          sampleEmailId: null,
+          unsubscribeEmailId: null,
+          capabilities: { oneClick: false, webUrl: null, webIsHttp: false, mailtoUrl: null },
+          state: 'unsubscribed',
+          method: saved.method,
+          unsubscribedAt: saved.unsubscribedAt,
+          resumedAfterUnsubscribe: false,
+          isBlocked: senderRules.get(senderAddress)?.isBlocked ?? false,
+        })
+      }
+      return items.sort((a, b) => b.totalCount - a.totalCount || (b.latestReceivedAt ?? '').localeCompare(a.latestReceivedAt ?? ''))
+    },
+    async unsubscribeOneClick(request: OneClickUnsubscribeRequest): Promise<OneClickUnsubscribeOutcome> {
+      const key = `${request.accountId}:${request.senderAddress.trim().toLowerCase()}`
+      const unsubscribedAt = new Date().toISOString()
+      subscriptionStates.set(key, { method: 'oneClickPost', unsubscribedAt })
+      return { status: 'completed', httpStatus: 200, failure: null, unsubscribedAt }
+    },
+    async setSubscriptionState(request: SetSubscriptionStateRequest): Promise<void> {
+      const key = `${request.accountId}:${request.senderAddress.trim().toLowerCase()}`
+      if (request.state === 'active') subscriptionStates.delete(key)
+      else subscriptionStates.set(key, { method: request.method ?? 'manualMarked', unsubscribedAt: new Date().toISOString() })
+    },
+    async cleanupSubscriptions(request: CleanupSubscriptionsRequest): Promise<SubscriptionCleanupOutcome> {
+      const targetSet = new Set(request.targets.map((t) => `${t.accountId}:${t.senderAddress.trim().toLowerCase()}`))
+      const excludedRoles = new Set(['junk', 'trash', 'drafts', 'sent'])
+      const eligibleFolderIds = new Set(
+        folders.filter((f) => f.selectable && !excludedRoles.has(f.role)).map((f) => f.id),
+      )
+      const matching = emails.filter((row) =>
+        !row.summary.localOnly
+        && eligibleFolderIds.has(row.summary.folderId)
+        && targetSet.has(`${row.summary.accountId}:${row.summary.from.address.trim().toLowerCase()}`),
+      )
+      if (request.action === 'archive') {
+        const inboxes = new Set(folders.filter((f) => f.role === 'inbox' && f.selectable).map((f) => f.id))
+        const toArchive = matching.filter((row) => !row.summary.archived && inboxes.has(row.summary.folderId))
+        if (toArchive.length === 0) {
+          return { action: 'archive', changedCount: 0, skippedNoTrashCount: 0, archiveUndoToken: null, deletion: null }
+        }
+        const receipt = changeArchive(toArchive.map((row) => row.summary.id), true, false, false)
+        return { action: 'archive', changedCount: receipt.changedCount, skippedNoTrashCount: 0, archiveUndoToken: receipt.undoToken, deletion: null }
+      }
+      const plans: Array<{ email: EmailDetail; trash: Folder }> = []
+      let skippedNoTrashCount = 0
+      for (const row of matching) {
+        const trash = folders.find((f) => f.accountId === row.summary.accountId && f.role === 'trash' && f.selectable)
+        if (!trash) { skippedNoTrashCount += 1; continue }
+        plans.push({ email: row, trash })
+      }
+      if (plans.length === 0) {
+        return { action: 'trash', changedCount: 0, skippedNoTrashCount, archiveUndoToken: null, deletion: null }
+      }
+      for (const { email } of plans) emails.splice(emails.indexOf(email), 1)
+      const batchId = randomUuid()
+      const timer = setTimeout(() => {
+        pendingDeletions.delete(batchId)
+        for (const { email, trash } of plans) {
+          email.summary.folderId = trash.id
+          emails.push(email)
+        }
+      }, MOCK_DELETE_UNDO_MS)
+      pendingDeletions.set(batchId, { timer, emails: plans.map((p) => p.email) })
+      return {
+        action: 'trash',
+        changedCount: plans.length,
+        skippedNoTrashCount,
+        archiveUndoToken: null,
+        deletion: { batchId, undoUntil: new Date(Date.now() + MOCK_DELETE_UNDO_MS).toISOString(), permanent: false, skippedIds: [] },
+      }
     },
     async unarchiveEmails(emailIds, partial = false) {
       return changeArchive(emailIds, false, false, partial)

@@ -42,7 +42,7 @@ function MoreMenu({ title, menu }: { title: string; menu: ModuleMenu }) {
  * title row (its content leads with its own line); the button then sits at
  * the end of the content's first line and the section is named by `aria-label`.
  */
-export function ModuleSection({ title, mode, index, menu, compact = false, className, children }: { title: string; mode: EntranceMode; index: number; menu?: ModuleMenu; compact?: boolean; className?: string; children: ReactNode }) {
+export function ModuleSection({ title, mode, index, menu, action, compact = false, className, children }: { title: string; mode: EntranceMode; index: number; menu?: ModuleMenu; action?: ReactNode; compact?: boolean; className?: string; children: ReactNode }) {
   useTranslation()
   const id = useId()
   if (compact) {
@@ -57,7 +57,10 @@ export function ModuleSection({ title, mode, index, menu, compact = false, class
     <section aria-labelledby={id} {...motionProps(mode, index, cn('group/module flex flex-col gap-2', className))}>
       <div className="flex items-center justify-between gap-2 pr-1">
         <h2 id={id} className="px-3 text-xs font-medium text-muted-foreground">{title}</h2>
-        {menu && <MoreMenu title={title} menu={menu} />}
+        <div className="flex shrink-0 items-center gap-1">
+          {action}
+          {menu && <MoreMenu title={title} menu={menu} />}
+        </div>
       </div>
       {children}
     </section>

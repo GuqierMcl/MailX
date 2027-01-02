@@ -175,6 +175,7 @@
   "cleanupArchiveLabel": "全部归档：{{sender}}",
   "cleanupView": "查看",
   "cleanupViewLabel": "查看{{sender}}的来信",
+  "manageAllSubscriptions": "管理全部订阅",
   "categoryMarkRead": "全部标为已读",
   "categoryArchiveAll": "全部归档",
   "attachmentPreview": "预览图片",

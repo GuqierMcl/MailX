@@ -34,7 +34,7 @@ function permanentDeleteChecker(folders: Folder[]) {
 // toast at once nor overflow the browser's 32-bit timer (which also fires at once).
 const MAX_UNDO_TOAST_MS = 60_000
 
-function undoTimeout(undoUntil: string) {
+export function undoTimeout(undoUntil: string) {
   const left = Date.parse(undoUntil) - Date.now()
   return Number.isFinite(left) ? Math.min(Math.max(left, 0), MAX_UNDO_TOAST_MS) : 0
 }

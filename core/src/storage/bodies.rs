@@ -27,6 +27,17 @@ use crate::{
     },
 };
 
+pub(super) fn prepare_unsubscribe_post_backfill_sql() -> &'static str {
+    "SELECT m.id, m.body_state, m.list_unsubscribe, up.one_click,
+            b.raw_sha256, b.raw_size
+     FROM messages m
+     LEFT JOIN message_unsubscribe_post up ON up.message_id = m.id
+     LEFT JOIN message_bodies b ON b.message_id = m.id
+     WHERE m.id > ?1
+     ORDER BY m.id ASC
+     LIMIT ?2"
+}
+
 /// Durable identity captured before I/O. This type contains no credentials.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BodyIdentity {
@@ -1561,6 +1572,7 @@ impl Storage {
                 truncated,
                 parts,
                 list_unsubscribe: None,
+                list_unsubscribe_post: false,
             },
             sanitizer_version,
             authoritative: retention == BodyRetention::Authoritative,
@@ -1914,7 +1926,8 @@ impl Storage {
         tx.execute(
             "UPDATE messages SET preview = ?2, preview_state = 'ready', preview_version = 1, body_state = 'ready', body_failure = NULL,
                 offline_failure = CASE WHEN ?5 THEN offline_failure ELSE NULL END,
-                has_attachment = ?3, list_unsubscribe = COALESCE(?4, NULLIF(list_unsubscribe, ''), ''),
+                has_attachment = ?3,
+                list_unsubscribe = COALESCE(?4, NULLIF(list_unsubscribe, ''), ''),
                 body_retention = CASE
                     WHEN body_retention = 'authoritative' THEN 'authoritative'
                     WHEN ?6 AND NOT ?5 THEN 'pinned'
@@ -1933,6 +1946,11 @@ impl Storage {
                 is_partial,
                 pin_offline,
             ],
+        )?;
+        super::messages::upsert_unsubscribe_post(
+            &tx,
+            &identity.message_id,
+            Some(rendered.list_unsubscribe_post),
         )?;
         tx.prepare_cached("DELETE FROM body_inflight WHERE message_id = ?1")?
             .execute([&identity.message_id])?;
@@ -2104,6 +2122,97 @@ impl Storage {
         self.finish_legacy_body_sweep(sweep.verify()?)
     }
 
+    /// Reads one PK-cursor slice of candidates for zero-network lazy
+    /// `list_unsubscribe_post` backfill from local MIME blob headers.
+    pub(crate) fn prepare_unsubscribe_post_backfill(
+        &self,
+        batch: usize,
+    ) -> Result<Option<UnsubscribePostBackfillBatch>, AppError> {
+        let (done, cursor): (bool, String) = self
+            .db
+            .prepare_cached(
+                "SELECT unsubscribe_post_backfill_done, unsubscribe_post_cursor_id
+                 FROM storage_perf_state WHERE id = 1",
+            )?
+            .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        if done {
+            return Ok(None);
+        }
+        type Row = (
+            String,
+            String,
+            Option<String>,
+            Option<i64>,
+            Option<String>,
+            Option<i64>,
+        );
+        let rows: Vec<Row> = self
+            .db
+            .prepare_cached(prepare_unsubscribe_post_backfill_sql())?
+            .query_map(params![cursor, batch as i64], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if rows.is_empty() {
+            self.db.execute(
+                "UPDATE storage_perf_state SET unsubscribe_post_backfill_done = 1 WHERE id = 1",
+                [],
+            )?;
+            return Ok(None);
+        }
+        let fetched_count = rows.len();
+        let scan_last_id = rows.last().unwrap().0.clone();
+        let mut candidates = Vec::new();
+        for (id, body_state, unsub, post, sha256, raw_size) in rows {
+            if body_state == "ready"
+                && unsub.as_deref().is_some_and(|s| !s.is_empty())
+                && post.is_none()
+            {
+                let blob = sha256.zip(raw_size).and_then(|(sha, size)| {
+                    u64::try_from(size)
+                        .ok()
+                        .map(|size| StoredBlob { sha256: sha, size })
+                });
+                candidates.push(UnsubscribePostCandidate { id, blob });
+            }
+        }
+        Ok(Some(UnsubscribePostBackfillBatch {
+            blobs: self.blobs.clone(),
+            candidates,
+            scan_last_id,
+            batch_full: fetched_count >= batch,
+        }))
+    }
+
+    /// Commits one completed (or budget-paused) slice of `list_unsubscribe_post`
+    /// backfill results inside a short write transaction.
+    pub(crate) fn commit_unsubscribe_post_backfill(
+        &mut self,
+        resolved: &[(String, bool)],
+        cursor_id: &str,
+        finished: bool,
+    ) -> Result<(), AppError> {
+        let tx = self.db.transaction()?;
+        for (id, one_click) in resolved {
+            super::messages::upsert_unsubscribe_post(&tx, id, Some(*one_click))?;
+        }
+        tx.execute(
+            "UPDATE storage_perf_state
+             SET unsubscribe_post_cursor_id = ?1, unsubscribe_post_backfill_done = ?2
+             WHERE id = 1",
+            params![cursor_id, i32::from(finished)],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     fn report_corrupt_bodies(&mut self, corrupt_events: usize) {
         for _ in 0..corrupt_events {
             let event = crate::diagnostics::DiagnosticEvent::AuthoritativeBodyCorrupt;
@@ -2191,6 +2300,47 @@ impl Storage {
             }
         }
         Ok(report)
+    }
+}
+
+pub(crate) struct UnsubscribePostCandidate {
+    id: String,
+    blob: Option<StoredBlob>,
+}
+
+pub(crate) struct UnsubscribePostBackfillBatch {
+    blobs: BlobStore,
+    candidates: Vec<UnsubscribePostCandidate>,
+    scan_last_id: String,
+    batch_full: bool,
+}
+
+impl UnsubscribePostBackfillBatch {
+    /// Reads up to 64 KiB header prefixes from local MIME blobs without holding
+    /// the database lock, stopping after `budget` so background maintenance
+    /// yields promptly to foreground traffic.
+    pub(crate) fn scan(self, budget: std::time::Duration) -> (Vec<(String, bool)>, String, bool) {
+        if self.candidates.is_empty() {
+            return (Vec::new(), self.scan_last_id, !self.batch_full);
+        }
+        let started = std::time::Instant::now();
+        let mut resolved = Vec::with_capacity(self.candidates.len());
+        let total = self.candidates.len();
+        for (idx, candidate) in self.candidates.into_iter().enumerate() {
+            let one_click = candidate
+                .blob
+                .as_ref()
+                .and_then(|blob| self.blobs.read_header_prefix(blob, 65_536))
+                .is_some_and(|prefix| {
+                    crate::mail::unsubscribe::extract_unsubscribe_from_header_bytes(&prefix).1
+                });
+            let id = candidate.id;
+            resolved.push((id.clone(), one_click));
+            if idx + 1 < total && started.elapsed() >= budget {
+                return (resolved, id, false);
+            }
+        }
+        (resolved, self.scan_last_id, !self.batch_full)
     }
 }
 

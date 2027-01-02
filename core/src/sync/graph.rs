@@ -776,7 +776,12 @@ fn store_delta(
                 let preview = previews
                     .remove(&identity.message_id)
                     .filter(|value| !value.is_empty());
-                crate::storage::previews::PreviewOutcome { identity, preview }
+                crate::storage::previews::PreviewOutcome {
+                    identity,
+                    preview,
+                    list_unsubscribe: None,
+                    list_unsubscribe_post: None,
+                }
             })
             .collect();
         round.changed |= !service.preview_commit(&outcomes)?.is_empty();
@@ -889,7 +894,25 @@ pub(super) fn message_record(uid: u32, item: &GraphMessage, now: DateTime<Utc>) 
         .map(|from| from.address.clone())
         .unwrap_or_default();
     let in_reply_to = item.in_reply_to.as_deref().and_then(identifier);
-    let list_unsubscribe = item.list_unsubscribe.clone();
+    let list_unsubscribe = item
+        .list_unsubscribe
+        .as_deref()
+        .and_then(crate::mail::unsubscribe::sanitize_stored_header);
+    let list_unsubscribe_post =
+        if item.list_unsubscribe.is_some() || item.list_unsubscribe_post.is_some() {
+            let one_click = list_unsubscribe
+                .as_deref()
+                .and_then(|u| {
+                    crate::mail::unsubscribe::parse_list_unsubscribe_headers(
+                        u,
+                        item.list_unsubscribe_post.as_deref(),
+                    )
+                })
+                .is_some_and(|u| u.one_click);
+            Some(one_click)
+        } else {
+            None
+        };
     let (detected_category, is_code_candidate) =
         crate::mail::category::classify_message(crate::mail::category::ClassificationInput {
             from_address: &from_address,
@@ -936,6 +959,7 @@ pub(super) fn message_record(uid: u32, item: &GraphMessage, now: DateTime<Utc>) 
         detected_category,
         is_code_candidate,
         list_unsubscribe,
+        list_unsubscribe_post,
     }
 }
 
@@ -1747,5 +1771,39 @@ mod tests {
         assert!(updated.has_attachment);
         store(&mut s, true);
         assert!(s.body_current(&updated).unwrap());
+    }
+
+    #[test]
+    fn message_record_sanitizes_list_unsubscribe_and_extracts_one_click_post() {
+        let item = GraphMessage {
+            id: "g-unsub".into(),
+            change_key: None,
+            subject: "Digest".into(),
+            body_preview: "preview".into(),
+            from: Some(crate::graph::GraphRecipient {
+                name: Some("News".into()),
+                address: "news@example.test".into(),
+            }),
+            to: Vec::new(),
+            cc: Vec::new(),
+            received_at: Some(Utc::now()),
+            sent_at: None,
+            is_read: Some(false),
+            is_flagged: Some(false),
+            is_draft: Some(false),
+            has_attachments: Some(false),
+            internet_message_id: None,
+            in_reply_to: None,
+            references: Vec::new(),
+            list_unsubscribe: Some(
+                " <https://news.example.test/unsub?tok=1>,\r\n <mailto:leave@example.test> ".into(),
+            ),
+            list_unsubscribe_post: Some("List-Unsubscribe=One-Click".into()),
+        };
+        let rec = message_record(1, &item, Utc::now());
+        assert_eq!(rec.list_unsubscribe_post, Some(true));
+        let stored = rec.list_unsubscribe.expect("sanitized header");
+        assert!(!stored.contains('\r'));
+        assert!(!stored.contains('\n'));
     }
 }

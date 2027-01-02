@@ -82,7 +82,11 @@ impl ArchiveUndoRegistry {
         self.receipts.retain(|r| r.keys.is_disjoint(keys));
     }
 
-    fn add(&mut self, entries: Vec<ArchiveEntry>, move_batch_ids: Vec<String>) -> String {
+    pub(super) fn add(
+        &mut self,
+        entries: Vec<ArchiveEntry>,
+        move_batch_ids: Vec<String>,
+    ) -> String {
         while self.receipts.len() >= MAX_UNDO_RECEIPTS {
             self.receipts.pop_front();
         }

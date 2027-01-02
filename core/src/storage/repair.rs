@@ -691,7 +691,7 @@ fn run_tier2_clean_rebuild(
              INSERT OR REPLACE INTO search_index_state
                  (id, version, backfill_done, messages_cursor, local_done)
              VALUES (1, 0, 0, '', 0);
-             UPDATE storage_perf_state SET legacy_fetching_swept = 0 WHERE id = 1;",
+             UPDATE storage_perf_state SET legacy_fetching_swept = 0, unsubscribe_post_backfill_done = 0, unsubscribe_post_cursor_id = '' WHERE id = 1;",
         )?;
         if message_thread_refs_corrupt {
             let _ = target.execute(

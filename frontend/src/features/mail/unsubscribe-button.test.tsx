@@ -320,3 +320,248 @@ describe('quick unsubscribe in ConversationView', () => {
     expect(screen.getByText('Incoming newsletter message.')).toBeInTheDocument()
   })
 })
+
+describe('RFC 8058 One-Click unsubscribe in EmailView', () => {
+  it('sends one-click POST, marks unsubscribed, and runs optional archive cleanup', async () => {
+    const client = testClient()
+    client.unsubscribeOneClick.mockResolvedValue({
+      status: 'completed',
+      httpStatus: 200,
+      failure: null,
+      unsubscribedAt: '2026-12-08T10:00:00.000Z',
+    })
+    client.cleanupSubscriptions.mockResolvedValue({
+      action: 'archive',
+      changedCount: 5,
+      skippedNoTrashCount: 0,
+      archiveUndoToken: 'undo-1',
+      deletion: null,
+    })
+
+    render(
+      <EmailView
+        client={client}
+        email={sampleEmail({
+          unsubscribe: {
+            webUrl: 'https://news.example.com/unsubscribe?token=abc',
+            mailtoUrl: 'mailto:unsub@news.example.com?subject=unsubscribe',
+            oneClick: true,
+          },
+        })}
+        loading={false}
+        error={null}
+        downloading={false}
+        onDownload={vi.fn()}
+        onFlag={vi.fn()}
+        onClose={vi.fn()}
+        onRespond={vi.fn()}
+        onMailto={vi.fn()}
+      />,
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: '退订' }))
+    expect(await screen.findByText('一键退订此发件人？')).toBeInTheDocument()
+    expect(screen.getByText(/MailX 将通过当前账号的网络或代理向 news\.example\.com 发送加密的 HTTPS 退订请求/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('radio', { name: '归档' }))
+    await userEvent.click(screen.getByRole('button', { name: '一键退订' }))
+
+    await waitFor(() => expect(client.unsubscribeOneClick).toHaveBeenCalledExactlyOnceWith({
+      accountId: 'acc-1',
+      senderAddress: 'digest@news.example.com',
+      emailId: 'msg-1',
+    }))
+    await waitFor(() => expect(client.cleanupSubscriptions).toHaveBeenCalledExactlyOnceWith({
+      targets: [{ accountId: 'acc-1', senderAddress: 'digest@news.example.com' }],
+      action: 'archive',
+    }))
+    expect(client.openExternalLink).not.toHaveBeenCalled()
+  })
+
+  it('shows browser confirmation and block-sender fallback on requiresBrowserFallback or targetBlocked', async () => {
+    const client = testClient()
+    client.unsubscribeOneClick.mockResolvedValueOnce({
+      status: 'requiresBrowserFallback',
+      httpStatus: 302,
+      failure: null,
+      unsubscribedAt: null,
+    })
+    const onBlock = vi.fn()
+
+    const { rerender } = render(
+      <EmailView
+        client={client}
+        email={sampleEmail({
+          unsubscribe: {
+            webUrl: 'https://news.example.com/unsubscribe?token=abc',
+            mailtoUrl: null,
+            oneClick: true,
+          },
+        })}
+        loading={false}
+        error={null}
+        downloading={false}
+        onDownload={vi.fn()}
+        onFlag={vi.fn()}
+        onClose={vi.fn()}
+        onRespond={vi.fn()}
+        addressActions={{ onBlock }}
+      />,
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: '退订' }))
+    await userEvent.click(await screen.findByRole('button', { name: '一键退订' }))
+    expect(await screen.findByText('需要在浏览器中确认退订')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '在浏览器中打开' }))
+    await waitFor(() => expect(client.openExternalLink).toHaveBeenCalledExactlyOnceWith('https://news.example.com/unsubscribe?token=abc'))
+
+    // When target is blocked by SSRF guard, browser open button is suppressed and block sender stays available.
+    client.unsubscribeOneClick.mockResolvedValueOnce({
+      status: 'failed',
+      httpStatus: null,
+      failure: 'targetBlocked',
+      unsubscribedAt: null,
+    })
+    rerender(
+      <EmailView
+        client={client}
+        email={sampleEmail({
+          unsubscribe: {
+            webUrl: 'https://news.example.com/unsubscribe?token=abc',
+            mailtoUrl: null,
+            oneClick: true,
+          },
+        })}
+        loading={false}
+        error={null}
+        downloading={false}
+        onDownload={vi.fn()}
+        onFlag={vi.fn()}
+        onClose={vi.fn()}
+        onRespond={vi.fn()}
+        addressActions={{ onBlock }}
+      />,
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: '退订' }))
+    await userEvent.click(await screen.findByRole('button', { name: '一键退订' }))
+    expect(await screen.findByText('一键退订未能完成')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '在浏览器中打开' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '屏蔽发件人' }))
+    expect(onBlock).toHaveBeenCalledWith({ name: 'Weekly Digest', address: 'digest@news.example.com' })
+  })
+
+  it('allows optional manual mark after opening a legacy web unsubscribe link', async () => {
+    const client = testClient()
+    render(
+      <EmailView
+        client={client}
+        email={sampleEmail()}
+        loading={false}
+        error={null}
+        downloading={false}
+        onDownload={vi.fn()}
+        onFlag={vi.fn()}
+        onClose={vi.fn()}
+        onRespond={vi.fn()}
+      />,
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: '退订' }))
+    const checkbox = await screen.findByRole('checkbox', { name: '打开后标记为已退订' })
+    expect(checkbox).not.toBeChecked()
+    await userEvent.click(checkbox)
+    await userEvent.click(screen.getByRole('button', { name: '在浏览器中打开' }))
+    await waitFor(() => expect(client.setSubscriptionState).toHaveBeenCalledExactlyOnceWith({
+      accountId: 'acc-1',
+      senderAddress: 'digest@news.example.com',
+      state: 'unsubscribed',
+      method: 'manualMarked',
+    }))
+  })
+
+  it('invokes addressActions.onSubscriptionCleanedUp on archive and ignores stale one-click responses after switching messages', async () => {
+    const client = testClient()
+    let resolveFirst: ((value: { status: 'completed'; httpStatus: number; failure: null; unsubscribedAt: string }) => void) | null = null
+    client.unsubscribeOneClick.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveFirst = resolve
+    }))
+    const onCleanedUp = vi.fn()
+
+    const { rerender } = render(
+      <EmailView
+        client={client}
+        email={sampleEmail({
+          unsubscribe: {
+            webUrl: 'https://news.example.com/unsubscribe?token=abc',
+            mailtoUrl: null,
+            oneClick: true,
+          },
+        })}
+        loading={false}
+        error={null}
+        downloading={false}
+        onDownload={vi.fn()}
+        onFlag={vi.fn()}
+        onClose={vi.fn()}
+        onRespond={vi.fn()}
+        addressActions={{ onSubscriptionCleanedUp: onCleanedUp }}
+      />,
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: '退订' }))
+    await userEvent.click(screen.getByRole('radio', { name: '归档' }))
+    await userEvent.click(await screen.findByRole('button', { name: '一键退订' }))
+    await waitFor(() => expect(client.unsubscribeOneClick).toHaveBeenCalledTimes(1))
+
+    // Switch to another email before the first request settles.
+    rerender(
+      <EmailView
+        client={client}
+        email={sampleEmail({
+          summary: {
+            ...sampleEmail().summary,
+            id: 'msg-2',
+            from: { name: 'Other Digest', address: 'other@news.example.com' },
+          },
+          unsubscribe: {
+            webUrl: 'https://other.example.com/unsubscribe?token=xyz',
+            mailtoUrl: null,
+            oneClick: true,
+          },
+        })}
+        loading={false}
+        error={null}
+        downloading={false}
+        onDownload={vi.fn()}
+        onFlag={vi.fn()}
+        onClose={vi.fn()}
+        onRespond={vi.fn()}
+        addressActions={{ onSubscriptionCleanedUp: onCleanedUp }}
+      />,
+    )
+
+    resolveFirst!({ status: 'completed', httpStatus: 200, failure: null, unsubscribedAt: '2026-12-08T10:00:00.000Z' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(client.cleanupSubscriptions).not.toHaveBeenCalled()
+    expect(onCleanedUp).not.toHaveBeenCalled()
+
+    // Completing on the new message triggers archive cleanup and forwards onSubscriptionCleanedUp.
+    client.unsubscribeOneClick.mockResolvedValueOnce({
+      status: 'completed',
+      httpStatus: 200,
+      failure: null,
+      unsubscribedAt: '2026-12-08T10:01:00.000Z',
+    })
+    client.cleanupSubscriptions.mockResolvedValueOnce({
+      action: 'archive',
+      changedCount: 3,
+      skippedNoTrashCount: 0,
+      archiveUndoToken: 'undo-2',
+      deletion: null,
+    })
+    await userEvent.click(screen.getByRole('button', { name: '退订' }))
+    await userEvent.click(screen.getByRole('radio', { name: '归档' }))
+    await userEvent.click(await screen.findByRole('button', { name: '一键退订' }))
+    await waitFor(() => expect(onCleanedUp).toHaveBeenCalledExactlyOnceWith('archive', 'acc-1', 'other@news.example.com'))
+  })
+})

@@ -352,6 +352,31 @@ pub(crate) fn spawn_background_maintenance(
                 return;
             }
 
+            // Stage 2.5: zero-network lazy `list_unsubscribe_post` backfill from
+            // local MIME blob headers (<= 15 ms per slice outside the DB lock).
+            const UNSUB_POST_BATCH: usize = 128;
+            loop {
+                let Some(service) = weak.upgrade() else {
+                    return;
+                };
+                let step = tokio::task::spawn_blocking(move || {
+                    AccountService::unsubscribe_post_backfill_step(
+                        &service,
+                        UNSUB_POST_BATCH,
+                        STEP_BUDGET,
+                    )
+                })
+                .await;
+                match step {
+                    Ok(Ok(true)) => break,
+                    Ok(Ok(false)) => tokio::time::sleep(PAUSE).await,
+                    _ => {
+                        stage_failed = true;
+                        break;
+                    }
+                }
+            }
+
             // Stage 3: populate `message_thread_refs` before running rethread so
             // threading lookups can use the indexed reference table.
             loop {
@@ -519,6 +544,26 @@ impl AccountService {
         super::lock_service(service)
             .storage
             .finish_legacy_body_sweep(verified)
+    }
+
+    /// Advances zero-network local blob header scanning for `list_unsubscribe_post`.
+    /// Returns `Ok(true)` once the PK-cursor sweep is complete.
+    pub(crate) fn unsubscribe_post_backfill_step(
+        service: &std::sync::Mutex<Self>,
+        batch: usize,
+        budget: std::time::Duration,
+    ) -> Result<bool, AppError> {
+        let Some(prepared) = super::lock_service(service)
+            .storage
+            .prepare_unsubscribe_post_backfill(batch)?
+        else {
+            return Ok(true);
+        };
+        let (resolved, cursor_id, finished) = prepared.scan(budget);
+        super::lock_service(service)
+            .storage
+            .commit_unsubscribe_post_backfill(&resolved, &cursor_id, finished)?;
+        Ok(finished)
     }
 
     pub(crate) fn thread_refs_backfill_step(

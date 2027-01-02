@@ -659,7 +659,34 @@ pub(super) fn cancel_move_in_tx(
     Ok((account_id, restored_ids))
 }
 
+/// SQL refreshing an unstarted move batch's `due_at` deadline via `message_moves_batch`.
+pub(super) fn refresh_move_batch_due_at_sql() -> &'static str {
+    "UPDATE message_moves SET due_at = ?2 WHERE batch_id = ?1 AND started = 0"
+}
+
 impl Storage {
+    /// Refreshes unstarted move deadlines across all batches staged in one
+    /// chunked operation so the full undo window starts once staging completes.
+    pub(crate) fn refresh_move_batches_due_at(
+        &mut self,
+        batch_ids: &[String],
+        due_at: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        if batch_ids.is_empty() {
+            return Ok(());
+        }
+        let stamp = timestamp(due_at);
+        let tx = self.db.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(refresh_move_batch_due_at_sql())?;
+            for batch_id in batch_ids {
+                stmt.execute(params![batch_id, stamp])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Moves the messages to `target_folder_id` and, for a server folder,
     /// schedules the server work for `due_at`.
     ///

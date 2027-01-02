@@ -800,7 +800,12 @@ fn store_snapshot(
                 let preview = previews
                     .remove(&identity.message_id)
                     .filter(|value| !value.is_empty());
-                crate::storage::previews::PreviewOutcome { identity, preview }
+                crate::storage::previews::PreviewOutcome {
+                    identity,
+                    preview,
+                    list_unsubscribe: None,
+                    list_unsubscribe_post: None,
+                }
             })
             .collect();
         round.changed |= !service.preview_commit(&outcomes)?.is_empty();
@@ -934,6 +939,7 @@ pub(super) fn message_record(uid: u32, item: &EwsItem, now: DateTime<Utc>) -> Me
         detected_category,
         is_code_candidate,
         list_unsubscribe: None,
+        list_unsubscribe_post: None,
     }
 }
 

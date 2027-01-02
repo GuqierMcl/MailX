@@ -452,6 +452,15 @@ Graph 和 EWS 普通同步与历史回填在映射事务内比较可用的主题
 
 对象视图、删除选择、旧整理修复与分页版本见[存储与搜索](storage-search.md)。升级前后的文件和数据库要成套恢复。
 
+### 0095 订阅退订标记与本机发件人退订状态
+
+`0095_subscription_manager_rfc8058.sql` 仅做 $O(1)$ 结构变更（不对 `STRICT` 大表 `messages` 执行 `ALTER TABLE`，避免触发 SQLite `PRAGMA quick_check('messages')` 启动全表扫描，也不新建 `messages` 索引）：
+
+- 新建紧凑侧表 `message_unsubscribe_post(message_id, one_click)`（`STRICT, WITHOUT ROWID`，外键引用 `messages(id) ON DELETE CASCADE`）：无行表示未检测的历史记录，`0` 为已检测无有效 RFC 8058 One-Click，`1` 为已确认 `List-Unsubscribe-Post: List-Unsubscribe=One-Click` 且配对合法 `https://:443` 退订 URL。
+- 同步更新 `message_content_invalidated` 触发器，在重置 `messages.list_unsubscribe = NULL` 时连带删除对应的 `message_unsubscribe_post` 行。
+- 新建纯本机小表 `sender_unsubscribe_states(account_id, sender_address, state, method, unsubscribed_at, updated_at)`（`STRICT, WITHOUT ROWID`，外键级联随账号删除，一期不进入 `e2ee_sync`）。
+- 在单行表 `storage_perf_state` 增加 `unsubscribe_post_backfill_done` 与 `unsubscribe_post_cursor_id`，用于 `StartupReady` 后零网络、时间片预算内的本地正文头部惰性回填。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

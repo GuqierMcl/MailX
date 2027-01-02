@@ -200,6 +200,7 @@
   "cleanupArchiveLabel": "Archive all from {{sender}}",
   "cleanupView": "View",
   "cleanupViewLabel": "View mail from {{sender}}",
+  "manageAllSubscriptions": "Manage all subscriptions",
   "categoryMarkRead": "Mark all as read",
   "categoryArchiveAll": "Archive all",
   "attachmentPreview": "Preview image",

@@ -1401,7 +1401,7 @@ export type AttachmentSummary = { id: string, filename: string, mimeType: string
 
 export type EmailBody = { text: string | null, hasHtml: boolean, truncated: boolean, remoteImagesBlocked: number, };
 
-export type EmailUnsubscribe = { webUrl: string | null, mailtoUrl: string | null, };
+export type EmailUnsubscribe = { webUrl: string | null, mailtoUrl: string | null, oneClick?: boolean, };
 
 export type EmailDetail = { summary: EmailSummary, to: Array<MailAddress>, cc: Array<MailAddress>,
 /**
@@ -4120,3 +4120,35 @@ salvagedRows: number,
 skippedCorruptTables: number, };
 
 export type McpActivityEntry = { timestamp: string, clientLabel: string | null, toolId: string, resourceCount: number, ok: boolean, errorCode?: string, };
+
+export type SubscriptionState = "active" | "unsubscribed";
+
+export type UnsubscribeMethod = "oneClickPost" | "mailtoDraft" | "manualMarked";
+
+export type SubscriptionCapabilities = { oneClick: boolean, webUrl: string | null, webIsHttp: boolean, mailtoUrl: string | null, };
+
+export type SubscriptionSummary = { accountId: string, senderAddress: string, senderName: string | null, totalCount: number, unreadCount: number, recent30dCount: number, latestReceivedAt: string | null, sampleEmailId: string | null, unsubscribeEmailId: string | null, capabilities: SubscriptionCapabilities, state: SubscriptionState, method: UnsubscribeMethod | null, unsubscribedAt: string | null,
+/**
+ * True when new mail arrived more than 48 hours after `unsubscribed_at`.
+ */
+resumedAfterUnsubscribe: boolean, isBlocked: boolean, };
+
+export type ListSubscriptionsRequest = { accountId?: string, accountIds?: Array<string>, };
+
+export type OneClickUnsubscribeRequest = { accountId: string, senderAddress: string, emailId?: string, };
+
+export type OneClickUnsubscribeStatus = "completed" | "requiresBrowserFallback" | "failed";
+
+export type UnsubscribeFailureKind = "notSupported" | "targetBlocked" | "dns" | "connect" | "proxy" | "tls" | "httpStatus" | "tooManyRedirects" | "timeout";
+
+export type OneClickUnsubscribeOutcome = { status: OneClickUnsubscribeStatus, httpStatus: number | null, failure: UnsubscribeFailureKind | null, unsubscribedAt: string | null, };
+
+export type SetSubscriptionStateRequest = { accountId: string, senderAddress: string, state: SubscriptionState, method?: UnsubscribeMethod, };
+
+export type SubscriptionSenderTarget = { accountId: string, senderAddress: string, };
+
+export type SubscriptionCleanupAction = "archive" | "trash";
+
+export type CleanupSubscriptionsRequest = { targets: Array<SubscriptionSenderTarget>, action: SubscriptionCleanupAction, };
+
+export type SubscriptionCleanupOutcome = { action: SubscriptionCleanupAction, changedCount: number, skippedNoTrashCount: number, archiveUndoToken: string | null, deletion: EmailDeletion | null, };

@@ -14,6 +14,8 @@ use crate::{AppError, mail::PreviewState};
 pub(crate) struct PreviewOutcome {
     pub(crate) identity: BodyIdentity,
     pub(crate) preview: Option<String>,
+    pub(crate) list_unsubscribe: Option<String>,
+    pub(crate) list_unsubscribe_post: Option<bool>,
 }
 
 /// What changed for the UI after a commit.
@@ -99,11 +101,25 @@ impl Storage {
                 None => ("", PreviewState::Failed, "failed"),
             };
             let changed = tx.execute(
-                "UPDATE messages SET preview = ?2, preview_state = ?3, preview_version = 1
+                "UPDATE messages SET
+                    preview = ?2,
+                    preview_state = ?3,
+                    preview_version = 1,
+                    list_unsubscribe = COALESCE(NULLIF(list_unsubscribe, ''), ?4, list_unsubscribe)
                  WHERE id = ?1 AND body_state != 'ready'",
-                rusqlite::params![outcome.identity.message_id, preview, value],
+                rusqlite::params![
+                    outcome.identity.message_id,
+                    preview,
+                    value,
+                    outcome.list_unsubscribe,
+                ],
             )?;
             if changed > 0 {
+                super::messages::upsert_unsubscribe_post(
+                    &tx,
+                    &outcome.identity.message_id,
+                    outcome.list_unsubscribe_post,
+                )?;
                 super::search_index::refresh_message(&tx, &outcome.identity.message_id)?;
                 written.push(PreviewWritten {
                     message_id: outcome.identity.message_id.clone(),

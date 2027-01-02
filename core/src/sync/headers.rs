@@ -38,6 +38,8 @@ pub(crate) struct MessageRecord {
     pub detected_category: MailCategory,
     pub is_code_candidate: bool,
     pub list_unsubscribe: Option<String>,
+    /// Tri-state RFC 8058 One-Click capability (`None` = header absent/unchecked).
+    pub list_unsubscribe_post: Option<bool>,
 }
 
 /// Malformed or absent fields degrade independently; no message rejects a batch.
@@ -69,9 +71,14 @@ pub(crate) fn parse_header(
     let in_reply_to = parsed
         .as_ref()
         .and_then(|message| thread_ids(message.in_reply_to()).into_iter().next());
-    let list_unsubscribe_stored = parsed
-        .as_ref()
-        .and_then(crate::mail::unsubscribe::extract_list_unsubscribe);
+    let (list_unsubscribe_stored, list_unsubscribe_post) = match parsed.as_ref() {
+        Some(message) => {
+            let (stored, one_click) =
+                crate::mail::unsubscribe::extract_unsubscribe_headers(message);
+            (stored, Some(one_click))
+        }
+        None => (None, Some(false)),
+    };
     let list_unsubscribe = parsed
         .as_ref()
         .and_then(|message| header_text(message, "List-Unsubscribe"));
@@ -151,6 +158,7 @@ pub(crate) fn parse_header(
         detected_category,
         is_code_candidate,
         list_unsubscribe: list_unsubscribe_stored,
+        list_unsubscribe_post,
     }
 }
 

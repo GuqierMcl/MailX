@@ -24,6 +24,13 @@ import type {
   ArchiveInboxCategoryRequest,
   ArchiveOutcome,
   MigrateLocalArchivesOutcome,
+  CleanupSubscriptionsRequest,
+  ListSubscriptionsRequest,
+  OneClickUnsubscribeOutcome,
+  OneClickUnsubscribeRequest,
+  SetSubscriptionStateRequest,
+  SubscriptionCleanupOutcome,
+  SubscriptionSummary,
   AssistantEvent,
   AssistantPurpose,
   AttachmentPolicy,
@@ -506,6 +513,14 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
       }
       return call<MigrateLocalArchivesOutcome>('emails_migrate_local_archives', { accountId: scope ?? null })
     },
+    listSubscriptions: (request: ListSubscriptionsRequest = {}) =>
+      call<SubscriptionSummary[]>('subscriptions_list', { request }),
+    unsubscribeOneClick: (request: OneClickUnsubscribeRequest) =>
+      call<OneClickUnsubscribeOutcome>('subscriptions_unsubscribe_one_click', { request }),
+    setSubscriptionState: (request: SetSubscriptionStateRequest) =>
+      call<void>('subscriptions_set_state', { request }),
+    cleanupSubscriptions: (request: CleanupSubscriptionsRequest) =>
+      call<SubscriptionCleanupOutcome>('subscriptions_cleanup', { request }),
     unarchiveEmails: (emailIds: string[], partial = false) =>
       call<ArchiveOutcome>('emails_unarchive', { emailIds, partial }),
     undoArchive: (undoToken: string) => call<void>('emails_undo_archive', { undoToken }),

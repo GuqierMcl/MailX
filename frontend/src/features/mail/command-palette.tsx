@@ -126,6 +126,7 @@ export type CommandPaletteProps = {
   onOpenEmail: (email: EmailSummary, search: MailSearchQuery) => void
   onSelectMailbox: (mailbox: Mailbox) => void
   onOpenCategory?: (category: MailCategory) => void
+  onOpenSubscriptions?: () => void
   categories?: MailCategoryDef[]
   onOpenAccounts: () => void
   onAddAccount: () => void
@@ -192,7 +193,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 
 function PaletteBody({
   client, open, onOpenChange, initialView = 'default', scope, search, now, scopeQuery, sourceIdentity, allScope, allScopeQuery, allSourceIdentity, preferCurrentScope = false, preferredScope, onPreferredScopeChange, accounts, folders,
-  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, categories, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onComposeTo, onComposeToGroup, onOpenContact, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onSetAsideCurrent, onUnsetAsideCurrent, onWatchReplyCurrent, onUnwatchReplyCurrent, remindersTotal, onEditAsNewCurrent, onPrintCurrent, onConnectAi, translation, showBlocked = false, tags = [], profileCommands = [], syncAccounts = accounts,
+  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, onOpenSubscriptions, categories, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onComposeTo, onComposeToGroup, onOpenContact, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onSetAsideCurrent, onUnsetAsideCurrent, onWatchReplyCurrent, onUnwatchReplyCurrent, remindersTotal, onEditAsNewCurrent, onPrintCurrent, onConnectAi, translation, showBlocked = false, tags = [], profileCommands = [], syncAccounts = accounts,
   onNewAccountGroup, onGroupAccountsByProvider, canAutoGroupAccounts = false,
 }: CommandPaletteProps) {
   const { i18n } = useTranslation()
@@ -574,6 +575,13 @@ function PaletteBody({
         run: () => onSelectMailbox({ kind: 'folder', folder }),
       }
     }),
+    ...(onOpenSubscriptions ? [{
+      id: 'jump:subscriptions',
+      title: t('mail:manageSubscriptionsCommand'),
+      keywords: 'subscriptions newsletters unsubscribe one click batch 订阅 订阅管理 退订 一键退订 批量退订',
+      icon: News01Icon,
+      run: onOpenSubscriptions,
+    }] : []),
     ...(onOpenCategory ? enabledCategories.filter((cat) => cat.id !== 'personal').map((cat): Entry => ({
       id: `jump:category:${cat.id}`,
       title: cat.id === 'notifications'

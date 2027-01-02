@@ -66,6 +66,7 @@ fn record(uid: u32, is_read: bool, received_at: &str) -> MessageRecord {
         detected_category: crate::mail::MailCategory::personal(),
         is_code_candidate: false,
         list_unsubscribe: None,
+        list_unsubscribe_post: None,
     }
 }
 

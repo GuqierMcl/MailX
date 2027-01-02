@@ -232,12 +232,18 @@ export function MessageCardHeader({
               {!mine && !localOnly && (
                 <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
                   <UnsubscribeButton
+                    key={`${summary.accountId}:${summary.id}`}
                     client={client}
                     accountId={summary.accountId}
                     unsubscribe={email?.unsubscribe}
+                    senderAddress={summary.from.address}
+                    senderName={summary.from.name}
+                    emailId={summary.id}
                     localOnly={localOnly}
                     isOwnSender={Boolean(addressActions?.isOwnAddress?.(summary.from.address.trim().toLowerCase()))}
                     onMailto={onMailto ? (url) => onMailto(url) : undefined}
+                    onBlockSender={addressActions?.onBlock ? (addr) => { addressActions.onBlock?.({ name: summary.from.name, address: addr }) } : undefined}
+                    onCleanedUp={addressActions?.onSubscriptionCleanedUp}
                     className="self-center"
                   />
                 </FailureBoundary>

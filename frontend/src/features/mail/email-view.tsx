@@ -109,6 +109,8 @@ export type EmailViewProps = {
   error: string | null
   /** The reader is folded away: keys must not close a message nobody can see. */
   hidden?: boolean
+  /** Suppresses Escape-to-close while a list multi-selection owns Escape first. */
+  escapeDisabled?: boolean
   /** Suppresses the internal toolbar when a persistent parent shell renders `ReaderToolbar`. */
   hideToolbar?: boolean
   /** Pinned right-hand toolbar controls (e.g., Single / Thread tabs) when toolbar is rendered here. */
@@ -225,6 +227,7 @@ export function EmailView({
   weekStartsOn,
   moving,
   hidden = false,
+  escapeDisabled = false,
   hideToolbar = false,
   toolbarPinnedRight,
   forceLight: externalForceLight,
@@ -265,7 +268,7 @@ export function EmailView({
   const displaySummary = email?.summary ?? fallbackSummary
   const sentLike = displaySummary ? isSentLikeEmail(displaySummary, folders, isOwnSender) : false
   const open = Boolean(displaySummary) || loading || Boolean(error)
-  useCloseOnEscape(open && !hidden && !hideToolbar, onClose)
+  useCloseOnEscape(open && !hidden && !hideToolbar && !escapeDisabled, onClose)
 
   const effectiveForceLight = externalForceLight !== undefined
     ? externalForceLight

@@ -136,7 +136,7 @@ export type NavigationHistoryController = {
   step: (
     direction: NavigationDirection,
     fallbackSnapshot: NavigationSnapshot,
-    fallback: { readerActive: boolean; inSubView: boolean },
+    fallback: { readerActive: boolean; inSubView: boolean; stepBackFirst?: boolean },
     canRestore?: (entry: NavigationSnapshot) => boolean,
   ) =>
     | { kind: 'snapshot'; target: NavigationSnapshot; from: NavigationSnapshot }
@@ -312,6 +312,14 @@ export function createNavigationHistoryController(): NavigationHistoryController
       applying = false
       const from = current ?? fallbackSnapshot
       if (direction === 'back') {
+        if (fallback.stepBackFirst) {
+          if (fallback.readerActive) {
+            return { kind: 'closeReader', from }
+          }
+          if (fallback.inSubView) {
+            return { kind: 'stepBack', from }
+          }
+        }
         while (back.length > 0) {
           const candidate = back.pop()!
           if (!samePlace(candidate, from) && (!canRestore || canRestore(candidate))) {
@@ -368,6 +376,7 @@ type UseWorkbenchNavigationOptions = {
   escapeBlocked: boolean
   readerActive: boolean
   inSubView: boolean
+  stepBackFirst?: boolean
   escapeGoesBack: boolean
   selecting: boolean
   singleKeys: boolean
@@ -389,6 +398,7 @@ export function useWorkbenchNavigation({
   escapeBlocked,
   readerActive,
   inSubView,
+  stepBackFirst = false,
   escapeGoesBack,
   selecting,
   singleKeys,
@@ -424,7 +434,7 @@ export function useWorkbenchNavigation({
     const outcome = controller.step(
       direction,
       { ...snapshot, listScrollTop: getScrollTop() },
-      { readerActive, inSubView },
+      { readerActive, inSubView, stepBackFirst },
       canRestore,
     )
     if (!outcome) return false

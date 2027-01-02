@@ -70,6 +70,10 @@ describe('createCoreRpcMethods', () => {
     await rpc.archiveInboxCategory({ category: 'notifications', accountId: 'acc-1', focusedOnly: true })
     await rpc.migrateLocalArchives('acc-1')
     await rpc.migrateLocalArchives({ accountIds: ['acc-1', 'acc-2'] })
+    await rpc.listSubscriptions({ accountId: 'acc-1' })
+    await rpc.unsubscribeOneClick({ accountId: 'acc-1', senderAddress: 'digest@news.example.com', emailId: 'mail-1' })
+    await rpc.setSubscriptionState({ accountId: 'acc-1', senderAddress: 'digest@news.example.com', state: 'unsubscribed', method: 'manualMarked' })
+    await rpc.cleanupSubscriptions({ targets: [{ accountId: 'acc-1', senderAddress: 'digest@news.example.com' }], action: 'archive' })
     await rpc.listMailTags()
     await rpc.createMailTag({ name: 'To reply', color: '#d97706' })
     await rpc.updateMailTag({ id: 'tag-1', name: 'Follow up' })
@@ -138,6 +142,10 @@ describe('createCoreRpcMethods', () => {
       ['emails_archive_category', { category: 'notifications', accountId: 'acc-1', focusedOnly: true }],
       ['emails_migrate_local_archives', { accountId: 'acc-1' }],
       ['emails_migrate_local_archives', { accountIds: ['acc-1', 'acc-2'] }],
+      ['subscriptions_list', { request: { accountId: 'acc-1' } }],
+      ['subscriptions_unsubscribe_one_click', { request: { accountId: 'acc-1', senderAddress: 'digest@news.example.com', emailId: 'mail-1' } }],
+      ['subscriptions_set_state', { request: { accountId: 'acc-1', senderAddress: 'digest@news.example.com', state: 'unsubscribed', method: 'manualMarked' } }],
+      ['subscriptions_cleanup', { request: { targets: [{ accountId: 'acc-1', senderAddress: 'digest@news.example.com' }], action: 'archive' } }],
       ['tags_list'],
       ['tags_create', { request: { name: 'To reply', color: '#d97706' } }],
       ['tags_update', { request: { id: 'tag-1', name: 'Follow up' } }],

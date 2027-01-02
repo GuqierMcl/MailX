@@ -112,6 +112,13 @@ import type {
   ArchiveInboxCategoryRequest,
   ArchiveOutcome,
   MigrateLocalArchivesOutcome,
+  CleanupSubscriptionsRequest,
+  ListSubscriptionsRequest,
+  OneClickUnsubscribeOutcome,
+  OneClickUnsubscribeRequest,
+  SetSubscriptionStateRequest,
+  SubscriptionCleanupOutcome,
+  SubscriptionSummary,
   CreateMailCategoryRequest,
   ListMailCategoriesRequest,
   MailCategory,
@@ -632,6 +639,14 @@ export interface MailxClient {
   migrateLocalArchives(
     scope?: string | { accountId?: string | null; accountIds?: string[] | null } | null,
   ): Promise<MigrateLocalArchivesOutcome>
+  /** Lists aggregated subscriptions and local unsubscribe states. */
+  listSubscriptions(request?: ListSubscriptionsRequest): Promise<SubscriptionSummary[]>
+  /** Executes an RFC 8058 One-Click HTTPS POST unsubscribe for a sender. */
+  unsubscribeOneClick(request: OneClickUnsubscribeRequest): Promise<OneClickUnsubscribeOutcome>
+  /** Persists local unsubscribe state for a `(accountId, senderAddress)` pair. */
+  setSubscriptionState(request: SetSubscriptionStateRequest): Promise<void>
+  /** Bulk-archives or moves to Trash historical messages from one or more senders. */
+  cleanupSubscriptions(request: CleanupSubscriptionsRequest): Promise<SubscriptionCleanupOutcome>
   /** Returns archived emails back to Inbox (clears local archive or moves from server Archive folder). */
   unarchiveEmails(emailIds: string[], partial?: boolean): Promise<ArchiveOutcome>
   /** Read / starred for up to 500 messages at once; each reports its own outcome. */

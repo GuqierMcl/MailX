@@ -59,6 +59,7 @@ mod bodies;
 mod body_fixture;
 mod draft_bodies;
 mod ews_discovery;
+mod subscriptions;
 pub use ews_discovery::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 mod flags;
 mod folder_transfer;

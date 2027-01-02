@@ -175,6 +175,7 @@
   "cleanupArchiveLabel": "{{sender}} からのメールをすべてアーカイブ",
   "cleanupView": "表示",
   "cleanupViewLabel": "{{sender}} からのメールを表示",
+  "manageAllSubscriptions": "すべての購読を管理",
   "categoryMarkRead": "すべて既読にする",
   "categoryArchiveAll": "すべてアーカイブ",
   "attachmentPreview": "画像をプレビュー",

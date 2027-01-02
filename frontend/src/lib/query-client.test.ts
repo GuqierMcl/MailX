@@ -18,6 +18,8 @@ const SAMPLES: { [Builder in Exclude<keyof typeof mailKeys, 'all' | 'emailIdFrom
   overview: mailKeys.overview(null),
   reminders: mailKeys.reminders(),
   remindersScoped: mailKeys.remindersScoped(null),
+  subscriptionsAll: mailKeys.subscriptionsAll(),
+  subscriptions: mailKeys.subscriptions(),
   paletteResults: mailKeys.paletteResults(),
   palette: mailKeys.palette('scope', 'all', query),
   correspondence: mailKeys.correspondence(null, 'contact-1', ['lin@example.com']),

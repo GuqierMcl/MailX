@@ -19,7 +19,7 @@ import {
   UserMultiple02Icon,
   UserSearch01Icon,
 } from '@hugeicons/core-free-icons'
-import type { MailAddress, MailCategory } from '@/generated/accounts'
+import type { MailAddress, MailCategory, SubscriptionCleanupAction } from '@/generated/accounts'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { Button } from '@/components/ui/button'
 import {
@@ -82,6 +82,7 @@ export type AddressActions = {
   getSenderCategory?: (address: string) => { effective: MailCategory; override: MailCategory | null; showInMainList: boolean }
   onSetSenderCategory?: (person: MailAddress, category: MailCategory | null) => void
   onSetShowInMainList?: (person: MailAddress, show: boolean) => void
+  onSubscriptionCleanedUp?: (action: SubscriptionCleanupAction, accountId: string, senderAddress: string) => void
 }
 
 function formattedAddress(address: MailAddress): string {
