@@ -82,7 +82,7 @@ impl HostRpcContext for ServerRpcContext<'_> {
     }
 
     fn on_settings_updated(&self, snapshot: &SettingsSnapshot) {
-        self.runtime.notifications.settings_changed(snapshot);
+        self.runtime.notifications.settings_changed();
         if let Ok(val) = serde_json::to_value(SettingsChanged {
             revision: snapshot.revision,
         }) {

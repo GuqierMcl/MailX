@@ -159,7 +159,7 @@ async fn check_delivery(change: Change, external: bool) {
                     })
                     .unwrap();
             }
-            service.settings_changed(&original);
+            service.settings_changed();
         }
         Change::BadgeOnly => {
             let mut badge = service.settings.get().unwrap().settings.badge;

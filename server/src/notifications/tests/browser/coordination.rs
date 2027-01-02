@@ -435,14 +435,16 @@ async fn ending_one_subscription_keeps_six_external_targets_and_the_other_browse
         assert!(hosts.contains("push.example"));
         let mut settings = service.settings.get().unwrap().settings;
         settings.notifications.enabled = false;
-        service.settings_changed(&service.settings.update(settings.clone()).unwrap());
+        service.settings.update(settings.clone()).unwrap();
+        service.settings_changed();
         let off = service.route(&incoming("off", 1, 0), "current", |_| true);
         assert_eq!(
             off.notice(&service, &owner, SITE).unwrap()["decision"],
             "silent"
         );
         settings.notifications.enabled = true;
-        service.settings_changed(&service.settings.update(settings).unwrap());
+        service.settings.update(settings).unwrap();
+        service.settings_changed();
         let new_session = login().validated();
         assert!(auth.get_web_push(&new_session, SITE).unwrap()["current"].is_null());
         assert!(timeout(display::LIFETIME, requests.recv()).await.is_err());

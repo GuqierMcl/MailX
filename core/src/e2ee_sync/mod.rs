@@ -9101,11 +9101,11 @@ mod integration_tests {
                 Some(KdfParams::generate_fast_for_test().unwrap()),
             )
             .unwrap();
-            let before = settings.try_notification_settings().unwrap();
+            let before = settings.notification_settings();
             let preview =
                 preview_backup_bytes(&dst, &bytes, VaultUnlock::Passphrase(&passphrase)).unwrap();
             assert_eq!(preview.has_remote_secrets, include_secrets);
-            assert_eq!(settings.try_notification_settings().unwrap(), before);
+            assert_eq!(settings.notification_settings(), before);
             let (outcome, revision, _, _) = import_backup_bytes(
                 &mut dst,
                 &settings,
@@ -9118,10 +9118,10 @@ mod integration_tests {
             )
             .unwrap();
             assert!(outcome.applied_records > 0);
-            let (current, prefs) = settings.try_notification_settings().unwrap();
+            let (current, prefs) = settings.notification_settings();
             // App preferences carry their own revision and must not invalidate unrelated mail.
             assert_eq!(changes.0.load(Ordering::Relaxed), 0);
-            assert_eq!(revision, Some(current));
+            assert_eq!(revision, Some(settings.get().unwrap().revision));
             assert!(current > before.0);
             assert_eq!(prefs.muted_accounts, [local.id]);
             assert_eq!(prefs.muted_senders, ["promo@example.test"]);
@@ -10891,11 +10891,12 @@ mod integration_tests {
         assert_eq!(b_settings.general.close_behavior, CloseBehavior::Background);
 
         let store = core_b.e2ee_sync().settings_store();
-        let (muted_revision, muted) = store.try_notification_settings().unwrap();
+        let (muted_revision, muted) = store.notification_settings();
         assert_eq!(muted, b_settings.notifications);
+        let committed = store.get().unwrap().revision;
         assert!(
             std::iter::from_fn(|| applied.try_recv().ok())
-                .any(|(count, revision)| count > 0 && revision == muted_revision)
+                .any(|(count, revision)| count > 0 && revision == committed)
         );
 
         let resume = SettingsPatch {
@@ -10910,12 +10911,13 @@ mod integration_tests {
         core_a.notify_settings_patch_dirty(&resume);
         core_a.e2ee_sync().run_now().await.unwrap();
         core_b.e2ee_sync().run_now().await.unwrap();
-        let (revision, resumed) = store.try_notification_settings().unwrap();
+        let (revision, resumed) = store.notification_settings();
         assert!(revision > muted_revision);
         assert_eq!(resumed, NotificationSettings::default());
+        let committed = store.get().unwrap().revision;
         assert!(
             std::iter::from_fn(|| applied.try_recv().ok())
-                .any(|(count, current)| count > 0 && current == revision)
+                .any(|(count, current)| count > 0 && current == committed)
         );
 
         server_task.abort();

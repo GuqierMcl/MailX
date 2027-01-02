@@ -99,14 +99,15 @@ fn notification_recovery_distinguishes_expanded_delivery_from_preview_and_cosmet
 }
 
 #[test]
-fn notification_snapshot_tracks_committed_changes_before_host_callbacks() {
+fn notification_snapshot_tracks_only_committed_rule_changes_without_waiting_for_writes() {
     let directory = TempDir::new().unwrap();
     let store = SettingsStore::open(directory.path()).unwrap();
+    let initial = store.notification_settings();
     {
         let _writer = store.state.lock().unwrap();
-        assert!(store.try_notification_settings().is_none());
+        assert_eq!(store.notification_settings(), initial);
     }
-    let local = store
+    store
         .patch(SettingsPatch {
             notifications: Some(NotificationSettings {
                 show_preview: false,
@@ -115,24 +116,27 @@ fn notification_snapshot_tracks_committed_changes_before_host_callbacks() {
             ..Default::default()
         })
         .unwrap();
-    let synced = store
+    let hidden = store.notification_settings();
+    assert_eq!(hidden.0, initial.0 + 1);
+    assert!(!hidden.1.show_preview);
+    let before = store.get().unwrap().revision;
+    store.update_assistant(|_| Ok(())).unwrap();
+    assert_eq!(store.get().unwrap().revision, before + 1);
+    assert_eq!(store.notification_settings(), hidden);
+    store
         .apply_synced_settings(false, None, |s| {
             s.notifications.muted_accounts = vec!["a".into()];
             s.notifications.show_preview = true;
         })
         .unwrap();
-    let (revision, prefs) = store.try_notification_settings().unwrap();
-    assert_eq!(revision, synced.revision);
+    let (revision, prefs) = store.notification_settings();
+    assert_eq!(revision, hidden.0 + 1);
     assert_eq!(prefs.muted_accounts, ["a"]);
     assert!(!prefs.show_preview);
-    let restored = store
+    store
         .apply_synced_settings(false, None, |s| s.notifications.muted_accounts.clear())
         .unwrap();
-    assert_eq!(restored.revision, local.revision + 2);
-    assert_eq!(
-        store.try_notification_settings(),
-        Some((restored.revision, local.settings.notifications))
-    );
+    assert_eq!(store.notification_settings(), (revision + 1, hidden.1));
 }
 
 #[test]

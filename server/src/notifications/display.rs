@@ -185,7 +185,7 @@ impl Routes {
         if self.fallback
             && !service
                 .registry
-                .try_lock()
+                .lock()
                 .is_ok_and(|registry| registry.pending_claim(display.id).is_some())
         {
             return silent();

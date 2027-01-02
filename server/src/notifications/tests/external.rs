@@ -231,7 +231,7 @@ async fn six_channels_handle_overlap_limits_disable_resume_and_migration_indepen
     }
     assert_eq!(setup.service.auth.notification_grants().unwrap().len(), 6);
     let toggle = |enabled| {
-        let snapshot = setup
+        setup
             .service
             .settings
             .patch(mailx_core::SettingsPatch {
@@ -242,7 +242,7 @@ async fn six_channels_handle_overlap_limits_disable_resume_and_migration_indepen
                 ..Default::default()
             })
             .unwrap();
-        setup.service.settings_changed(&snapshot);
+        setup.service.settings_changed();
     };
     toggle(false);
     deliver_batch(&setup, &mut rx, &["K"], [0; 6]).await;

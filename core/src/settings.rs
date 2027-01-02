@@ -3077,6 +3077,8 @@ pub enum NotificationRecovery {
 pub struct SettingsStore {
     directory: PathBuf,
     state: Mutex<State>,
+    // Never held during disk I/O, unlike `state`. Lock `state` first if both are needed.
+    notifications: Mutex<(u64, NotificationSettings)>,
     system_locale: SupportedLocale,
     notification_recovery: NotificationRecovery,
 }
@@ -3138,6 +3140,7 @@ impl SettingsStore {
         };
         Ok(Self {
             directory: data_directory.to_owned(),
+            notifications: Mutex::new((0, state.settings.notifications.clone())),
             state: Mutex::new(state),
             system_locale,
             notification_recovery,
@@ -3149,11 +3152,28 @@ impl SettingsStore {
         self.notification_recovery
     }
 
-    /// Capture only the committed rules and their revision. A receiving worker
-    /// must skip delivery if a write is in progress, never wait for disk I/O.
-    pub fn try_notification_settings(&self) -> Option<(u64, NotificationSettings)> {
-        let state = self.state.try_lock().ok()?;
-        Some((state.revision, state.settings.notifications.clone()))
+    /// The committed notification rules, readable while another settings write is
+    /// on disk. Their own revision advances only when these rules change and is
+    /// unrelated to `SettingsSnapshot::revision`.
+    pub fn notification_settings(&self) -> (u64, NotificationSettings) {
+        self.notifications
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Publish settings that are already on disk.
+    fn commit(&self, state: &mut State, settings: AppSettings) {
+        let mut published = self.notifications.lock().unwrap_or_else(|e| e.into_inner());
+        if published.1 != settings.notifications {
+            *published = (published.0 + 1, settings.notifications.clone());
+        }
+        *state = State {
+            revision: state.revision.saturating_add(1),
+            settings,
+            stored: true,
+            recovered: false,
+        };
     }
 
     pub fn get(&self) -> Result<SettingsSnapshot, AppError> {
@@ -3249,12 +3269,7 @@ impl SettingsStore {
         }
         .normalized()?;
         write_file(&self.directory, &settings)?;
-        *state = State {
-            revision: state.revision.saturating_add(1),
-            settings,
-            stored: true,
-            recovered: false,
-        };
+        self.commit(&mut state, settings);
         Ok((previous, state.snapshot(self.system_locale)))
     }
 
@@ -3271,12 +3286,7 @@ impl SettingsStore {
             return Ok(None);
         }
         write_file(&self.directory, &settings)?;
-        *state = State {
-            revision: state.revision.saturating_add(1),
-            settings,
-            stored: true,
-            recovered: false,
-        };
+        self.commit(&mut state, settings);
         Ok(Some(state.snapshot(self.system_locale)))
     }
 
@@ -3290,12 +3300,7 @@ impl SettingsStore {
         let mut settings = state.settings.clone();
         settings.general.close_behavior = close_behavior;
         write_file(&self.directory, &settings)?;
-        *state = State {
-            revision: state.revision.saturating_add(1),
-            settings,
-            stored: true,
-            recovered: false,
-        };
+        self.commit(&mut state, settings);
         Ok(state.snapshot(self.system_locale))
     }
 
@@ -3329,12 +3334,7 @@ impl SettingsStore {
             }
         }
         write_file(&self.directory, &settings)?;
-        *state = State {
-            revision: state.revision.saturating_add(1),
-            settings,
-            stored: true,
-            recovered: false,
-        };
+        self.commit(&mut state, settings);
         Ok(state.snapshot(self.system_locale))
     }
 
@@ -3351,12 +3351,7 @@ impl SettingsStore {
         settings.mcp.allow_trash = false;
         settings.mcp.read_html = false;
         write_file(&self.directory, &settings)?;
-        *state = State {
-            revision: state.revision.saturating_add(1),
-            settings,
-            stored: true,
-            recovered: false,
-        };
+        self.commit(&mut state, settings);
         Ok(state.snapshot(self.system_locale))
     }
 
@@ -3371,12 +3366,7 @@ impl SettingsStore {
         }
         settings.mcp.allow_trash = allow_trash;
         write_file(&self.directory, &settings)?;
-        *state = State {
-            revision: state.revision.saturating_add(1),
-            settings,
-            stored: true,
-            recovered: false,
-        };
+        self.commit(&mut state, settings);
         Ok(state.snapshot(self.system_locale))
     }
 
@@ -3392,12 +3382,7 @@ impl SettingsStore {
         }
         settings.mcp.read_html = read_html;
         write_file(&self.directory, &settings)?;
-        *state = State {
-            revision: state.revision.saturating_add(1),
-            settings,
-            stored: true,
-            recovered: false,
-        };
+        self.commit(&mut state, settings);
         Ok(state.snapshot(self.system_locale))
     }
 
@@ -3415,12 +3400,7 @@ impl SettingsStore {
         let mut settings = state.settings.clone();
         settings.mcp.max_connections = max_connections;
         write_file(&self.directory, &settings)?;
-        *state = State {
-            revision: state.revision.saturating_add(1),
-            settings,
-            stored: true,
-            recovered: false,
-        };
+        self.commit(&mut state, settings);
         Ok(state.snapshot(self.system_locale))
     }
 
@@ -3452,12 +3432,7 @@ impl SettingsStore {
         let mut settings = state.settings.clone();
         settings.mcp.excluded_accounts = normalized;
         write_file(&self.directory, &settings)?;
-        *state = State {
-            revision: state.revision.saturating_add(1),
-            settings,
-            stored: true,
-            recovered: false,
-        };
+        self.commit(&mut state, settings);
         Ok(state.snapshot(self.system_locale))
     }
 
@@ -3477,12 +3452,7 @@ impl SettingsStore {
         }
         .normalized()?;
         write_file(&self.directory, &settings)?;
-        *state = State {
-            revision: state.revision.saturating_add(1),
-            settings,
-            stored: true,
-            recovered: false,
-        };
+        self.commit(&mut state, settings);
         Ok(result)
     }
 
@@ -3503,12 +3473,7 @@ impl SettingsStore {
         }
         .normalized()?;
         write_file(&self.directory, &settings)?;
-        *state = State {
-            revision: state.revision.saturating_add(1),
-            settings,
-            stored: true,
-            recovered: false,
-        };
+        self.commit(&mut state, settings);
         Ok(result)
     }
 }
@@ -3604,12 +3569,7 @@ impl SettingsStore {
             mutate,
         )?;
         write_file(&self.directory, &normalized)?;
-        *state = State {
-            revision: state.revision.saturating_add(1),
-            settings: normalized,
-            stored: true,
-            recovered: false,
-        };
+        self.commit(&mut state, normalized);
         Ok(state.snapshot(self.system_locale))
     }
 
@@ -3629,12 +3589,7 @@ impl SettingsStore {
         }
         .normalized()?;
         write_file(&self.directory, &settings)?;
-        *state = State {
-            revision: state.revision.saturating_add(1),
-            settings,
-            stored: true,
-            recovered: false,
-        };
+        self.commit(&mut state, settings);
         Ok(result)
     }
 
@@ -3659,12 +3614,7 @@ impl SettingsStore {
         }
         .normalized()?;
         write_file(&self.directory, &settings)?;
-        *state = State {
-            revision: state.revision.saturating_add(1),
-            settings,
-            stored: true,
-            recovered: false,
-        };
+        self.commit(&mut state, settings);
         Ok(state.snapshot(self.system_locale))
     }
 }

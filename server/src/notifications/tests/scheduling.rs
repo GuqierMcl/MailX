@@ -442,3 +442,81 @@ async fn shutdown_waits_for_a_blocking_authorization_to_release_the_instance() {
     assert!(timeout(Duration::from_secs(3), drain).await.unwrap());
     assert_eq!(Arc::strong_count(&service), 1);
 }
+
+/// Hold the settings store exactly as a slow disk write does.
+pub(super) struct SettingsWrite {
+    release: Option<std::sync::mpsc::Sender<()>>,
+    writer: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SettingsWrite {
+    pub fn begin(service: &Notifications) -> Self {
+        let (entered, started) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let settings = service.settings.clone();
+        let writer = std::thread::spawn(move || {
+            settings
+                .update_assistant(|_| {
+                    entered.send(()).unwrap();
+                    let _ = released.recv();
+                    Ok::<_, mailx_core::AppError>(())
+                })
+                .unwrap();
+        });
+        started.recv().unwrap();
+        Self {
+            release: Some(release),
+            writer: Some(writer),
+        }
+    }
+}
+
+impl Drop for SettingsWrite {
+    fn drop(&mut self) {
+        drop(self.release.take());
+        let finished = self.writer.take().unwrap().join();
+        if !std::thread::panicking() {
+            finished.unwrap();
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn arrivals_and_deliveries_continue_while_settings_are_being_written() {
+    let (_dir, service) = fixture();
+    service.auth.synthetic_target("hook");
+    let mail = NewMail {
+        account_id: "a".into(),
+        account_name: "Private".into(),
+        count: 1,
+        messages: vec![message("A", true)],
+    };
+    let write = SettingsWrite::begin(&service);
+    service.route(&mail, "current", |_| true);
+    assert_eq!(service.tx.capacity(), INPUT_CAPACITY - 1);
+    let mut receiver = Receiver::start(&service);
+    let request = receiver.next().await;
+    assert_eq!(request.body["count"], 1);
+    request.reply.send(Outcome::Accepted).unwrap();
+    drop(write);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unrelated_settings_writes_do_not_cancel_a_waiting_retry() {
+    let (_dir, service) = fixture();
+    service.auth.synthetic_target("hook");
+    let mut receiver = Receiver::start(&service);
+    enqueue(&service, &["A"]);
+    let first = receiver.next().await;
+    first.reply.send(Outcome::RateLimited(Some(3))).unwrap();
+    receiver.quiet(Duration::from_secs(1)).await;
+    for _ in 0..3 {
+        service
+            .settings
+            .update_assistant(|_| Ok::<_, mailx_core::AppError>(()))
+            .unwrap();
+    }
+    let retry = receiver.next().await;
+    assert_eq!(retry.body["deliveryId"], first.body["deliveryId"]);
+    retry.reply.send(Outcome::Accepted).unwrap();
+}

@@ -510,3 +510,20 @@ async fn different_prior_deliveries_preserve_newest_first_across_devices() {
     assert!(reads.try_recv().is_err());
     worker.abort();
 }
+
+#[tokio::test]
+async fn a_settings_write_cannot_silence_a_subscribed_browser() {
+    let dir = crate::test_support::instance_dir();
+    let auth = Arc::new(AuthStore::open(dir.path()).unwrap());
+    let owner = auth.test_owner().validated();
+    let service = Notifications::new(
+        auth.clone(),
+        Arc::new(SettingsStore::open(dir.path()).unwrap()),
+    );
+    Device::subscribe(&auth, &owner, SITE, false);
+    let write = scheduling::SettingsWrite::begin(&service);
+    let routes = service.route(&incoming("m", 1, 0), "current", |_| true);
+    let notice = routes.notice(&service, &owner, SITE).unwrap();
+    assert_eq!(notice["decision"], "push");
+    drop(write);
+}

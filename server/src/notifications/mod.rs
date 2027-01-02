@@ -12,8 +12,7 @@ mod transport;
 mod verification;
 
 use mailx_core::{
-    CoreEvent, MailStateChangeKind, MailxCore, NewMail, NewMailEvidence, SettingsSnapshot,
-    SettingsStore,
+    CoreEvent, MailStateChangeKind, MailxCore, NewMail, NewMailEvidence, SettingsStore,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -125,10 +124,9 @@ impl Notifications {
         }
     }
 
-    pub fn settings_changed(&self, snapshot: &SettingsSnapshot) {
-        if let Ok(mut policy) = self.policy.lock() {
-            policy.publish(snapshot.revision, snapshot.settings.notifications.clone());
-        }
+    /// Record each committed change so a mute followed by an unmute stays visible.
+    pub fn settings_changed(&self) {
+        self.snapshot();
     }
 
     // Keep the revocation and the next settings write ordered on a blocking
@@ -169,22 +167,22 @@ impl Notifications {
     }
 
     fn snapshot(&self) -> Option<policy::Snapshot> {
-        let (revision, prefs) = self.settings.try_notification_settings()?;
+        // Read under the policy lock. A newer revision published in between would
+        // otherwise make this one stale and lose the arrival.
         let mut policy = self.policy.lock().ok()?;
+        let (revision, prefs) = self.settings.notification_settings();
         policy.publish(revision, prefs);
         policy.snapshot(revision)
     }
 
     fn retain_eligible(&self, arrival: &Arrival, ids: &mut Vec<String>) -> bool {
-        let Some((revision, preferences)) = self.settings.try_notification_settings() else {
-            return false;
-        };
         // Keep the shared lock limited to the bounded in-memory history. Filtering a
         // previous batch must neither block capture nor discard the next arrival.
         let changes = {
             let Ok(mut policy) = self.policy.lock() else {
                 return false;
             };
+            let (revision, preferences) = self.settings.notification_settings();
             policy.publish(revision, preferences);
             policy.changes_since(arrival)
         };
@@ -273,7 +271,7 @@ impl Notifications {
             (Err(CaptureError::Ineligible), _) => return routes,
             (Err(CaptureError::OverBudget), _) => {}
             (Ok(mut arrival), Some(permit)) => {
-                if covered && let Ok(mut registry) = self.registry.try_lock() {
+                if covered && let Ok(mut registry) = self.registry.lock() {
                     routes.allocate(&mut registry, &arrival, None, &mut targets);
                 }
                 if targets.iter().any(|t| {
@@ -289,7 +287,7 @@ impl Notifications {
                 return routes;
             }
             (Ok(arrival), None) => {
-                if covered && let Ok(mut registry) = self.registry.try_lock() {
+                if covered && let Ok(mut registry) = self.registry.lock() {
                     let arrival = Arc::new(arrival);
                     routes.allocate(&mut registry, &arrival, Some(arrival.clone()), &mut targets);
                 }
