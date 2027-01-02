@@ -91,11 +91,12 @@ AiModelRef {
 | `siliconflow-cn` | SiliconFlow (China) | `openaiCompatible` | `https://api.siliconflow.cn/v1` |
 | `volcengine` | Volcengine Ark | `openaiCompatible` | `https://ark.cn-beijing.volces.com/api/v3` |
 | `minimax-cn` | MiniMax (China) | `anthropic` | `https://api.minimax.cn/anthropic/v1` |
+| `aiapi-network` | AI API (aiapi.network) | `openaiCompatible` | `https://api.aiapi.network/v1` |
 | `ollama` | Ollama（本机，无需密钥） | `openaiCompatible` | `http://127.0.0.1:11434/v1` |
 | `lmstudio` | LM Studio（本机，无需密钥） | `openaiCompatible` | `http://127.0.0.1:1234/v1` |
 | `magpie` | Magpie（本机，无需密钥） | `openaiCompatible` | `http://127.0.0.1:3425/v1` |
 
-  这张表只内置服务商配置，不内置模型列表。Ollama、LM Studio 和 Magpie 通过 OpenAI 兼容接口接入，没有单独的原生协议适配。xAI 预设只对应官方开发者 API，不包含 X Subscription / Grok Build 订阅令牌。
+  这张表只内置服务商配置，不内置模型列表。Ollama、LM Studio 和 Magpie 通过 OpenAI 兼容接口接入，没有单独的原生协议适配。xAI 预设只对应官方开发者 API，不包含 X Subscription / Grok Build 订阅令牌。AI API (aiapi.network) 不在 models.dev 目录中，没有预设模型，连接后通过 `GET {baseUrl}/models` 获取；它会把请求发给独立的 AI 服务商，由它们运行模型或再转给其他公司。
 - **models.dev**：按需获取 `https://models.dev/api.json`（打开 AI 设置时，缓存超过 24 小时才在后台刷新；带 ETag）。只保留可用的服务商并裁剪字段后缓存到本机：
   - `npm` 为 `@ai-sdk/openai-compatible`、`@ai-sdk/openai` 的归为 `openaiCompatible`，`@ai-sdk/anthropic` 的归为 `anthropic`；其余协议不显示；非内置的 `@ai-sdk/openai` 服务商没有给出地址的丢弃；
   - 地址含模板变量（`${…}`）、需要多项凭证（`env` 多于一项）或缺少地址且不是内置服务商的不显示；
