@@ -63,7 +63,7 @@ impl Storage {
             }
             let authoritative_count: u32 = tx.query_row(
             "SELECT COUNT(*) FROM messages
-             WHERE account_id = ?1 AND body_retention = 'authoritative' AND remote_state <> 'deleted'",
+             WHERE account_id = ?1 AND (id IN (SELECT message_id FROM message_move_resolutions) OR (body_retention = 'authoritative' AND remote_state <> 'deleted'))",
             [id],
             |row| row.get(0),
         )?;

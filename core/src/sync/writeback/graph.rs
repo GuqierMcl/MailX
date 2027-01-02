@@ -1,15 +1,10 @@
 //! Microsoft Graph executes MailX's shared flag, move, and deletion queues.
-use chrono::{Duration, Utc};
 
 use super::*;
 use crate::{
     accounts::sync_plan::GraphPlan,
     graph::{GraphClient, GraphError},
-    storage::{
-        graph::{GraphItemRecord, UID_VALIDITY},
-        messages::SyncTarget,
-        moves::{MoveLanding, PendingMove},
-    },
+    storage::{graph::GraphItemRecord, messages::SyncTarget, moves::PendingMove},
 };
 
 pub(super) async fn run(
@@ -39,10 +34,9 @@ pub(super) async fn run(
                        retried: &mut Vec<PendingChange>,
                        report: &mut WriteBackReport| {
         if !finished.is_empty() {
-            if service.finish_many(finished).is_ok() {
-                report.sent += finished.len();
-            } else {
-                report.waiting += finished.len();
+            match service.finish_many(finished) {
+                Ok(applied) => report.sent += applied,
+                Err(_) => report.waiting += finished.len(),
             }
             finished.clear();
         }
@@ -68,9 +62,10 @@ pub(super) async fn run(
                 continue;
             }
         };
-        let (basic_changes, response_changes): (Vec<_>, Vec<_>) = group
+        let (mut basic_changes, mut response_changes): (Vec<_>, Vec<_>) = group
             .into_iter()
             .partition(|change| matches!(change.flag, Flag::Seen | Flag::Flagged));
+        basic_changes.retain(|c| service.current(c));
         if !basic_changes.is_empty() {
             let read = basic_changes
                 .iter()
@@ -84,7 +79,7 @@ pub(super) async fn run(
                 Ok(()) => finished_changes.extend(basic_changes),
                 Err(GraphError::SignInRequired) => {
                     flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
-                    return RoundEnd::Blocked;
+                    return RoundEnd::Blocked(report);
                 }
                 Err(GraphError::Authentication) => {
                     flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
@@ -93,7 +88,7 @@ pub(super) async fn run(
                 }
                 Err(GraphError::Forbidden) => {
                     flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
-                    return RoundEnd::ProviderPolicy;
+                    return RoundEnd::ProviderPolicy(report);
                 }
                 Err(err) if err.is_unavailable() => {
                     flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
@@ -103,6 +98,7 @@ pub(super) async fn run(
                 Err(_) => retried_changes.extend(basic_changes),
             }
         }
+        response_changes.retain(|c| service.current(c));
         if !response_changes.is_empty() {
             let want_answered = response_changes
                 .iter()
@@ -120,7 +116,7 @@ pub(super) async fn run(
                     Ok(()) => finished_changes.extend(response_changes),
                     Err(GraphError::SignInRequired) => {
                         flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
-                        return RoundEnd::Blocked;
+                        return RoundEnd::Blocked(report);
                     }
                     Err(GraphError::Authentication) => {
                         flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
@@ -148,107 +144,30 @@ pub(super) async fn run(
     }
     flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
 
-    // 2. Server moves (`POST /me/messages/{id}/move`)
-    for pending in moves {
-        unsettled -= 1;
-        let ids = vec![pending.message_id.clone()];
-        let source_target = SyncTarget {
-            account_id: account.to_owned(),
-            mailbox_source_id: source.to_owned(),
-            folder_id: pending.folder_id.clone(),
-            uid_validity: pending.uid_validity,
+    unsettled -= moves.len();
+    let mut moved = move_worker::MoveReport::default();
+    let result = proxy_moves::Provider::Graph(&client)
+        .push(service, account, source, moves, &mut moved)
+        .await;
+    report.add_moves(moved);
+    if let Err(stop) = result {
+        report.waiting += unsettled;
+        return match stop {
+            proxy_moves::Stop::Blocked => RoundEnd::Blocked(report),
+            proxy_moves::Stop::OAuthRejected => RoundEnd::OAuthRejected(report),
+            proxy_moves::Stop::Policy => RoundEnd::ProviderPolicy(report),
+            proxy_moves::Stop::Disconnected => stopped(service, account, report).await,
         };
-        let item = match lookup(service, source_target, pending.uid).await {
-            Ok(Some(item)) => item,
-            Ok(None) => {
-                if let Ok(count) = MoveQueue::impossible(service.as_ref(), &ids) {
-                    report.moves_given_back += count as usize;
-                } else {
-                    report.waiting += 1;
-                }
-                continue;
-            }
-            Err(_) => {
-                report.waiting += 1;
-                continue;
-            }
-        };
-        let already_tried = pending.target_uid_validity.is_some() || pending.attempts > 0;
-        if pending.target_uid_validity.is_none()
-            && MoveQueue::note_target(service.as_ref(), &ids, UID_VALIDITY, None).is_err()
-        {
-            report.waiting += 1;
-            continue;
-        }
-        match client
-            .move_message(&item.item_id, &pending.target_remote_name)
-            .await
-        {
-            Ok(moved) => {
-                let target_sync = SyncTarget {
-                    account_id: account.to_owned(),
-                    mailbox_source_id: source.to_owned(),
-                    folder_id: pending.target_folder_id.clone(),
-                    uid_validity: UID_VALIDITY,
-                };
-                match assign_moved_uid(service, target_sync, moved.id, moved.change_key).await {
-                    Ok(Some(new_uid)) => {
-                        let landing = MoveLanding {
-                            message_id: pending.message_id,
-                            uid_validity: UID_VALIDITY,
-                            uid: new_uid,
-                        };
-                        match MoveQueue::moved(service.as_ref(), &[landing], &[]) {
-                            Ok(()) => report.moved += 1,
-                            Err(_) => report.waiting += 1,
-                        }
-                    }
-                    _ => match MoveQueue::moved(service.as_ref(), &[], &ids) {
-                        Ok(()) => report.moved += 1,
-                        Err(_) => report.waiting += 1,
-                    },
-                }
-            }
-            Err(GraphError::NotFound) if already_tried => {
-                // Previous attempt likely succeeded before disconnect; tombstone source
-                // and let destination delta sync pick up the moved copy cleanly.
-                match MoveQueue::moved(service.as_ref(), &[], &ids) {
-                    Ok(()) => report.moved += 1,
-                    Err(_) => report.waiting += 1,
-                }
-            }
-            Err(GraphError::NotFound) => {
-                if let Ok(count) = MoveQueue::impossible(service.as_ref(), &ids) {
-                    report.moves_given_back += count as usize;
-                } else {
-                    report.waiting += 1;
-                }
-            }
-            Err(GraphError::SignInRequired) => return RoundEnd::Blocked,
-            Err(GraphError::Authentication) => {
-                report.waiting += 1 + unsettled;
-                return RoundEnd::OAuthRejected(report);
-            }
-            Err(GraphError::Forbidden) => return RoundEnd::ProviderPolicy,
-            Err(err) if err.is_unavailable() => {
-                report.waiting += 1 + unsettled;
-                return stopped(service, account, report).await;
-            }
-            Err(_) => {
-                let given_back = MoveQueue::refused(service.as_ref(), &ids).unwrap_or(0) as usize;
-                report.moves_given_back += given_back;
-                report.waiting += 1usize.saturating_sub(given_back);
-            }
-        }
     }
 
     // 3. Deletions (soft-delete moves to Trash; permanent delete calls `DELETE`)
+    let claimed = ClaimedDeletions::new(service, &deletions);
     let mut deleted_ids: Vec<String> = Vec::new();
     let flush_deletions = |ids: &mut Vec<String>, report: &mut WriteBackReport| {
         if ids.is_empty() {
             return;
         }
-        match service.deleted(ids) {
+        match claimed.deleted(ids) {
             Ok(()) => report.deleted += ids.len(),
             Err(_) => report.waiting += ids.len(),
         }
@@ -263,10 +182,14 @@ pub(super) async fn run(
             folder_id: deletion.folder_id.clone(),
             uid_validity: deletion.uid_validity,
         };
-        let item = match lookup(service, target, deletion.uid).await {
+        let item = match verify_dispatch(&claimed, &ids)
+            .await
+            .and_then(|verified| claimed.check_proof(&ids, Some(&verified)))
+            .and_then(|s| s.graph_item(&target, deletion.uid))
+        {
             Ok(Some(item)) => item,
             Ok(None) => {
-                deletion_impossible(service.as_ref(), &ids, &mut report);
+                deletion_impossible(&claimed, &ids, &mut report);
                 continue;
             }
             Err(_) => {
@@ -285,7 +208,7 @@ pub(super) async fn run(
             Ok(()) | Err(GraphError::NotFound) => deleted_ids.push(deletion.message_id),
             Err(GraphError::SignInRequired) => {
                 flush_deletions(&mut deleted_ids, &mut report);
-                return RoundEnd::Blocked;
+                return RoundEnd::Blocked(report);
             }
             Err(GraphError::Authentication) => {
                 flush_deletions(&mut deleted_ids, &mut report);
@@ -294,14 +217,14 @@ pub(super) async fn run(
             }
             Err(GraphError::Forbidden) => {
                 flush_deletions(&mut deleted_ids, &mut report);
-                return RoundEnd::ProviderPolicy;
+                return RoundEnd::ProviderPolicy(report);
             }
             Err(err) if err.is_unavailable() => {
                 flush_deletions(&mut deleted_ids, &mut report);
                 report.waiting += 1 + unsettled;
                 return stopped(service, account, report).await;
             }
-            Err(_) => deletion_refused(service.as_ref(), &ids, &mut report),
+            Err(_) => deletion_refused(&claimed, &ids, &mut report),
         }
     }
     flush_deletions(&mut deleted_ids, &mut report);
@@ -322,7 +245,7 @@ async fn stopped(
     RoundEnd::Retry(report)
 }
 
-async fn lookup(
+pub(super) async fn lookup(
     service: &Arc<Mutex<AccountService>>,
     target: SyncTarget,
     uid: u32,
@@ -330,29 +253,6 @@ async fn lookup(
     let service = service.clone();
     tokio::task::spawn_blocking(move || {
         crate::accounts::lock_service(&service).graph_item(&target, uid)
-    })
-    .await
-    .map_err(|_| AppError::new(ErrorCode::Internal))?
-}
-
-async fn assign_moved_uid(
-    service: &Arc<Mutex<AccountService>>,
-    target: SyncTarget,
-    item_id: String,
-    change_key: Option<String>,
-) -> Result<Option<u32>, AppError> {
-    let service = service.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut service = crate::accounts::lock_service(&service);
-        let initial_since = (Utc::now().date_naive() - Duration::days(30)).to_string();
-        if service
-            .ensure_generation(&target, &initial_since)?
-            .is_none()
-        {
-            return Ok(None);
-        }
-        let assigned = service.graph_assign(&target, &[(item_id, change_key)])?;
-        Ok(assigned.and_then(|items| items.first().map(|item| item.uid)))
     })
     .await
     .map_err(|_| AppError::new(ErrorCode::Internal))?

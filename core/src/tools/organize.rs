@@ -1101,6 +1101,7 @@ fn mail_tags(call: &ToolCall<'_>, input: SetMailTagsInput) -> Result<SetMailTags
 
     let (outcome, restores) = call.core.set_email_tags_with_restores(
         &SetEmailTagsRequest {
+            undo_version: None,
             email_ids: input.email_ids,
             add_tag_ids,
             remove_tag_ids,
@@ -1112,6 +1113,7 @@ fn mail_tags(call: &ToolCall<'_>, input: SetMailTagsInput) -> Result<SetMailTags
         restores
             .into_iter()
             .map(|entry| PreviousEmailTags {
+                undo_version: entry.undo_version,
                 email_id: entry.email_id,
                 add_tag_ids: entry.add_tag_ids,
                 remove_tag_ids: entry.remove_tag_ids,

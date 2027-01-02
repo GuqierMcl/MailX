@@ -336,7 +336,7 @@ fn focused_inbox_passthrough_rules_never_double_count_and_respect_code_window() 
     let jira_id = id_by_uid(&f, 4);
     f.db.execute(
         "INSERT INTO message_snoozes (account_id, mailbox_source_id, archive_key, snoozed_at, snoozed_until, awakened_at, reminder_dismissed)
-         SELECT account_id, mailbox_source_id, CASE WHEN COALESCE(message_id_header, '') <> '' THEN 'm:' || message_id_header ELSE 'i:' || id END, ?2, NULL, ?2, 0
+         SELECT account_id, mailbox_source_id, 'i:' || id, ?2, NULL, ?2, 0
          FROM messages WHERE id = ?1",
         rusqlite::params![jira_id, awakened_ts],
     )
@@ -1702,4 +1702,79 @@ fn update_mail_category_json_null_clears_auto_rule_and_respects_sort_order() {
     assert_eq!(keep_req.auto_rule, None);
     let updated_a = f.service.update_mail_category(&keep_req).unwrap();
     assert!(updated_a.auto_rule.is_some());
+}
+
+#[tokio::test]
+async fn organization_repair_retries_after_rollback_and_bounds_persistent_failures() {
+    use crate::diagnostics::DiagnosticEvent;
+    use std::sync::Mutex;
+    use std::time::Duration;
+    for persistent in [false, true] {
+        let mut f = setup();
+        f.db.execute_batch(
+            "UPDATE organization_repair SET table_index=1;
+             CREATE TRIGGER interrupt_repair BEFORE DELETE ON organization_repair
+             BEGIN SELECT RAISE(ABORT, 'test interruption'); END;",
+        )
+        .unwrap();
+        let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+        f.service.set_diagnostics(Some(Arc::new(move |event| {
+            if let DiagnosticEvent::CategoryBackfillFailure { code, retrying } = event {
+                send.send((code, retrying)).unwrap();
+            }
+        })));
+        let service = Arc::new(Mutex::new(f.service));
+        let task = crate::accounts::messages::spawn_background_maintenance(
+            &service,
+            Arc::new(|_: &crate::events::CoreEvent| {}),
+            Arc::default(),
+            &tokio::runtime::Handle::current(),
+        );
+        let progress = || {
+            f.db.query_row("SELECT table_index FROM organization_repair", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .optional()
+            .unwrap()
+        };
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let mut failures = 0;
+            loop {
+                let (code, retrying) = receive.recv().await.unwrap();
+                assert_eq!(code, crate::ErrorCode::StorageUnavailable);
+                assert_eq!(progress(), Some(1));
+                failures += 1;
+                assert_eq!(retrying, failures <= 3);
+                if !retrying {
+                    assert!(persistent);
+                    break;
+                }
+                if !persistent && failures == 1 {
+                    f.db.execute_batch("DROP TRIGGER interrupt_repair").unwrap();
+                    while progress().is_some() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    break;
+                }
+            }
+            if persistent {
+                // Exhausting this stage must still let subsequent maintenance run.
+                while !f
+                    .db
+                    .query_row(
+                        "SELECT legacy_fetching_swept FROM storage_perf_state",
+                        [],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .unwrap()
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert_eq!(progress(), Some(1));
+            }
+        })
+        .await
+        .unwrap();
+        task.abort();
+    }
 }

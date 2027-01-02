@@ -49,6 +49,7 @@ fn record(uid: u32, is_read: bool) -> MessageRecord {
         uid,
         message_id_header: Some(format!("message-{uid}@example.test")),
         original_message_id: None,
+        provider_identity: None,
         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
         in_reply_to: None,
         references_header: None,
@@ -309,6 +310,92 @@ fn undo_before_the_worker_starts_shows_the_message_again() {
     assert_eq!(f.service.next_deletion_due(&f.account_id).unwrap(), None);
     let gone = f.service.cancel_deletion(&scheduled.batch_id).unwrap_err();
     assert_eq!(gone.code, ErrorCode::NotFound);
+}
+
+#[test]
+fn rebuild_only_restores_counts_for_matching_positions() {
+    let mut f = setup(true);
+    let ids = [id(&f, &f.inbox, 1), id(&f, &f.inbox, 3)];
+    f.service
+        .schedule_deletion(&ids, false, now(), Duration::zero())
+        .unwrap();
+    assert_eq!(unread(&f), 0);
+    f.db.execute(
+        "UPDATE message_deletions SET uid_validity = uid_validity + 1 WHERE message_id=?1",
+        [&ids[0]],
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let tx = f.db.transaction().unwrap();
+        super::give_back_after_rebuild(&tx, false).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(unread(&f), 1);
+        assert_eq!(visible(&f, FolderRole::Inbox).len(), 3);
+    }
+}
+
+#[test]
+fn rebuild_rejects_incomplete_cascades_before_committing_counts() {
+    let mut f = setup(true);
+    let first = id(&f, &f.inbox, 1);
+    f.service
+        .schedule_deletion(&[first], false, now(), Duration::zero())
+        .unwrap();
+    f.db.execute_batch(
+        "INSERT INTO unverified_deletions SELECT message_id FROM message_deletions;
+         PRAGMA foreign_keys=OFF;",
+    )
+    .unwrap();
+    let tx = f.db.transaction().unwrap();
+    let err = super::give_back_after_rebuild(&tx, false).unwrap_err();
+    assert_eq!(err.code, ErrorCode::StorageCorrupt);
+    tx.rollback().unwrap();
+    assert_eq!(unread(&f), 1);
+    assert_eq!(visible(&f, FolderRole::Inbox).len(), 2);
+}
+
+#[test]
+fn partial_rebuild_recounts_owned_folders_without_inventing_server_counts() {
+    let mut f = setup(true);
+    let missing = id(&f, &f.inbox, 1);
+    let recovered = id(&f, &f.inbox, 3);
+    f.service
+        .schedule_deletion(
+            &[missing.clone(), recovered],
+            false,
+            now(),
+            Duration::zero(),
+        )
+        .unwrap();
+    f.db.execute(
+        "DELETE FROM message_deletions WHERE message_id=?1",
+        [missing],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE folders SET origin='local', synced_at='' WHERE id=?1",
+        [&f.inbox.folder_id],
+    )
+    .unwrap();
+    let tx = f.db.transaction().unwrap();
+    super::give_back_after_rebuild(&tx, true).unwrap();
+    tx.commit().unwrap();
+    let counts = |folder: &SyncTarget| {
+        f.db.query_row(
+            "SELECT unread_count,total_count,synced_at FROM folders WHERE id=?1",
+            [&folder.folder_id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(counts(&f.inbox), (2, 3, String::new()));
+    assert_eq!(counts(&f.trash), (2, 10, "2026-10-31T00:00:00.000Z".into()));
 }
 
 #[test]

@@ -97,6 +97,8 @@ pub struct SetFlagsArgs {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetEmailTagsArgs {
+    #[serde(default)]
+    pub undo_version: Option<String>,
     pub email_ids: Vec<String>,
     #[serde(default)]
     pub add_tag_ids: Vec<String>,
@@ -409,6 +411,83 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
+        "emails_move_batches" => Some(
+            async {
+                let args: WriteArgs<mailx_core::MoveBatchQuery> = parse_args(payload)?;
+                let result = ctx
+                    .run_core(move |core| core.move_batches(args.request))
+                    .await?;
+
+                to_json(result)
+            }
+            .await,
+        ),
+        "emails_move_details" => Some(
+            async {
+                let args: WriteArgs<mailx_core::MoveDetailQuery> = parse_args(payload)?;
+                let result = ctx
+                    .run_core(move |core| core.move_details(args.request))
+                    .await?;
+
+                to_json(result)
+            }
+            .await,
+        ),
+        "emails_claim_move_notice" => Some(
+            async {
+                let args: WriteArgs<mailx_core::MoveBatchKey> = parse_args(payload)?;
+                let result = ctx
+                    .run_core(move |core| core.claim_move_notice(args.request))
+                    .await?;
+
+                to_json(result)
+            }
+            .await,
+        ),
+        "emails_recheck_move" => Some(
+            async {
+                let args: WriteArgs<mailx_core::MoveOriginal> = parse_args(payload)?;
+                let result = ctx
+                    .run_core(move |core| core.recheck_move(args.request))
+                    .await?;
+
+                to_json(result)
+            }
+            .await,
+        ),
+        "emails_save_move_original" => Some(
+            async {
+                let args: WriteArgs<mailx_core::SaveMoveOriginal> = parse_args(payload)?;
+                let result = ctx
+                    .run_core(move |core| core.save_move_original(args.request))
+                    .await?;
+                ctx.on_badge_changed();
+                to_json(result)
+            }
+            .await,
+        ),
+        "emails_discard_move_flag" => Some(
+            async {
+                let args: WriteArgs<mailx_core::DiscardMoveFlag> = parse_args(payload)?;
+                let result = ctx
+                    .run_core(move |core| core.discard_move_flag(args.request))
+                    .await?;
+
+                to_json(result)
+            }
+            .await,
+        ),
+        "emails_clear_move_pin" => Some(
+            async {
+                let args: WriteArgs<mailx_core::MoveOriginal> = parse_args(payload)?;
+                let result = ctx
+                    .run_core(move |core| core.clear_move_pin(args.request))
+                    .await?;
+
+                to_json(result)
+            }
+            .await,
+        ),
         "emails_archive" => Some(
             async {
                 let args: ArchiveEmailsArgs = parse_args(payload)?;
@@ -462,6 +541,7 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                     ctx.run_core(move |core| {
                         core.set_email_tags(
                             &SetEmailTagsRequest {
+                                undo_version: args.undo_version,
                                 email_ids: args.email_ids,
                                 add_tag_ids: args.add_tag_ids,
                                 remove_tag_ids: args.remove_tag_ids,

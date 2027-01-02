@@ -15,6 +15,8 @@ pub(crate) mod encoded_word;
 pub mod filename;
 pub mod header_insights;
 pub(crate) mod mbox;
+mod move_recovery;
+pub use move_recovery::*;
 pub mod preview;
 pub mod print;
 pub mod render;
@@ -307,9 +309,18 @@ pub struct FolderOfflineStatus {
     /// Bytes of complete bodies kept for offline use in this folder.
     #[ts(type = "number")]
     pub bytes: u64,
-    /// Estimated bytes still to download (sum of known sizes of pending messages).
+    /// Known bytes of distinct pending full-message requests in this snapshot.
     #[ts(type = "number")]
     pub estimated_bytes: u64,
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub fetch_positions: u32,
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub network_requests: u32,
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub unknown_size_requests: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<OfflineFailureCount>>", optional)]
     pub failure_reasons: Vec<OfflineFailureCount>,
@@ -374,6 +385,18 @@ pub struct FolderOfflineEstimate {
     pub failed: u32,
     #[ts(type = "number")]
     pub estimated_bytes: u64,
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub fetch_positions: u32,
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub network_requests: u32,
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub unknown_size_requests: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<OfflineFailureCount>>", optional)]
+    pub failure_reasons: Vec<OfflineFailureCount>,
     /// Free space on the volume that holds the local data directory, when known.
     #[ts(type = "number | null")]
     pub disk_free_bytes: Option<u64>,
@@ -539,6 +562,10 @@ pub struct LocalFolderSave {
     pub copied_ids: Vec<String>,
     /// The scheduled deletion of the originals, when the user asked for it.
     pub deletion: Option<EmailDeletion>,
+    /// The copies committed but the requested deletion could not be scheduled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub deletion_failed: bool,
 }
 
 /// What an `.eml` / mbox import did. The batch can be undone as a whole.
@@ -1831,4 +1858,12 @@ mod tests {
             assert!(transient.is_retryable());
         }
     }
+}
+
+/// Per-attempt metadata from the MIME transport. The body worker owns
+/// scheduling, including credential renewal and source-wide backoff.
+#[derive(Default)]
+pub(crate) struct MimeAttempt {
+    pub retry_after: Option<std::time::Duration>,
+    pub refresh_auth: bool,
 }

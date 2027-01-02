@@ -1333,6 +1333,7 @@ impl BodyBenchFixture {
                 uid: item.uid,
                 message_id_header: Some(format!("graph-{}@example.test", message.uid)),
                 original_message_id: None,
+                provider_identity: None,
                 sent_identity_policy: "standard",
                 in_reply_to: None,
                 references_header: None,

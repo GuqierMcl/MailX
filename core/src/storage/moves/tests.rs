@@ -6,7 +6,7 @@ use serde_json::json;
 use tempfile::TempDir;
 use uuid::Uuid;
 
-use super::MoveLanding;
+use super::settlement::{Decision, Outcome};
 use crate::{
     accounts::{AccountService, sync_plan::tests::config},
     error::ErrorCode,
@@ -50,6 +50,7 @@ fn record(uid: u32, is_read: bool) -> MessageRecord {
         uid,
         message_id_header: Some(format!("message-{uid}@example.test")),
         original_message_id: None,
+        provider_identity: None,
         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
         in_reply_to: None,
         references_header: None,
@@ -199,7 +200,7 @@ fn schedule(f: &mut Fixture, ids: &[String], target: &str) -> super::ScheduledMo
 
 fn claim(f: &mut Fixture) -> Vec<super::PendingMove> {
     let account = f.inbox.account_id.clone();
-    let (due, abandoned) = f
+    let (due, abandoned, _) = f
         .service
         .claim_due_moves(&account, now() + Duration::seconds(6))
         .unwrap();
@@ -362,22 +363,17 @@ fn a_landed_move_keeps_the_local_id_and_replaces_a_copy_sync_stored_first() {
     .unwrap();
     let target = f.work.folder_id.clone();
     schedule(&mut f, std::slice::from_ref(&first), &target);
-    claim(&mut f);
-    // The header sync of the target already found the moved copy at UID 51.
-    let work = f.work.clone();
-    f.service
-        .store_message_batch(&work, &[record(51, false)], 51)
-        .unwrap();
-    f.service
-        .finish_moves(
-            &[MoveLanding {
-                message_id: first.clone(),
-                uid_validity: 20,
-                uid: 51,
-            }],
-            &[],
-        )
-        .unwrap();
+    let mut copy = record(1, false);
+    copy.uid = 51;
+    f.service.store_message_batch(&f.work, &[copy], 51).unwrap();
+    let row = confirmed_row(&mut f, 51);
+    assert!(matches!(
+        f.service
+            .storage_mut()
+            .settle_move(&row, Decision::Land(51))
+            .unwrap(),
+        Outcome::Confirmed(_)
+    ));
     let (folder, validity, uid, preview): (String, u32, u32, String) =
         f.db.query_row(
             "SELECT folder_id, uid_validity, uid, preview FROM messages WHERE id = ?1",
@@ -403,32 +399,57 @@ fn a_landed_move_keeps_the_local_id_and_replaces_a_copy_sync_stored_first() {
 }
 
 #[test]
-fn a_move_without_a_known_place_or_in_another_generation_becomes_a_tombstone() {
+fn a_move_without_a_known_place_or_in_another_generation_stays_isolated() {
     let mut f = setup();
     let first = id(&f, &f.inbox.clone(), 1);
     let third = id(&f, &f.inbox.clone(), 3);
     let target = f.work.folder_id.clone();
     schedule(&mut f, &[first.clone(), third.clone()], &target);
-    claim(&mut f);
-    f.service
-        .finish_moves(
-            &[MoveLanding {
-                message_id: third.clone(),
-                uid_validity: 99,
-                uid: 7,
-            }],
-            std::slice::from_ref(&first),
+    let mut rows = claim(&mut f);
+    for row in &mut rows {
+        row.target_uid_validity = Some(99);
+    }
+    let db = f.service.storage_mut();
+    assert!(
+        db.prepare_move_command(&mut rows, super::journal::Command::Move)
+            .unwrap()
+    );
+    assert_eq!(
+        db.save_move_receipts(
+            &mut rows,
+            &[
+                super::journal::Receipt::Unknown,
+                super::journal::Receipt::Target(7)
+            ]
         )
-        .unwrap();
+        .unwrap(),
+        [true, true]
+    );
+    assert_eq!(
+        db.settle_move(
+            &rows[0],
+            Decision::Verify {
+                reason: "no_mapping",
+                pending: true,
+                source_gone: false
+            }
+        )
+        .unwrap(),
+        Outcome::Pending
+    );
+    assert_eq!(
+        db.settle_move(&rows[1], Decision::Land(7)).unwrap(),
+        Outcome::Unresolved
+    );
     for message in [&first, &third] {
-        let state: String =
+        assert!(
             f.db.query_row(
-                "SELECT remote_state FROM messages WHERE id = ?1",
+                "SELECT id IN (SELECT message_id FROM message_move_resolutions) AND sync_link_state='detached' FROM messages WHERE id=?1",
                 [message],
-                |row| row.get(0),
+                |r| r.get::<_, bool>(0)
             )
-            .unwrap();
-        assert_eq!(state, "deleted");
+            .unwrap()
+        );
     }
     assert_eq!(listed(&f, &f.inbox), ["Subject 2"]);
     assert_eq!(listed(&f, &f.work), ["Subject 50"]);
@@ -441,22 +462,28 @@ fn refused_moves_are_given_back_after_the_limit_and_impossible_ones_at_once() {
     let second = id(&f, &f.inbox.clone(), 2);
     let target = f.work.folder_id.clone();
     schedule(&mut f, &[first.clone(), second.clone()], &target);
-    claim(&mut f);
-    for _ in 1..super::MAX_MOVE_ATTEMPTS {
-        assert_eq!(
-            f.service
-                .move_attempt_failed(std::slice::from_ref(&first))
-                .unwrap(),
-            0
-        );
-    }
+    let rows = claim(&mut f);
     assert_eq!(
         f.service
-            .move_attempt_failed(std::slice::from_ref(&first))
+            .storage_mut()
+            .settle_move(&rows[1], Decision::Return)
             .unwrap(),
-        1
+        Outcome::Returned
     );
-    assert_eq!(f.service.abandon_moves(&[second]).unwrap(), 1);
+    for attempt in 1..=super::MAX_MOVE_ATTEMPTS {
+        let row = claim(&mut f).pop().unwrap();
+        assert_eq!(
+            f.service
+                .storage_mut()
+                .settle_move(&row, Decision::Refused)
+                .unwrap(),
+            if attempt == super::MAX_MOVE_ATTEMPTS {
+                Outcome::Returned
+            } else {
+                Outcome::Retry
+            }
+        );
+    }
     assert_eq!(
         listed(&f, &f.inbox),
         ["Subject 1", "Subject 2", "Subject 3"]
@@ -493,17 +520,14 @@ fn flag_changes_wait_for_the_move_and_then_go_to_the_new_place() {
             .unwrap()
             .is_empty()
     );
-    claim(&mut f);
-    f.service
-        .finish_moves(
-            &[MoveLanding {
-                message_id: first.clone(),
-                uid_validity: 20,
-                uid: 51,
-            }],
-            &[],
-        )
-        .unwrap();
+    let row = confirmed_row(&mut f, 51);
+    assert!(matches!(
+        f.service
+            .storage_mut()
+            .settle_move(&row, Decision::Land(51))
+            .unwrap(),
+        Outcome::Confirmed(_)
+    ));
     let pending = f.service.pending_flag_changes(&account, 10).unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(
@@ -513,21 +537,51 @@ fn flag_changes_wait_for_the_move_and_then_go_to_the_new_place() {
 }
 
 #[test]
-fn moving_into_the_inbox_clears_the_local_archive_mark() {
+fn moving_into_the_inbox_clears_organization_only_after_landing() {
     let mut f = setup();
     let fifty = id(&f, &f.work.clone(), 50);
     f.db.execute(
         "INSERT INTO message_archives (account_id, mailbox_source_id, archive_key, archived_at)
-         VALUES (?1, ?2, 'm:message-50@example.test', '2026-10-30T00:00:00.000Z')",
-        params![f.inbox.account_id, f.inbox.mailbox_source_id],
+         VALUES (?1, ?2, 'i:'||?3, '2026-10-30T00:00:00.000Z')",
+        params![f.inbox.account_id, f.inbox.mailbox_source_id, fifty],
     )
     .unwrap();
     let target = f.inbox.folder_id.clone();
-    schedule(&mut f, &[fifty], &target);
+    let archived = |f: &Fixture| {
+        f.db.query_row("SELECT EXISTS(SELECT 1 FROM message_archives)", [], |r| {
+            r.get::<_, bool>(0)
+        })
+        .unwrap()
+    };
+    let batch = schedule(&mut f, std::slice::from_ref(&fifty), &target);
     assert_eq!(
         listed(&f, &f.inbox),
         ["Subject 1", "Subject 2", "Subject 3", "Subject 50"]
     );
+    assert!(archived(&f));
+    assert!(!f.service.get_email(&fifty).unwrap().summary.archived);
+    f.service.cancel_move(&batch.batch_id).unwrap();
+    assert!(archived(&f));
+    schedule(&mut f, std::slice::from_ref(&fifty), &target);
+    let row = claim(&mut f).pop().unwrap();
+    assert_eq!(
+        f.service
+            .storage_mut()
+            .settle_move(&row, Decision::Return)
+            .unwrap(),
+        Outcome::Returned
+    );
+    assert!(archived(&f));
+    schedule(&mut f, std::slice::from_ref(&fifty), &target);
+    let row = confirmed_row(&mut f, 51);
+    assert!(matches!(
+        f.service
+            .storage_mut()
+            .settle_move(&row, Decision::Land(51))
+            .unwrap(),
+        Outcome::Confirmed(_)
+    ));
+    assert!(!archived(&f));
 }
 
 #[test]
@@ -543,13 +597,22 @@ fn the_next_due_time_and_the_target_snapshot_are_kept() {
     );
     claim(&mut f);
     assert_eq!(f.service.next_move_due(&account).unwrap(), None);
-    f.service
-        .note_move_target(std::slice::from_ref(&first), 20, Some(51))
-        .unwrap();
-    // A retry keeps what the first attempt saw.
-    f.service
-        .note_move_target(std::slice::from_ref(&first), 20, Some(60))
-        .unwrap();
+    let mut rows = claim(&mut f);
+    rows[0].target_uid_validity = Some(20);
+    rows[0].target_uid_next = Some(51);
+    assert!(
+        f.service
+            .storage_mut()
+            .prepare_move_command(&mut rows, super::journal::Command::Move)
+            .unwrap()
+    );
+    rows[0].target_uid_next = Some(60);
+    assert!(
+        !f.service
+            .storage_mut()
+            .prepare_move_command(&mut rows, super::journal::Command::Move)
+            .unwrap()
+    );
     let due = claim(&mut f);
     assert_eq!(
         (due[0].target_uid_validity, due[0].target_uid_next),
@@ -590,6 +653,16 @@ fn a_copy_sync_stores_before_the_move_lands_is_not_new_mail() {
         .service
         .new_arrivals(&inbox, &[4], "2000-01-01T00:00:00.000Z")
         .unwrap();
+    assert_eq!(
+        arrivals.len(),
+        1,
+        "identical headers do not establish a move"
+    );
+    f.db.execute("UPDATE message_moves SET step='moved',method='move',attempt_id='receipt',receipt_uid=4,target_uid_validity=?1 WHERE message_id=?2",params![inbox.uid_validity,fifty]).unwrap();
+    let arrivals = f
+        .service
+        .new_arrivals(&inbox, &[4], "2000-01-01T00:00:00.000Z")
+        .unwrap();
     assert!(arrivals.is_empty());
 }
 
@@ -608,6 +681,10 @@ struct Pop3Fixture {
 }
 
 fn pop3_setup() -> Pop3Fixture {
+    pop3_fixture(None)
+}
+
+fn pop3_fixture(raw: Option<&[u8]>) -> Pop3Fixture {
     let directory = TempDir::new().unwrap();
     let secrets = Arc::new(MemorySecrets::default());
     let mut service = AccountService::open(directory.path(), secrets).unwrap();
@@ -665,7 +742,10 @@ fn pop3_setup() -> Pop3Fixture {
             crate::storage::sequenced::SequencedMessage {
                 message_id: first.clone(),
                 header: record(1, false),
-                body: None,
+                body: raw.map(|bytes| crate::storage::sequenced::SequencedBody {
+                    blob: service.body_blobs().put(bytes).unwrap(),
+                    rendered: crate::mail::render::render_stored(bytes, &first, false).unwrap(),
+                }),
                 body_failure: None,
             },
             now,
@@ -807,7 +887,7 @@ fn pop3_mail_moves_into_the_local_trash_at_once_and_keeps_its_row() {
             .unwrap();
     assert_eq!(queued, 0);
     let account = f.account_id.clone();
-    let (due, abandoned) = f
+    let (due, abandoned, _) = f
         .service
         .claim_due_moves(&account, now() + Duration::seconds(6))
         .unwrap();

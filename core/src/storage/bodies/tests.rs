@@ -103,6 +103,289 @@ fn v3_upgrade_preserves_headers_and_previous_migration_history() {
     );
 }
 
+const PINNED_MIME: &[u8] = b"Content-Type: text/plain\r\n\r\nkept offline";
+
+// Upstream withdrew the old rendering before rebuilding it. Through v90 this
+// left only 'fetching', and v91-93 recorded the id but not the task type.
+fn interrupted_pin(version: usize, moving: bool) -> (TempDir, StoredBlob) {
+    use crate::storage::migrations::{MIGRATIONS, apply};
+
+    let dir = TempDir::new().unwrap();
+    let mut db = Connection::open(dir.path().join("mailx.sqlite3")).unwrap();
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+    apply(&mut db, &MIGRATIONS[..version]).unwrap();
+    seed(&db);
+    let raw = BlobStore::open(dir.path())
+        .unwrap()
+        .put(PINNED_MIME)
+        .unwrap();
+    db.execute(
+        "INSERT INTO message_bodies(message_id,raw_sha256,raw_size,sanitizer_version,
+            links,remote_images_blocked,truncated,fetched_at)
+         VALUES ('message',?1,?2,0,'[]',0,0,'2026-10-19')",
+        params![raw.sha256, i64::try_from(raw.size).unwrap()],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE messages SET body_state='fetching',body_retention='pinned'",
+        [],
+    )
+    .unwrap();
+    if version >= 91 {
+        db.execute("INSERT INTO body_inflight VALUES ('message')", [])
+            .unwrap();
+        db.execute("UPDATE storage_perf_state SET legacy_fetching_swept=1", [])
+            .unwrap();
+    }
+    db.execute_batch(
+        "INSERT INTO folders(id,account_id,mailbox_source_id,remote_name,name,role,selectable,
+            attributes,unread_count,total_count,synced_at)
+         VALUES ('dest','account','source','Work','Work','other',1,'[]',1,1,'2026-10-19');",
+    )
+    .unwrap();
+    if moving {
+        db.execute_batch(
+            "INSERT INTO message_moves(message_id,batch_id,account_id,mailbox_source_id,folder_id,
+                uid_validity,uid,target_folder_id,due_at,started,created_at)
+             VALUES ('message','batch','account','source','folder',10,7,'dest','t',1,'t');",
+        )
+        .unwrap();
+    }
+    (dir, raw)
+}
+
+#[test]
+fn upstream_pin_reopens_only_verified_complete_originals() {
+    for version in [93, 90] {
+        for case in ["intact", "missing", "corrupt", "partial"] {
+            let (directory, raw) = interrupted_pin(version, false);
+            let blobs = BlobStore::open(directory.path()).unwrap();
+            let path = blobs.root.join(&raw.sha256[..2]).join(&raw.sha256);
+            match case {
+                "missing" => fs::remove_file(path).unwrap(),
+                "corrupt" => fs::write(path, vec![0; PINNED_MIME.len()]).unwrap(),
+                "partial" => {
+                    Connection::open(directory.path().join("mailx.sqlite3"))
+                        .unwrap()
+                        .execute("UPDATE message_bodies SET is_partial=1", [])
+                        .unwrap();
+                }
+                _ => {}
+            }
+            let mut store = Storage::open(directory.path()).unwrap();
+            if version < 91 {
+                assert_eq!(body_state(&store).0, "fetching");
+                assert!(store.sweep_legacy_fetching_bodies().unwrap());
+            }
+            assert!(!store.sweep_legacy_fetching_bodies().unwrap());
+            let id = store.body_identity("message").unwrap();
+            if case == "intact" {
+                assert_eq!(body_state(&store).0, "ready", "upstream v{version}");
+                let cached = store.body_cache(&id).unwrap().unwrap();
+                assert_eq!(store.blobs.read(&cached.raw).unwrap(), PINNED_MIME);
+                assert_eq!(cached.sanitizer_version, 0);
+            } else {
+                assert_eq!(body_state(&store).0, "missing", "v{version} {case}");
+                assert!(
+                    store.body_cache(&id).unwrap().is_none(),
+                    "v{version} {case}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn upstream_pin_retries_unavailable_file_without_blocking_open() {
+    let (dir, raw) = interrupted_pin(93, false);
+    let blobs = BlobStore::open(dir.path()).unwrap();
+    let path = blobs.root.join(&raw.sha256[..2]).join(&raw.sha256);
+    let held = dir.path().join("unavailable");
+    fs::rename(&path, &held).unwrap();
+    fs::create_dir(&path).unwrap();
+    let mut store = Storage::open(dir.path()).unwrap();
+    assert_eq!(body_state(&store).0, "fetching");
+    let sweep = store.prepare_legacy_body_sweep().unwrap().unwrap();
+    assert!(
+        !store
+            .finish_legacy_body_sweep(sweep.verify().unwrap())
+            .unwrap()
+    );
+    assert_eq!(body_state(&store).0, "fetching");
+    fs::remove_dir(&path).unwrap();
+    fs::rename(held, path).unwrap();
+    assert!(store.sweep_legacy_fetching_bodies().unwrap());
+    assert_eq!(body_state(&store).0, "ready");
+    assert_eq!(store.blobs.read(&raw).unwrap(), PINNED_MIME);
+}
+
+#[test]
+fn upstream_pin_slow_file_does_not_block_a_new_download_or_publish_over_it() {
+    use crate::{accounts::AccountService, secrets::test_support::MemorySecrets};
+    use std::time::{Duration, Instant};
+
+    let (dir, _) = interrupted_pin(90, false);
+    let service = AccountService::open(dir.path(), Arc::new(MemorySecrets::default())).unwrap();
+    let identity = service.storage().body_identity("message").unwrap();
+    let blobs = service.body_blobs();
+    let service = Arc::new(Mutex::new(service));
+    // Hold the file gate until the sweep has taken its own BlobStore clone.
+    // A new worker must still be able to register while verification waits.
+    let files = blobs.files.lock().unwrap();
+    let owners = Arc::strong_count(&blobs.files);
+    let background = service.clone();
+    let sweep =
+        std::thread::spawn(move || AccountService::sweep_legacy_fetching_bodies(&background));
+    let start = Instant::now();
+    loop {
+        if Arc::strong_count(&blobs.files) > owners
+            && let Ok(mut service) = service.try_lock()
+        {
+            assert!(service.storage_mut().body_begin_force(&identity).unwrap());
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "sweep kept the service locked"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    drop(files);
+    assert!(sweep.join().unwrap().unwrap());
+    let mut service = service.lock().unwrap();
+    assert_eq!(body_state(service.storage()).0, "fetching");
+    assert!(service.storage_mut().body_reset(&identity).unwrap());
+}
+
+#[test]
+fn upstream_pin_rechecks_the_reference_and_generation_before_publishing() {
+    let (dir, _) = interrupted_pin(90, false);
+    let mut store = Storage::open(dir.path()).unwrap();
+    for change in [
+        "INSERT INTO message_versions(message_id,content_version) VALUES('message',1)",
+        "UPDATE messages SET sync_link_state='detached'",
+        "UPDATE message_bodies SET raw_sha256=lower(hex(zeroblob(32)))",
+    ] {
+        let verified = store
+            .prepare_legacy_body_sweep()
+            .unwrap()
+            .unwrap()
+            .verify()
+            .unwrap();
+        store.db.execute(change, []).unwrap();
+        assert!(!store.finish_legacy_body_sweep(verified).unwrap());
+        assert_eq!(body_state(&store).0, "fetching");
+    }
+    // A second verification discovers that the replacement file is missing.
+    assert!(store.sweep_legacy_fetching_bodies().unwrap());
+    assert_eq!(body_state(&store).0, "missing");
+    assert!(!store.sweep_legacy_fetching_bodies().unwrap());
+}
+
+#[test]
+fn upstream_pin_recovery_does_not_revive_invalidated_content_or_take_over_a_live_fetch() {
+    let (dir, raw) = interrupted_pin(90, false);
+    let mut store = Storage::open(dir.path()).unwrap();
+    let verified = store
+        .prepare_legacy_body_sweep()
+        .unwrap()
+        .unwrap()
+        .verify()
+        .unwrap();
+    let stale = store.body_identity("message").unwrap();
+    store
+        .db
+        .execute(
+            "INSERT INTO message_content_pending VALUES ('message',1)",
+            [],
+        )
+        .unwrap();
+    let current = store.body_identity("message").unwrap();
+    assert_ne!(stale.content_version, current.content_version);
+    assert!(store.body_begin(&current).unwrap());
+    assert!(store.finish_legacy_body_sweep(verified).unwrap());
+    assert_eq!(body_state(&store).0, "fetching");
+    // Even a stale rebuild flag must not make the old version readable.
+    assert_eq!(
+        store
+            .db
+            .execute("UPDATE body_inflight SET rebuilding=1", [])
+            .unwrap(),
+        1
+    );
+    drop(store);
+    let store = Storage::open(dir.path()).unwrap();
+    assert_eq!(body_state(&store).0, "missing");
+    assert!(store.body_cache(&current).unwrap().is_none());
+    assert_eq!(store.blobs.read(&raw).unwrap(), PINNED_MIME);
+}
+
+#[test]
+fn upstream_pin_survives_move_isolation_before_background_repair() {
+    use crate::storage::moves::{
+        MoveMode,
+        journal::Step,
+        recovery::RecoveryKey,
+        settlement::{Decision, Outcome},
+    };
+
+    for (version, queued) in [(93, true), (90, true), (90, false)] {
+        let (dir, raw) = interrupted_pin(version, queued);
+        let mut store = Storage::open(dir.path()).unwrap();
+        if !queued {
+            store
+                .schedule_move(
+                    &["message".into()],
+                    "dest",
+                    MoveMode::All,
+                    Utc::now(),
+                    TimeDelta::zero(),
+                )
+                .unwrap();
+        }
+        let (mut due, _, _) = store.claim_due_moves("account", Utc::now()).unwrap();
+        let pending = due.pop().unwrap();
+        assert_eq!(
+            pending.progress.step,
+            if queued { Step::Unknown } else { Step::Unsent }
+        );
+        assert_eq!(
+            store
+                .settle_move(
+                    &pending,
+                    Decision::Verify {
+                        reason: "source_absent",
+                        pending: false,
+                        source_gone: true,
+                    }
+                )
+                .unwrap(),
+            Outcome::Unresolved
+        );
+        let key = RecoveryKey {
+            account: "account".into(),
+            batch: pending.progress.batch_id,
+            message: "message".into(),
+            version: store
+                .db
+                .query_row("SELECT result_version FROM message_move_batches", [], |r| {
+                    r.get(0)
+                })
+                .unwrap(),
+        };
+        if !queued {
+            assert!(store.verified_move_original(&key).is_err());
+            assert!(store.sweep_legacy_fetching_bodies().unwrap());
+        }
+        drop(store);
+        let store = Storage::open(dir.path()).unwrap();
+        assert!(store.body_identity("message").is_err());
+        let (reference, bytes) = store.verified_move_original(&key).unwrap();
+        assert_eq!(reference, raw);
+        assert_eq!(bytes, PINNED_MIME);
+    }
+}
+
 #[test]
 fn blobs_are_hashed_reused_bounded_and_not_referenced_by_partial_writes() {
     let directory = TempDir::new().unwrap();
@@ -1101,4 +1384,53 @@ fn blob_put_reuses_fresh_readonly_blob_without_failing() {
     fs::set_permissions(&path, original_perms).unwrap();
 
     assert_eq!(reused.unwrap(), reference);
+}
+
+#[test]
+fn interrupted_repair_preserves_the_old_file_until_an_exact_retry_wins() {
+    let dir = TempDir::new().unwrap();
+    let store = BlobStore::open(dir.path()).unwrap();
+    let raw = b"test contract";
+    let expected = store.put(raw).unwrap();
+    let shard = store.root.join(&expected.sha256[..2]);
+    let path = shard.join(&expected.sha256);
+    fs::write(&path, b"truncated").unwrap();
+    fs::write(
+        shard.join(format!(".mailx-blob-{}.tmp", Uuid::new_v4())),
+        b"interrupted",
+    )
+    .unwrap();
+    assert!(!store.verify_for_use(&expected).unwrap());
+    assert!(store.put_download(b"different", Some(&expected)).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"truncated");
+    std::thread::scope(|scope| {
+        let repair = || store.put_download(raw, Some(&expected)).unwrap();
+        let a = scope.spawn(repair);
+        let b = scope.spawn(repair);
+        assert_eq!(a.join().unwrap(), expected);
+        assert_eq!(b.join().unwrap(), expected);
+    });
+    assert_eq!(store.read(&expected).unwrap(), raw);
+    fs::remove_file(&path).unwrap();
+    assert!(!store.verify_for_use(&expected).unwrap());
+    store.put_download(raw, Some(&expected)).unwrap();
+    assert_eq!(store.read(&expected).unwrap(), raw);
+}
+
+#[test]
+fn failed_atomic_publication_returns_no_reference_and_is_retryable() {
+    for step in ["file_sync", "rename", "shard_sync"] {
+        let dir = TempDir::new().unwrap();
+        let store = BlobStore::open(dir.path()).unwrap();
+        let raw = b"contract";
+        store.inject_failure(step);
+        assert_eq!(
+            store.put(raw).unwrap_err().code,
+            ErrorCode::StorageUnavailable
+        );
+        let blob = store.put(raw).unwrap();
+        assert_eq!(store.read(&blob).unwrap(), raw);
+        let shard = store.root.join(&blob.sha256[..2]);
+        assert_eq!(fs::read_dir(shard).unwrap().count(), 1);
+    }
 }

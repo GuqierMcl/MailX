@@ -57,6 +57,9 @@ pub struct ReorderMailTagsRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetEmailTagsRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub undo_version: Option<String>,
     pub email_ids: Vec<String>,
     #[serde(default)]
     pub add_tag_ids: Vec<String>,

@@ -48,6 +48,7 @@ fn record(uid: u32, is_read: bool) -> MessageRecord {
         uid,
         message_id_header: Some(format!("message-{uid}@example.test")),
         original_message_id: None,
+        provider_identity: None,
         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
         in_reply_to: None,
         references_header: None,
@@ -307,7 +308,7 @@ fn unarchive_restores_the_inbox_row() {
 }
 
 #[test]
-fn archive_survives_a_uidvalidity_reset() {
+fn archive_never_jumps_to_an_unconfirmed_new_generation() {
     let mut f = setup(false);
     f.service.archive_messages(&[id(&f, &f.inbox, 1)]).unwrap();
     let reset = SyncTarget {
@@ -322,11 +323,8 @@ fn archive_survives_a_uidvalidity_reset() {
         .store_message_batch(&reset, &[record(1, false), record(2, true)], 2)
         .unwrap()
         .unwrap();
-    assert_eq!(list(&f, FolderRole::Inbox, None), ["Subject 2"]);
-    assert_eq!(
-        list(&f, FolderRole::Inbox, Some(ArchiveScope::Only)),
-        ["Subject 1"]
-    );
+    assert_eq!(list(&f, FolderRole::Inbox, None).len(), 2);
+    assert!(list(&f, FolderRole::Inbox, Some(ArchiveScope::Only)).is_empty());
 }
 
 #[test]

@@ -260,6 +260,9 @@ async fn round(
             }
         }
     }
+    super::move_checks::Reader::Ews(&mut client)
+        .run(shared, token)
+        .await?;
     Ok(failure.map_or(Outcome::Synced, Outcome::Partial))
 }
 
@@ -281,38 +284,8 @@ async fn list_and_store_folders(
 > {
     let folders = client.folders().await.map_err(error)?;
     let records = folder_records(&folders);
-    let account = token.account_id.clone();
-    let source = token.source.clone();
-    let requested = requested_folders.clone();
-    let (targets, preserved, listed) = with_store(shared, token, move |service| {
-        let shape = |folders: Vec<crate::mail::Folder>| {
-            let mut shape: Vec<_> = folders
-                .into_iter()
-                .map(|folder| {
-                    (
-                        folder.id,
-                        folder.parent_id,
-                        folder.name,
-                        folder.role,
-                        folder.selectable,
-                    )
-                })
-                .collect();
-            shape.sort_by(|a, b| a.0.cmp(&b.0));
-            shape
-        };
-        let before = shape(service.mail_folders(&account)?);
-        if !service.store_folders(&account, &source, &records)? {
-            return Err(AppError::new(ErrorCode::Conflict));
-        }
-        let listed = before != shape(service.mail_folders(&account)?);
-        Ok((
-            service.sync_folders_with_requested(&account, &source, &requested)?,
-            service.on_demand_mirror_folder_ids(&account, &source)?,
-            listed,
-        ))
-    })
-    .await?;
+    let (targets, preserved, listed) =
+        manager::store_proxy_folders(shared, token, records, requested_folders).await?;
     *last_folder_refresh = Some(Instant::now());
     let counts: HashMap<_, _> = folders
         .into_iter()
@@ -715,15 +688,12 @@ fn store_snapshot(
     }
     let cached = service.cached_uids(target)?;
     let cached_ids: HashSet<_> = cached.iter().map(|item| item.uid).collect();
-    let keys: Vec<_> = items
-        .iter()
-        .map(|item| (item.id.clone(), item.change_key.clone()))
-        .collect();
     let previous_highest =
         service.folder_seq_highest_uid(&target.folder_id, crate::mail::PROXY_GENERATION)?;
     let assigned = service
-        .ews_assign(target, &keys)?
+        .ews_observed(target, items.iter().map(observation))?
         .ok_or_else(|| AppError::new(ErrorCode::Conflict))?;
+    round.changed |= assigned.iter().any(|item| item.version_changed);
     // Only a complete enumeration proves a remote item disappeared. The
     // capped newest page says nothing about cached messages beyond it.
     let mut deleted_uids: HashSet<u32> = HashSet::new();
@@ -889,6 +859,26 @@ fn identifier(value: &str) -> Option<String> {
         .then(|| value.to_owned())
 }
 
+pub(super) fn observation(
+    item: &EwsItem,
+) -> (
+    &String,
+    &Option<String>,
+    crate::storage::exchange::Observation<'_>,
+) {
+    (
+        &item.id,
+        &item.change_key,
+        crate::storage::exchange::Observation {
+            subject: (!item.subject.is_empty()).then_some(item.subject.as_str()),
+            header: item.internet_message_id.as_deref().and_then(identifier),
+            preview: item.preview.as_deref().filter(|v| !v.is_empty()),
+            size: u32::try_from(item.size).ok().filter(|n| *n > 0),
+            attachments: item.has_attachments,
+        },
+    )
+}
+
 pub(super) fn message_record(uid: u32, item: &EwsItem, now: DateTime<Utc>) -> MessageRecord {
     let from_name = item.from.as_ref().and_then(|from| from.name.clone());
     let from_address = item
@@ -909,6 +899,7 @@ pub(super) fn message_record(uid: u32, item: &EwsItem, now: DateTime<Utc>) -> Me
         uid,
         message_id_header: item.internet_message_id.as_deref().and_then(identifier),
         original_message_id: None,
+        provider_identity: None,
         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
         in_reply_to,
         references_header: item
@@ -939,7 +930,7 @@ pub(super) fn message_record(uid: u32, item: &EwsItem, now: DateTime<Utc>) -> Me
         is_read: item.is_read,
         is_flagged: item.is_flagged,
         flags: flags(item),
-        has_attachment: item.has_attachments,
+        has_attachment: item.has_attachments.unwrap_or_default(),
         detected_category,
         is_code_candidate,
         list_unsubscribe: None,
@@ -1027,7 +1018,14 @@ pub(crate) async fn fetch_mime(
     item: &RemoteItem,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, ImapError> {
-    fetch_mime_bounded(plan, item, limit, None).await
+    fetch_mime_bounded(
+        plan,
+        item,
+        limit,
+        None,
+        &mut crate::mail::MimeAttempt::default(),
+    )
+    .await
 }
 
 pub(crate) async fn fetch_mime_bounded(
@@ -1035,6 +1033,7 @@ pub(crate) async fn fetch_mime_bounded(
     item: &RemoteItem,
     limit: usize,
     timeouts: Option<(std::time::Duration, std::time::Duration)>,
+    attempt: &mut crate::mail::MimeAttempt,
 ) -> Result<Option<Vec<u8>>, ImapError> {
     let connect = EwsClient::connect(&plan.route, &plan.endpoint, &plan.user, &plan.password);
     let mut client = match timeouts {
@@ -1044,7 +1043,7 @@ pub(crate) async fn fetch_mime_bounded(
             .map_err(error)?,
         None => connect.await.map_err(error)?,
     };
-    let mime = client.mime(&item.item_id, item.change_key.as_deref(), limit);
+    let mime = client.mime(&item.item_id, item.change_key.as_deref(), limit, attempt);
     let fetched = match timeouts {
         Some((_, fetch_timeout)) => tokio::time::timeout(fetch_timeout, mime)
             .await

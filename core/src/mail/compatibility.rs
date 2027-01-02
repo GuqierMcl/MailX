@@ -4,8 +4,32 @@
 //! names or private header fields. Implementations are selected from the actual
 //! IMAP endpoint, never from an account label or sender address.
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IdentityCapability {
+    Gmail,
+    EmailId,
+}
+
+/// Server metadata only. Never derived from mail headers or serialized to RPC.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) enum ProviderIdentity {
+    Gmail(u64),
+    EmailId(String),
+}
+
 /// A versioned interpretation of metadata returned by an IMAP endpoint.
 pub(crate) trait ProviderCompatibility: Send + Sync {
+    fn message_identity_capability(&self, capabilities: &[String]) -> Option<IdentityCapability> {
+        let has = |atom: &str| capabilities.iter().any(|c| c.eq_ignore_ascii_case(atom));
+        if self.uses_overlapping_label_folders() && has("X-GM-EXT-1") {
+            Some(IdentityCapability::Gmail)
+        } else if has("OBJECTID") {
+            Some(IdentityCapability::EmailId)
+        } else {
+            None
+        }
+    }
+
     /// Changes whenever stored header metadata needs to be fetched again.
     fn policy_key(&self) -> &'static str;
 

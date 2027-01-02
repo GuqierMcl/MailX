@@ -1352,6 +1352,21 @@ fn move_item_soap_request_and_response_parse_cleanly() {
         Some(("item-2".into(), Some("ck-2".into())))
     );
 
+    for fields in ["", r#"<t:ItemId Id=" "/>"#, "<t:ItemId/>"] {
+        let xml = success(
+            "MoveItem",
+            &format!("<m:Items><t:Message>{fields}</t:Message></m:Items>"),
+        );
+        assert_eq!(soap::parse_moved_item(xml.as_bytes()).unwrap(), None);
+    }
+    let duplicate = success(
+        "MoveItem",
+        r#"<m:Items><t:Message><t:ItemId Id="a"/><t:ItemId Id="b"/></t:Message></m:Items>"#,
+    );
+    assert!(matches!(
+        soap::parse_moved_item(duplicate.as_bytes()),
+        Err(EwsError::Protocol)
+    ));
     let empty_items_xml = success("MoveItem", "<m:Items/>");
     assert_eq!(
         soap::parse_moved_item(empty_items_xml.as_bytes()).unwrap(),
@@ -1392,4 +1407,36 @@ fn find_item_parses_mapi_replied_and_forwarded_properties_and_builds_response_up
     let fwd_update = soap::response_flags("item-1", false, true);
     assert!(fwd_update.contains("<t:Value>262</t:Value>"));
     assert!(fwd_update.contains("<t:Value>104</t:Value>"));
+}
+
+#[test]
+fn move_check_reads_exact_parent_only() {
+    let req = soap::get_parent("message");
+    assert!(req.contains("item:ParentFolderId"));
+    assert!(!req.contains("MimeContent") && !req.contains("item:Body"));
+    let xml = success(
+        "GetItem",
+        r#"<m:Items><t:Message><t:ItemId Id="message"/><t:ParentFolderId Id="work"/></t:Message></m:Items>"#,
+    );
+    assert_eq!(
+        soap::parse_parent(xml.as_bytes(), "message").unwrap(),
+        ("work".into(), None)
+    );
+    assert_eq!(
+        soap::parse_parent(xml.as_bytes(), "wrong"),
+        Err(EwsError::Protocol)
+    );
+    let keyed = xml.replace("Id=\"message\"", "Id=\"message\" ChangeKey=\"v2\"");
+    assert_eq!(
+        soap::parse_parent(keyed.as_bytes(), "message").unwrap(),
+        ("work".into(), Some("v2".into()))
+    );
+    let missing = success(
+        "GetItem",
+        r#"<m:Items><t:Message><t:ItemId Id="message"/></t:Message></m:Items>"#,
+    );
+    assert_eq!(
+        soap::parse_parent(missing.as_bytes(), "message"),
+        Err(EwsError::Protocol)
+    );
 }

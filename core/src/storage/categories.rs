@@ -438,8 +438,7 @@ fn recompute_all_auto_assignments_in_tx(
     };
     let sql = format!(
         "SELECT m.account_id, m.mailbox_source_id,
-                CASE WHEN COALESCE(m.message_id_header, '') <> ''
-                     THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END AS archive_key,
+                (SELECT archive_key FROM organization_keys WHERE message_id=m.id) AS archive_key,
                 m.from_address, m.subject
          {vis_folder}
            AND m.folder_id = ?1
@@ -507,10 +506,9 @@ pub(crate) fn clear_manual_overrides_for_sender_in_tx(
         "DELETE FROM message_category_overrides
          WHERE (account_id, mailbox_source_id, archive_key) IN (
              SELECT m.account_id, m.mailbox_source_id,
-                    CASE WHEN COALESCE(m.message_id_header, '') <> ''
-                         THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
+                    (SELECT archive_key FROM organization_keys WHERE message_id=m.id)
              FROM messages m
-             WHERE lower(m.from_address) = ?1 AND m.remote_state = 'present'
+             WHERE lower(m.from_address) = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
          )",
         [normalized_address],
     )?;
@@ -831,11 +829,10 @@ impl Storage {
 
         let mut lookup = tx.prepare_cached(
             "SELECT m.id, m.account_id, m.mailbox_source_id,
-                    CASE WHEN COALESCE(m.message_id_header, '') <> ''
-                         THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
+                    (SELECT archive_key FROM organization_keys WHERE message_id=m.id)
              FROM messages m
              JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-             WHERE m.id = ?1 AND m.remote_state = 'present'",
+             WHERE m.id = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)",
         )?;
         let mut read_prev = tx.prepare_cached(
             "SELECT category_id FROM message_category_overrides
@@ -882,11 +879,19 @@ impl Storage {
                 .query_row(params![&account_id, &source_id, &archive_key], |r| r.get(0))
                 .optional()?;
             let prev_cat = prev_raw.as_deref().and_then(MailCategory::from_db_str);
+            let version = super::organization::decide(
+                &tx,
+                &account_id,
+                &source_id,
+                &archive_key,
+                "category",
+                request.category.is_none(),
+            )?;
             previous_overrides.push(PreviousEmailCategoryOverride {
+                undo_version: Some(version.to_string()),
                 email_id: id.clone(),
                 category: prev_cat.clone(),
             });
-
             if prev_cat != request.category {
                 match &request.category {
                     Some(cat) => {
@@ -939,11 +944,10 @@ impl Storage {
         let tx = self.db.transaction()?;
         let mut lookup = tx.prepare_cached(
             "SELECT m.id, m.account_id, m.mailbox_source_id,
-                    CASE WHEN COALESCE(m.message_id_header, '') <> ''
-                         THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
+                    (SELECT archive_key FROM organization_keys WHERE message_id=m.id)
              FROM messages m
              JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-             WHERE m.id = ?1 AND m.remote_state = 'present'",
+             WHERE m.id = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)",
         )?;
         let mut upsert = tx.prepare_cached(
             "INSERT INTO message_category_overrides(
@@ -973,6 +977,26 @@ impl Storage {
             else {
                 continue;
             };
+            let version = entry
+                .undo_version
+                .as_deref()
+                .ok_or_else(|| AppError::new(ErrorCode::Conflict))?;
+            super::organization::verify(
+                &tx,
+                &account_id,
+                &source_id,
+                &archive_key,
+                "category",
+                version,
+            )?;
+            super::organization::decide(
+                &tx,
+                &account_id,
+                &source_id,
+                &archive_key,
+                "category",
+                entry.category.is_none(),
+            )?;
             match &entry.category {
                 Some(cat) if category_exists(&tx, cat)? => {
                     upsert.execute(params![

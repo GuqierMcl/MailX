@@ -452,6 +452,7 @@ impl MailxCore {
 
     pub fn delete_mail_tag(&self, id: &str, source: MailChangeSource) -> Result<(), AppError> {
         self.accounts()?.delete_mail_tag(id)?;
+        self.rethread_notify.notify_one();
         self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::MAIL_TAG, id, true);
         self.emit_tags_catalog_changed(source);
         Ok(())
@@ -527,6 +528,7 @@ impl MailxCore {
 
     pub fn delete_mail_category(&self, id: &str, source: MailChangeSource) -> Result<(), AppError> {
         self.accounts()?.delete_mail_category(id)?;
+        self.rethread_notify.notify_one();
         self.notify_e2ee_dirty(
             crate::e2ee_sync::model::record_kinds::MAIL_CATEGORY,
             id,
@@ -811,6 +813,9 @@ impl MailxCore {
         undo_token: Option<String>,
     ) {
         if effects.changed_count != 0 {
+            if !matches!(kind, MailStateChangeKind::Flags) {
+                self.rethread_notify.notify_one();
+            }
             self.events
                 .emit(&CoreEvent::MailStateChanged(MailStateChanged {
                     account_ids: effects.account_ids,

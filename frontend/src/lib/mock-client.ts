@@ -4567,6 +4567,13 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
     },
     onMoves: () => () => undefined,
+    moveBatches: async () => ({ batches: [], next: null }),
+    moveDetails: async () => ({ items: [], next: null }),
+    claimMoveNotice: async () => (false),
+    recheckMove: async () => (false),
+    saveMoveOriginal: async () => (null),
+    discardMoveFlag: async () => (false),
+    clearMovePin: async () => (false),
     async archiveEmails(emailIds, partial = false) {
       return changeArchive(emailIds, true, false, partial)
     },

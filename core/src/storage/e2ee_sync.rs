@@ -1451,45 +1451,52 @@ impl Storage {
     ) -> Result<Vec<SyncedMessageTagPayload>, AppError> {
         let backends = self.account_backend_map()?;
         let mut stmt = self.db.prepare(
-            "SELECT mt.account_id, substr(mt.archive_key, 3) AS message_id, mt.tag_id
-             FROM message_tags mt
-             WHERE mt.archive_key LIKE 'm:%'
-               AND length(mt.archive_key) > 2
-             ORDER BY mt.account_id ASC, message_id ASC, mt.tag_id ASC",
+            "SELECT account_id,mailbox_source_id,archive_key,tag_id FROM message_tags
+            ORDER BY account_id,mailbox_source_id,archive_key,tag_id",
         )?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut out: Vec<SyncedMessageTagPayload> = Vec::new();
-        for (account_id, message_id, tag_id) in rows {
+        let mut rows = stmt.query([])?;
+        let mut groups = BTreeMap::<_, std::collections::BTreeSet<String>>::new();
+        while let Some(row) = rows.next()? {
+            let (account, source, key, tag) = (
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            );
             if backends
-                .get(&account_id)
+                .get(&account)
                 .is_none_or(|b| b.backend == MailBackend::Local)
             {
                 continue;
             }
-            if let Some(last) = out.last_mut()
-                && last.account_id == account_id
-                && last.message_id == message_id
-            {
-                if !last.tag_ids.contains(&tag_id) {
-                    last.tag_ids.push(tag_id);
-                }
+            let header = if let Some(header) = key.strip_prefix("m:") {
+                let Some(owner) =
+                    super::organization::portable_owner(&self.db, &account, &source, header)?
+                else {
+                    continue;
+                };
+                if self.db.prepare_cached("SELECT EXISTS(SELECT 1 FROM organization_decisions
+                    WHERE account_id=?1 AND mailbox_source_id=?2 AND archive_key=?3 AND item='tag:'||?4 AND removed=1)")?
+                    .query_row(params![account,source,owner,tag],|r|r.get::<_,bool>(0))?{continue;}
+                header.to_owned()
             } else {
-                out.push(SyncedMessageTagPayload {
-                    account_id,
-                    message_id,
-                    tag_ids: vec![tag_id],
-                });
-            }
+                let Some(header) =
+                    super::organization::portable_header(&self.db, &account, &source, &key)?
+                else {
+                    continue;
+                };
+                header
+            };
+            groups.entry((account, header)).or_default().insert(tag);
         }
-        Ok(out)
+        Ok(groups
+            .into_iter()
+            .map(|((account_id, message_id), tags)| SyncedMessageTagPayload {
+                account_id,
+                message_id,
+                tag_ids: tags.into_iter().collect(),
+            })
+            .collect())
     }
 
     pub(crate) fn export_synced_sender_rules(
@@ -2890,7 +2897,13 @@ impl Storage {
             return Err(AppError::new(ErrorCode::NotFound));
         };
 
-        let archive_key = format!("m:{message_id}");
+        let archive_key = super::organization::portable_owner(
+            &self.db,
+            &payload.account_id,
+            &mailbox_source_id,
+            message_id,
+        )?
+        .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
         let mut valid_tag_ids = Vec::new();
         let mut seen_tags = std::collections::HashSet::new();
         for raw_tag_id in &payload.tag_ids {
@@ -2919,14 +2932,18 @@ impl Storage {
         }
 
         let tx = self.db.transaction()?;
-        tx.execute(
-            "DELETE FROM message_tags WHERE account_id = ?1 AND archive_key = ?2",
-            params![payload.account_id, archive_key],
+        Self::clear_portable_tags(
+            &tx,
+            &payload.account_id,
+            &mailbox_source_id,
+            &archive_key,
+            message_id,
         )?;
         for tag_id in &valid_tag_ids {
             tx.execute(
                 "INSERT OR IGNORE INTO message_tags(account_id, mailbox_source_id, archive_key, tag_id, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                 SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS(SELECT 1 FROM organization_decisions
+                    WHERE account_id=?1 AND mailbox_source_id=?2 AND archive_key=?3 AND item='tag:'||?4 AND local_only=1)",
                 params![payload.account_id, mailbox_source_id, archive_key, tag_id, now],
             )?;
         }
@@ -2943,11 +2960,36 @@ impl Storage {
         if trimmed.is_empty() {
             return Ok(());
         }
-        let archive_key = format!("m:{trimmed}");
-        self.db.execute(
-            "DELETE FROM message_tags WHERE account_id = ?1 AND archive_key = ?2",
-            params![account_id, archive_key],
-        )?;
+        let Some(source) = self
+            .db
+            .query_row(
+                "SELECT mailbox_source_id FROM accounts WHERE id=?1",
+                [account_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        else {
+            return Ok(());
+        };
+        if let Some(key) =
+            super::organization::portable_owner(&self.db, account_id, &source, trimmed)?
+        {
+            Self::clear_portable_tags(&self.db, account_id, &source, &key, trimmed)?;
+        }
+        Ok(())
+    }
+
+    fn clear_portable_tags(
+        db: &rusqlite::Connection,
+        account: &str,
+        source: &str,
+        key: &str,
+        header: &str,
+    ) -> Result<(), AppError> {
+        db.prepare_cached("DELETE FROM message_tags WHERE account_id=?1 AND mailbox_source_id=?2
+            AND (archive_key='m:'||?4 OR (archive_key=?3 AND NOT EXISTS(SELECT 1 FROM organization_decisions
+               WHERE account_id=?1 AND mailbox_source_id=?2 AND archive_key=?3 AND item='tag:'||message_tags.tag_id AND local_only=1)))")?
+            .execute(params![account,source,key,header])?;
         Ok(())
     }
 

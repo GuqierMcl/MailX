@@ -94,7 +94,7 @@ pub(crate) fn item(id: &str, now: DateTime<Utc>) -> EwsItem {
         is_replied: false,
         is_forwarded: false,
         size: 100,
-        has_attachments: false,
+        has_attachments: Some(false),
         preview: None,
         in_reply_to: None,
         references: None,
@@ -221,7 +221,7 @@ fn ews_polling_preserves_local_pending_flags_and_never_downloads_a_body() {
     assert!(!change.wanted);
     use super::super::writeback::Queue;
     let service = std::sync::Mutex::new(f.service);
-    service.finish(&change).unwrap();
+    assert_eq!(service.finish_many(&[change]).unwrap(), 1);
     assert!(
         service
             .lock()
@@ -914,4 +914,71 @@ fn ews_historical_supplement_does_not_fire_incoming_rules_or_new_mail() {
         .find(|m| m.subject == "Synthetic old-unread")
         .unwrap();
     assert!(!stored.is_read);
+}
+
+#[test]
+fn changed_metadata_without_a_change_key_retires_old_bytes() {
+    let mut f = fixture_with_ews(Some("https://synthetic.invalid/EWS/Exchange.asmx"));
+    let mut remote = item("same", f.now);
+    remote.change_key = None;
+    store(&mut f, std::slice::from_ref(&remote), false);
+    let first = emails(&f).remove(0);
+    let identity = f.service.body_identity(&first.id).unwrap();
+    let raw = b"Subject: Old\r\n\r\nfixed bytes";
+    let blob = f.service.body_blobs().put(raw).unwrap();
+    let rendered = crate::mail::render::render_stored(raw, &first.id, false).unwrap();
+    assert!(f.service.body_begin(&identity).unwrap());
+    assert!(f.service.body_commit(&identity, &blob, &rendered).unwrap());
+    assert!(f.service.offline_mark_pinned(&first.id).unwrap());
+    remote.is_read = !remote.is_read;
+    store(&mut f, std::slice::from_ref(&remote), false);
+    assert!(f.service.body_current(&identity).unwrap());
+    remote.size += 1048576;
+    remote.has_attachments = Some(true);
+    remote.subject = "Updated contract".into();
+    let changed = store(&mut f, std::slice::from_ref(&remote), false).changed;
+    let fresh = emails(&f).remove(0);
+    let current = f.service.body_current(&identity).unwrap();
+    let export = f.service.export_message_blob(&first.id).is_ok();
+    let source = f
+        .service
+        .storage()
+        .prepare_local_source(identity.clone())
+        .is_ok();
+    assert!(changed && !current && !export && !source);
+    assert_eq!(fresh.subject, remote.subject);
+    assert!(fresh.has_attachment);
+    let updated = f.service.body_identity(&first.id).unwrap();
+    store(&mut f, std::slice::from_ref(&remote), false);
+    assert!(f.service.body_current(&updated).unwrap());
+}
+
+#[test]
+fn omitted_attachment_evidence_does_not_revoke_a_verified_original() {
+    let mut f = fixture_with_ews(Some("https://synthetic.invalid/EWS/Exchange.asmx"));
+    let mut present = item("same", f.now);
+    present.has_attachments = Some(true);
+    let absent = EwsItem {
+        has_attachments: None,
+        ..present.clone()
+    };
+    let removed = EwsItem {
+        has_attachments: Some(false),
+        ..present.clone()
+    };
+    store(&mut f, std::slice::from_ref(&present), false);
+    let first = emails(&f).remove(0);
+    let identity = f.service.body_identity(&first.id).unwrap();
+    let raw=b"Subject: Same\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=contract.pdf\r\n\nexample";
+    let blob = f.service.body_blobs().put(raw).unwrap();
+    let rendered = crate::mail::render::render_stored(raw, &first.id, false).unwrap();
+    assert!(f.service.body_begin(&identity).unwrap());
+    assert!(f.service.body_commit(&identity, &blob, &rendered).unwrap());
+    assert!(f.service.offline_mark_pinned(&first.id).unwrap());
+    let changed = store(&mut f, std::slice::from_ref(&absent), false).changed;
+    let after_omission = f.service.body_current(&identity).unwrap();
+    let can_export = f.service.export_message_blob(&first.id).is_ok();
+    let fresh = emails(&f).remove(0);
+    let after_removal = store(&mut f, std::slice::from_ref(&removed), false).changed;
+    assert!(!changed && after_omission && can_export && fresh.has_attachment && after_removal);
 }

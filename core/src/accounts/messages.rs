@@ -221,19 +221,15 @@ pub(crate) fn spawn_category_backfill_with(
 }
 
 const RETHREAD_BATCH: usize = 64;
+const STEP_BUDGET: std::time::Duration = std::time::Duration::from_millis(15);
 
 /// Runs deferred post-startup maintenance and incremental backfills strictly
 /// sequentially through a single background task, yielding between short
 /// `<= 15 ms` writer-lock slices so interactive mutations and sync never face
 /// multi-worker lock stampedes.
 ///
-/// Sequence:
-/// 1. One-time startup catch-up: legacy `fetching` body sweep.
-/// 2. Category backfill (with throttled `MailStateChanged` announcements).
-/// 3. Recurring loop (re-run on `rethread_notify`):
-///    a. `message_thread_refs` backfill (`<= 15 ms` slices)
-///    b. Threading rebuild (`<= 15 ms` slices)
-///    c. Local FTS5 search index backfill (`<= 15 ms` slices)
+/// Organization and category repair runs first, followed by the legacy
+/// body sweep, threading, move cleanup and search indexing.
 pub(crate) fn spawn_background_maintenance(
     service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
     events: crate::events::Events,
@@ -243,7 +239,6 @@ pub(crate) fn spawn_background_maintenance(
     use crate::events::{CoreEvent, MailChangeSource, MailStateChangeKind, MailStateChanged};
 
     const PAUSE: std::time::Duration = std::time::Duration::from_millis(45);
-    const STEP_BUDGET: std::time::Duration = std::time::Duration::from_millis(15);
     const THREAD_REFS_BATCH: usize = 200;
     const SEARCH_BATCH: usize = 300;
     const CATEGORY_ANNOUNCE_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
@@ -251,8 +246,9 @@ pub(crate) fn spawn_background_maintenance(
 
     let weak = std::sync::Arc::downgrade(service);
     let task = runtime.spawn(async move {
-        // Stage 1: category backfill (resumes from cursor across restarts).
+        // Stage 1: organization and category backfill (resumes from cursor across restarts).
         {
+            let mut failures = 0u32;
             let mut updated = 0usize;
             let mut account_ids: Vec<String> = Vec::new();
             let mut announced = std::time::Instant::now();
@@ -279,12 +275,40 @@ pub(crate) fn spawn_background_maintenance(
                 };
                 let step = tokio::task::spawn_blocking(move || {
                     let mut service = super::lock_service(&service);
-                    service.category_backfill_step()
+                    service
+                        .category_backfill_step()
+                        .map_err(|err| (err.code, service.diagnostics.get()))
                 })
                 .await;
-                let Ok(Ok(step)) = step else {
-                    flush(&mut updated, &mut account_ids, &mut announced);
-                    break;
+                let step = match step {
+                    Ok(Ok(step)) => {
+                        failures = 0;
+                        step
+                    }
+                    Ok(Err((code, sink))) => {
+                        flush(&mut updated, &mut account_ids, &mut announced);
+                        let retrying = code == crate::ErrorCode::StorageUnavailable
+                            && failures < MAX_CONSECUTIVE_RETRIES;
+                        if let Some(sink) = sink {
+                            sink(
+                                crate::diagnostics::DiagnosticEvent::CategoryBackfillFailure {
+                                    code,
+                                    retrying,
+                                },
+                            );
+                        }
+                        if !retrying {
+                            break;
+                        }
+                        // Neither the service lock nor a SQLite transaction spans the delay.
+                        tokio::time::sleep(PAUSE * (1 << failures)).await;
+                        failures += 1;
+                        continue;
+                    }
+                    Err(_) => {
+                        flush(&mut updated, &mut account_ids, &mut announced);
+                        break;
+                    }
                 };
                 let crate::storage::category_backfill::CategoryBackfillStep {
                     finished,
@@ -314,18 +338,15 @@ pub(crate) fn spawn_background_maintenance(
         loop {
             let mut stage_failed = false;
 
-            // Stage 2: one-time deferred sweep of pre-0091 `fetching` rows
-            // (O(1) no-op once swept; inside the retry loop so transient errors retry).
+            // Stage 2: deferred pre-0091 sweep and any unavailable pins. Changed
+            // references and transient I/O use the existing bounded backoff.
             if let Some(service) = weak.upgrade() {
                 let swept = tokio::task::spawn_blocking(move || {
-                    let mut service = super::lock_service(&service);
-                    service.sweep_legacy_fetching_bodies()
+                    AccountService::sweep_legacy_fetching_bodies(&service)
                 })
                 .await;
-                match swept {
-                    Ok(Ok(true)) => tokio::time::sleep(PAUSE).await,
-                    Ok(Ok(false)) => {}
-                    _ => stage_failed = true,
+                if !matches!(swept, Ok(Ok(true))) {
+                    stage_failed = true;
                 }
             } else {
                 return;
@@ -389,6 +410,56 @@ pub(crate) fn spawn_background_maintenance(
                 }));
             }
 
+            // A tag, reminder or other shared reference may have been the
+            // final owner of a now-invalid source. Announce only committed exits.
+            let mut cursor = String::new();
+            loop {
+                let Some(service) = weak.upgrade() else {
+                    return;
+                };
+                let step = tokio::task::spawn_blocking(move || {
+                    super::lock_service(&service)
+                        .storage_mut()
+                        .release_unlinked_moves(&cursor, STEP_BUDGET)
+                })
+                .await;
+                let Ok(Ok((next, changed))) = step else {
+                    stage_failed = true;
+                    break;
+                };
+                for account in changed {
+                    events.emit(&CoreEvent::Moves(crate::MessagesMoved::refresh(account)));
+                }
+                let Some(next) = next else { break };
+                cursor = next;
+                tokio::time::sleep(PAUSE).await;
+            }
+
+            // Expire only inactive batches after their notice was consumed.
+            let mut after = String::new();
+            loop {
+                let Some(service) = weak.upgrade() else {
+                    return;
+                };
+                let step = tokio::task::spawn_blocking(move || {
+                    super::lock_service(&service)
+                        .storage_mut()
+                        .trim_move_history(&after)
+                })
+                .await;
+                match step {
+                    Ok(Ok(Some(next))) => {
+                        after = next;
+                        tokio::time::sleep(PAUSE).await;
+                    }
+                    Ok(Ok(None)) => break,
+                    _ => {
+                        stage_failed = true;
+                        break;
+                    }
+                }
+            }
+
             // Stage 5: local FTS5 search index backfill (time-budgeted).
             loop {
                 let Some(service) = weak.upgrade() else {
@@ -435,8 +506,19 @@ pub(crate) fn spawn_background_maintenance(
 }
 
 impl AccountService {
-    pub(crate) fn sweep_legacy_fetching_bodies(&mut self) -> Result<bool, AppError> {
-        self.storage.sweep_legacy_fetching_bodies()
+    pub(crate) fn sweep_legacy_fetching_bodies(
+        service: &std::sync::Mutex<Self>,
+    ) -> Result<bool, AppError> {
+        let sweep = super::lock_service(service)
+            .storage
+            .prepare_legacy_body_sweep()?;
+        let Some(sweep) = sweep else {
+            return Ok(true);
+        };
+        let verified = sweep.verify()?;
+        super::lock_service(service)
+            .storage
+            .finish_legacy_body_sweep(verified)
     }
 
     pub(crate) fn thread_refs_backfill_step(
@@ -477,6 +559,9 @@ impl AccountService {
     pub(crate) fn category_backfill_step(
         &mut self,
     ) -> Result<crate::storage::category_backfill::CategoryBackfillStep, AppError> {
+        if let Some(step) = self.storage.repair_organization(STEP_BUDGET)? {
+            return Ok(step);
+        }
         self.storage
             .category_backfill_step(crate::storage::category_backfill::BATCH)
     }
@@ -1463,20 +1548,18 @@ impl AccountService {
     }
 
     pub(crate) fn pending_flag_changes(
-        &self,
+        &mut self,
         account_id: &str,
         limit: usize,
     ) -> Result<Vec<crate::storage::PendingChange>, AppError> {
         self.storage.pending_changes(account_id, limit)
     }
 
-    pub(crate) fn finish_flag_change(
-        &mut self,
-        message_id: &str,
-        flag: crate::storage::Flag,
-        sent: bool,
+    pub(crate) fn flag_change_current(
+        &self,
+        change: &crate::storage::PendingChange,
     ) -> Result<bool, AppError> {
-        self.storage.finish_change(message_id, flag, sent)
+        self.storage.flag_change_current(change)
     }
 
     pub(crate) fn finish_flag_changes(
@@ -1486,14 +1569,6 @@ impl AccountService {
         self.storage.finish_changes(changes)
     }
 
-    pub(crate) fn retry_flag_change(
-        &mut self,
-        message_id: &str,
-        flag: crate::storage::Flag,
-    ) -> Result<(), AppError> {
-        self.storage.retry_change(message_id, flag)
-    }
-
     pub(crate) fn retry_flag_changes(
         &mut self,
         changes: &[crate::storage::PendingChange],
@@ -1501,8 +1576,11 @@ impl AccountService {
         self.storage.retry_changes(changes)
     }
 
-    pub(crate) fn mark_folder_unflaggable(&mut self, folder_id: &str) -> Result<usize, AppError> {
-        self.storage.mark_folder_unflaggable(folder_id)
+    pub(crate) fn mark_folder_unflaggable(
+        &mut self,
+        changes: &[crate::storage::PendingChange],
+    ) -> Result<usize, AppError> {
+        self.storage.mark_folder_unflaggable(changes)
     }
 
     pub(crate) fn mark_folder_flaggable(&mut self, folder_id: &str) -> Result<(), AppError> {

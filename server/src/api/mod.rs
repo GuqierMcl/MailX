@@ -1832,6 +1832,7 @@ async fn emails_get(
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct PrepareBodyBody {
+    move_batch: Option<mailx_core::MoveBatchKey>,
     #[serde(default)]
     load_remote_images: bool,
     #[serde(default)]
@@ -1869,6 +1870,23 @@ async fn emails_prepare_body(
             Err(_) => return api_err(StatusCode::BAD_REQUEST, AppError::validation("request")),
         }
     };
+
+    if let Some(batch) = args.move_batch {
+        if args.expected_revision.is_some() || args.translation.is_some() || args.load_remote_images
+        {
+            return api_err(StatusCode::BAD_REQUEST, AppError::validation("request"));
+        }
+        let original = mailx_core::MoveOriginal { email_id, batch };
+        return match runtime
+            .body_store
+            .prepare_move(body_session, &runtime.core, original)
+            .await
+        {
+            Ok(prepared) => api_ok(prepared),
+            Err(RequestError::Auth(err)) => auth_err_response(err),
+            Err(RequestError::App(err)) => api_err(StatusCode::NOT_FOUND, err),
+        };
+    }
 
     if let Some(rev) = args.expected_revision {
         return match runtime

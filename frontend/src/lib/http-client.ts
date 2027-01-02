@@ -892,10 +892,10 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
     // --- SSE Resync & Isolated Body Sandbox ---
     onResync: (listener) => sse.subscribe<unknown>(HOST_EVENTS.resync, () => listener()),
     onInboxBodiesCached: (listener) => sse.subscribe<string[]>('mailx://inbox-bodies-cached', listener),
-    prepareBody: (emailId, loadRemoteImages = false, translation) =>
+    prepareBody: (emailId, loadRemoteImages = false, translation, moveBatch) =>
       requestJson<{ documentToken: string }>(`/api/v1/emails/${encodeURIComponent(emailId)}/body/prepare`, {
         method: 'POST',
-        body: JSON.stringify(translation ? { loadRemoteImages, translation } : { loadRemoteImages }),
+        body: JSON.stringify(moveBatch ? { moveBatch } : { loadRemoteImages, translation }),
       }),
     printEmails: (items) => rpc<{ printToken: string }>('emails_print', { items }),
     releaseBody: (emailId, documentToken) =>

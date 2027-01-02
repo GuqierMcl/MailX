@@ -148,6 +148,7 @@ impl Fixture {
                 uid: index as u32 + 1,
                 message_id_header: Some(format!("{account}-{folder}-{index}@example.test")),
                 original_message_id: None,
+                provider_identity: None,
                 sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
                 in_reply_to: None,
                 references_header: None,
@@ -715,6 +716,7 @@ impl Fixture {
                         Into::into,
                     )),
                     original_message_id: None,
+                    provider_identity: None,
                     sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
                     in_reply_to: None,
                     references_header: None,
@@ -1296,6 +1298,7 @@ fn overview_lists_attach_tags_and_snoozes() {
     f.service
         .set_email_tags(
             &crate::mail::SetEmailTagsRequest {
+                undo_version: None,
                 email_ids: ids.clone(),
                 add_tag_ids: vec![tag.id.clone()],
                 remove_tag_ids: vec![],

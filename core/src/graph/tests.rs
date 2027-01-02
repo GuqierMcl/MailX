@@ -371,13 +371,25 @@ async fn delta_sync_handles_upserts_removed_410_reset_and_bounded_mime_streaming
     ));
 
     let raw = client
-        .fetch_mime("m-1", 4096, &mut KeptConnection::default())
+        .fetch_mime(
+            "m-1",
+            4096,
+            &mut KeptConnection::default(),
+            None,
+            &mut crate::mail::MimeAttempt::default(),
+        )
         .await
         .unwrap();
     assert!(raw.ends_with(b"Body!"));
     assert!(matches!(
         client
-            .fetch_mime("m-big", 512, &mut KeptConnection::default())
+            .fetch_mime(
+                "m-big",
+                512,
+                &mut KeptConnection::default(),
+                None,
+                &mut crate::mail::MimeAttempt::default()
+            )
             .await,
         Err(GraphError::TooLarge)
     ));
@@ -759,6 +771,7 @@ async fn graph_storage_e2ee_sync_route_update_and_writeback_round_work_end_to_en
         uid,
         message_id_header: Some(format!("{subject}@example.com")),
         original_message_id: None,
+        provider_identity: None,
         sent_identity_policy: "standard",
         in_reply_to: None,
         references_header: None,
@@ -1521,4 +1534,32 @@ async fn fetch_filtered_messages_falls_back_on_inefficient_filter_and_degrades_o
         .await
         .unwrap();
     assert!(degraded.is_none());
+}
+
+#[tokio::test]
+async fn move_check_reads_location_and_version_for_the_exact_identifier() {
+    let (base, requests) = spawn_mock_graph(|r, _| {
+        assert_eq!(r.method, "GET");
+        assert!(r.path.ends_with("?$select=id,parentFolderId,changeKey"));
+        if r.path.contains("gone") {
+            MockReply::empty(404)
+        } else {
+            MockReply::json(
+                200,
+                json!({"id":"id/one","parentFolderId":"work","changeKey":"version"}),
+            )
+        }
+    })
+    .await;
+    let client = GraphClient::from_plan(&test_plan(base));
+    assert_eq!(
+        client.item_parent("id/one").await.unwrap(),
+        Some(("work".into(), Some("version".into())))
+    );
+    assert!(matches!(
+        client.item_parent("wrong").await,
+        Err(GraphError::Protocol)
+    ));
+    assert_eq!(client.item_parent("gone").await.unwrap(), None);
+    assert_eq!(requests.lock().unwrap().len(), 3);
 }

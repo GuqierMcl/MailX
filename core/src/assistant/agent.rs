@@ -1191,6 +1191,7 @@ fn summarize(
                 .tag_restores
                 .iter()
                 .map(|entry| TagRestore {
+                    undo_version: Some(entry.undo_version.clone()),
                     email_id: entry.email_id.clone(),
                     add_tag_ids: entry.add_tag_ids.clone(),
                     remove_tag_ids: entry.remove_tag_ids.clone(),

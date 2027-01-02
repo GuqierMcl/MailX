@@ -32,7 +32,7 @@ use crate::{
     },
     net::http::{HttpConnection, KeptConnection},
     settings::OfflineWindow,
-    storage::bodies::{BlobStore, BodyIdentity, CachedBody},
+    storage::bodies::{BlobStore, BodyIdentity, CachedBody, StoredBlob},
     sync::{
         diagnostics::{account_alias, message_alias},
         sign_in::SignInFor,
@@ -40,6 +40,7 @@ use crate::{
 };
 
 mod offline;
+mod registry;
 
 type Outcome = Result<(), AppError>;
 type Waiter = watch::Receiver<Option<FlightOutcome>>;
@@ -99,6 +100,16 @@ enum ReadMode {
     },
 }
 
+// The refresh and ordinary slots can coexist. Only the owner of the
+// outstanding SQLite transition may undo it when leaving the registry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyClaim {
+    Waiting,
+    Downloading,
+    Preserving,
+    Rebuilding,
+}
+
 #[derive(Clone)]
 struct Token {
     id: Uuid,
@@ -107,7 +118,9 @@ struct Token {
     warm_only: bool,
     force_reload: bool,
     force_full: bool,
-    preserve_ready_cache: bool,
+    claim: BodyClaim,
+    repair: Option<StoredBlob>,
+    content: Option<registry::DownloadKey>,
     offline: bool,
     /// Set to false when the offline cache is cleared while a flight shared
     /// with a foreground reader is still running: the reader gets its body
@@ -119,10 +132,28 @@ type OfflineWakeHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 struct Flight {
     token: Token,
-    cached: bool,
     interruptible: bool,
     result: watch::Sender<Option<FlightOutcome>>,
     abort: AbortHandle,
+}
+
+impl Flight {
+    fn release_claim(&self, service: &mut AccountService, current: &BodyIdentity) -> Outcome {
+        let mut original = self.token.identity.clone();
+        // A credentials restart changes the revision, not the stored original.
+        original.account_revision = current.account_revision;
+        if !original.same_message(current) {
+            return Ok(());
+        }
+        match self.token.claim {
+            BodyClaim::Downloading => {
+                service.body_reset(current)?;
+            }
+            BodyClaim::Rebuilding => service.storage_mut().interrupt_body_rebuild(current)?,
+            BodyClaim::Preserving | BodyClaim::Waiting => {}
+        }
+        Ok(())
+    }
 }
 
 struct OfflineWorker {
@@ -171,7 +202,8 @@ impl Default for SessionTiming {
 
 #[derive(Default)]
 struct Flights {
-    messages: HashMap<String, Flight>,
+    messages: registry::Registry,
+    backoff: HashMap<(String, String), (Instant, Duration)>,
     accounts: HashMap<String, Arc<Semaphore>>,
     idle_sessions: HashMap<String, IdleBodySession>,
     /// The same for accounts that read bodies over Microsoft Graph.
@@ -308,6 +340,8 @@ struct Shared {
     /// Newly cached/pinned message IDs per account waiting for the next
     /// `CoreEvent::OfflineDownload` emit.
     offline_cached_ids: Mutex<HashMap<String, Vec<String>>>,
+    #[cfg(test)]
+    before_reuse: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
     connector: Mutex<Option<TestConnector>>,
     #[cfg(test)]
@@ -624,6 +658,8 @@ impl BodyManager {
                 offline_wake: Mutex::new(None),
                 offline_cached_ids: Mutex::new(HashMap::new()),
                 #[cfg(test)]
+                before_reuse: Mutex::new(None),
+                #[cfg(test)]
                 connector: Mutex::new(None),
                 #[cfg(test)]
                 ews_fetcher: Mutex::new(None),
@@ -692,6 +728,50 @@ impl BodyManager {
         self
     }
 
+    /// A committed move can detach a position while its reader still owns
+    /// the account semaphore. Release only tasks whose durable identity expired.
+    pub(crate) fn retire_moved(&self, account: &str) {
+        let Ok(flights) = self.shared.flights.lock() else {
+            return;
+        };
+        if !flights
+            .messages
+            .values()
+            .any(|f| f.token.identity.account_id == account)
+        {
+            return;
+        }
+        drop(flights);
+        let shared = self.shared.clone();
+        let account = account.to_owned();
+        self.runtime.spawn_blocking(move || {
+            let Some(service) = shared.service.upgrade() else {
+                return;
+            };
+            let service = crate::accounts::lock_service(&service);
+            let Ok(mut flights) = shared.flights.lock() else {
+                return;
+            };
+            let stale_tasks = flights
+                .messages
+                .values()
+                .filter(|f| {
+                    f.token.identity.account_id == account
+                        && matches!(service.body_current(&f.token.identity), Ok(false))
+                })
+                .map(|f| f.token.id)
+                .collect::<Vec<_>>();
+            for task in stale_tasks {
+                if let Some(flight) = flights.messages.finish(task) {
+                    flight.abort.abort();
+                    flight
+                        .result
+                        .send_replace(Some(FlightOutcome::Err(stale())));
+                }
+            }
+        });
+    }
+
     pub(crate) async fn fetch(&self, id: String) -> Result<EmailDetail, AppError> {
         self.fetch_with_mode(id, ReadMode::Foreground).await
     }
@@ -713,6 +793,7 @@ impl BodyManager {
                 };
                 let can_abort = flights.messages.get(&message_id).is_some_and(|flight| {
                     flight.token.force_full
+                        && flight.token.claim != BodyClaim::Rebuilding
                         && !flight.token.offline
                         && !flight.token.force_reload
                         && flight.result.receiver_count() == 0
@@ -722,9 +803,7 @@ impl BodyManager {
                     flight
                         .result
                         .send_replace(Some(FlightOutcome::Err(AppError::new(ErrorCode::Conflict))));
-                    if !flight.token.preserve_ready_cache {
-                        let _ = service.body_reset(&flight.token.identity);
-                    }
+                    let _ = flight.release_claim(&mut service, &flight.token.identity);
                 }
             })
             .await;
@@ -1169,7 +1248,12 @@ impl BodyManager {
             .flights
             .lock()
             .ok()
-            .and_then(|flights| flights.messages.get(email_id).map(|flight| flight.cached))
+            .and_then(|flights| {
+                flights
+                    .messages
+                    .get(email_id)
+                    .map(|flight| flight.token.claim == BodyClaim::Rebuilding)
+            })
             .unwrap_or(false)
     }
 
@@ -1510,24 +1594,16 @@ impl BodyManager {
         flights.offline_quarantined.remove(account_id);
         flights.close_idle(account_id);
         flights.prefetch_skipped.remove(account_id);
-        let ids: Vec<_> = flights
-            .messages
-            .iter()
-            .filter(|(_, f)| f.token.identity.account_id == account_id)
-            .map(|(id, _)| id.clone())
-            .collect();
         let mut failure = None;
-        for id in ids {
-            let Some(flight) = flights.messages.remove(&id) else {
-                continue;
-            };
+        for flight in flights.messages.take_account(account_id) {
+            let id = flight.token.identity.message_id.clone();
             flight.abort.abort();
             // The current identity may have a new revision. Reset only the
             // exact message registered by the removed old flight; a new flight
             // cannot begin while service and flights are held.
             match service.body_identity(&id) {
                 Ok(identity) => {
-                    if let Err(error) = service.body_reset(&identity) {
+                    if let Err(error) = flight.release_claim(service, &identity) {
                         failure = Some(error);
                     }
                 }
@@ -1561,16 +1637,12 @@ impl BodyManager {
         flights.account_offline_windows.remove(account_id);
         flights.close_idle(account_id);
         flights.prefetch_skipped.remove(account_id);
-        flights.messages.retain(|_, flight| {
-            if flight.token.identity.account_id != account_id {
-                return true;
-            }
+        for flight in flights.messages.take_account(account_id) {
             flight.abort.abort();
             flight
                 .result
                 .send_replace(Some(FlightOutcome::Err(stale())));
-            false
-        });
+        }
     }
 }
 
@@ -1628,6 +1700,30 @@ fn register(
     let service_arc = shared.service.upgrade().ok_or_else(internal)?;
     let mut service = crate::accounts::lock_service(&service_arc);
     let identity = service.body_identity(id)?;
+    // A valid rendering alone can serve the reader. Operations promising
+    // the entire message must prove the bytes, even for a ready cache.
+    let mut repair = None;
+    if matches!(mode, ReadMode::Full | ReadMode::Offline { .. })
+        && let Some(raw) = service.storage().body_raw(&identity)?
+        && !service.body_is_partial(&identity)?
+    {
+        let blobs = service.body_blobs();
+        drop(service);
+        let good = blobs.verify_for_use(&raw)?;
+        service = crate::accounts::lock_service(&service_arc);
+        if service.storage().body_raw(&identity)?.as_ref() != Some(&raw) {
+            return Err(stale());
+        }
+        if !good {
+            if !service.body_can_refetch_remote(&identity)? {
+                let (_, rx) = watch::channel(Some(FlightOutcome::PreservedFailure(
+                    BodyFailureCode::Corrupt,
+                )));
+                return Ok(Some((rx, false)));
+            }
+            repair = Some(raw);
+        }
+    }
     let backend = diagnostic_backend(&service, &identity.account_id);
     let diagnostic_mode = match mode {
         ReadMode::Foreground | ReadMode::Full | ReadMode::ForceReload => BodyFetchMode::Foreground,
@@ -1686,7 +1782,8 @@ fn register(
             .effective_offline_window(&identity.account_id)
             .is_enabled()
             || flights.messages.values().any(|flight| {
-                !flight.cached && flight.token.identity.account_id == identity.account_id
+                flight.token.claim != BodyClaim::Rebuilding
+                    && flight.token.identity.account_id == identity.account_id
             })
         {
             return Err(AppError::new(ErrorCode::Conflict));
@@ -1734,13 +1831,14 @@ fn register(
             flight
                 .result
                 .send_replace(Some(FlightOutcome::Err(AppError::new(ErrorCode::Conflict))));
-            service.body_reset(&flight.token.identity)?;
+            flight.release_claim(&mut service, &flight.token.identity)?;
         }
     }
     if matches!(mode, ReadMode::Foreground | ReadMode::CachedOnly)
-        && flights.messages.get(id).is_some_and(|flight| {
-            flight.token.offline && flight.token.identity.same_message(&identity)
-        })
+        && flights
+            .messages
+            .get(id)
+            .is_some_and(|flight| flight.token.identity.same_message(&identity))
         && let Some(cached) = service.body_cache(&identity)?
         && cached.sanitizer_version == SANITIZER_VERSION
     {
@@ -1762,28 +1860,33 @@ fn register(
         }
         return Ok(Some((rx, false)));
     }
-    if let Some(flight) = flights.messages.get_mut(id)
+    let prefer_partial = mode == ReadMode::Foreground
+        && matches!(backend, DiagnosticBackend::Imap)
+        && imap::prefer_partial(identity.size, identity.has_attachment);
+    if prefer_partial
+        && flights
+            .messages
+            .get(id)
+            .is_some_and(|f| f.interruptible && f.token.force_full)
+    {
+        interrupt_prefetch(&mut service, &mut flights, id)?;
+    }
+    if let Some(flight) = flights.messages.lookup(id, force_reload)
         && flight.token.identity.same_message(&identity)
     {
         if mode == ReadMode::CachedOnly {
-            if flight.token.preserve_ready_cache {
+            if flight.token.claim == BodyClaim::Preserving {
                 let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
                 drop(tx);
                 return Ok(Some((rx, false)));
             }
-            if !flight.cached {
+            if flight.token.claim != BodyClaim::Rebuilding {
                 return Err(stale());
             }
             flight.interruptible = false;
             return Ok(Some((flight.result.subscribe(), flight.token.prefetch)));
         }
-        let can_join = if force_reload {
-            flight.token.force_reload
-                || (flight.token.force_full && !flight.token.prefetch && !flight.cached)
-        } else {
-            true
-        };
-        if can_join {
+        {
             if offline_pin == Some(true) {
                 flight.token.offline_pin.store(true, Ordering::SeqCst);
             }
@@ -1799,12 +1902,12 @@ fn register(
             )));
         }
     }
-    if let Some(flight) = flights.messages.remove(id) {
+    if let Some(flight) = flights.messages.remove_slot(id, force_reload) {
         flight.abort.abort();
         flight
             .result
             .send_replace(Some(FlightOutcome::Err(stale())));
-        service.body_reset(&identity)?;
+        flight.release_claim(&mut service, &identity)?;
     }
     let cached = service.body_cache(&identity)?;
     if mode == ReadMode::CachedOnly && cached.is_none() {
@@ -1813,6 +1916,39 @@ fn register(
     if prefetch && cached.is_some() {
         return Ok(None);
     }
+    // A forced reload waits for the current ordinary task. It never consumes
+    // that task's result as its own successful refresh.
+    let prior = if force_reload {
+        flights.messages.get(id).map(|f| f.result.subscribe())
+    } else {
+        None
+    };
+    if !force_reload
+        && cached.is_none()
+        && mode != ReadMode::CachedOnly
+        && let Some(flight) = flights.messages.lookup(id, true)
+        && flight.token.identity.same_message(&identity)
+    {
+        return Ok(Some((flight.result.subscribe(), true)));
+    }
+    let content = if !force_reload
+        && !prefer_partial
+        && !prefetch
+        && repair.is_none()
+        && mode != ReadMode::CachedOnly
+        && (cached.is_none() || (force_full && cached.as_ref().is_some_and(|c| c.is_partial)))
+    {
+        service
+            .storage()
+            .original_plan(&identity)?
+            .key
+            .map(|key| registry::DownloadKey(key, identity.account_revision))
+    } else {
+        None
+    };
+    let dependency = content
+        .as_ref()
+        .and_then(|key| flights.messages.dependency(key, !offline));
     let (run_cached, preserve_ready_cache) = if force_reload {
         if !service.body_can_refetch_remote(&identity)? {
             let on_demand = service
@@ -1840,17 +1976,10 @@ fn register(
             metrics.emit(&shared, BodyFetchOutcome::Skipped, None, None);
             return Ok(Some((rx, false)));
         }
-        if let Some(other_id) = flights
-            .messages
-            .iter()
-            .find(|(_, flight)| {
-                flight.interruptible && flight.token.identity.account_id == identity.account_id
-            })
-            .map(|(id, _)| id.clone())
-        {
+        if let Some(other_id) = flights.messages.interruptible(&identity) {
             interrupt_prefetch(&mut service, &mut flights, &other_id)?;
         }
-        if cached.is_some() {
+        if cached.is_some() || prior.is_some() {
             // Keep `messages.body_state = 'ready'` untouched until a fresh MIME
             // payload has been downloaded, parsed, and written to BlobStore.
             (None, true)
@@ -1864,9 +1993,11 @@ fn register(
             (None, false)
         }
     } else {
-        let upgrading_partial = matches!(mode, ReadMode::Full | ReadMode::Offline { .. })
-            && cached.as_ref().is_some_and(|body| body.is_partial);
+        let upgrading_partial = repair.is_some()
+            || (matches!(mode, ReadMode::Full | ReadMode::Offline { .. })
+                && cached.as_ref().is_some_and(|body| body.is_partial));
         if matches!(mode, ReadMode::Full | ReadMode::Offline { .. })
+            && repair.is_none()
             && (cached.is_none() || upgrading_partial)
             && !service.body_can_fetch_remote(&identity)?
         {
@@ -1925,14 +2056,10 @@ fn register(
             };
         }
         if !prefetch
+            && !offline
+            && dependency.is_none()
             && (cached.is_none() || upgrading_partial)
-            && let Some(other_id) = flights
-                .messages
-                .iter()
-                .find(|(_, flight)| {
-                    flight.interruptible && flight.token.identity.account_id == identity.account_id
-                })
-                .map(|(id, _)| id.clone())
+            && let Some(other_id) = flights.messages.interruptible(&identity)
         {
             interrupt_prefetch(&mut service, &mut flights, &other_id)?;
         }
@@ -1968,12 +2095,22 @@ fn register(
         warm_only,
         force_reload,
         force_full,
-        preserve_ready_cache,
+        claim: if prior.is_some() {
+            BodyClaim::Waiting
+        } else if run_cached.is_some() {
+            BodyClaim::Rebuilding
+        } else if preserve_ready_cache {
+            BodyClaim::Preserving
+        } else {
+            BodyClaim::Downloading
+        },
+        repair,
+        content,
         offline,
         offline_pin: Arc::new(AtomicBool::new(offline_pin.unwrap_or(false))),
     };
     let (result, waiter) = watch::channel(None);
-    let work_token = token.clone();
+    let mut work_token = token.clone();
     let work_shared = shared.clone();
     let is_cached = run_cached.is_some();
     let mut metrics = BodyMetrics::new(
@@ -1983,29 +2120,45 @@ fn register(
         diagnostic_mode,
         started,
     );
+    let interest = result.clone();
     let job = runtime.spawn(async move {
         let completion = Completion {
             shared: work_shared.clone(),
             token: work_token.clone(),
         };
-        let outcome = match run(
-            work_shared.clone(),
-            work_token.clone(),
-            gate,
-            blobs,
-            run_cached,
-            &mut metrics,
-        )
-        .await
-        {
+        let work = async {
+            if let Some(outcome) =
+                wait_for_predecessors(&work_shared, &mut work_token, prior, dependency).await
+            {
+                return outcome;
+            }
+            run(
+                work_shared.clone(),
+                work_token.clone(),
+                gate,
+                blobs,
+                run_cached,
+                &mut metrics,
+            )
+            .await
+        };
+        // A rebuild withdrew the old rendering. Finish it even if the last
+        // reader leaves, without polling an already closed channel in a loop.
+        let outcome = if is_cached {
+            work.await
+        } else {
+            run_while_observed(&work_shared, &completion.token, interest, work).await
+        };
+        let outcome = match outcome {
             FlightOutcome::Err(error)
-                if matches!(
-                    error.code,
-                    ErrorCode::StorageUnavailable
-                        | ErrorCode::StorageCorrupt
-                        | ErrorCode::StorageIncompatible
-                        | ErrorCode::Internal
-                ) =>
+                if work_token.claim != BodyClaim::Waiting
+                    && matches!(
+                        error.code,
+                        ErrorCode::StorageUnavailable
+                            | ErrorCode::StorageCorrupt
+                            | ErrorCode::StorageIncompatible
+                            | ErrorCode::Internal
+                    ) =>
             {
                 // A failed transaction must not leave an apparently live job.
                 // If even this write fails, propagate the storage error rather
@@ -2020,17 +2173,112 @@ fn register(
         complete(&work_shared, &work_token, outcome);
         drop(completion);
     });
-    flights.messages.insert(
-        id.to_owned(),
-        Flight {
-            token,
-            cached: is_cached,
-            interruptible: prefetch || offline,
-            result,
-            abort: job.abort_handle(),
-        },
-    );
+    flights.messages.insert(Flight {
+        token,
+        interruptible: !is_cached && (prefetch || offline),
+        result,
+        abort: job.abort_handle(),
+    });
     Ok(Some((waiter, prefetch)))
+}
+
+async fn wait_for_predecessors(
+    shared: &Arc<Shared>,
+    token: &mut Token,
+    prior: Option<Waiter>,
+    dependency: Option<Waiter>,
+) -> Option<FlightOutcome> {
+    if let Some(prior) = prior {
+        let _ = wait_for_body(prior).await;
+        match with_flight(shared, token, |svc, flight| {
+            let id = &flight.token.identity;
+            let claim = if svc.body_cache(id)?.is_some() {
+                BodyClaim::Preserving
+            } else if svc.body_begin_force(id)? {
+                BodyClaim::Downloading
+            } else {
+                return Err(stale());
+            };
+            flight.token.claim = claim;
+            Ok(claim)
+        })
+        .await
+        {
+            Ok(claim) => token.claim = claim,
+            Err(e) => return Some(FlightOutcome::Err(e)),
+        }
+    }
+    if let Some(waiter) = dependency {
+        let outcome = wait_for_body(waiter).await;
+        if let FlightOutcome::RecordedFailure(code) | FlightOutcome::PreservedFailure(code) =
+            outcome
+            && code != BodyFailureCode::Stale
+        {
+            let key = token.content.clone();
+            if store(shared, token, move |svc, id| {
+                Ok(svc
+                    .storage()
+                    .original_plan(id)?
+                    .key
+                    .map(|k| registry::DownloadKey(k, id.account_revision))
+                    == key)
+            })
+            .await
+                == Ok(true)
+            {
+                return Some(fail(shared, token, code).await);
+            }
+        }
+    }
+    None
+}
+
+async fn run_while_observed(
+    shared: &Arc<Shared>,
+    token: &Token,
+    interest: watch::Sender<Option<FlightOutcome>>,
+    work: impl std::future::Future<Output = FlightOutcome>,
+) -> FlightOutcome {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            outcome = &mut work => return outcome,
+            _ = interest.closed() => {
+                if retire_unobserved(shared, token, interest.clone()).await {
+                    return FlightOutcome::Err(stale());
+                }
+            }
+        }
+    }
+}
+
+// A new subscriber may arrive between closed() and obtaining the service
+// lock. Test again and detach the old task atomically with registration.
+async fn retire_unobserved(
+    shared: &Arc<Shared>,
+    token: &Token,
+    interest: watch::Sender<Option<FlightOutcome>>,
+) -> bool {
+    let Some(service) = shared.service.upgrade() else {
+        return true;
+    };
+    let shared = shared.clone();
+    let task = token.id;
+    tokio::task::spawn_blocking(move || {
+        let mut service = crate::accounts::lock_service(&service);
+        let Ok(mut flights) = shared.flights.lock() else {
+            return true;
+        };
+        if interest.receiver_count() != 0 {
+            return false;
+        }
+        if let Some(flight) = flights.messages.finish(task) {
+            let _ = flight.release_claim(&mut service, &flight.token.identity);
+        }
+        true
+    })
+    .await
+    .unwrap_or(true)
 }
 
 async fn wait_for_body(mut waiter: Waiter) -> FlightOutcome {
@@ -2051,7 +2299,7 @@ fn interrupt_prefetch(service: &mut AccountService, flights: &mut Flights, id: &
         flight
             .result
             .send_replace(Some(FlightOutcome::Err(AppError::new(ErrorCode::Conflict))));
-        service.body_reset(&flight.token.identity)?;
+        flight.release_claim(service, &flight.token.identity)?;
     }
     Ok(())
 }
@@ -2106,7 +2354,7 @@ fn cancel_account_window_flights(
             flight
                 .result
                 .send_replace(Some(FlightOutcome::Err(AppError::new(ErrorCode::Conflict))));
-            service.body_reset(&flight.token.identity)?;
+            flight.release_claim(service, &flight.token.identity)?;
         }
     }
     if let Some(worker) = flights.offline_workers.get(account_id) {
@@ -2123,22 +2371,29 @@ async fn store<T: Send + 'static>(
     token: &Token,
     action: impl FnOnce(&mut AccountService, &BodyIdentity) -> Result<T, AppError> + Send + 'static,
 ) -> Result<T, AppError> {
+    with_flight(shared, token, move |service, flight| {
+        action(service, &flight.token.identity)
+    })
+    .await
+}
+
+async fn with_flight<T: Send + 'static>(
+    shared: &Arc<Shared>,
+    token: &Token,
+    action: impl FnOnce(&mut AccountService, &mut Flight) -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
     // Upgrade before handing off, so a closing core counts this reference.
     let service = shared.service.upgrade().ok_or_else(internal)?;
     let shared = shared.clone();
-    let token = token.clone();
+    let task = token.id;
     tokio::task::spawn_blocking(move || {
         let mut service = crate::accounts::lock_service(&service);
-        let flights = shared.flights.lock().map_err(|_| internal())?;
-        if flights
-            .messages
-            .get(&token.identity.message_id)
-            .is_none_or(|flight| flight.token.id != token.id)
-            || !service.body_current(&token.identity)?
-        {
+        let mut flights = shared.flights.lock().map_err(|_| internal())?;
+        let flight = flights.messages.task_mut(task).ok_or_else(stale)?;
+        if !service.body_current(&flight.token.identity)? {
             return Err(stale());
         }
-        action(&mut service, &token.identity)
+        action(&mut service, flight)
     })
     .await
     .map_err(|_| internal())?
@@ -2179,7 +2434,7 @@ async fn fail(shared: &Arc<Shared>, token: &Token, code: BodyFailureCode) -> Fli
         }
         return FlightOutcome::PrefetchAborted;
     }
-    if token.preserve_ready_cache {
+    if token.claim == BodyClaim::Preserving {
         if token.offline
             && matches!(
                 code,
@@ -2239,16 +2494,55 @@ async fn run(
         return FlightOutcome::Err(internal());
     };
     metrics.queue_wait = queue_started.elapsed();
-    if let Err(error) = store(&shared, &token, |_, _| Ok(())).await {
-        return FlightOutcome::Err(error);
+    let lookup = cached.is_none() && !token.force_reload && token.repair.is_none();
+    let mut expected = token.repair.clone();
+    if token.force_reload && token.force_full {
+        match store(&shared, &token, |svc, id| {
+            let plan = svc.storage().original_plan(id)?;
+            Ok(plan.key.and(plan.local.map(|o| o.raw)))
+        })
+        .await
+        {
+            Ok(raw) => expected = raw,
+            Err(e) => return FlightOutcome::Err(e),
+        }
     }
-    if let Some(cached) = cached {
+    // Re-select once if GC or a move retired the borrowed reference while
+    // we were rendering. Continued churn falls back to the requested position.
+    for _ in 0..2 {
+        let sibling = match store(&shared, &token, move |service, identity| {
+            if !lookup {
+                return Ok(None);
+            }
+            Ok(service
+                .storage()
+                .original_plan(identity)?
+                .local
+                .filter(|o| o.position.id != identity.message_id))
+        })
+        .await
+        {
+            Ok(o) => o,
+            Err(e) => return FlightOutcome::Err(e),
+        };
+        let local = cached
+            .as_ref()
+            .map(|c| (c.raw.clone(), c.authoritative, c.is_partial))
+            .or_else(|| sibling.as_ref().map(|o| (o.raw.clone(), false, false)));
+        let Some((reference, authoritative, is_partial)) = local else {
+            break;
+        };
         let process_started = Instant::now();
         let message_id = token.identity.message_id.clone();
-        let authoritative = cached.authoritative;
-        let is_partial = cached.is_partial;
+        let reader = blobs.clone();
+        let borrowing = sibling.is_some();
         let Ok(updated) = tokio::task::spawn_blocking(move || {
-            let raw = blobs.read(&cached.raw).map_err(|_| {
+            let bytes = if borrowing {
+                reader.read_for_reuse(&reference)
+            } else {
+                reader.read(&reference).map(Some)
+            };
+            let Some(raw) = bytes.map_err(|_| {
                 (
                     if authoritative {
                         BodyFailureCode::Corrupt
@@ -2257,7 +2551,10 @@ async fn run(
                     },
                     BodyFetchStage::Store,
                 )
-            })?;
+            })?
+            else {
+                return Ok(None);
+            };
             let rendered =
                 render_stored_catching_panic(&raw, &message_id, is_partial).map_err(|_| {
                     (
@@ -2269,29 +2566,44 @@ async fn run(
                         BodyFetchStage::Render,
                     )
                 })?;
-            Ok::<_, (BodyFailureCode, BodyFetchStage)>((cached.raw, rendered))
+            Ok::<_, (BodyFailureCode, BodyFetchStage)>(Some((reference, rendered)))
         })
         .await
         else {
             return FlightOutcome::Err(internal());
         };
         let updated = match updated {
-            Ok(updated) => updated,
+            Ok(Some(updated)) => updated,
+            Ok(None) => {
+                expected = sibling.map(|o| o.raw);
+                break;
+            }
             Err((code, stage)) => {
                 metrics.process = process_started.elapsed();
                 return fail_and_emit(&shared, &token, code, stage, metrics).await;
             }
         };
-        let pin_offline = token.offline && token.offline_pin.load(Ordering::SeqCst);
+        #[cfg(test)]
+        if sibling.is_some()
+            && let Some(hook) = shared.before_reuse.lock().unwrap().take()
+        {
+            hook();
+        }
+        let pin_offline = token.offline.then(|| token.offline_pin.clone());
         let committed = store(&shared, &token, move |service, identity| {
+            if sibling.is_some() && service.storage().original_plan(identity)?.local != sibling {
+                return Ok(false);
+            }
             if service.body_commit_download(
                 identity,
                 &updated.0,
                 &updated.1,
                 is_partial,
-                pin_offline,
+                pin_offline
+                    .as_ref()
+                    .is_some_and(|pin| pin.load(Ordering::SeqCst)),
             )? {
-                Ok(())
+                Ok(true)
             } else {
                 Err(stale())
             }
@@ -2299,7 +2611,8 @@ async fn run(
         .await;
         metrics.process = process_started.elapsed();
         return match committed {
-            Ok(()) => {
+            Ok(false) => continue,
+            Ok(true) => {
                 clear_offline_quarantined_for_message(
                     &shared,
                     &token.identity.account_id,
@@ -2342,6 +2655,25 @@ async fn run(
         ),
         Imap,
     }
+    let source = (
+        token.identity.account_id.clone(),
+        token.identity.mailbox_source_id.clone(),
+    );
+    let limited = shared.flights.lock().is_ok_and(|mut f| {
+        f.backoff
+            .retain(|_, (start, delay)| start.elapsed() < *delay);
+        f.backoff.contains_key(&source)
+    });
+    if limited {
+        return fail_and_emit(
+            &shared,
+            &token,
+            BodyFailureCode::Network,
+            BodyFetchStage::Plan,
+            metrics,
+        )
+        .await;
+    }
     let direct = match store(&shared, &token, |service, identity| {
         if let Some((plan, item)) = match service.ews_read_plan(identity) {
             Ok(found) => found,
@@ -2363,6 +2695,7 @@ async fn run(
         Err(error) => return FlightOutcome::Err(error),
     };
     let mut progress = ProgressReporter::new(&shared, &token);
+    let mut transport = crate::mail::MimeAttempt::default();
     let fetched = match direct {
         Ok(DirectReadPlan::Ews(plan, item)) => {
             if oversize {
@@ -2392,8 +2725,11 @@ async fn run(
             for attempt in 1..=attempts {
                 metrics.attempts = attempt;
                 let transfer_started = Instant::now();
-                result = fetch_ews(&shared, &plan, &item, limit, timeouts).await;
+                result = fetch_ews(&shared, &plan, &item, limit, timeouts, &mut transport).await;
                 metrics.transfer += transfer_started.elapsed();
+                if transport.retry_after.is_some() {
+                    break;
+                }
                 if result.is_ok() || attempt == attempts || !result.as_ref().is_err_and(retryable) {
                     break;
                 }
@@ -2437,9 +2773,23 @@ async fn run(
                 metrics.attempts = attempt;
                 let connected = kept.connect;
                 let started = Instant::now();
-                result = super::graph::fetch_mime_bounded(&plan, &item, limit, timeouts, &mut kept)
-                    .await;
+                result = super::graph::fetch_mime_bounded(
+                    &plan,
+                    &item,
+                    limit,
+                    timeouts,
+                    &mut kept,
+                    &mut transport,
+                )
+                .await;
                 metrics.transfer += started.elapsed().saturating_sub(kept.connect - connected);
+                if transport.retry_after.is_some() {
+                    break;
+                }
+                if std::mem::take(&mut transport.refresh_auth) && attempt == 1 && attempt < attempts
+                {
+                    continue;
+                }
                 if result.is_ok() || attempt == attempts || !result.as_ref().is_err_and(retryable) {
                     break;
                 }
@@ -2467,7 +2817,7 @@ async fn run(
         }
         Ok(DirectReadPlan::Imap) => {
             if oversize && token.force_full {
-                if token.preserve_ready_cache {
+                if token.claim == BodyClaim::Preserving {
                     return fail_and_emit(
                         &shared,
                         &token,
@@ -2547,6 +2897,19 @@ async fn run(
             }
         }
     };
+    if let Some(delay) = transport.retry_after {
+        if let Ok(mut f) = shared.flights.lock() {
+            f.backoff.insert(source, (Instant::now(), delay));
+        }
+        return fail_and_emit(
+            &shared,
+            &token,
+            BodyFailureCode::Network,
+            BodyFetchStage::Fetch,
+            metrics,
+        )
+        .await;
+    }
     let body = match fetched {
         Ok(Some(raw)) => raw,
         Ok(None) => {
@@ -2582,9 +2945,19 @@ async fn run(
                 _ => (BodyFailureCode::Parse, BodyFetchStage::Render),
             },
         )?;
-        let blob = blobs
-            .put(&raw)
-            .map_err(|_| (BodyFailureCode::Storage, BodyFetchStage::Store))?;
+        if is_partial && expected.is_some() {
+            return Err((BodyFailureCode::Corrupt, BodyFetchStage::Store));
+        }
+        let blob = blobs.put_download(&raw, expected.as_ref()).map_err(|e| {
+            (
+                if e.code == ErrorCode::Conflict {
+                    BodyFailureCode::Corrupt
+                } else {
+                    BodyFailureCode::Storage
+                },
+                BodyFetchStage::Store,
+            )
+        })?;
         Ok::<_, (BodyFailureCode, BodyFetchStage)>((blob, rendered))
     })
     .await
@@ -2593,14 +2966,16 @@ async fn run(
     };
     match prepared {
         Ok((blob, rendered)) => {
-            let pin_offline = token.offline && token.offline_pin.load(Ordering::SeqCst);
+            let pin_offline = token.offline.then(|| token.offline_pin.clone());
             match store(&shared, &token, move |service, identity| {
                 if service.body_commit_download(
                     identity,
                     &blob,
                     &rendered,
                     is_partial,
-                    pin_offline,
+                    pin_offline
+                        .as_ref()
+                        .is_some_and(|pin| pin.load(Ordering::SeqCst)),
                 )? {
                     Ok(())
                 } else {
@@ -2618,7 +2993,7 @@ async fn run(
                     metrics.process = process_started.elapsed();
                     progress.finish(
                         body.bytes_received,
-                        token.preserve_ready_cache && !is_partial,
+                        token.claim == BodyClaim::Preserving && !is_partial,
                     );
                     metrics.emit(
                         &shared,
@@ -2649,6 +3024,15 @@ async fn run(
             }
         }
         Err((code, stage)) => {
+            if code == BodyFailureCode::Corrupt
+                && token.force_reload
+                && let Err(e) = store(&shared, &token, |svc, id| {
+                    svc.storage_mut().isolate_original(id)
+                })
+                .await
+            {
+                return FlightOutcome::Err(e);
+            }
             metrics.process = process_started.elapsed();
             fail_and_emit(&shared, &token, code, stage, metrics).await
         }
@@ -2947,11 +3331,7 @@ fn cache_idle_session(shared: &Arc<Shared>, token: &Token, mut idle: IdleBodySes
     let Ok(mut flights) = shared.flights.lock() else {
         return;
     };
-    if flights
-        .messages
-        .get(&token.identity.message_id)
-        .is_none_or(|flight| flight.token.id != token.id)
-    {
+    if !flights.messages.owns(token.id) {
         return;
     }
     let now = Instant::now();
@@ -2988,11 +3368,7 @@ fn park_http(shared: &Arc<Shared>, token: &Token, connection: HttpConnection) {
     let Ok(mut flights) = shared.flights.lock() else {
         return;
     };
-    if flights
-        .messages
-        .get(&token.identity.message_id)
-        .is_none_or(|flight| flight.token.id != token.id)
-    {
+    if !flights.messages.owns(token.id) {
         return;
     }
     let account = token.identity.account_id.clone();
@@ -3153,10 +3529,10 @@ fn begin_warm(shared: &Arc<Shared>, runtime: &Handle, id: &str) -> Outcome {
         flights.session_tasks.contains_key(&account)
             || flights.idle_sessions.contains_key(&account)
             || flights.idle_http.contains_key(&account)
-            || flights
-                .messages
-                .values()
-                .any(|flight| !flight.cached && flight.token.identity.account_id == account)
+            || flights.messages.values().any(|flight| {
+                flight.token.claim != BodyClaim::Rebuilding
+                    && flight.token.identity.account_id == account
+            })
     };
     {
         let mut flights = shared.flights.lock().map_err(|_| internal())?;
@@ -3339,6 +3715,7 @@ async fn fetch_ews(
     item: &crate::storage::ews::EwsItem,
     limit: usize,
     timeouts: Option<(Duration, Duration)>,
+    attempt: &mut crate::mail::MimeAttempt,
 ) -> Result<Option<Vec<u8>>, ImapError> {
     #[cfg(test)]
     {
@@ -3358,7 +3735,7 @@ async fn fetch_ews(
         }
     }
     let _ = shared;
-    super::ews::fetch_mime_bounded(plan, item, limit, timeouts).await
+    super::ews::fetch_mime_bounded(plan, item, limit, timeouts, attempt).await
 }
 
 fn retryable(error: &ImapError) -> bool {
@@ -3420,11 +3797,7 @@ async fn connect(
 
 fn complete(shared: &Shared, token: &Token, result: FlightOutcome) {
     if let Ok(mut flights) = shared.flights.lock()
-        && flights
-            .messages
-            .get(&token.identity.message_id)
-            .is_some_and(|flight| flight.token.id == token.id)
-        && let Some(flight) = flights.messages.remove(&token.identity.message_id)
+        && let Some(flight) = flights.messages.finish(token.id)
     {
         flight.result.send_replace(Some(result));
     }

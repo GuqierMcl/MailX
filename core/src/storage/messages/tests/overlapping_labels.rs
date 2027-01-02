@@ -47,6 +47,67 @@ fn folder_with_attrs(
     }
 }
 
+fn gmail_folders() -> Vec<FolderRecord> {
+    vec![
+        folder_with_attrs("INBOX", None, "INBOX", FolderRole::Inbox, true, &[], 5),
+        folder_with_attrs("Work", None, "Work", FolderRole::Other, true, &[], 5),
+        folder_with_attrs(
+            "[Gmail]",
+            None,
+            "[Gmail]",
+            FolderRole::Other,
+            false,
+            &["\\Noselect"],
+            0,
+        ),
+        folder_with_attrs(
+            "[Gmail]/All Mail",
+            Some("[Gmail]"),
+            "All Mail",
+            FolderRole::Other,
+            true,
+            &["\\All"],
+            5,
+        ),
+        folder_with_attrs(
+            "[Gmail]/Starred",
+            Some("[Gmail]"),
+            "Starred",
+            FolderRole::Other,
+            true,
+            &["\\Flagged"],
+            5,
+        ),
+        folder_with_attrs(
+            "[Gmail]/Important",
+            Some("[Gmail]"),
+            "Important",
+            FolderRole::Other,
+            true,
+            &["\\Important"],
+            5,
+        ),
+        folder_with_attrs(
+            "[Gmail]/Sent Mail",
+            Some("[Gmail]"),
+            "Sent Mail",
+            FolderRole::Sent,
+            true,
+            &["\\Sent"],
+            0,
+        ),
+        folder_with_attrs(
+            "[Gmail]/Trash",
+            Some("[Gmail]"),
+            "Trash",
+            FolderRole::Trash,
+            true,
+            &["\\Trash"],
+            0,
+        ),
+    ]
+}
+
 fn setup_gmail(host: &str) -> GmailFixture {
     let mut f = setup();
     f.db.execute(
@@ -58,64 +119,7 @@ fn setup_gmail(host: &str) -> GmailFixture {
         .store_folders(
             &f.account.id,
             &f.account.mailbox_source_id,
-            &[
-                folder_with_attrs("INBOX", None, "INBOX", FolderRole::Inbox, true, &[], 5),
-                folder_with_attrs("Work", None, "Work", FolderRole::Other, true, &[], 5),
-                folder_with_attrs(
-                    "[Gmail]",
-                    None,
-                    "[Gmail]",
-                    FolderRole::Other,
-                    false,
-                    &["\\Noselect"],
-                    0,
-                ),
-                folder_with_attrs(
-                    "[Gmail]/All Mail",
-                    Some("[Gmail]"),
-                    "All Mail",
-                    FolderRole::Other,
-                    true,
-                    &["\\All"],
-                    5,
-                ),
-                folder_with_attrs(
-                    "[Gmail]/Starred",
-                    Some("[Gmail]"),
-                    "Starred",
-                    FolderRole::Other,
-                    true,
-                    &["\\Flagged"],
-                    5,
-                ),
-                folder_with_attrs(
-                    "[Gmail]/Important",
-                    Some("[Gmail]"),
-                    "Important",
-                    FolderRole::Other,
-                    true,
-                    &["\\Important"],
-                    5,
-                ),
-                folder_with_attrs(
-                    "[Gmail]/Sent Mail",
-                    Some("[Gmail]"),
-                    "Sent Mail",
-                    FolderRole::Sent,
-                    true,
-                    &["\\Sent"],
-                    0,
-                ),
-                folder_with_attrs(
-                    "[Gmail]/Trash",
-                    Some("[Gmail]"),
-                    "Trash",
-                    FolderRole::Trash,
-                    true,
-                    &["\\Trash"],
-                    0,
-                ),
-            ],
+            &gmail_folders(),
         )
         .unwrap();
 
@@ -423,6 +427,7 @@ fn cross_folder_views_deduplicate_gmail_copies_with_priority_pagination_and_body
     g.f.service
         .set_email_tags(
             &SetEmailTagsRequest {
+                undo_version: None,
                 email_ids: vec![inbox_1.clone()],
                 add_tag_ids: vec![tag.id.clone()],
                 remove_tag_ids: vec![],
@@ -565,6 +570,7 @@ fn unstar_read_archive_snooze_and_delete_never_whack_a_mole_sibling_copies() {
     let mut g = setup_gmail("imap.gmail.com");
 
     let mut msg = record(1);
+    msg.provider_identity = Some(crate::mail::compatibility::ProviderIdentity::Gmail(42));
     msg.is_flagged = true;
     msg.is_read = false;
     put_in(&mut g.f, &g.inbox, std::slice::from_ref(&msg));

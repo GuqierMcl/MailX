@@ -6,9 +6,12 @@ pub(crate) use append::SentCopySearch;
 mod body;
 pub(crate) use body::{
     BodyProgress, BodyProgressSink, ContentFetchError, FetchedBody, SectionStreamError,
+    prefer_partial,
 };
+mod identity;
 mod idle;
 mod login;
+pub(crate) mod moves;
 #[cfg(test)]
 mod peer;
 mod policy;
@@ -292,6 +295,7 @@ pub(crate) struct Session {
     /// True if a server that advertised `CONDSTORE` rejected `HIGHESTMODSEQ`
     /// in `STATUS`, so subsequent calls on this connection skip requesting it.
     condstore_status_unsupported: bool,
+    pub(crate) identity_disabled: bool,
     /// Mailbox and `UIDVALIDITY` currently opened via `SELECT` in read-write
     /// mode, so recovery after an invalid `* -<n> EXPUNGE` can refresh server
     /// sequence state without crossing a mailbox generation boundary.
@@ -343,6 +347,7 @@ impl CopyUid {
         })
     }
 
+    #[cfg(test)]
     /// The destination UID of `source`, if the server reported one.
     pub(crate) fn destination(&self, source: u32) -> Option<u32> {
         self.pairs
@@ -430,6 +435,7 @@ impl WritableMailbox {
 
 #[derive(Clone)]
 pub(crate) struct RemoteHeader {
+    pub provider_identity: Option<crate::mail::compatibility::ProviderIdentity>,
     pub uid: u32,
     pub flags: Vec<String>,
     pub internal_date: Option<DateTime<FixedOffset>>,
@@ -1068,6 +1074,7 @@ async fn authenticate(
         compatibility,
         compound_uid_sets_broken: !compatibility.supports_compound_uid_sets(),
         condstore_status_unsupported: false,
+        identity_disabled: false,
         selected_mailbox: None,
         mailbox_open: false,
         diagnostics: None,
@@ -2317,6 +2324,24 @@ impl Session {
     }
 
     async fn fetch_headers_set(&mut self, uids: &[u32]) -> Result<Vec<RemoteHeader>, ImapError> {
+        let capability = self.identity_capability();
+        let result = self.header_request(uids, capability).await;
+        if capability.is_some()
+            && let Err(error) = &result
+            && self.disable_broken_identity(error)
+            && error.session_usable()
+        {
+            return self.header_request(uids, None).await;
+        }
+        result
+    }
+
+    async fn header_request(
+        &mut self,
+        uids: &[u32],
+        capability: Option<crate::mail::compatibility::IdentityCapability>,
+    ) -> Result<Vec<RemoteHeader>, ImapError> {
+        let attr = capability.map(identity::attribute).unwrap_or_default();
         // BODYSTRUCTURE is deliberately not requested: some servers (2925) write
         // Content-Disposition types as bare atoms, which the response parser
         // rejects, and one such message would fail every retry of its batch.
@@ -2329,7 +2354,7 @@ impl Session {
             fields.push_str(field);
         }
         let query = format!(
-            "UID FETCH {} (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({fields})])",
+            "UID FETCH {} (UID FLAGS INTERNALDATE RFC822.SIZE{attr} BODY.PEEK[HEADER.FIELDS ({fields})])",
             uid_set(uids)
         );
         self.checked_command(&query, |response, _| {
@@ -2345,6 +2370,7 @@ impl Session {
                 return Ok(None);
             };
             let mut result = RemoteHeader {
+                provider_identity: capability.and_then(|cap| identity::extract(cap, attributes)),
                 uid,
                 flags,
                 internal_date: None,
@@ -2503,7 +2529,16 @@ impl Session {
     async fn checked_command<T>(
         &mut self,
         command: &str,
+        collect: impl FnMut(&Response<'_>, &[u8]) -> Result<Option<T>, ImapError>,
+    ) -> Result<Vec<T>, ImapError> {
+        self.command_with_receipts(command, collect, |_| {}).await
+    }
+
+    async fn command_with_receipts<T>(
+        &mut self,
+        command: &str,
         mut collect: impl FnMut(&Response<'_>, &[u8]) -> Result<Option<T>, ImapError>,
+        mut on_copy: impl FnMut(Option<&CopyUid>),
     ) -> Result<Vec<T>, ImapError> {
         self.copy_uid = None;
         let result = step(async {
@@ -2553,6 +2588,7 @@ impl Session {
                             &outcome.code
                         {
                             self.copy_uid = CopyUid::parse(*validity, source, destination);
+                            on_copy(self.copy_uid.as_ref());
                         }
                         self.completion = Some(match outcome.code {
                             Some(ResponseCode::ReadOnly) => ResponseCodeKind::ReadOnly,
@@ -2608,6 +2644,7 @@ impl Session {
                                 &outcome.code
                         {
                             self.copy_uid = CopyUid::parse(*validity, source, destination);
+                            on_copy(self.copy_uid.as_ref());
                         }
                         // Drain to the tagged completion even if one parsed row is
                         // invalid, so a healthy connection can serve later folders.
@@ -3559,6 +3596,36 @@ mod tests {
         login.host = host.into();
         let session = test_session(Box::new(client), &login).await.unwrap();
         (session, server)
+    }
+
+    #[tokio::test]
+    async fn identity_fetch_asks_for_attributes_only_with_matching_capabilities() {
+        for (host, caps, attr) in [
+            (
+                "imap.gmail.com",
+                "IMAP4rev1 X-GM-EXT-1 OBJECTID",
+                " X-GM-MSGID",
+            ),
+            ("imap.googlemail.com", "IMAP4rev1 X-GM-EXT-1", " X-GM-MSGID"),
+            ("imap.gmail.com", "IMAP4rev1 OBJECTID", " EMAILID"),
+            (
+                "imap.example.test",
+                "IMAP4rev1 X-GM-EXT-1 OBJECTID",
+                " EMAILID",
+            ),
+            ("imap.gmail.com.example.test", "IMAP4rev1 X-GM-EXT-1", ""),
+            ("imap.example.test", "IMAP4rev1 OBJECTID+", ""),
+            ("imap.example.test", "IMAP4rev1", ""),
+        ] {
+            let prefix = format!(
+                "UID FETCH 42 (UID FLAGS INTERNALDATE RFC822.SIZE{attr} BODY.PEEK[HEADER.FIELDS"
+            );
+            let (mut session, server) =
+                writable_session_with(caps, vec![(prefix, "{tag} OK done\r\n".into())]).await;
+            session.compatibility = crate::providers::for_imap_host(host);
+            session.fetch_headers(&[42]).await.unwrap();
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]

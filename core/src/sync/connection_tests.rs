@@ -223,6 +223,91 @@ impl Fixture {
 const ROUND: [&str; 6] = ["LOGIN", "STATUS", "EXAMINE", "UNSELECT", "NOOP", "LOGOUT"];
 
 #[tokio::test]
+async fn deep_rebuild_never_replays_deletions_after_losing_their_guard() {
+    use crate::sync::writeback::{RoundEnd, WriteBackReport, run_round};
+
+    let server = MailServer::start("IMAP4rev1 UIDPLUS").await;
+    let fixture = server.account();
+    let mut script = commands(21, &[2]);
+    add_headers(&mut script, &[(2, "Recovered")]);
+    super::run(&fixture, script, true).await.unwrap();
+    let account = fixture.account_id;
+    let directory = fixture._directory;
+    let (id, secrets) = {
+        let mut service = fixture.service.lock().unwrap();
+        let folders =
+            [("INBOX", FolderRole::Inbox), ("Trash", FolderRole::Trash)].map(|(name, role)| {
+                FolderRecord {
+                    remote_name: name.into(),
+                    parent_remote_name: None,
+                    name: name.into(),
+                    delimiter: Some("/".into()),
+                    role,
+                    selectable: true,
+                    attributes: vec![],
+                    status: None,
+                }
+            });
+        service
+            .store_folders(&account, &fixture.source, &folders)
+            .unwrap();
+        let page = service.list_emails(&EmailListQuery::default()).unwrap();
+        let id = page.items[0].id.clone();
+        let now = chrono::Utc::now();
+        service
+            .schedule_deletion(
+                std::slice::from_ref(&id),
+                false,
+                now,
+                chrono::Duration::zero(),
+            )
+            .unwrap();
+        assert_eq!(
+            service.claim_due_deletions(&account, now).unwrap().0.len(),
+            1
+        );
+        (id, service.secret_store())
+    };
+    drop(fixture.service);
+
+    // Losing a required table forces a clean rebuild. The surviving claim
+    // would look like an ordinary deletion if copied without its guard.
+    rusqlite::Connection::open(directory.path().join("mailx.sqlite3"))
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO unverified_deletions SELECT message_id FROM message_deletions;
+             DROP TABLE unverified_deletions;",
+        )
+        .unwrap();
+    let repair = crate::repair_profile_database(directory.path(), None).unwrap();
+    assert!(repair.salvaged_rows > 0);
+    let service = Arc::new(Mutex::new(
+        AccountService::open(directory.path(), secrets).unwrap(),
+    ));
+    let writes = || {
+        server.asked(&[
+            "UID MOVE",
+            "UID COPY",
+            "UID STORE",
+            "UID EXPUNGE",
+            "EXPUNGE",
+        ])
+    };
+    let round = run_round(&service, &account).await;
+    assert_eq!(writes(), Vec::<String>::new());
+    assert_eq!(round, RoundEnd::Done(WriteBackReport::default()));
+
+    // A fresh selection of the same message can reach the very same server.
+    service
+        .lock()
+        .unwrap()
+        .schedule_deletion(&[id], false, chrono::Utc::now(), chrono::Duration::zero())
+        .unwrap();
+    assert_eq!(run_round(&service, &account).await.report().deleted, 1);
+    assert_eq!(writes(), ["1 UID COPY", "1 UID STORE", "1 UID EXPUNGE"]);
+}
+
+#[tokio::test]
 async fn rounds_share_one_sign_in_and_leave_the_mailbox_in_between() {
     let server = MailServer::start(WITH_UNSELECT).await;
     let fixture = server.account();

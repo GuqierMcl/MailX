@@ -34,6 +34,8 @@ pub(crate) struct BodyIdentity {
     pub account_id: String,
     pub mailbox_source_id: String,
     pub account_revision: u32,
+    pub position_version: i64,
+    pub content_version: i64,
     pub folder_id: String,
     pub remote_name: String,
     pub uid_validity: u32,
@@ -48,6 +50,8 @@ impl BodyIdentity {
             && self.account_id == other.account_id
             && self.mailbox_source_id == other.mailbox_source_id
             && self.account_revision == other.account_revision
+            && self.position_version == other.position_version
+            && self.content_version == other.content_version
             && self.folder_id == other.folder_id
             && self.remote_name == other.remote_name
             && self.uid_validity == other.uid_validity
@@ -90,6 +94,8 @@ pub(crate) struct BlobStore {
     // A clone shares this lock. It serializes short atomic file operations, not
     // network requests or MIME parsing. Never acquire the service lock while holding it.
     files: Arc<Mutex<()>>,
+    #[cfg(test)]
+    fault: Arc<Mutex<Option<&'static str>>>,
 }
 
 fn storage_error() -> AppError {
@@ -223,7 +229,23 @@ impl BlobStore {
         Ok(Self {
             root: Arc::new(root),
             files: Arc::new(Mutex::new(())),
+            #[cfg(test)]
+            fault: Default::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_failure(&self, step: &'static str) {
+        *self.fault.lock().unwrap() = Some(step);
+    }
+    #[cfg(test)]
+    fn check_fault(&self, step: &str) -> Result<(), AppError> {
+        let mut fault = self.fault.lock().unwrap();
+        if *fault == Some(step) {
+            *fault = None;
+            return Err(storage_error());
+        }
+        Ok(())
     }
 
     pub(crate) fn root_path(&self) -> &Path {
@@ -232,6 +254,16 @@ impl BlobStore {
 
     /// Put first; only after this returns may a DB transaction reference it.
     pub(crate) fn put(&self, raw: &[u8]) -> Result<StoredBlob, AppError> {
+        self.put_download(raw, None)
+    }
+
+    /// Repair only a previously verified reference after the authorized
+    /// refetch returned its exact bytes. A stray file cannot grant permission.
+    pub(crate) fn put_download(
+        &self,
+        raw: &[u8],
+        expected: Option<&StoredBlob>,
+    ) -> Result<StoredBlob, AppError> {
         if raw.len() > MAX_MESSAGE_BYTES {
             return Err(storage_error());
         }
@@ -239,6 +271,9 @@ impl BlobStore {
             sha256: format!("{:x}", Sha256::digest(raw)),
             size: raw.len() as u64,
         };
+        if expected.is_some_and(|old| old != &reference) {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
         let _files = self.files.lock().map_err(|_| storage_error())?;
         check_directory(&self.root)?;
         let shard = self.root.join(&reference.sha256[..2]);
@@ -247,8 +282,11 @@ impl BlobStore {
         match fs::symlink_metadata(&destination) {
             Ok(metadata) => {
                 // Never reuse a corrupt or redirected file as a ready cache.
-                self.read_checked(&reference, MAX_MESSAGE_BYTES)?;
-                if touch_reused_blob(&destination, &metadata) {
+                let intact = self.verify_locked(&reference)?;
+                if !intact && expected.is_none() {
+                    return Err(storage_error());
+                }
+                if intact && touch_reused_blob(&destination, &metadata) {
                     return Ok(reference);
                 }
                 // Fall through to atomic `.tmp` + rename replacement so an older
@@ -265,10 +303,16 @@ impl BlobStore {
                 .open(&temporary)
                 .map_err(|_| storage_error())?;
             file.write_all(raw).map_err(|_| storage_error())?;
+            #[cfg(test)]
+            self.check_fault("file_sync")?;
             file.sync_all().map_err(|_| storage_error())?;
             drop(file);
+            #[cfg(test)]
+            self.check_fault("rename")?;
             with_transient_fs_retry(|| fs::rename(&temporary, &destination))
                 .map_err(|_| storage_error())?;
+            #[cfg(test)]
+            self.check_fault("shard_sync")?;
             sync_directory(&shard)?;
             Ok(reference)
         })();
@@ -325,22 +369,102 @@ impl BlobStore {
         Some(prefix)
     }
 
+    /// Publication and retirement both hold the service writer. Only recheck
+    /// liveness here. Hashing and syncing belong to the preparation step.
+    pub(super) fn require_live(&self, blob: &StoredBlob) -> Result<(), AppError> {
+        if !valid_hash(&blob.sha256) || blob.size > MAX_MESSAGE_BYTES as u64 {
+            return Err(storage_error());
+        }
+        check_directory(&self.root)?;
+        let shard = self.root.join(&blob.sha256[..2]);
+        check_directory(&shard)?;
+        let file = fs::symlink_metadata(shard.join(&blob.sha256)).map_err(|_| storage_error())?;
+        if !file.is_file() || file.len() != blob.size {
+            return Err(storage_error());
+        }
+        Ok(())
+    }
+
+    /// A cache hit about to become authoritative needs the same durability
+    /// as a new file. Validate and flush before taking the writer lock.
+    pub(super) fn verify_durable(&self, reference: &StoredBlob) -> Result<(), AppError> {
+        let _files = self.files.lock().map_err(|_| storage_error())?;
+        self.read_and_verify(reference, MAX_MESSAGE_BYTES, true)?;
+        Ok(())
+    }
+
+    /// Reuse the bytes from the integrity check so GC cannot intervene between
+    /// verification and a second read. Only confirmed damage permits repair.
+    pub(crate) fn read_for_reuse(
+        &self,
+        reference: &StoredBlob,
+    ) -> Result<Option<Vec<u8>>, AppError> {
+        let _files = self.files.lock().map_err(|_| storage_error())?;
+        self.read_repairable(reference)
+    }
+
+    /// Missing files and confirmed byte mismatches can be repaired. A locked
+    /// file, unsafe path or I/O error is never permission to overwrite it.
+    pub(crate) fn verify_for_use(&self, reference: &StoredBlob) -> Result<bool, AppError> {
+        let _files = self.files.lock().map_err(|_| storage_error())?;
+        self.verify_locked(reference)
+    }
+
+    fn verify_locked(&self, reference: &StoredBlob) -> Result<bool, AppError> {
+        Ok(self.read_repairable(reference)?.is_some())
+    }
+
+    fn read_repairable(&self, reference: &StoredBlob) -> Result<Option<Vec<u8>>, AppError> {
+        match self.read_and_verify(reference, MAX_MESSAGE_BYTES, false) {
+            Ok(raw) => Ok(Some(raw)),
+            Err(e) if e.code == ErrorCode::StorageCorrupt => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     fn read_checked(&self, reference: &StoredBlob, limit: usize) -> Result<Vec<u8>, AppError> {
+        self.read_and_verify(reference, limit, false)
+            .map_err(|_| storage_error())
+    }
+
+    fn read_and_verify(
+        &self,
+        reference: &StoredBlob,
+        limit: usize,
+        durable: bool,
+    ) -> Result<Vec<u8>, AppError> {
         if !valid_hash(&reference.sha256) || reference.size > limit as u64 {
             return Err(storage_error());
         }
         check_directory(&self.root)?;
         let shard = self.root.join(&reference.sha256[..2]);
-        check_directory(&shard)?;
-        let path = shard.join(&reference.sha256);
-        let metadata = fs::symlink_metadata(&path).map_err(|_| storage_error())?;
-        if !metadata.is_file()
-            || metadata.file_type().is_symlink()
-            || metadata.len() != reference.size
-        {
+        let classify = |e: std::io::Error| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                AppError::new(ErrorCode::StorageCorrupt)
+            } else {
+                storage_error()
+            }
+        };
+        let dir = fs::symlink_metadata(&shard).map_err(classify)?;
+        if !dir.is_dir() || dir.is_symlink() {
             return Err(storage_error());
         }
-        let file = with_transient_fs_retry(|| File::open(&path)).map_err(|_| storage_error())?;
+        let path = shard.join(&reference.sha256);
+        let metadata = fs::symlink_metadata(&path).map_err(classify)?;
+        if !metadata.is_file() || metadata.is_symlink() {
+            return Err(storage_error());
+        }
+        if metadata.len() != reference.size {
+            return Err(AppError::new(ErrorCode::StorageCorrupt));
+        }
+        let file = with_transient_fs_retry(|| {
+            // Windows FlushFileBuffers needs a writable handle.
+            OpenOptions::new()
+                .read(true)
+                .write(durable && cfg!(windows))
+                .open(&path)
+        })
+        .map_err(|_| storage_error())?;
         let mut raw = Vec::new();
         (&file)
             .take(limit as u64 + 1)
@@ -349,7 +473,16 @@ impl BlobStore {
         if raw.len() as u64 != reference.size
             || format!("{:x}", Sha256::digest(&raw)) != reference.sha256
         {
-            return Err(storage_error());
+            return Err(AppError::new(ErrorCode::StorageCorrupt));
+        }
+        if durable {
+            #[cfg(test)]
+            self.check_fault("cached_sync")?;
+            file.sync_all().map_err(|_| storage_error())?;
+            #[cfg(test)]
+            self.check_fault("cached_dir")?;
+            sync_directory(&shard)?;
+            sync_directory(&self.root)?;
         }
         Ok(raw)
     }
@@ -361,7 +494,8 @@ impl BlobStore {
         &self,
         hashes: &[String],
         cutoff: SystemTime,
-    ) -> Result<Vec<String>, AppError> {
+    ) -> Result<(Vec<String>, u64), AppError> {
+        let mut freed = 0u64;
         let _files = self.files.lock().map_err(|_| storage_error())?;
         check_directory(&self.root)?;
         let mut dirty_shards = BTreeSet::new();
@@ -384,7 +518,7 @@ impl BlobStore {
                     break;
                 }
             }
-            match fs::symlink_metadata(&path) {
+            let size = match fs::symlink_metadata(&path) {
                 Ok(meta) if meta.is_file() => {
                     let Ok(modified) = meta.modified() else {
                         batch_err = Some(storage_error());
@@ -393,6 +527,7 @@ impl BlobStore {
                     if modified > cutoff {
                         continue;
                     }
+                    meta.len()
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     removed.push(hash.clone());
@@ -402,9 +537,10 @@ impl BlobStore {
                     batch_err = Some(storage_error());
                     break;
                 }
-            }
+            };
             match fs::remove_file(&path) {
                 Ok(()) => {
+                    freed = freed.saturating_add(size);
                     dirty_shards.insert(shard);
                     removed.push(hash.clone());
                 }
@@ -423,7 +559,7 @@ impl BlobStore {
         if let Some(error) = batch_err {
             return Err(error);
         }
-        Ok(removed)
+        Ok((removed, freed))
     }
 
     /// Startup only, while Storage owns the data-directory instance lock and
@@ -662,12 +798,13 @@ pub(super) fn retire_blob_hashes<'a>(
 }
 
 const BODY_IDENTITY: &str = "SELECT m.id, m.account_id, m.mailbox_source_id, a.revision,
-    m.folder_id, f.remote_name, m.uid_validity, m.uid, m.size, m.has_attachment
-    FROM messages m
+    m.folder_id, f.remote_name, m.uid_validity, m.uid, m.size, m.has_attachment, coalesce(mv.position_version,0),coalesce(mv.content_version,0)
+    FROM messages m LEFT JOIN message_versions mv ON mv.message_id=m.id
     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
     JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
         AND f.mailbox_source_id = m.mailbox_source_id AND f.selectable = 1
-    WHERE m.remote_state = 'present' AND m.id = ?1";
+    WHERE m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND m.id = ?1
+        AND NOT EXISTS(SELECT 1 FROM message_deletions d WHERE d.message_id=m.id)";
 
 /// Identity of a local Sent copy (sending.md section 9.3). It has no UID:
 /// the snapshot, not the server, is the raw message.
@@ -685,6 +822,8 @@ fn read_local_identity(db: &Connection, outbox_id: &str) -> Result<Option<BodyId
                     account_id: row.get(0)?,
                     mailbox_source_id: row.get(1)?,
                     account_revision: row.get(2)?,
+                    position_version: 0,
+                    content_version: 0,
                     folder_id: row.get(3)?,
                     remote_name: row.get(4)?,
                     uid_validity: 0,
@@ -713,6 +852,8 @@ pub(super) fn read_identity(
                 account_id: row.get(1)?,
                 mailbox_source_id: row.get(2)?,
                 account_revision: row.get(3)?,
+                position_version: row.get(10)?,
+                content_version: row.get(11)?,
                 folder_id: row.get(4)?,
                 remote_name: row.get(5)?,
                 uid_validity: row.get(6)?,
@@ -744,6 +885,27 @@ fn failure_value(failure: BodyFailureCode) -> &'static str {
     failure.as_db_str()
 }
 
+fn mapping_available(
+    conn: &Connection,
+    identity: &BodyIdentity,
+    backend: crate::accounts::backend::MailBackend,
+) -> Result<bool, AppError> {
+    use crate::accounts::backend::MailBackend;
+    if !matches!(backend, MailBackend::Graph | MailBackend::Ews) {
+        return Ok(true);
+    }
+    let positions = super::message_identity::positions(
+        conn,
+        &identity.account_id,
+        &identity.mailbox_source_id,
+        &[&identity.message_id],
+        false,
+    )?;
+    Ok(positions
+        .get(&identity.message_id)
+        .is_some_and(|position| position.can_fetch))
+}
+
 fn can_fetch_remote_in(conn: &Connection, identity: &BodyIdentity) -> Result<bool, AppError> {
     if identity.message_id.starts_with(LOCAL_SENT_PREFIX) {
         return Ok(false);
@@ -753,7 +915,9 @@ fn can_fetch_remote_in(conn: &Connection, identity: &BodyIdentity) -> Result<boo
         Err(error) if error.code == ErrorCode::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    if !profile.capabilities.supports_on_demand_body {
+    if !profile.capabilities.supports_on_demand_body
+        || !mapping_available(conn, identity, profile.backend)?
+    {
         return Ok(false);
     }
     let row: Option<(String, Option<String>, String)> = conn
@@ -795,7 +959,9 @@ fn can_refetch_remote_in(conn: &Connection, identity: &BodyIdentity) -> Result<b
         Err(error) if error.code == ErrorCode::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    if !profile.capabilities.supports_on_demand_body {
+    if !profile.capabilities.supports_on_demand_body
+        || !mapping_available(conn, identity, profile.backend)?
+    {
         return Ok(false);
     }
     let row: Option<(String, String)> = conn
@@ -824,6 +990,148 @@ fn body_is_partial_in(conn: &Connection, identity: &BodyIdentity) -> Result<bool
     )?)
 }
 
+// Keep the small task table as the outer loop even on a freshly upgraded
+// database with no planner statistics. A failed LEFT JOIN still retires the
+// interrupted task, but never makes an unverified original readable again.
+pub(in crate::storage) const RECOVER_INFLIGHT: &str =
+    "SELECT m.id, m.body_retention, b.raw_sha256, b.raw_size
+     FROM body_inflight bi CROSS JOIN messages m ON m.id = bi.message_id
+     LEFT JOIN message_bodies b ON b.message_id = m.id
+       AND m.body_state = 'fetching'
+       AND (m.body_retention = 'authoritative' OR bi.rebuilding = 1)
+       AND (m.body_retention <> 'pinned' OR (b.is_partial = 0 AND b.raw_size > 0))
+       AND NOT EXISTS (SELECT 1 FROM message_content_pending WHERE message_id = m.id)";
+
+// Before 0091 a withdrawn rendering had no task record. An intact, complete
+// pinned original is still usable, but a cache-only download must be retried.
+// During move isolation, Graph/EWS track changes in move_content_evidence
+// until the source is revalidated, even if its old change key reappeared.
+const RECOVER_LEGACY: &str =
+    "SELECT m.id, m.body_retention, b.raw_sha256, b.raw_size,
+            coalesce(v.position_version, 0), coalesce(v.content_version, 0)
+     FROM messages m
+     LEFT JOIN message_versions v ON v.message_id = m.id
+     LEFT JOIN message_bodies b ON b.message_id = m.id
+       AND (m.body_retention = 'authoritative'
+            OR (m.body_retention = 'pinned' AND b.is_partial = 0 AND b.raw_size > 0))
+       AND NOT EXISTS (SELECT 1 FROM message_content_pending WHERE message_id = m.id)
+       AND NOT EXISTS (SELECT 1 FROM move_content_evidence e WHERE e.message_id = m.id
+            AND (e.revision <> 0 OR e.rebound <> 0 OR e.content_version <> coalesce(v.content_version, 0)))
+     WHERE m.body_state = 'fetching'
+       AND NOT EXISTS (SELECT 1 FROM body_inflight WHERE message_id = m.id)";
+
+#[derive(PartialEq, Eq)]
+struct InterruptedBody {
+    id: String,
+    retention: String,
+    raw: Option<StoredBlob>,
+}
+
+enum BodyVerification {
+    Intact,
+    Missing,
+    Retry,
+}
+
+impl InterruptedBody {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        let sha: Option<String> = row.get(2)?;
+        let size: Option<i64> = row.get(3)?;
+        let raw = sha.zip(size).and_then(|(sha256, size)| {
+            Some(StoredBlob {
+                sha256,
+                size: size.try_into().ok()?,
+            })
+        });
+        Ok(Self {
+            id: row.get(0)?,
+            retention: row.get(1)?,
+            raw,
+        })
+    }
+
+    fn verify(&self, blobs: &BlobStore) -> BodyVerification {
+        let Some(blob) = &self.raw else {
+            return BodyVerification::Missing;
+        };
+        if !valid_hash(&blob.sha256) || blob.size > MAX_MESSAGE_BYTES as u64 {
+            return BodyVerification::Missing;
+        }
+        match blobs.verify_for_use(blob) {
+            Ok(true) => BodyVerification::Intact,
+            Err(_) if self.retention == "pinned" => BodyVerification::Retry,
+            _ => BodyVerification::Missing,
+        }
+    }
+
+    // Return None when the file is temporarily unavailable. The row stays
+    // unreadable until a later maintenance pass can verify its contents.
+    fn restore(
+        &self,
+        db: &Connection,
+        result: BodyVerification,
+    ) -> rusqlite::Result<Option<usize>> {
+        let (state, failure) = match result {
+            BodyVerification::Retry => return Ok(None),
+            BodyVerification::Intact => ("ready", None),
+            BodyVerification::Missing if self.retention == "authoritative" => {
+                ("failed", Some("corrupt"))
+            }
+            BodyVerification::Missing => ("missing", None),
+        };
+        let changed = db
+            .prepare_cached(
+                "UPDATE messages SET body_state = ?2, body_failure = ?3
+             WHERE id = ?1 AND body_state = 'fetching'",
+            )?
+            .execute(params![self.id, state, failure])?;
+        Ok(Some(if failure.is_some() { changed } else { 0 }))
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct LegacyBody {
+    body: InterruptedBody,
+    position_version: i64,
+    content_version: i64,
+}
+
+impl LegacyBody {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            body: InterruptedBody::read(row)?,
+            position_version: row.get(4)?,
+            content_version: row.get(5)?,
+        })
+    }
+}
+
+pub(crate) struct LegacyBodySweep(Storage);
+
+pub(crate) struct VerifiedLegacyBodies(Vec<(LegacyBody, BodyVerification)>);
+
+impl LegacyBodySweep {
+    /// The pre-0091 search can visit every header. Run it on a query-only
+    /// sibling after releasing the service lock. Close the snapshot before I/O.
+    pub(crate) fn verify(self) -> Result<VerifiedLegacyBodies, AppError> {
+        let reader = self.0;
+        let tasks = reader
+            .db
+            .prepare(RECOVER_LEGACY)?
+            .query_map([], LegacyBody::read)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(VerifiedLegacyBodies(
+            tasks
+                .into_iter()
+                .map(|task| {
+                    let result = task.body.verify(&reader.blobs);
+                    (task, result)
+                })
+                .collect(),
+        ))
+    }
+}
+
 impl Storage {
     pub(crate) fn body_prefetch_neighbors(&self, id: &str) -> Result<Vec<String>, AppError> {
         use super::messages::VISIBLE_MESSAGES;
@@ -848,7 +1156,7 @@ impl Storage {
                  FROM messages m INDEXED BY messages_by_folder
                  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-                 WHERE m.remote_state = 'present' AND f.selectable = 1
+                 WHERE m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                    AND m.folder_id = ?1
                    AND (m.received_at, m.id) {comparison} (?2, ?3)
@@ -1025,7 +1333,7 @@ impl Storage {
             [&identity.message_id],
         )? > 0;
         if changed {
-            tx.prepare_cached("INSERT OR IGNORE INTO body_inflight (message_id) VALUES (?1)")?
+            tx.prepare_cached("INSERT OR REPLACE INTO body_inflight (message_id) VALUES (?1)")?
                 .execute([&identity.message_id])?;
         }
         tx.commit()?;
@@ -1056,7 +1364,7 @@ impl Storage {
             [&identity.message_id],
         )? > 0;
         if changed {
-            tx.prepare_cached("INSERT OR IGNORE INTO body_inflight (message_id) VALUES (?1)")?
+            tx.prepare_cached("INSERT OR REPLACE INTO body_inflight (message_id) VALUES (?1)")?
                 .execute([&identity.message_id])?;
         }
         tx.commit()?;
@@ -1075,8 +1383,10 @@ impl Storage {
             [&identity.message_id],
         )? > 0;
         if changed {
-            tx.prepare_cached("INSERT OR IGNORE INTO body_inflight (message_id) VALUES (?1)")?
-                .execute([&identity.message_id])?;
+            tx.prepare_cached(
+                "INSERT OR REPLACE INTO body_inflight (message_id,rebuilding) VALUES (?1,1)",
+            )?
+            .execute([&identity.message_id])?;
         }
         tx.commit()?;
         Ok(changed)
@@ -1106,6 +1416,33 @@ impl Storage {
             self.emit_diagnostic(crate::diagnostics::DiagnosticEvent::AuthoritativeBodyCorrupt);
         }
         Ok(changed)
+    }
+
+    // The only non-shutdown interruption of a rebuild is an explicit
+    // invalidation. Restore the same previously ready input, never promote
+    // its sanitizer version. Readers must still rebuild before serving HTML.
+    pub(crate) fn interrupt_body_rebuild(
+        &mut self,
+        identity: &BodyIdentity,
+    ) -> Result<(), AppError> {
+        let tx = self.db.transaction()?;
+        if current(&tx, identity)?
+            && tx.execute(
+                "UPDATE messages SET body_state = 'ready'
+             WHERE id = ?1 AND body_state = 'fetching'
+             AND EXISTS (SELECT 1 FROM body_inflight WHERE message_id = ?1 AND rebuilding = 1)
+             AND EXISTS (SELECT 1 FROM message_bodies WHERE message_id = ?1)
+             AND NOT EXISTS (SELECT 1 FROM message_content_pending WHERE message_id = ?1)",
+                [&identity.message_id],
+            )? > 0
+        {
+            tx.execute(
+                "DELETE FROM body_inflight WHERE message_id = ?1",
+                [&identity.message_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// A cancelled old flight cannot overwrite a ready result. The manager must
@@ -1445,18 +1782,16 @@ impl Storage {
         is_partial: bool,
         pin_offline: bool,
     ) -> Result<bool, AppError> {
-        if !valid_hash(&blob.sha256) || blob.size > MAX_MESSAGE_BYTES as u64 {
-            return Err(storage_error());
-        }
         let links = encode(&rendered.links)?;
         let preview = preview(rendered.plain_text.as_deref());
         let tx = self.db.transaction()?;
         if !current(&tx, identity)? {
             return Ok(false);
         }
+        self.blobs.require_live(blob)?;
         let eligible: bool = tx.query_row(
-            "SELECT body_state IN ('fetching', 'ready') FROM messages WHERE id = ?1",
-            [&identity.message_id],
+            "SELECT body_state IN ('fetching', 'ready') AND (id NOT IN (SELECT message_id FROM message_content_pending) OR NOT ?2) FROM messages WHERE id = ?1",
+            params![identity.message_id,is_partial],
             |row| row.get(0),
         )?;
         if !eligible {
@@ -1569,6 +1904,8 @@ impl Storage {
                 ])?;
             }
         }
+        tx.prepare_cached("DELETE FROM message_content_pending WHERE message_id=?1")?
+            .execute([&identity.message_id])?;
         // The header-based guess becomes the real answer: any listed non-inline part.
         let has_attachment = rendered.parts.iter().any(|part| !part.is_inline);
         // A complete body in a kept-offline folder (or a one-shot offline
@@ -1611,10 +1948,20 @@ impl Storage {
         min_age_secs: i64,
         limit: usize,
     ) -> Result<usize, AppError> {
+        self.prune_retired_blob_stats(min_age_secs, limit)
+            .map(|(count, _)| count)
+    }
+
+    /// Missing files settle retirement records but release no bytes.
+    pub(crate) fn prune_retired_blob_stats(
+        &mut self,
+        min_age_secs: i64,
+        limit: usize,
+    ) -> Result<(usize, u64), AppError> {
         let Some(cutoff) = TimeDelta::try_seconds(min_age_secs.max(0))
             .and_then(|age| Utc::now().checked_sub_signed(age))
         else {
-            return Ok(0);
+            return Ok((0, 0));
         };
         let cutoff_rfc3339 = cutoff.to_rfc3339_opts(SecondsFormat::Millis, true);
         let hashes: Vec<String> = {
@@ -1640,7 +1987,7 @@ impl Storage {
                 )?
                 .collect::<Result<Vec<_>, _>>()?
         };
-        let removed = self.blobs.remove_retired_batch(&hashes, cutoff.into())?;
+        let (removed, freed) = self.blobs.remove_retired_batch(&hashes, cutoff.into())?;
         if !removed.is_empty() {
             let tx = self.db.transaction()?;
             {
@@ -1653,146 +2000,111 @@ impl Storage {
             }
             tx.commit()?;
         }
-        Ok(removed.len())
+        Ok((removed.len(), freed))
     }
 
     /// O(1) startup recovery of interrupted in-flight body downloads tracked in
     /// `body_inflight`. Never scans `messages` or the 256-shard blob directory.
     pub(crate) fn recover_inflight_bodies(&mut self) -> Result<(), AppError> {
-        type InflightRow = (String, String, Option<(String, i64)>);
-        let inflight: Vec<InflightRow> = {
-            let mut stmt = self.db.prepare_cached(
-                "SELECT m.id, m.body_retention, b.raw_sha256, b.raw_size
-                 FROM body_inflight bi
-                 JOIN messages m ON m.id = bi.message_id
-                 LEFT JOIN message_bodies b ON b.message_id = m.id",
-            )?;
-            stmt.query_map([], |row| {
-                let id: String = row.get(0)?;
-                let retention: String = row.get(1)?;
-                let sha: Option<String> = row.get(2)?;
-                let size: Option<i64> = row.get(3)?;
-                Ok((id, retention, sha.zip(size)))
-            })?
-            .collect::<Result<_, _>>()?
-        };
-        if inflight.is_empty() {
+        let interrupted = self
+            .db
+            .prepare_cached(RECOVER_INFLIGHT)?
+            .query_map([], InterruptedBody::read)?
+            .collect::<Result<Vec<_>, _>>()?;
+        if interrupted.is_empty() {
             return Ok(());
         }
-        let mut corrupt_events = 0usize;
+        // Startup has exclusive access. Verify files before the writer transaction.
+        let verified = interrupted
+            .iter()
+            .map(|body| body.verify(&self.blobs))
+            .collect::<Vec<_>>();
         let tx = self.db.transaction()?;
-        for (id, retention, stored) in &inflight {
-            if retention == "authoritative" {
-                let intact = stored.as_ref().is_some_and(|(sha256, raw_size)| {
-                    u64::try_from(*raw_size).ok().is_some_and(|size| {
-                        self.blobs
-                            .read(&StoredBlob {
-                                sha256: sha256.clone(),
-                                size,
-                            })
-                            .is_ok()
-                    })
-                });
-                if intact {
-                    tx.prepare_cached(
-                        "UPDATE messages SET body_state = 'ready', body_failure = NULL WHERE id = ?1 AND body_state = 'fetching'",
-                    )?
-                    .execute([id])?;
-                } else {
-                    tx.prepare_cached(
-                        "UPDATE messages SET body_state = 'failed', body_failure = 'corrupt' WHERE id = ?1 AND body_state = 'fetching'",
-                    )?
-                    .execute([id])?;
-                    corrupt_events += 1;
-                }
+        let mut corrupt_events = 0;
+        let mut retry = false;
+        for (body, result) in interrupted.iter().zip(verified) {
+            if let Some(corrupt) = body.restore(&tx, result)? {
+                corrupt_events += corrupt;
             } else {
-                tx.prepare_cached(
-                    "UPDATE messages SET body_state = 'missing', body_failure = NULL
-                     WHERE id = ?1 AND body_state = 'fetching' AND body_retention <> 'authoritative'",
-                )?
-                .execute([id])?;
+                retry = true;
             }
         }
         tx.execute("DELETE FROM body_inflight", [])?;
-        tx.commit()?;
-        for _ in 0..corrupt_events {
-            let event = crate::diagnostics::DiagnosticEvent::AuthoritativeBodyCorrupt;
-            if let Some(sink) = self.diagnostics.get() {
-                sink(event);
-            } else {
-                self.startup_diagnostics.push(event);
-            }
+        if retry {
+            tx.execute(
+                "UPDATE storage_perf_state SET legacy_fetching_swept = 0 WHERE id = 1",
+                [],
+            )?;
         }
+        tx.commit()?;
+        self.report_corrupt_bodies(corrupt_events);
         Ok(())
     }
 
-    /// One-time deferred sweep of any legacy `'fetching'` rows predating
-    /// migration 0091's `body_inflight` table. Excludes rows currently in
-    /// `body_inflight` so live downloads started after `StartupReady` are never
-    /// clobbered, preserves `authoritative` blob verification, and marks
-    /// `storage_perf_state.legacy_fetching_swept = 1` atomically.
-    pub(crate) fn sweep_legacy_fetching_bodies(&mut self) -> Result<bool, AppError> {
+    pub(crate) fn prepare_legacy_body_sweep(&self) -> Result<Option<LegacyBodySweep>, AppError> {
         let swept: bool = self
             .db
             .prepare_cached("SELECT legacy_fetching_swept FROM storage_perf_state WHERE id = 1")?
             .query_row([], |row| row.get(0))?;
         if swept {
-            return Ok(false);
+            return Ok(None);
         }
-        let authoritative_fetching: Vec<(String, Option<(String, i64)>)> = {
-            let mut stmt = self.db.prepare(
-                "SELECT m.id, b.raw_sha256, b.raw_size
-                 FROM messages m
-                 LEFT JOIN message_bodies b ON b.message_id = m.id
-                 WHERE m.body_state = 'fetching' AND m.body_retention = 'authoritative'
-                   AND NOT EXISTS (SELECT 1 FROM body_inflight bi WHERE bi.message_id = m.id)",
-            )?;
-            stmt.query_map([], |row| {
-                let id: String = row.get(0)?;
-                let sha: Option<String> = row.get(1)?;
-                let size: Option<i64> = row.get(2)?;
-                Ok((id, sha.zip(size)))
-            })?
-            .collect::<Result<_, _>>()?
-        };
-        let mut corrupt_events = 0usize;
+        self.legacy_body_sweep().map(Some)
+    }
+
+    fn legacy_body_sweep(&self) -> Result<LegacyBodySweep, AppError> {
+        let directory = self.blobs.root.parent().ok_or_else(storage_error)?;
+        self.open_read_only_sibling(directory).map(LegacyBodySweep)
+    }
+
+    /// Re-read the same eligibility checks by primary key. A live download or
+    /// completed task no longer belongs to us. A legacy task that moved or
+    /// changed its reference needs a new verification outside the lock.
+    pub(crate) fn finish_legacy_body_sweep(
+        &mut self,
+        verified: VerifiedLegacyBodies,
+    ) -> Result<bool, AppError> {
         let tx = self.db.transaction()?;
-        for (id, stored) in authoritative_fetching {
-            let intact = stored.is_some_and(|(sha256, raw_size)| {
-                u64::try_from(raw_size)
-                    .ok()
-                    .is_some_and(|size| self.blobs.read(&StoredBlob { sha256, size }).is_ok())
-            });
-            if intact {
-                tx.execute(
-                    "UPDATE messages SET body_state = 'ready', body_failure = NULL
-                     WHERE id = ?1 AND body_state = 'fetching'
-                       AND NOT EXISTS (SELECT 1 FROM body_inflight bi WHERE bi.message_id = messages.id)",
-                    [&id],
-                )?;
-            } else {
-                let changed = tx.execute(
-                    "UPDATE messages SET body_state = 'failed', body_failure = 'corrupt'
-                     WHERE id = ?1 AND body_state = 'fetching'
-                       AND NOT EXISTS (SELECT 1 FROM body_inflight bi WHERE bi.message_id = messages.id)",
-                    [&id],
-                )?;
-                if changed > 0 {
-                    corrupt_events += 1;
+        let mut corrupt_events = 0;
+        let mut retry = false;
+        {
+            let mut current = tx.prepare_cached(&format!("{RECOVER_LEGACY} AND m.id = ?1"))?;
+            for (task, result) in verified.0 {
+                let Some(now) = current
+                    .query_row([&task.body.id], LegacyBody::read)
+                    .optional()?
+                else {
+                    continue;
+                };
+                if now == task
+                    && let Some(corrupt) = task.body.restore(&tx, result)?
+                {
+                    corrupt_events += corrupt;
+                } else {
+                    retry = true;
                 }
             }
         }
-        tx.execute(
-            "UPDATE messages SET body_state = 'missing', body_failure = NULL
-             WHERE body_state = 'fetching' AND body_retention <> 'authoritative'
-               AND NOT EXISTS (SELECT 1 FROM body_inflight bi WHERE bi.message_id = messages.id)",
-            [],
-        )?;
-        tx.execute(
-            "UPDATE storage_perf_state SET legacy_fetching_swept = 1 WHERE id = 1",
-            [],
-        )?;
+        if !retry {
+            tx.execute(
+                "UPDATE storage_perf_state SET legacy_fetching_swept = 1 WHERE id = 1",
+                [],
+            )?;
+        }
         tx.commit()?;
+        self.report_corrupt_bodies(corrupt_events);
+        Ok(!retry)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sweep_legacy_fetching_bodies(&mut self) -> Result<bool, AppError> {
+        let Some(sweep) = self.prepare_legacy_body_sweep()? else {
+            return Ok(false);
+        };
+        self.finish_legacy_body_sweep(sweep.verify()?)
+    }
+
+    fn report_corrupt_bodies(&mut self, corrupt_events: usize) {
         for _ in 0..corrupt_events {
             let event = crate::diagnostics::DiagnosticEvent::AuthoritativeBodyCorrupt;
             if let Some(sink) = self.diagnostics.get() {
@@ -1801,7 +2113,6 @@ impl Storage {
                 self.startup_diagnostics.push(event);
             }
         }
-        Ok(true)
     }
 
     /// Full body & blob recovery (kept for direct unit tests).
@@ -1817,58 +2128,9 @@ impl Storage {
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<BlobRecoveryReport, AppError> {
         self.recover_inflight_bodies()?;
-        // Direct callers (including unit tests that manually flip `body_state = 'fetching'`
-        // via raw SQL without `body_inflight`) expect full legacy sweep semantics.
-        let authoritative_fetching: Vec<(String, Option<(String, i64)>)> = {
-            let mut stmt = self.db.prepare(
-                "SELECT m.id, b.raw_sha256, b.raw_size
-                 FROM messages m
-                 LEFT JOIN message_bodies b ON b.message_id = m.id
-                 WHERE m.body_state = 'fetching' AND m.body_retention = 'authoritative'
-                   AND NOT EXISTS (SELECT 1 FROM body_inflight bi WHERE bi.message_id = m.id)",
-            )?;
-            stmt.query_map([], |row| {
-                let id: String = row.get(0)?;
-                let sha: Option<String> = row.get(1)?;
-                let size: Option<i64> = row.get(2)?;
-                Ok((id, sha.zip(size)))
-            })?
-            .collect::<Result<_, _>>()?
-        };
-        for (id, stored) in authoritative_fetching {
-            let intact = stored.is_some_and(|(sha256, raw_size)| {
-                u64::try_from(raw_size)
-                    .ok()
-                    .is_some_and(|size| self.blobs.read(&StoredBlob { sha256, size }).is_ok())
-            });
-            if intact {
-                self.db.execute(
-                    "UPDATE messages SET body_state = 'ready', body_failure = NULL WHERE id = ?1",
-                    [&id],
-                )?;
-            } else {
-                self.db.execute(
-                    "UPDATE messages SET body_state = 'failed', body_failure = 'corrupt' WHERE id = ?1",
-                    [&id],
-                )?;
-                let event = crate::diagnostics::DiagnosticEvent::AuthoritativeBodyCorrupt;
-                if let Some(sink) = self.diagnostics.get() {
-                    sink(event);
-                } else {
-                    self.startup_diagnostics.push(event);
-                }
-            }
-        }
-        self.db.execute(
-            "UPDATE messages SET body_state = 'missing', body_failure = NULL
-             WHERE body_state = 'fetching' AND body_retention <> 'authoritative'
-               AND NOT EXISTS (SELECT 1 FROM body_inflight bi WHERE bi.message_id = messages.id)",
-            [],
-        )?;
-        self.db.execute(
-            "UPDATE storage_perf_state SET legacy_fetching_swept = 1 WHERE id = 1",
-            [],
-        )?;
+        // Tests can create unregistered downloads even after the deferred sweep.
+        let sweep = self.legacy_body_sweep()?;
+        self.finish_legacy_body_sweep(sweep.verify()?)?;
         self.recover_blobs_at(now)
     }
 

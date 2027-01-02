@@ -462,6 +462,9 @@ pub struct FlagRestore {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TagRestore {
+    #[serde(default)]
+    #[ts(optional)]
+    pub undo_version: Option<String>,
     pub email_id: String,
     pub add_tag_ids: Vec<String>,
     pub remove_tag_ids: Vec<String>,

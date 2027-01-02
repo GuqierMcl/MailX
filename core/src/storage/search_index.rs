@@ -735,9 +735,9 @@ pub(crate) fn refresh_message(db: &Connection, message_id: &str) -> rusqlite::Re
         .prepare_cached(
             "SELECT m.subject, m.from_name, m.from_address, m.to_addresses, m.cc_addresses,
                     m.preview, m.remote_state, m.body_state,
-                    substr(b.plain_text, 1, ?2)
+                    CASE WHEN m.id NOT IN (SELECT message_id FROM message_content_pending) THEN substr(b.plain_text, 1, ?2) END
              FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
-             WHERE m.id = ?1",
+             WHERE m.id = ?1 AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)",
         )?
         .query_row(params![message_id, BODY_LIMIT as i64], |row| {
             Ok((
@@ -935,7 +935,7 @@ impl Storage {
         let tx = self.db.transaction()?;
         let ids = {
             let mut statement = tx.prepare_cached(
-                "SELECT id FROM messages WHERE remote_state = 'present' AND id > ?1
+                "SELECT id FROM messages WHERE remote_state = 'present' AND id NOT IN (SELECT message_id FROM message_move_resolutions) AND id > ?1
                  ORDER BY id LIMIT ?2",
             )?;
             statement
@@ -1006,14 +1006,14 @@ impl Storage {
     #[allow(dead_code)]
     pub(crate) fn search_index_consistency(&self) -> Result<IndexConsistency, AppError> {
         let missing: i64 = self.db.query_row(
-            "SELECT COUNT(*) FROM messages m WHERE m.remote_state = 'present'
+            "SELECT COUNT(*) FROM messages m WHERE m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                AND NOT EXISTS (SELECT 1 FROM search_docs d WHERE d.email_id = m.id)",
             [],
             |row| row.get(0),
         )?;
         let orphans: i64 = self.db.query_row(
             "SELECT COUNT(*) FROM search_docs d WHERE d.email_id NOT LIKE 'local-sent:%'
-               AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = d.email_id AND m.remote_state = 'present')",
+               AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = d.email_id AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions))",
             [],
             |row| row.get(0),
         )?;

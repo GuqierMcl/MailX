@@ -477,14 +477,19 @@ impl Storage {
                     stmt.query_map([&draft.id], |row| row.get(0))?
                         .collect::<Result<_, _>>()?
                 };
+                let tx = self.db.unchecked_transaction()?;
                 super::bodies::retire_blob_hashes(
-                    &self.db,
+                    &tx,
                     hashes.iter().map(String::as_str),
                     "purge_blank_draft",
                     &retired_at,
                 )?;
-                self.db
-                    .execute("DELETE FROM drafts WHERE id = ?1", [&draft.id])?;
+                if tx.execute("DELETE FROM drafts WHERE id = ?1", [&draft.id])? == 1
+                    && let Some(source) = draft.source_email_id
+                {
+                    super::moves::recovery::draft_removed(&tx, &source, &retired_at)?;
+                }
+                tx.commit()?;
             }
         }
         Ok(())

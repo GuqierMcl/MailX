@@ -769,7 +769,7 @@ export type SetEmailsCategoryRequest = { emailIds: Array<string>,
  */
 category: MailCategory | null, };
 
-export type PreviousEmailCategoryOverride = { emailId: string, category: MailCategory | null, };
+export type PreviousEmailCategoryOverride = { undoVersion?: string, emailId: string, category: MailCategory | null, };
 
 export type SetEmailsCategoryOutcome = { processedCount: number, changedCount: number, previousOverrides: Array<PreviousEmailCategoryOverride>, };
 
@@ -803,7 +803,7 @@ export type UpdateMailTagRequest = { id: string, name?: string, color?: string, 
 
 export type ReorderMailTagsRequest = { tagIds: Array<string>, };
 
-export type SetEmailTagsRequest = { emailIds: Array<string>, addTagIds: Array<string>, removeTagIds: Array<string>, };
+export type SetEmailTagsRequest = { undoVersion?: string, emailIds: Array<string>, addTagIds: Array<string>, removeTagIds: Array<string>, };
 
 export type SetEmailTagsOutcome = { processedCount: number, changedCount: number, skippedIds: Array<string>, };
 
@@ -2166,9 +2166,9 @@ failed: number,
  */
 bytes: number,
 /**
- * Estimated bytes still to download (sum of known sizes of pending messages).
+ * Known bytes of distinct pending full-message requests in this snapshot.
  */
-estimatedBytes: number, failureReasons?: Array<OfflineFailureCount>, };
+estimatedBytes: number, fetchPositions?: number, networkRequests?: number, unknownSizeRequests?: number, failureReasons?: Array<OfflineFailureCount>, };
 
 export type OfflineDownload = { accountId: string, folders: Array<FolderOfflineStatus>,
 /**
@@ -2180,7 +2180,7 @@ export type FolderOfflineStorage = { folderId: string, accountId: string, folder
 
 export type OfflineStorageSummary = { totalBytes: number, totalMessages: number, folders: Array<FolderOfflineStorage>, };
 
-export type FolderOfflineEstimate = { folderId: string, accountId: string, keepOffline?: boolean, total: number, ready: number, pending: number, failed: number, estimatedBytes: number,
+export type FolderOfflineEstimate = { folderId: string, accountId: string, keepOffline?: boolean, total: number, ready: number, pending: number, failed: number, estimatedBytes: number, fetchPositions?: number, networkRequests?: number, unknownSizeRequests?: number, failureReasons?: Array<OfflineFailureCount>,
 /**
  * Free space on the volume that holds the local data directory, when known.
  */
@@ -2216,11 +2216,15 @@ copiedIds: Array<string>,
 /**
  * The scheduled deletion of the originals, when the user asked for it.
  */
-deletion: EmailDeletion | null, };
+deletion: EmailDeletion | null,
+/**
+ * The copies committed but the requested deletion could not be scheduled.
+ */
+deletionFailed?: boolean, };
 
 export type LocalImportReport = { batchId: string, folderId: string, imported: number, duplicates: number, failed: number, };
 
-export type MessagesMoved = { accountId: string, moved: number, givenBack: number, };
+export type MessagesMoved = { accountId: string, moved: number, givenBack: number, pending: number, unresolved: number, };
 
 export type EmailMove = { batchId: string,
 /**
@@ -2242,6 +2246,32 @@ serverCopiesGone: number,
  * otherwise.
  */
 skippedIds: Array<string>, };
+
+export type MoveBatchCursor = { updatedAt: string, batchId: string, };
+
+export type MoveBatchQuery = { accountId: string, before: MoveBatchCursor | null, };
+
+export type MoveBatch = { batchId: string, updatedAt: string, version: string, total: number, executing: number, pending: number, unresolved: number, confirmed: number, returned: number, cancelled: number, unconfirmed: number, needsNotice: boolean, };
+
+export type MoveBatchPage = { batches: Array<MoveBatch>, next: MoveBatchCursor | null, };
+
+export type MoveBatchKey = { accountId: string, batchId: string, version: string, };
+
+export type MoveDetailQuery = { batch: MoveBatchKey, after: string | null, };
+
+export type MoveOriginal = { batch: MoveBatchKey, emailId: string, };
+
+export type MoveFlagIntent = { flag: string, wanted: boolean, operation: string, };
+
+export type MoveItemState = "executing" | "pending" | "unresolved";
+
+export type MoveItem = { emailId: string, subject: string, state: MoveItemState, reason: string | null, hasBody: boolean, complete: boolean, pinned: boolean, hasDraft: boolean, actionIds: Array<string>, flags: Array<MoveFlagIntent>, };
+
+export type MoveDetailPage = { items: Array<MoveItem>, next: string | null, };
+
+export type SaveMoveOriginal = { original: MoveOriginal, targetFolderId: string, requestId: string, };
+
+export type DiscardMoveFlag = { original: MoveOriginal, flag: string, operation: string, };
 
 export type ArchiveScope = "exclude" | "only" | "include";
 
@@ -3660,7 +3690,7 @@ export type ToolUndo = { "type": "archive", token: string, } | { "type": "setAsi
 
 export type FlagRestore = { emailId: string, isRead: boolean | null, isStarred: boolean | null, };
 
-export type TagRestore = { emailId: string, addTagIds: Array<string>, removeTagIds: Array<string>, };
+export type TagRestore = { undoVersion?: string, emailId: string, addTagIds: Array<string>, removeTagIds: Array<string>, };
 
 export type ActionItemStatusRestore = { emailId: string, itemId: string, status: ActionItemStatus, };
 

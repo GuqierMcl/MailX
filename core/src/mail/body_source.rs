@@ -95,6 +95,8 @@ pub enum BodySource {
     Email(BodyBinding),
     Draft(DraftBodyBinding),
     OpenPgp(OpenPgpBodyBinding),
+    /// Isolated original. No image downloads, translation, or ordinary email binding.
+    Move(crate::MoveBodyBinding),
 }
 
 impl From<BodyBinding> for BodySource {
@@ -124,6 +126,7 @@ impl BodySource {
         match self {
             Self::Email(binding) => binding.email_id(),
             Self::Draft(binding) => binding.draft_id(),
+            Self::Move(binding) => binding.email_id(),
             Self::OpenPgp(binding) => binding.email_id(),
         }
     }
@@ -132,6 +135,7 @@ impl BodySource {
         match self {
             Self::Email(binding) => binding.account_id(),
             Self::Draft(binding) => binding.account_id(),
+            Self::Move(binding) => binding.account_id(),
             Self::OpenPgp(binding) => binding.account_id(),
         }
     }
@@ -145,7 +149,7 @@ impl BodySource {
     pub fn email(&self) -> Result<BodyBinding, AppError> {
         match self {
             Self::Email(binding) => Ok(binding.clone()),
-            Self::Draft(_) | Self::OpenPgp(_) => Err(missing()),
+            Self::Draft(_) | Self::OpenPgp(_) | Self::Move(_) => Err(missing()),
         }
     }
 
@@ -153,6 +157,7 @@ impl BodySource {
         match self {
             Self::Email(binding) => Ok(core.body_document_bound(binding.clone()).await?.html),
             Self::Draft(binding) => core.draft_body_document(binding.clone()).await,
+            Self::Move(binding) => binding.document(core).await,
             Self::OpenPgp(binding) => core.openpgp_body_document(binding.clone()).await,
         }
     }
@@ -164,6 +169,7 @@ impl BodySource {
                 .await?
                 .links),
             Self::Draft(binding) => core.draft_body_links(binding.clone()).await,
+            Self::Move(binding) => binding.links(core).await,
             Self::OpenPgp(binding) => core.openpgp_body_links(binding.clone()).await,
         }
     }
@@ -174,7 +180,7 @@ impl BodySource {
                 core.body_link(binding.email_id().to_owned(), index, Some(binding.clone()))
                     .await
             }
-            Self::Draft(_) | Self::OpenPgp(_) => self
+            Self::Draft(_) | Self::OpenPgp(_) | Self::Move(_) => self
                 .links(core)
                 .await?
                 .get(index)
@@ -187,6 +193,7 @@ impl BodySource {
         match self {
             Self::Email(binding) => core.body_part(binding.clone(), cid).await,
             Self::Draft(binding) => core.draft_body_part(binding.clone(), cid).await,
+            Self::Move(binding) => binding.part(core, cid).await,
             Self::OpenPgp(binding) => core.openpgp_body_part(binding.clone(), cid).await,
         }
     }
@@ -200,6 +207,7 @@ impl BodySource {
             Self::Email(binding) => core.body_part_at(binding.clone(), index).await,
             // Drafts always name their images by Content-ID.
             Self::Draft(_) => Err(missing()),
+            Self::Move(binding) => binding.part_index(core, index).await,
             Self::OpenPgp(binding) => core.openpgp_body_part_at(binding.clone(), index).await,
         }
     }
@@ -211,6 +219,7 @@ impl BodySource {
             // Draft images are checked when they are inserted.
             Self::Draft(_) => Err(missing()),
             Self::OpenPgp(binding) => core.openpgp_body_raw(binding),
+            Self::Move(_) => Err(missing()),
         }
     }
 
@@ -229,7 +238,7 @@ impl BodySource {
         locale: SupportedLocale,
         can_save: bool,
     ) -> String {
-        if matches!(self, Self::Draft(_)) || !render::has_embedded_images(&html) {
+        if matches!(self, Self::Draft(_) | Self::Move(_)) || !render::has_embedded_images(&html) {
             return html;
         }
         let html = Arc::new(html);

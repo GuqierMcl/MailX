@@ -46,6 +46,7 @@ fn record(uid: u32, is_read: bool, received_at: &str) -> MessageRecord {
         uid,
         message_id_header: Some(format!("set-aside-{uid}@example.test")),
         original_message_id: None,
+        provider_identity: None,
         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
         in_reply_to: None,
         references_header: None,
@@ -381,7 +382,7 @@ fn mutual_exclusion_with_archive_and_snooze_preserves_symmetric_undo() {
 }
 
 #[test]
-fn set_aside_survives_uidvalidity_reset_via_message_id() {
+fn set_aside_never_inherits_by_header_after_a_reset() {
     let mut f = setup();
     let m1 = id_of(&f.db, 1);
     f.service
@@ -413,6 +414,5 @@ fn set_aside_survives_uidvalidity_reset_via_message_id() {
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(set_aside_page.items.len(), 1);
-    assert!(set_aside_page.items[0].set_aside);
+    assert!(set_aside_page.items.is_empty());
 }

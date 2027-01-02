@@ -23,17 +23,17 @@ use crate::{
     imap::{ImapError, Session},
     storage::{
         Flag, PendingChange,
-        deletions::{PendingDeletion, TrashCopy},
+        deletions::{PendingDeletion, PendingFiles, TrashCopy, VerifiedFiles},
     },
 };
 
 mod ews;
 mod graph;
-mod moves;
-pub(crate) use moves::MoveQueue;
+pub(crate) mod move_worker;
+pub(crate) mod proxy_moves;
 
 enum WritePlan {
-    Imap(crate::accounts::sync_plan::SyncPlan),
+    Imap(crate::accounts::sync_plan::SyncPlan, u32),
     Ews(crate::accounts::sync_plan::EwsPlan),
     Graph(crate::accounts::sync_plan::GraphPlan),
 }
@@ -76,6 +76,8 @@ pub struct WriteBackReport {
     /// Moves that could not be done and whose messages show in their source
     /// folder again. Hosts tell the user when this is non-zero.
     pub moves_given_back: usize,
+    pub moves_pending: usize,
+    pub moves_unresolved: usize,
     /// When the next scheduled deletion or move falls due, counted from the
     /// end of this round. The worker wakes for it without a new user action.
     pub next_deletion_in: Option<Duration>,
@@ -95,9 +97,21 @@ pub(crate) enum RoundEnd {
     OAuthRejected(WriteBackReport),
     /// Nothing can be done until the account changes (login rejected, trust
     /// lost, account gone).
-    Blocked,
+    Blocked(WriteBackReport),
     /// Keep all pending changes; only explicit sync/settings recovery restarts.
-    ProviderPolicy,
+    ProviderPolicy(WriteBackReport),
+}
+
+impl RoundEnd {
+    pub(super) fn report(&self) -> &WriteBackReport {
+        match self {
+            Self::Done(r)
+            | Self::Retry(r)
+            | Self::Blocked(r)
+            | Self::ProviderPolicy(r)
+            | Self::OAuthRejected(r) => r,
+        }
+    }
 }
 
 fn backoff(failures: u32) -> Duration {
@@ -109,21 +123,10 @@ fn backoff(failures: u32) -> Duration {
 /// The store operations a round needs. The account service implements them; tests
 /// supply a recorder, so the decisions below run without a database or network.
 pub(crate) trait Queue: Send + Sync {
-    fn finish(&self, change: &PendingChange) -> Result<(), AppError>;
-    fn retry(&self, change: &PendingChange) -> Result<(), AppError>;
-    fn finish_many(&self, changes: &[PendingChange]) -> Result<(), AppError> {
-        for change in changes {
-            self.finish(change)?;
-        }
-        Ok(())
-    }
-    fn retry_many(&self, changes: &[PendingChange]) -> Result<(), AppError> {
-        for change in changes {
-            self.retry(change)?;
-        }
-        Ok(())
-    }
-    fn unflaggable(&self, folder_id: &str) -> Result<usize, AppError>;
+    fn current(&self, change: &PendingChange) -> bool;
+    fn finish_many(&self, changes: &[PendingChange]) -> Result<usize, AppError>;
+    fn retry_many(&self, changes: &[PendingChange]) -> Result<(), AppError>;
+    fn unflaggable(&self, folder_id: &str, _changes: &[PendingChange]) -> Result<usize, AppError>;
     fn flaggable(&self, folder_id: &str) -> Result<(), AppError>;
     fn local_many(&self, _changes: &[PendingChange]) -> Result<(), AppError> {
         Ok(())
@@ -199,8 +202,15 @@ pub(crate) async fn push_changes(
             continue;
         }
         let can_flag = mailbox.keeps(Flag::Flagged.imap());
+        let stars: Vec<_> = folder_changes
+            .iter()
+            .filter(|c| c.flag == Flag::Flagged)
+            .cloned()
+            .collect();
         match can_flag {
-            Some(false) => report.local_only_stars += queue.unflaggable(&folder_id).unwrap_or(0),
+            Some(false) => {
+                report.local_only_stars += queue.unflaggable(&folder_id, &stars).unwrap_or(0)
+            }
             Some(true) => {
                 queue.flaggable(&folder_id).ok();
             }
@@ -253,6 +263,11 @@ pub(crate) async fn push_changes(
                 if flag == Flag::Flagged && folder_unflaggable {
                     break;
                 }
+                let active: Vec<_> = chunk.iter().filter(|c| queue.current(c)).cloned().collect();
+                let chunk = active.as_slice();
+                if chunk.is_empty() {
+                    continue;
+                }
                 let uids: Vec<u32> = chunk.iter().map(|c| c.uid).collect();
                 match session.store_flags(&uids, flag.imap(), wanted).await {
                     Ok(confirmed) => {
@@ -284,7 +299,8 @@ pub(crate) async fn push_changes(
                         // The server never said whether it keeps stars and now refuses
                         // one: treat that as "cannot", once, instead of retrying forever.
                         folder_unflaggable = true;
-                        report.local_only_stars += queue.unflaggable(&folder_id).unwrap_or(0);
+                        report.local_only_stars +=
+                            queue.unflaggable(&folder_id, &stars).unwrap_or(0);
                     }
                     Err(ImapError::Rejected) if chunk.len() > 1 => {
                         // One UID in the batch may have been rejected while others
@@ -294,6 +310,9 @@ pub(crate) async fn push_changes(
                         let mut chunk_unconfirmed: Vec<PendingChange> = Vec::new();
                         let mut rejected_star_probes = 0usize;
                         for change in chunk {
+                            if !queue.current(change) {
+                                continue;
+                            }
                             match session
                                 .store_flag(change.uid, flag.imap(), change.wanted)
                                 .await
@@ -321,7 +340,7 @@ pub(crate) async fn push_changes(
                                         folder_unflaggable = true;
                                         chunk_unconfirmed.clear();
                                         report.local_only_stars +=
-                                            queue.unflaggable(&folder_id).unwrap_or(0);
+                                            queue.unflaggable(&folder_id, &stars).unwrap_or(0);
                                         break;
                                     }
                                 }
@@ -359,8 +378,10 @@ pub(crate) async fn push_changes(
                 }
             }
             if !group_done.is_empty() {
-                queue.finish_many(&group_done).ok();
-                report.sent += group_done.len();
+                match queue.finish_many(&group_done) {
+                    Ok(applied) => report.sent += applied,
+                    Err(_) => report.waiting += group_done.len(),
+                }
             }
             let retry_stars_abandoned = flag == Flag::Flagged && folder_unflaggable;
             if !group_unconfirmed.is_empty() && !retry_stars_abandoned {
@@ -373,28 +394,21 @@ pub(crate) async fn push_changes(
 }
 
 impl Queue for Mutex<AccountService> {
-    fn finish(&self, change: &PendingChange) -> Result<(), AppError> {
+    fn current(&self, change: &PendingChange) -> bool {
         crate::accounts::lock_service(self)
-            .finish_flag_change(&change.message_id, change.flag, change.wanted)
-            .map(|_| ())
+            .flag_change_current(change)
+            .unwrap_or(false)
     }
-
-    fn retry(&self, change: &PendingChange) -> Result<(), AppError> {
-        crate::accounts::lock_service(self).retry_flag_change(&change.message_id, change.flag)
-    }
-
-    fn finish_many(&self, changes: &[PendingChange]) -> Result<(), AppError> {
-        crate::accounts::lock_service(self)
-            .finish_flag_changes(changes)
-            .map(|_| ())
+    fn finish_many(&self, changes: &[PendingChange]) -> Result<usize, AppError> {
+        crate::accounts::lock_service(self).finish_flag_changes(changes)
     }
 
     fn retry_many(&self, changes: &[PendingChange]) -> Result<(), AppError> {
         crate::accounts::lock_service(self).retry_flag_changes(changes)
     }
 
-    fn unflaggable(&self, folder_id: &str) -> Result<usize, AppError> {
-        crate::accounts::lock_service(self).mark_folder_unflaggable(folder_id)
+    fn unflaggable(&self, _folder_id: &str, changes: &[PendingChange]) -> Result<usize, AppError> {
+        crate::accounts::lock_service(self).mark_folder_unflaggable(changes)
     }
 
     fn flaggable(&self, folder_id: &str) -> Result<(), AppError> {
@@ -417,11 +431,15 @@ impl WriteBackReport {
             || self.deletions_given_back > 0
             || self.moved > 0
             || self.moves_given_back > 0
+            || self.moves_pending > 0
+            || self.moves_unresolved > 0
     }
 }
 
 /// The store operations deleting needs, split from [`Queue`] the same way.
 pub(crate) trait DeletionQueue: Send + Sync {
+    fn dispatch_files(&self, ids: &[String]) -> Result<Option<PendingFiles>, AppError>;
+    fn authorized(&self, ids: &[String], verified: &VerifiedFiles) -> Result<(), AppError>;
     /// The server confirmed; the messages become tombstones.
     fn deleted(&self, message_ids: &[String]) -> Result<(), AppError>;
     /// The server refused this time. Returns how many were given back for
@@ -436,26 +454,93 @@ pub(crate) trait DeletionQueue: Send + Sync {
     fn deletion_interrupted(&self, message_ids: &[String]) -> Result<(), AppError>;
 }
 
-impl DeletionQueue for Mutex<AccountService> {
+/// A worker only owns the batches it claimed. Recheck before sending a
+/// command and again under the same service lock as its acknowledgement.
+struct ClaimedDeletions<'a> {
+    service: &'a Mutex<AccountService>,
+    batches: BTreeMap<String, String>,
+}
+
+impl<'a> ClaimedDeletions<'a> {
+    fn new(service: &'a Mutex<AccountService>, rows: &[PendingDeletion]) -> Self {
+        Self {
+            service,
+            batches: rows
+                .iter()
+                .map(|row| (row.message_id.clone(), row.batch_id.clone()))
+                .collect(),
+        }
+    }
+    fn checked(
+        &self,
+        ids: &[String],
+    ) -> Result<std::sync::MutexGuard<'_, AccountService>, AppError> {
+        self.check_proof(ids, None)
+    }
+    fn check_proof(
+        &self,
+        ids: &[String],
+        verified: Option<&VerifiedFiles>,
+    ) -> Result<std::sync::MutexGuard<'_, AccountService>, AppError> {
+        let service = crate::accounts::lock_service(self.service);
+        for id in ids {
+            let batch = self
+                .batches
+                .get(id)
+                .ok_or_else(|| AppError::new(ErrorCode::Conflict))?;
+            if !service.storage().deletion_authorized(id, batch, verified)? {
+                return Err(AppError::new(ErrorCode::Conflict));
+            }
+        }
+        Ok(service)
+    }
+}
+
+impl DeletionQueue for ClaimedDeletions<'_> {
+    fn dispatch_files(&self, ids: &[String]) -> Result<Option<PendingFiles>, AppError> {
+        self.checked(ids)?.storage().dispatch_files(ids)
+    }
+    fn authorized(&self, ids: &[String], verified: &VerifiedFiles) -> Result<(), AppError> {
+        self.check_proof(ids, Some(verified)).map(drop)
+    }
     fn deleted(&self, message_ids: &[String]) -> Result<(), AppError> {
-        crate::accounts::lock_service(self).finish_deletions(message_ids)
+        self.checked(message_ids)?.finish_deletions(message_ids)
     }
 
     fn deletion_failed(&self, message_ids: &[String]) -> Result<u32, AppError> {
-        crate::accounts::lock_service(self).deletion_attempt_failed(message_ids)
+        self.checked(message_ids)?
+            .deletion_attempt_failed(message_ids)
     }
 
     fn deletion_impossible(&self, message_ids: &[String]) -> Result<(), AppError> {
-        crate::accounts::lock_service(self).abandon_deletions(message_ids)
+        self.checked(message_ids)?.abandon_deletions(message_ids)
     }
 
     fn trash_copy(&self, message_ids: &[String], state: TrashCopy) -> Result<(), AppError> {
-        crate::accounts::lock_service(self).note_trash_copy(message_ids, state)
+        self.checked(message_ids)?
+            .note_trash_copy(message_ids, state)
     }
 
     fn deletion_interrupted(&self, message_ids: &[String]) -> Result<(), AppError> {
-        crate::accounts::lock_service(self).deletion_interrupted(message_ids)
+        self.checked(message_ids)?.deletion_interrupted(message_ids)
     }
+}
+
+async fn verify_dispatch(
+    queue: &dyn DeletionQueue,
+    ids: &[String],
+) -> Result<VerifiedFiles, AppError> {
+    let Some(files) = queue.dispatch_files(ids)? else {
+        return Ok(VerifiedFiles::default());
+    };
+    tokio::task::spawn_blocking(move || files.verify())
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?
+}
+
+async fn authorized(queue: &dyn DeletionQueue, ids: &[String]) -> Result<(), AppError> {
+    let verified = verify_dispatch(queue, ids).await?;
+    queue.authorized(ids, &verified)
 }
 
 fn deletion_refused(queue: &dyn DeletionQueue, ids: &[String], report: &mut WriteBackReport) {
@@ -593,6 +678,9 @@ async fn delete_chunk(
     ids: &[String],
     uids: &[u32],
 ) -> Result<bool, Failed> {
+    if authorized(queue, ids).await.is_err() {
+        return Ok(false);
+    }
     let result = match step {
         DeleteStep::Remove => remove_originals(session, uids).await,
         DeleteStep::Move(trash) => session
@@ -623,6 +711,9 @@ async fn delete_chunk(
             // Unstored, the rows stay `Sent` and a failed removal gives them
             // back later; the copy in Trash is then still the only one.
             let _ = queue.trash_copy(ids, TrashCopy::Landed);
+            if authorized(queue, ids).await.is_err() {
+                return Ok(false);
+            }
             remove_originals(session, uids).await
         }
     };
@@ -760,18 +851,23 @@ pub(crate) async fn push_deletions(
     Ok(report)
 }
 
-fn failed_round(error: ImapError, waiting: usize) -> RoundEnd {
+fn failed_round(error: ImapError, waiting: usize, mut report: WriteBackReport) -> RoundEnd {
+    report.waiting += waiting;
     match error {
-        ImapError::ProviderPolicy => RoundEnd::ProviderPolicy,
-        ImapError::Authentication(_) | ImapError::SignInRequired => RoundEnd::Blocked,
-        ImapError::OAuthRejected => RoundEnd::OAuthRejected(WriteBackReport {
-            waiting,
-            ..WriteBackReport::default()
-        }),
-        _ => RoundEnd::Retry(WriteBackReport {
-            waiting,
-            ..WriteBackReport::default()
-        }),
+        ImapError::ProviderPolicy => RoundEnd::ProviderPolicy(report),
+        ImapError::Authentication(_) | ImapError::SignInRequired => RoundEnd::Blocked(report),
+        ImapError::OAuthRejected => RoundEnd::OAuthRejected(report),
+        _ => RoundEnd::Retry(report),
+    }
+}
+
+impl WriteBackReport {
+    fn add_moves(&mut self, moves: move_worker::MoveReport) {
+        self.moved += moves.moved;
+        self.moves_given_back += moves.given_back;
+        self.moves_pending += moves.pending;
+        self.moves_unresolved += moves.unresolved;
+        self.waiting += moves.waiting;
     }
 }
 
@@ -780,80 +876,82 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
     let id = account_id.to_owned();
     let service_for_read = service.clone();
     let prepared = tokio::task::spawn_blocking(move || {
-        let mut service = crate::accounts::lock_service(&service_for_read);
-        // Local-only backends never build an IMAP/EWS plan; consume their due
-        // deletion queue here, before any server claim can abandon a
-        // cursorless row.
         let now = Utc::now();
-        let backend = service.account_backend(&id)?;
-        let capabilities = service.account_capabilities(&id)?;
-        let local = service.execute_local_deletions(&id, now)?;
-        // POP3 owns its own serial round: its deletions are issued there, in
-        // the one session that can resolve a UIDL to a message number. It
-        // must never reach for an IMAP plan, claim a move a POP3 server cannot
-        // do, or hold a second connection beside the sync worker.
-        if backend == crate::accounts::backend::MailBackend::Pop3 {
-            return Ok::<_, AppError>((
-                Vec::new(),
-                false,
-                (Vec::new(), 0),
-                Vec::new(),
-                0,
-                local,
-                None,
-            ));
-        }
-        let mut changes: Vec<PendingChange> = if capabilities.supports_flag_writeback {
-            service.pending_flag_changes(&id, BATCH + 1)?
-        } else {
-            Vec::new()
-        };
-        let has_more = changes.len() > BATCH;
-        changes.truncate(BATCH);
-        let (moves, moves_given_back) = if capabilities.supports_sync {
-            service.claim_due_moves(&id, now)?
-        } else {
-            (Vec::new(), 0)
-        };
-        let (deletions, given_back) = if capabilities.supports_server_delete {
-            service.claim_due_deletions(&id, now)?
-        } else {
-            (Vec::new(), 0)
-        };
-        let plan = (capabilities.supports_sync
-            && (!changes.is_empty() || !deletions.is_empty() || !moves.is_empty()))
-        .then(|| {
-            if let Some(plan) = service.ews_plan(&id)? {
-                Ok(WritePlan::Ews(plan))
-            } else if let Some(plan) = service.graph_plan(&id)? {
-                Ok(WritePlan::Graph(plan))
-            } else {
-                service.sync_plan(&id).map(WritePlan::Imap)
+        let files = crate::accounts::lock_service(&service_for_read)
+            .storage()
+            .due_files(&id, now);
+        let verified = files.and_then(PendingFiles::verify);
+        let mut service = crate::accounts::lock_service(&service_for_read);
+        // Each queue commits independently. A later failure must not hide
+        // an earlier handoff from the host or lose its sync wake.
+        let mut report = WriteBackReport::default();
+        let work = (|| {
+            // Local-only backends never build an IMAP/EWS plan; consume their due
+            // deletion queue here, before any server claim can abandon a
+            // cursorless row.
+            let verified = verified?;
+            let backend = service.account_backend(&id)?;
+            let capabilities = service.account_capabilities(&id)?;
+            let local = service
+                .storage_mut()
+                .execute_local_deletions_verified(&id, now, &verified)?;
+            report.deleted = (local.deleted + local.moved_to_trash) as usize;
+            report.deletions_given_back = local.abandoned as usize;
+            // POP3 owns its own serial round: its deletions are issued there, in
+            // the one session that can resolve a UIDL to a message number. It
+            // must never reach for an IMAP plan, claim a move a POP3 server cannot
+            // do, or hold a second connection beside the sync worker.
+            if backend == crate::accounts::backend::MailBackend::Pop3 {
+                return Ok::<_, AppError>((Vec::new(), Vec::new(), Vec::new(), None));
             }
-        });
-        Ok::<_, AppError>((
-            changes,
-            has_more,
-            (moves, moves_given_back),
-            deletions,
-            given_back,
-            local,
-            plan,
-        ))
+            let mut changes: Vec<PendingChange> = if capabilities.supports_flag_writeback {
+                service.pending_flag_changes(&id, BATCH + 1)?
+            } else {
+                Vec::new()
+            };
+            report.has_more = changes.len() > BATCH;
+            changes.truncate(BATCH);
+            let (moves, moves_given_back, moves_unresolved) = if capabilities.supports_sync {
+                service.claim_due_moves(&id, now)?
+            } else {
+                (Vec::new(), 0, 0)
+            };
+            report.moves_given_back = moves_given_back as usize;
+            report.moves_unresolved = moves_unresolved as usize;
+            let (deletions, given_back) = if capabilities.supports_server_delete {
+                service
+                    .storage_mut()
+                    .claim_due_deletions_verified(&id, now, &verified)?
+            } else {
+                (Vec::new(), 0)
+            };
+            report.deletions_given_back += given_back as usize;
+            let plan = (capabilities.supports_sync
+                && (!changes.is_empty() || !deletions.is_empty() || !moves.is_empty()))
+            .then(|| {
+                if let Some(plan) = service.ews_plan(&id)? {
+                    Ok(WritePlan::Ews(plan))
+                } else if let Some(plan) = service.graph_plan(&id)? {
+                    Ok(WritePlan::Graph(plan))
+                } else {
+                    service.sync_plan(&id).and_then(|plan| {
+                        let identity = service.sync_identity(&id).map_err(PlanError::Account)?;
+                        Ok(WritePlan::Imap(plan, identity.revision))
+                    })
+                }
+            });
+            Ok((changes, moves, deletions, plan))
+        })();
+        (report, work)
     })
     .await;
-    let (changes, has_more, (moves, moves_given_back), deletions, given_back, local, plan) =
-        match prepared {
-            Ok(Ok(prepared)) => prepared,
-            Ok(Err(error)) if error.code == ErrorCode::NotFound => return RoundEnd::Blocked,
-            _ => return RoundEnd::Retry(WriteBackReport::default()),
-        };
-    let mut report = WriteBackReport {
-        deleted: (local.deleted + local.moved_to_trash) as usize,
-        deletions_given_back: given_back as usize + local.abandoned as usize,
-        moves_given_back: moves_given_back as usize,
-        has_more,
-        ..WriteBackReport::default()
+    let Ok((mut report, work)) = prepared else {
+        return RoundEnd::Retry(WriteBackReport::default());
+    };
+    let (changes, moves, deletions, plan) = match work {
+        Ok(work) => work,
+        Err(error) if error.code == ErrorCode::NotFound => return RoundEnd::Blocked(report),
+        Err(_) => return RoundEnd::Retry(report),
     };
     let Some(plan) = plan else {
         report.next_deletion_in = next_deletion_in(service, account_id).await;
@@ -869,16 +967,16 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
         Err(PlanError::Account(error)) if error.code != ErrorCode::NotFound => {
             return RoundEnd::Retry(report);
         }
-        Err(_) => return RoundEnd::Blocked,
+        Err(_) => return RoundEnd::Blocked(report),
     };
-    let plan = match plan {
+    let (plan, revision) = match plan {
         WritePlan::Ews(plan) => {
             return ews::run(service, account_id, plan, changes, moves, deletions, report).await;
         }
         WritePlan::Graph(plan) => {
             return graph::run(service, account_id, plan, changes, moves, deletions, report).await;
         }
-        WritePlan::Imap(plan) => plan,
+        WritePlan::Imap(plan, revision) => (plan, revision),
     };
     let queued = changes.len() + deletions.len() + moves.len();
     let sink = crate::accounts::lock_service(service.as_ref())
@@ -890,38 +988,66 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
         sink.clone()
             .map(|sink| DeletionDiagnostics::new(sink, account_id))
     };
-    let opened = super::diagnostics::open_session(&plan, ImapLoginChannel::WriteBack, sink).await;
+    let opened =
+        super::diagnostics::open_session(&plan, ImapLoginChannel::WriteBack, sink.clone()).await;
     let mut session = match opened {
         Ok(session) => session,
-        Err(error) => return failed_round(error, queued),
+        Err(error) => return failed_round(error, queued, report),
     };
+    if let Some(cap) = session.identity_capability() {
+        let ids: Vec<_> = moves
+            .iter()
+            .filter(|m| m.progress.step == crate::storage::moves::journal::Step::Unsent)
+            .map(|m| m.message_id.as_str())
+            .chain(changes.iter().map(|c| c.message_id.as_str()))
+            .chain(deletions.iter().map(|d| d.message_id.as_str()))
+            .collect();
+        let repairs = crate::accounts::lock_service(service)
+            .storage()
+            .priority_identities(account_id, &plan.mailbox_source_id, revision, &ids, cap);
+        let Ok(repairs) = repairs else {
+            return RoundEnd::Retry(report);
+        };
+        if let Err(error) = repair_selected(&mut session, service, revision, repairs).await {
+            if !session.identity_disabled || !matches!(error, ImapError::Protocol(_)) {
+                return failed_round(error, queued, report);
+            }
+            drop(session);
+            session =
+                match super::diagnostics::open_session(&plan, ImapLoginChannel::WriteBack, sink)
+                    .await
+                {
+                    Ok(mut fresh) => {
+                        fresh.identity_disabled = true;
+                        fresh
+                    }
+                    Err(error) => return failed_round(error, queued, report),
+                };
+        }
+    }
     // Flags first: a message about to leave its folder should still get the
     // read state the user gave it, since Trash keeps it. Moves before
     // deletions, which cannot pick a message that is moving.
-    let result = match push_changes(&mut session, service.as_ref(), changes).await {
-        Ok(flags) => match moves::push_moves(&mut session, service.as_ref(), moves).await {
-            Ok(moved) => push_deletions(
-                &mut session,
-                service.as_ref(),
-                deletions,
-                diagnostics.as_ref(),
-            )
-            .await
-            .map(|deleted| (flags, moved, deleted)),
-            Err(error) => Err(error),
-        },
-        Err(error) => Err(error),
-    };
+    let result = async {
+        let flags = push_changes(&mut session, service.as_ref(), changes).await?;
+        report.sent += flags.sent;
+        report.local_only_stars += flags.local_only_stars;
+        report.waiting += flags.waiting;
+        let mut moved = move_worker::MoveReport::default();
+        let result =
+            move_worker::push_moves(&mut session, service.as_ref(), moves, &mut moved).await;
+        report.add_moves(moved);
+        result?;
+        let claimed = ClaimedDeletions::new(service, &deletions);
+        push_deletions(&mut session, &claimed, deletions, diagnostics.as_ref()).await
+    }
+    .await;
     let _ = session.logout().await;
     match result {
-        Ok((flags, moved, deleted)) => {
-            report.sent = flags.sent;
-            report.local_only_stars = flags.local_only_stars;
-            report.waiting = flags.waiting + deleted.waiting + moved.waiting;
+        Ok(deleted) => {
+            report.waiting += deleted.waiting;
             report.deleted += deleted.deleted;
             report.deletions_given_back += deleted.deletions_given_back;
-            report.moved = moved.moved;
-            report.moves_given_back += moved.given_back;
             report.next_deletion_in = next_deletion_in(service, account_id).await;
             if report.waiting > 0 {
                 RoundEnd::Retry(report)
@@ -929,8 +1055,38 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
                 RoundEnd::Done(report)
             }
         }
-        Err(error) => failed_round(error, 0),
+        Err(error) => failed_round(error, 0, report),
     }
+}
+
+async fn repair_selected(
+    session: &mut Session,
+    service: &Mutex<AccountService>,
+    revision: u32,
+    repairs: Vec<crate::storage::messages::provider::RepairTarget>,
+) -> Result<(), ImapError> {
+    for group in repairs {
+        if session.identity_disabled {
+            break;
+        }
+        match session.examine(&group.remote_name).await {
+            Ok(info) if info.uid_validity == group.target.uid_validity => (),
+            Ok(_) => continue,
+            Err(error) if error.session_usable() => continue,
+            Err(error) => return Err(error),
+        }
+        let uids = group.positions.keys().copied().collect::<Vec<_>>();
+        for chunk in uids.chunks(32) {
+            let values = session.fetch_provider_ids(chunk).await?;
+            if !values.is_empty() {
+                crate::accounts::lock_service(service)
+                    .storage_mut()
+                    .save_provider_ids(&group.target, revision, &group.positions, &values)
+                    .map_err(|_| ImapError::Mailbox("could not retain provider evidence".into()))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// How long until the account's next not-yet-started deletion is due.
@@ -960,6 +1116,34 @@ mod tests {
     use super::*;
     use crate::imap::{ImapError, test_writable_session, test_writable_session_with};
     use std::sync::Mutex;
+
+    #[test]
+    fn later_failure_preserves_every_committed_move_outcome() {
+        for error in [
+            ImapError::ServerBusy,
+            ImapError::ProviderPolicy,
+            ImapError::SignInRequired,
+            ImapError::OAuthRejected,
+        ] {
+            let prior = WriteBackReport {
+                moved: 1,
+                moves_given_back: 2,
+                moves_pending: 3,
+                moves_unresolved: 4,
+                waiting: 1,
+                ..Default::default()
+            };
+            let end = failed_round(error, 2, prior.clone());
+            assert!(end.report().has_news());
+            assert_eq!(
+                end.report(),
+                &WriteBackReport {
+                    waiting: 3,
+                    ..prior
+                }
+            );
+        }
+    }
 
     /// Worst case the IMAP encoder could send: every UID in full, comma joined.
     fn set_bytes(chunk: &[PendingChange]) -> usize {
@@ -1018,21 +1202,28 @@ mod tests {
     }
 
     impl Queue for Recorder {
-        fn finish(&self, change: &PendingChange) -> Result<(), AppError> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push(format!("finish {} {:?}", change.uid, change.flag));
+        fn current(&self, _: &PendingChange) -> bool {
+            true
+        }
+        fn finish_many(&self, changes: &[PendingChange]) -> Result<usize, AppError> {
+            let mut calls = self.calls.lock().unwrap();
+            for change in changes {
+                calls.push(format!("finish {} {:?}", change.uid, change.flag));
+            }
+            Ok(changes.len())
+        }
+        fn retry_many(&self, changes: &[PendingChange]) -> Result<(), AppError> {
+            let mut calls = self.calls.lock().unwrap();
+            for change in changes {
+                calls.push(format!("retry {} {:?}", change.uid, change.flag));
+            }
             Ok(())
         }
-        fn retry(&self, change: &PendingChange) -> Result<(), AppError> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push(format!("retry {} {:?}", change.uid, change.flag));
-            Ok(())
-        }
-        fn unflaggable(&self, folder_id: &str) -> Result<usize, AppError> {
+        fn unflaggable(
+            &self,
+            folder_id: &str,
+            _changes: &[PendingChange],
+        ) -> Result<usize, AppError> {
             self.calls
                 .lock()
                 .unwrap()
@@ -1068,6 +1259,9 @@ mod tests {
             wanted,
             attempts: 0,
             folder_can_flag: None,
+            operation_version: 1,
+            position_version: 0,
+            account_revision: 1,
         }
     }
 
@@ -1429,7 +1623,13 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(error, ImapError::ProviderPolicy);
-            assert_eq!(failed_round(error, 1), RoundEnd::ProviderPolicy);
+            assert_eq!(
+                failed_round(error, 1, WriteBackReport::default()),
+                RoundEnd::ProviderPolicy(WriteBackReport {
+                    waiting: 1,
+                    ..Default::default()
+                })
+            );
             assert!(
                 queue.calls().is_empty(),
                 "policy must neither acknowledge nor alter the queue"
@@ -1437,7 +1637,7 @@ mod tests {
             peer.await.unwrap();
         }
         assert!(matches!(
-            failed_round(ImapError::Rejected, 1),
+            failed_round(ImapError::Rejected, 1, WriteBackReport::default()),
             RoundEnd::Retry(_)
         ));
     }
@@ -1461,6 +1661,12 @@ mod tests {
     }
 
     impl DeletionQueue for Deletions {
+        fn dispatch_files(&self, _ids: &[String]) -> Result<Option<PendingFiles>, AppError> {
+            Ok(None)
+        }
+        fn authorized(&self, _ids: &[String], _verified: &VerifiedFiles) -> Result<(), AppError> {
+            Ok(())
+        }
         fn deleted(&self, message_ids: &[String]) -> Result<(), AppError> {
             self.record("deleted", message_ids);
             Ok(())
@@ -1485,6 +1691,7 @@ mod tests {
 
     fn deletion(uid: u32, trash: Option<&str>) -> PendingDeletion {
         PendingDeletion {
+            batch_id: "test".into(),
             message_id: format!("message-{uid}"),
             folder_id: "folder".into(),
             folder_remote_name: "INBOX".into(),
@@ -2085,6 +2292,7 @@ mod tests {
             uid,
             message_id_header: Some(format!("<m{uid}@example.test>")),
             original_message_id: None,
+            provider_identity: None,
             sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
             in_reply_to: None,
             references_header: None,
@@ -2164,7 +2372,8 @@ mod tests {
         .await;
         let (diagnostics, events) = recording_diagnostics();
         let queue = Mutex::new(service);
-        let report = push_deletions(&mut session, &queue, due, Some(&diagnostics))
+        let claimed = ClaimedDeletions::new(&queue, &due);
+        let report = push_deletions(&mut session, &claimed, due, Some(&diagnostics))
             .await
             .unwrap();
         assert_eq!((report.deleted, report.deletions_given_back), (1, 1));

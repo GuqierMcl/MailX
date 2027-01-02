@@ -7,6 +7,7 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
+use super::bodies::{BlobStore, BodyIdentity, StoredBlob};
 use super::folders::role_from_text;
 use super::{Storage, folder_seq};
 use crate::error::{AppError, ErrorCode};
@@ -124,7 +125,7 @@ impl Storage {
                 let parent_row: Option<(String, bool, String)> = tx
                     .query_row(
                         "SELECT account_id, selectable, role FROM folders
-                         WHERE id = ?1 AND origin = 'local'",
+                         WHERE id = ?1 AND move_retention=0 AND origin = 'local'",
                         [parent_id],
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                     )
@@ -209,7 +210,7 @@ impl Storage {
         let folder: Option<(String, Option<String>, String)> = tx
             .query_row(
                 "SELECT account_id, parent_id, role FROM folders
-                 WHERE id = ?1 AND origin = 'local'",
+                 WHERE id = ?1 AND move_retention=0 AND origin = 'local'",
                 [folder_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -241,7 +242,7 @@ impl Storage {
         let tx = self.db.transaction()?;
         let folder: Option<(String, String)> = tx
             .query_row(
-                "SELECT account_id, role FROM folders WHERE id = ?1 AND origin = 'local'",
+                "SELECT account_id, role FROM folders WHERE id = ?1 AND move_retention=0 AND origin = 'local'",
                 [folder_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -284,35 +285,12 @@ impl Storage {
 
         // A message whose move or deletion is already running has a worker
         // holding it; deleting its folder underneath would race that work.
-        let (deleting, moving): (bool, bool) = {
-            let mut statement = tx.prepare(
-                "SELECT EXISTS(SELECT 1 FROM message_deletions d JOIN messages m ON m.id = d.message_id
-                                WHERE m.folder_id = ?1 AND d.started = 1),
-                        EXISTS(SELECT 1 FROM message_moves v JOIN messages m ON m.id = v.message_id
-                                WHERE m.folder_id = ?1 AND v.started = 1)",
-            )?;
-            // Folders are few; walking the subtree keeps the statement simple.
-            let mut deleting = false;
-            let mut moving = false;
-            for id in &subtree {
-                let (d, v): (bool, bool) =
-                    statement.query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-                deleting |= d;
-                moving |= v;
-            }
-            (deleting, moving)
-        };
-        if deleting {
-            return Err(AppError::new(ErrorCode::AlreadyDeleting));
-        }
-        if moving {
-            return Err(AppError::new(ErrorCode::AlreadyMoving));
-        }
+        ensure_no_active_folder_work(&tx, &subtree)?;
 
         let messages: Vec<(String, bool)> = {
             let mut statement = tx.prepare(
                 "SELECT m.id, m.is_read = 0 FROM messages m
-                 WHERE m.folder_id = ?1 AND m.remote_state = 'present'",
+                 WHERE m.folder_id = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)",
             )?;
             let mut messages = Vec::new();
             for id in &subtree {
@@ -410,7 +388,7 @@ impl Storage {
             let tx = db.transaction()?;
             let folder: Option<(String, String)> = tx
                 .query_row(
-                    "SELECT account_id, role FROM folders WHERE id = ?1 AND origin = 'local'",
+                    "SELECT account_id, role FROM folders WHERE id = ?1 AND move_retention=0 AND origin = 'local'",
                     [folder_id],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
@@ -534,7 +512,7 @@ impl Storage {
         let account_id: String = self
             .db
             .query_row(
-                "SELECT account_id FROM folders WHERE id = ?1 AND origin = 'local'",
+                "SELECT account_id FROM folders WHERE id = ?1 AND move_retention=0 AND origin = 'local'",
                 [folder_id],
                 |row| row.get(0),
             )
@@ -546,7 +524,7 @@ impl Storage {
             let tx = db.transaction()?;
             let folder: Option<(String, bool)> = tx
                 .query_row(
-                    "SELECT role, selectable FROM folders WHERE id = ?1 AND origin = 'local'",
+                    "SELECT role, selectable FROM folders WHERE id = ?1 AND move_retention=0 AND origin = 'local'",
                     [folder_id],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
@@ -588,7 +566,7 @@ impl Storage {
                 )?;
                 tx.execute(
                     "UPDATE messages SET remote_state = 'deleted', updated_at = ?2
-                     WHERE id = ?1 AND remote_state = 'present'",
+                     WHERE id = ?1 AND remote_state = 'present' AND id NOT IN (SELECT message_id FROM message_move_resolutions)",
                     params![message_id, timestamp],
                 )?;
                 if pop3 {
@@ -633,93 +611,95 @@ impl Storage {
         message_ids: &[String],
         target_folder_id: &str,
     ) -> Result<Vec<String>, AppError> {
-        let mut ids: Vec<&str> = Vec::with_capacity(message_ids.len());
-        for id in message_ids {
-            if !ids.contains(&id.as_str()) {
-                ids.push(id);
-            }
-        }
-        if ids.is_empty() || ids.len() > MAX_SAVE_BATCH {
-            return Err(AppError::new(ErrorCode::Validation));
-        }
-        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
-            let tx = db.transaction()?;
-            let account_id = resolve_local_copy_target(&tx, target_folder_id)?;
-            let timestamp = now();
-            let mut copied: Vec<String> = Vec::with_capacity(ids.len());
-            let mut copied_unread = 0u32;
-            for id in ids {
-                let (new_id, unread) =
-                    copy_one_message_to_local(&tx, &account_id, target_folder_id, id, &timestamp)?;
-                copied_unread += u32::from(unread);
-                copied.push(new_id);
-            }
-            tx.execute(
-                "UPDATE folders
-                 SET total_count = total_count + ?2, unread_count = unread_count + ?3, synced_at = ?4
-                 WHERE id = ?1",
-                params![
-                    target_folder_id,
-                    i64::try_from(copied.len()).map_err(|_| AppError::new(ErrorCode::Internal))?,
-                    copied_unread,
-                    timestamp
-                ],
-            )?;
-            tx.commit()?;
-            Ok(copied)
-        })
+        let mut seen = std::collections::HashSet::new();
+        let sources = message_ids
+            .iter()
+            .filter(|id| seen.insert(*id))
+            .map(|id| self.prepare_local_source(self.body_identity(id)?))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.commit_local_copies(target_folder_id, &sources, false, || false)
+            .map(|batch| batch.ids)
     }
 
-    /// Best-effort batch copy for whole-folder backup. Shares the exact same
-    /// row/body/FTS copy semantics as [`Storage::copy_messages_to_local`], but
-    /// skips individual messages that vanished or lack a complete body instead
-    /// of rolling back valid messages in the same batch.
-    pub(crate) fn copy_messages_batch_to_local(
-        &mut self,
-        target_folder_id: &str,
-        message_ids: &[String],
-    ) -> Result<(u32, Vec<BodyFailureCode>), AppError> {
-        if message_ids.is_empty() {
-            return Ok((0, Vec::new()));
+    /// Resolve on the read pool. Never hold the write transaction while
+    /// hashing, flushing a file, or waiting for another download.
+    pub(crate) fn prepare_local_source(
+        &self,
+        identity: BodyIdentity,
+    ) -> Result<CopySource, AppError> {
+        if !super::bodies::current(&self.db, &identity)? {
+            return Err(AppError::new(ErrorCode::NotFound));
         }
-        if message_ids.len() > MAX_SAVE_BATCH {
+        let blob = self.export_message_blob(&identity.message_id)?;
+        self.blobs.verify_durable(&blob)?;
+        Ok(CopySource { identity, blob })
+    }
+
+    /// Manual saves are atomic. Folder jobs can skip stale selections and
+    /// cancel an entire uncommitted batch without undoing earlier batches.
+    pub(crate) fn commit_local_copies(
+        &mut self,
+        target: &str,
+        sources: &[CopySource],
+        skip_stale: bool,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<CopyBatch, AppError> {
+        if sources.is_empty() || sources.len() > MAX_SAVE_BATCH {
             return Err(AppError::new(ErrorCode::Validation));
         }
         super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
-            let tx = db.transaction()?;
-            let account_id = resolve_local_copy_target(&tx, target_folder_id)?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let account = resolve_local_copy_target(&tx, target)?;
             let timestamp = now();
-            let mut copied_count = 0u32;
-            let mut copied_unread = 0u32;
-            let mut skipped = Vec::new();
-            for id in message_ids {
-                match copy_one_message_to_local(&tx, &account_id, target_folder_id, id, &timestamp)
-                {
-                    Ok((_new_id, unread)) => {
-                        copied_count = copied_count.saturating_add(1);
-                        copied_unread = copied_unread.saturating_add(u32::from(unread));
-                    }
-                    Err(err)
-                        if matches!(err.code, ErrorCode::NotFound | ErrorCode::Unsupported) =>
-                    {
-                        skipped.push(BodyFailureCode::Stale);
-                    }
-                    Err(err) if err.code == ErrorCode::BodyNotCached => {
-                        skipped.push(BodyFailureCode::Corrupt);
-                    }
-                    Err(err) => return Err(err),
+            let mut batch = CopyBatch::default();
+            let mut unread = 0u32;
+            for source in sources {
+                if cancelled() {
+                    return Ok(CopyBatch::default());
                 }
+                let check = source.current(&tx, &self.blobs).and_then(|unread| {
+                    if source.identity.account_id == account {
+                        Err(AppError::new(ErrorCode::Unsupported))
+                    } else {
+                        Ok(unread)
+                    }
+                });
+                match check {
+                    Ok(is_unread) => unread += u32::from(is_unread),
+                    Err(e)
+                        if skip_stale
+                            && matches!(e.code, ErrorCode::NotFound | ErrorCode::Unsupported) =>
+                    {
+                        batch.skipped.push(BodyFailureCode::Stale);
+                        continue;
+                    }
+                    Err(e) if skip_stale && e.code == ErrorCode::BodyNotCached => {
+                        batch.skipped.push(BodyFailureCode::Corrupt);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+                let copy = publish_local_copy(
+                    &tx,
+                    &account,
+                    target,
+                    &source.identity.message_id,
+                    &timestamp,
+                )?;
+                source.check_copy(&tx, target, &copy)?;
+                batch.ids.push(copy);
             }
-            if copied_count > 0 {
+            if !batch.ids.is_empty() {
                 tx.execute(
-                    "UPDATE folders
-                     SET total_count = total_count + ?2, unread_count = unread_count + ?3, synced_at = ?4
-                     WHERE id = ?1",
-                    params![target_folder_id, copied_count, copied_unread, timestamp],
+                    "UPDATE folders SET total_count=total_count+?2,unread_count=unread_count+?3,synced_at=?4 WHERE id=?1",
+                    params![target, i64::try_from(batch.ids.len()).map_err(|_| AppError::new(ErrorCode::Internal))?, unread, timestamp],
                 )?;
             }
+            if cancelled() {
+                return Ok(CopyBatch::default());
+            }
             tx.commit()?;
-            Ok((copied_count, skipped))
+            Ok(batch)
         })
     }
 
@@ -760,14 +740,17 @@ fn local_subtree_ids(tx: &Transaction<'_>, folder_id: &str) -> Result<Vec<String
 }
 
 pub(super) fn ensure_no_active_folder_work(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     subtree: &[String],
 ) -> Result<(), AppError> {
     let mut statement = tx.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM message_deletions d CROSS JOIN messages m ON m.id = d.message_id
-                        WHERE d.started = 1 AND m.folder_id = ?1),
-                EXISTS(SELECT 1 FROM message_moves v CROSS JOIN messages m ON m.id = v.message_id
-                        WHERE v.started = 1 AND (v.target_folder_id = ?1 OR m.folder_id = ?1))",
+        "SELECT EXISTS(SELECT 1 FROM messages m JOIN message_deletions d ON d.message_id=m.id WHERE m.folder_id=?1 AND d.started=1),
+                EXISTS(SELECT 1 FROM message_moves v JOIN folders f ON f.id=v.folder_id
+                           WHERE v.folder_id=?1 AND (v.started=1 OR f.origin='remote'))
+                OR EXISTS(SELECT 1 FROM message_moves v JOIN folders f ON f.id=v.target_folder_id
+                           WHERE v.target_folder_id=?1 AND (v.started=1 OR f.origin='remote'))
+                OR EXISTS(SELECT 1 FROM message_move_resolutions WHERE folder_id=?1)
+                OR EXISTS(SELECT 1 FROM message_move_resolutions WHERE target_folder_id=?1)",
     )?;
     let mut deleting = false;
     let mut moving = false;
@@ -792,7 +775,7 @@ fn present_messages_in_subtree(
 ) -> Result<Vec<(String, bool)>, AppError> {
     let mut statement = tx.prepare(
         "SELECT m.id, m.is_read = 0 FROM messages m
-         WHERE m.folder_id = ?1 AND m.remote_state = 'present'",
+         WHERE m.folder_id = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)",
     )?;
     let mut messages = Vec::new();
     for id in subtree {
@@ -847,7 +830,7 @@ pub(super) fn read_local_folder(conn: &Connection, folder_id: &str) -> Result<Fo
                 fp.sort_order, COALESCE(fp.keep_offline, 0)
          FROM folders f
          LEFT JOIN folder_preferences fp ON fp.folder_id = f.id
-         WHERE f.id = ?1 AND f.origin = 'local'",
+         WHERE f.id = ?1 AND f.move_retention=0 AND f.origin = 'local'",
         [folder_id],
         |row| {
             let account_id: String = row.get(7)?;
@@ -858,14 +841,14 @@ pub(super) fn read_local_folder(conn: &Connection, folder_id: &str) -> Result<Fo
     .ok_or_else(|| AppError::new(ErrorCode::NotFound))
 }
 
-fn resolve_local_copy_target(
+pub(super) fn resolve_local_copy_target(
     tx: &Transaction<'_>,
     target_folder_id: &str,
 ) -> Result<String, AppError> {
     let target: Option<(String, String, bool)> = tx
         .query_row(
             "SELECT f.account_id, f.role, f.selectable
-             FROM folders f WHERE f.id = ?1 AND f.origin = 'local'",
+             FROM folders f WHERE f.id = ?1 AND f.move_retention=0 AND f.origin = 'local'",
             [target_folder_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -879,40 +862,135 @@ fn resolve_local_copy_target(
     Ok(account_id)
 }
 
-fn copy_one_message_to_local(
+/// Never accept a bare message id across a file I/O boundary.
+pub(crate) struct CopySource {
+    pub(crate) identity: BodyIdentity,
+    blob: StoredBlob,
+}
+
+#[derive(Default)]
+pub(crate) struct CopyBatch {
+    pub(crate) ids: Vec<String>,
+    pub(crate) skipped: Vec<BodyFailureCode>,
+}
+
+impl CopySource {
+    fn stored_size(&self) -> Result<i64, AppError> {
+        i64::try_from(self.blob.size).map_err(|_| AppError::new(ErrorCode::StorageCorrupt))
+    }
+
+    fn current(&self, db: &Connection, files: &BlobStore) -> Result<bool, AppError> {
+        if !super::bodies::current(db, &self.identity)? {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        let unread: Option<bool> = db.prepare_cached(
+            "SELECT m.is_read=0 FROM messages m JOIN message_bodies b ON b.message_id=m.id
+            WHERE m.id=?1 AND m.body_state='ready' AND m.id NOT IN (SELECT message_id FROM message_content_pending) AND b.is_partial=0
+            AND b.raw_sha256=?2 AND b.raw_size=?3 AND NOT EXISTS(SELECT 1 FROM message_moves WHERE message_id=m.id)",
+        )?.query_row(
+            params![self.identity.message_id, self.blob.sha256, self.stored_size()?],
+            |row| row.get(0),
+        ).optional()?;
+        let unread = unread.ok_or_else(|| AppError::new(ErrorCode::BodyNotCached))?;
+        files.require_live(&self.blob)?;
+        Ok(unread)
+    }
+
+    fn check_copy(&self, db: &Connection, target: &str, copy: &str) -> Result<(), AppError> {
+        let valid: bool = db.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM messages m
+            JOIN message_bodies b ON b.message_id=m.id JOIN folders f ON f.id=m.folder_id AND f.account_id=m.account_id
+            WHERE m.id=?1 AND m.folder_id=?2 AND f.origin='local' AND f.selectable=1 AND f.role='other'
+              AND m.sync_link_state='local_only' AND m.body_retention='authoritative' AND m.remote_state='present'
+              AND m.body_state='ready' AND m.id NOT IN (SELECT message_id FROM message_content_pending) AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND b.is_partial=0
+              AND b.raw_sha256=?3 AND b.raw_size=?4 AND NOT EXISTS(SELECT 1 FROM message_deletions WHERE message_id=m.id))",
+        )?.query_row(
+            params![copy, target, self.blob.sha256, self.stored_size()?],
+            |row| row.get(0),
+        )?;
+        if !valid {
+            return Err(AppError::new(ErrorCode::StorageCorrupt));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn verify_copy(
+        &self,
+        storage: &Storage,
+        target: &str,
+        copy: &str,
+    ) -> Result<(), AppError> {
+        self.current(&storage.db, &storage.blobs)?;
+        self.check_copy(&storage.db, target, copy)?;
+        if !storage.blobs.verify_for_use(&self.blob)? {
+            return Err(AppError::new(ErrorCode::StorageCorrupt));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct SavedCopies<'a> {
+    pub sources: &'a [CopySource],
+    pub target: &'a str,
+    pub copies: &'a [String],
+    pub cancelled: &'a dyn Fn() -> bool,
+}
+
+impl SavedCopies<'_> {
+    pub(super) fn bind(&self, tx: &Transaction<'_>, batch: &str) -> Result<(), AppError> {
+        let mut insert = tx.prepare_cached(
+            "INSERT INTO saved_copy_deletions
+            SELECT d.message_id,?3,?4,?5,?6,?7,?8,?9 FROM message_deletions d
+            WHERE d.message_id=?1 AND d.batch_id=?2 AND d.selected_id IS NULL",
+        )?;
+        for (source, copy) in self.sources.iter().zip(self.copies) {
+            let identity = &source.identity;
+            insert.execute(params![
+                identity.message_id,
+                batch,
+                identity.position_version,
+                identity.content_version,
+                identity.account_revision,
+                copy,
+                self.target,
+                source.blob.sha256,
+                source.stored_size()?
+            ])?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn check(
+        &self,
+        db: &Connection,
+        files: &BlobStore,
+        ids: &[String],
+    ) -> Result<(), AppError> {
+        if (self.cancelled)() {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        if self.sources.len() != self.copies.len() || self.sources.len() != ids.len() {
+            return Err(AppError::new(ErrorCode::Validation));
+        }
+        for ((source, copy), id) in self.sources.iter().zip(self.copies).zip(ids) {
+            if &source.identity.message_id != id {
+                return Err(AppError::new(ErrorCode::Conflict));
+            }
+            source.current(db, files)?;
+            source.check_copy(db, self.target, copy)?;
+        }
+        Ok(())
+    }
+}
+
+/// Only call after the ordinary or recovery-specific source check within this transaction.
+pub(super) fn publish_local_copy(
     tx: &Transaction<'_>,
     account_id: &str,
     target_folder_id: &str,
     id: &str,
     timestamp: &str,
-) -> Result<(String, bool), AppError> {
-    let source: Option<(String, String, bool, bool)> = tx
-        .query_row(
-            "SELECT m.account_id, m.body_state,
-                EXISTS (
-                    SELECT 1 FROM message_bodies b
-                    WHERE b.message_id = m.id AND b.is_partial = 0
-                ),
-                m.is_read = 0
-             FROM messages m
-             WHERE m.id = ?1 AND m.remote_state = 'present'
-               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-               AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .optional()?;
-    let Some((source_account, body_state, has_complete_body, unread)) = source else {
-        return Err(AppError::new(ErrorCode::NotFound));
-    };
-    // Already in this container: copying would make a second copy of
-    // the same mail, which is what moving between local folders is for.
-    if source_account == account_id {
-        return Err(AppError::new(ErrorCode::Unsupported));
-    }
-    if body_state != "ready" || !has_complete_body {
-        return Err(AppError::new(ErrorCode::BodyNotCached));
-    }
+) -> Result<String, AppError> {
     let new_id = Uuid::new_v4().to_string();
     let uid = folder_seq::allocate_next(tx, target_folder_id, PROXY_GENERATION)?;
     tx.execute(
@@ -961,7 +1039,7 @@ fn copy_one_message_to_local(
         params![new_id, id],
     )?;
     super::search_index::refresh_message(tx, &new_id)?;
-    Ok((new_id, unread))
+    Ok(new_id)
 }
 
 fn sanitize_backup_folder_name(raw: &str) -> String {

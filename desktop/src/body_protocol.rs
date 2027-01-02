@@ -811,6 +811,15 @@ impl BodyProtocol {
         Ok(prepared)
     }
 
+    pub(crate) async fn prepare_move(
+        &self,
+        core: &MailxCore,
+        original: mailx_core::MoveOriginal,
+    ) -> Result<PreparedBody, AppError> {
+        let binding = core.prepare_move_body(original).await?;
+        Ok(self.prepared(self.issue(BodySource::Move(binding), None)?))
+    }
+
     pub(crate) async fn prepare_draft(
         &self,
         core: &MailxCore,
@@ -1430,7 +1439,10 @@ impl BodyProtocol {
                         }
                     }
                     // Drafts and decrypted mail are never translated.
-                    (Some(_), BodySource::Draft(_) | BodySource::OpenPgp(_)) => {
+                    (
+                        Some(_),
+                        BodySource::Draft(_) | BodySource::OpenPgp(_) | BodySource::Move(_),
+                    ) => {
                         return Err(missing());
                     }
                     (None, _) => html,

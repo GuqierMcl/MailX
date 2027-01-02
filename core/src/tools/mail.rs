@@ -847,6 +847,12 @@ fn mail_search(
             group_conversations: false,
         })
         .map_err(|mut err| {
+            if err.field.as_deref() == Some("cursorGrouping") {
+                return ToolError::invalid(
+                    "cursor",
+                    "Message grouping changed. Repeat the search without a cursor.",
+                );
+            }
             if err.code == ErrorCode::Validation {
                 err.field = err.field.map(|f| match f.as_str() {
                     "text" => "query".into(),

@@ -123,7 +123,7 @@ impl AccountService {
         self.storage.offline_clear_folder(folder_id)
     }
 
-    pub(crate) fn offline_clear_all(&mut self) -> Result<(u64, u32), AppError> {
+    pub(crate) fn offline_clear_all(&mut self) -> Result<u32, AppError> {
         self.storage.offline_clear_all()
     }
 

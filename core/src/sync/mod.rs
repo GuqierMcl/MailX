@@ -13,6 +13,7 @@ mod held;
 pub(crate) mod idle;
 pub(crate) mod manager;
 pub(crate) mod messages;
+mod move_checks;
 pub(crate) mod pop3;
 pub(crate) mod previews;
 pub(crate) mod sign_in;

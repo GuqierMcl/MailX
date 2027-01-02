@@ -107,9 +107,7 @@ impl Storage {
             .transpose()
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
 
-        // Fetch extra rows so deduplicating overlapping-label copies (e.g. Gmail Inbox + All Mail)
-        // still fills up to `limit`.
-        let fetch_limit = i64::from(limit).saturating_mul(3).max(i64::from(limit));
+        let fetch_limit = i64::from(limit);
         let mut extra_vals: Vec<rusqlite::types::Value> = vec![
             addrs_json.clone().into(),
             own_json.clone().into(),
@@ -137,14 +135,14 @@ impl Storage {
         let correspondent_cte = format!(
             "WITH matched_ids AS MATERIALIZED (
                 SELECT m.id FROM messages m INDEXED BY messages_by_sender
-                 WHERE m.remote_state = 'present'
+                 WHERE m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                    AND (?3 IS NULL OR m.account_id IN (SELECT value FROM json_each(?3)))
                    AND lower(m.from_address) IN (SELECT value FROM json_each(?1))
                    AND {att_filter}
                 UNION
                 SELECT m3.id FROM folders sf3
                 CROSS JOIN messages m3 INDEXED BY messages_by_folder ON m3.folder_id = sf3.id
-                 WHERE sf3.role = 'sent' AND m3.remote_state = 'present'
+                 WHERE sf3.role = 'sent' AND m3.remote_state = 'present' AND m3.id NOT IN (SELECT message_id FROM message_move_resolutions)
                    AND (?3 IS NULL OR m3.account_id IN (SELECT value FROM json_each(?3)))
                    AND (m3.has_attachment = 1 OR EXISTS (SELECT 1 FROM message_parts mp3 WHERE mp3.message_id = m3.id AND mp3.is_inline = 0))
                    AND {m3_pre}
@@ -154,7 +152,7 @@ impl Storage {
                    )
                 UNION
                 SELECT m4.id FROM messages m4 INDEXED BY messages_by_sender
-                 WHERE m4.remote_state = 'present'
+                 WHERE m4.remote_state = 'present' AND m4.id NOT IN (SELECT message_id FROM message_move_resolutions)
                    AND (?3 IS NULL OR m4.account_id IN (SELECT value FROM json_each(?3)))
                    AND lower(m4.from_address) IN (SELECT value FROM json_each(?2))
                    AND (m4.has_attachment = 1 OR EXISTS (SELECT 1 FROM message_parts mp4 WHERE mp4.message_id = m4.id AND mp4.is_inline = 0))
@@ -170,21 +168,22 @@ impl Storage {
             .strip_prefix("FROM messages m ")
             .unwrap_or(VISIBLE_MESSAGES);
         let sql = format!(
-            "{correspondent_cte}
-             SELECT m.id, m.account_id, m.subject, m.from_name, m.from_address, m.received_at,
-                    mp.part_index, mp.filename, mp.mime_type, mp.size, m.message_id_header
-             FROM matched_ids mi
-             CROSS JOIN messages m ON m.id = mi.id
-             JOIN message_parts mp ON mp.message_id = m.id
+            "{correspondent_cte}, ranked AS (
+             SELECT m.id,m.account_id,m.subject,m.from_name,m.from_address,m.received_at,
+                    mp.part_index,mp.filename,mp.mime_type,mp.size,
+                    row_number() OVER(PARTITION BY m.account_id,m.mailbox_source_id,
+                        (SELECT delivery_key FROM delivery_groups WHERE message_id=m.id),mp.part_index
+                        ORDER BY m.received_at DESC,m.id DESC) AS rn
+             FROM matched_ids mi CROSS JOIN messages m ON m.id=mi.id
+             JOIN message_parts mp ON mp.message_id=m.id
              {visible_rest} AND {OUTSIDE_JUNK}
                AND (?3 IS NULL OR m.account_id IN (SELECT value FROM json_each(?3)))
-               AND mp.is_inline = 0
-             ORDER BY m.received_at DESC, m.id DESC, mp.part_index ASC
-             LIMIT ?4",
+               AND mp.is_inline=0 AND m.id NOT IN (SELECT message_id FROM message_content_pending)
+             ) SELECT * FROM ranked WHERE rn=1 ORDER BY received_at DESC,id DESC,part_index LIMIT ?4",
         );
 
-        let mut stmt = self.db.prepare(&sql)?;
-        let raw_items = stmt
+        let mut stmt = self.db.prepare_cached(&sql)?;
+        let items = stmt
             .query_map(rusqlite::params_from_iter(&extra_vals), |row| {
                 let email_id: String = row.get(0)?;
                 let account_id: String = row.get(1)?;
@@ -199,66 +198,42 @@ impl Storage {
                     .map(|name| crate::mail::filename::repair_attachment_name(&name, &mime_type))
                     .unwrap_or_default();
                 let size = u64::try_from(row.get::<_, i64>(9)?).unwrap_or(0);
-                let message_id_header: Option<String> = row.get(10)?;
                 let is_outbound = own_set.contains(&from_address.to_ascii_lowercase());
-                Ok((
-                    message_id_header,
-                    part_index,
-                    CorrespondentAttachment {
-                        attachment: AttachmentSummary {
-                            id: format!("{email_id}:{part_index}"),
-                            filename,
-                            mime_type,
-                            size,
-                            is_inline: false,
-                        },
-                        email_id,
-                        account_id,
-                        subject,
-                        from: MailAddress {
-                            name: from_name,
-                            address: from_address,
-                        },
-                        received_at,
-                        is_outbound,
+                Ok(CorrespondentAttachment {
+                    attachment: AttachmentSummary {
+                        id: format!("{email_id}:{part_index}"),
+                        filename,
+                        mime_type,
+                        size,
+                        is_inline: false,
                     },
-                ))
+                    email_id,
+                    account_id,
+                    subject,
+                    from: MailAddress {
+                        name: from_name,
+                        address: from_address,
+                    },
+                    received_at,
+                    is_outbound,
+                })
             })?
             .collect::<Result<Vec<_>, _>>()?;
-
-        let mut items: Vec<CorrespondentAttachment> = Vec::with_capacity(limit as usize);
-        let mut seen_parts: HashSet<(String, String, i64)> = HashSet::new();
-        for (msg_id_hdr, part_index, item) in raw_items {
-            if items.len() >= limit as usize {
-                break;
-            }
-            let dedupe_msg = msg_id_hdr
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_ascii_lowercase)
-                .unwrap_or_else(|| item.email_id.clone());
-            if seen_parts.insert((item.account_id.clone(), dedupe_msg, part_index)) {
-                items.push(item);
-            }
-        }
 
         let uncached: i64 = if include_uncached_count {
             let uncached_sql = format!(
                 "{correspondent_cte}
-                 SELECT COUNT(DISTINCT m.account_id || char(0) || COALESCE(NULLIF(lower(trim(m.message_id_header)), ''), m.id))
-                 FROM matched_ids mi
-                 CROSS JOIN messages m ON m.id = mi.id
-                 {visible_rest} AND {OUTSIDE_JUNK}
-                   AND (?3 IS NULL OR m.account_id IN (SELECT value FROM json_each(?3)))
-                   AND m.has_attachment = 1
-                   AND m.body_state <> 'ready'"
+                 SELECT count(*) FROM (
+                     SELECT 1 FROM matched_ids mi CROSS JOIN messages m ON m.id=mi.id
+                     {visible_rest} AND {OUTSIDE_JUNK}
+                       AND (?3 IS NULL OR m.account_id IN (SELECT value FROM json_each(?3)))
+                     GROUP BY m.account_id,m.mailbox_source_id,(SELECT delivery_key FROM delivery_groups WHERE message_id=m.id)
+                     HAVING max(m.has_attachment)=1 AND max(m.body_state='ready' AND m.id NOT IN (SELECT message_id FROM message_content_pending))=0
+                 )"
             );
-            self.db.query_row(
-                &uncached_sql,
-                rusqlite::params_from_iter(&extra_vals),
-                |r| r.get(0),
-            )?
+            self.db
+                .prepare_cached(&uncached_sql)?
+                .query_row(rusqlite::params_from_iter(&extra_vals), |r| r.get(0))?
         } else {
             0
         };
@@ -481,12 +456,12 @@ impl Storage {
              FROM messages m JOIN message_bodies mb ON mb.message_id = m.id {visible_rest} AND {OUTSIDE_JUNK}
                AND lower(m.from_address) IN (SELECT value FROM json_each(?1))
                AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2)))
-               AND mb.plain_text IS NOT NULL
+               AND m.id NOT IN (SELECT message_id FROM message_content_pending) AND mb.plain_text IS NOT NULL
                AND length(trim(mb.plain_text)) > 0
              ORDER BY m.received_at DESC, m.id DESC
              LIMIT ?3",
         );
-        let mut stmt = self.db.prepare(&sql)?;
+        let mut stmt = self.db.prepare_cached(&sql)?;
         let rows = stmt
             .query_map(params![addrs_json, accounts_json, limit as i64], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -679,12 +654,7 @@ impl Storage {
             };
 
         let anchor_conv = anchor.conversation_id.as_deref();
-        let anchor_msg_id_hdr = anchor
-            .message_id_header
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_ascii_lowercase);
+        let anchor_key = anchor.delivery_key.as_deref();
 
         // Query inbound (`from_correspondent`) and outbound (`to_correspondent`) independently
         // so high-volume traffic in one direction never starves the other.
@@ -695,7 +665,7 @@ impl Storage {
                 &anchor.id,
                 &anchor.account_id,
                 anchor_conv,
-                anchor_msg_id_hdr.as_deref(),
+                anchor_key,
                 &focus_addresses,
                 &own_addresses,
                 account_ids,
@@ -706,7 +676,7 @@ impl Storage {
                 &anchor.id,
                 &anchor.account_id,
                 anchor_conv,
-                anchor_msg_id_hdr.as_deref(),
+                anchor_key,
                 &focus_addresses,
                 &own_addresses,
                 account_ids,
@@ -721,7 +691,7 @@ impl Storage {
             &anchor.id,
             &anchor.account_id,
             anchor_conv,
-            anchor_msg_id_hdr.as_deref(),
+            anchor_key,
             &participants,
             account_ids,
             DEFAULT_CONTEXT_EMAIL_LIMIT,
@@ -778,20 +748,21 @@ impl Storage {
                 id: detail.summary.id,
                 account_id: detail.summary.account_id,
                 conversation_id: None,
-                message_id_header: None,
+                delivery_key: None,
                 from: detail.summary.from,
                 to: detail.to,
                 cc: detail.cc,
             });
         }
         let sql = format!(
-            "SELECT m.id, m.account_id, m.conversation_id, m.message_id_header,
+            "SELECT m.id, m.account_id, m.conversation_id, (SELECT delivery_key FROM delivery_groups WHERE message_id=m.id),
                     m.from_name, m.from_address, m.to_addresses, m.cc_addresses
              {VISIBLE_MESSAGES} AND m.id = ?1"
         );
         let row = self
             .db
-            .query_row(&sql, [email_id], |r| {
+            .prepare_cached(&sql)?
+            .query_row([email_id], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -808,7 +779,7 @@ impl Storage {
             id,
             account_id,
             conversation_id,
-            message_id_header,
+            delivery_key,
             from_name,
             from_address,
             to_json,
@@ -823,7 +794,7 @@ impl Storage {
             id,
             account_id,
             conversation_id,
-            message_id_header,
+            delivery_key,
             from: MailAddress {
                 name: from_name,
                 address: from_address,
@@ -839,7 +810,7 @@ impl Storage {
         anchor_id: &str,
         anchor_account_id: &str,
         anchor_conv: Option<&str>,
-        anchor_msg_id_hdr: Option<&str>,
+        anchor_key: Option<&str>,
         focus_addresses: &[String],
         own_addresses: &HashSet<String>,
         account_ids: Option<&[String]>,
@@ -868,23 +839,23 @@ impl Storage {
             anchor_id.to_owned().into(),
             anchor_account_id.to_owned().into(),
             anchor_conv.map(str::to_owned).into(),
-            anchor_msg_id_hdr.map(str::to_owned).into(),
+            anchor_key.map(str::to_owned).into(),
             accounts_json.into(),
             fetch_limit.into(),
         ];
         let sql = if inbound {
             format!(
-                "SELECT m.id, m.account_id, m.message_id_header
+                "SELECT m.id, m.account_id, (SELECT delivery_key FROM delivery_groups WHERE message_id=m.id)
                  FROM messages m INDEXED BY messages_by_sender
                  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-                 WHERE m.remote_state = 'present' AND f.selectable = 1
+                 WHERE m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                    AND {OUTSIDE_JUNK}
                    AND lower(m.from_address) IN (SELECT value FROM json_each(?1))
                    AND m.id <> ?3
                    AND (?5 IS NULL OR m.account_id <> ?4 OR m.conversation_id IS NULL OR m.conversation_id <> ?5)
-                   AND (?6 IS NULL OR m.account_id <> ?4 OR lower(trim(COALESCE(m.message_id_header, ''))) <> ?6)
+                   AND (?6 IS NULL OR m.account_id <> ?4 OR (SELECT delivery_key FROM delivery_groups WHERE message_id=m.id) <> ?6)
                    AND (?7 IS NULL OR m.account_id IN (SELECT value FROM json_each(?7)))
                  ORDER BY m.received_at DESC, m.id DESC
                  LIMIT ?8"
@@ -910,7 +881,7 @@ impl Storage {
                 "WITH out_ids AS MATERIALIZED (
                     SELECT m.id FROM folders sf
                     CROSS JOIN messages m INDEXED BY messages_by_folder ON m.folder_id = sf.id
-                    WHERE sf.role = 'sent' AND m.remote_state = 'present'
+                    WHERE sf.role = 'sent' AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                       AND (?7 IS NULL OR m.account_id IN (SELECT value FROM json_each(?7)))
                       AND lower(m.from_address) NOT IN (SELECT value FROM json_each(?1))
                       AND {pre_sql}
@@ -920,7 +891,7 @@ impl Storage {
                       )
                     UNION
                     SELECT m.id FROM messages m INDEXED BY messages_by_sender
-                    WHERE m.remote_state = 'present'
+                    WHERE m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                       AND (?7 IS NULL OR m.account_id IN (SELECT value FROM json_each(?7)))
                       AND lower(m.from_address) IN (SELECT value FROM json_each(?2))
                       AND lower(m.from_address) NOT IN (SELECT value FROM json_each(?1))
@@ -930,22 +901,22 @@ impl Storage {
                         OR EXISTS (SELECT 1 FROM json_each(m.cc_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?1)))
                       )
                 )
-                SELECT m.id, m.account_id, m.message_id_header
+                SELECT m.id, m.account_id, (SELECT delivery_key FROM delivery_groups WHERE message_id=m.id)
                 FROM out_ids oi
                 CROSS JOIN messages m ON m.id = oi.id
                 JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                 JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-                WHERE m.remote_state = 'present' AND f.selectable = 1
+                WHERE m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                   AND {OUTSIDE_JUNK}
                   AND m.id <> ?3
                   AND (?5 IS NULL OR m.account_id <> ?4 OR m.conversation_id IS NULL OR m.conversation_id <> ?5)
-                  AND (?6 IS NULL OR m.account_id <> ?4 OR lower(trim(COALESCE(m.message_id_header, ''))) <> ?6)
+                  AND (?6 IS NULL OR m.account_id <> ?4 OR (SELECT delivery_key FROM delivery_groups WHERE message_id=m.id) <> ?6)
                 ORDER BY m.received_at DESC, m.id DESC
                 LIMIT ?8"
             )
         };
-        let mut stmt = self.db.prepare(&sql)?;
+        let mut stmt = self.db.prepare_cached(&sql)?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(bound_vals), |row| {
                 Ok((
@@ -958,16 +929,11 @@ impl Storage {
 
         let mut seen_keys: HashSet<(String, String)> = HashSet::new();
         let mut out: Vec<EmailSummary> = Vec::with_capacity(limit);
-        for (msg_id, acc_id, msg_id_hdr) in rows {
+        for (msg_id, acc_id, delivery_key) in rows {
             if out.len() >= limit {
                 break;
             }
-            let dedupe = msg_id_hdr
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_ascii_lowercase)
-                .unwrap_or_else(|| msg_id.clone());
+            let dedupe = delivery_key.unwrap_or_else(|| msg_id.clone());
             if !seen_keys.insert((acc_id, dedupe)) {
                 continue;
             }
@@ -984,7 +950,7 @@ impl Storage {
         anchor_id: &str,
         anchor_account_id: &str,
         anchor_conv: Option<&str>,
-        anchor_msg_id_hdr: Option<&str>,
+        anchor_key: Option<&str>,
         participants: &[ContextParticipant],
         account_ids: Option<&[String]>,
         limit: usize,
@@ -1049,7 +1015,7 @@ impl Storage {
             anchor_id.to_owned().into(),
             anchor_account_id.to_owned().into(),
             anchor_conv.map(str::to_owned).into(),
-            anchor_msg_id_hdr.map(str::to_owned).into(),
+            anchor_key.map(str::to_owned).into(),
             accounts_json.into(),
             (MAX_CO_RECIPIENT_SCAN as i64).into(),
         ];
@@ -1092,12 +1058,12 @@ impl Storage {
                 format!(
                     "WITH hit AS MATERIALIZED (
                         SELECT m2.id FROM messages m2 INDEXED BY messages_by_sender
-                         WHERE m2.remote_state = 'present'
+                         WHERE m2.remote_state = 'present' AND m2.id NOT IN (SELECT message_id FROM message_move_resolutions)
                            AND (?6 IS NULL OR m2.account_id IN (SELECT value FROM json_each(?6)))
                            AND lower(m2.from_address) IN (SELECT value FROM json_each(?1))
                         UNION
                         SELECT m3.id FROM messages m3
-                         WHERE m3.remote_state = 'present'
+                         WHERE m3.remote_state = 'present' AND m3.id NOT IN (SELECT message_id FROM message_move_resolutions)
                            AND (?6 IS NULL OR m3.account_id IN (SELECT value FROM json_each(?6)))
                            AND {pre_sql}
                            AND (
@@ -1111,20 +1077,20 @@ impl Storage {
         };
         let sql = format!(
             "{hit_cte}
-             SELECT m.id, m.account_id, m.conversation_id, m.message_id_header,
+             SELECT m.id, m.account_id, m.conversation_id, (SELECT delivery_key FROM delivery_groups WHERE message_id=m.id),
                     lower(m.from_address), m.to_addresses, m.cc_addresses
              FROM hit
              CROSS JOIN messages m ON m.id = hit.id
              {visible_rest} AND {OUTSIDE_JUNK}
                AND m.id <> ?2
                AND (?4 IS NULL OR m.account_id <> ?3 OR m.conversation_id IS NULL OR m.conversation_id <> ?4)
-               AND (?5 IS NULL OR m.account_id <> ?3 OR lower(trim(COALESCE(m.message_id_header, ''))) <> ?5)
+               AND (?5 IS NULL OR m.account_id <> ?3 OR (SELECT delivery_key FROM delivery_groups WHERE message_id=m.id) <> ?5)
                AND (?6 IS NULL OR m.account_id IN (SELECT value FROM json_each(?6)))
                {exact_addr_guard}
              ORDER BY m.received_at DESC, m.id DESC
              LIMIT ?7"
         );
-        let mut stmt = self.db.prepare(&sql)?;
+        let mut stmt = self.db.prepare_cached(&sql)?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(bound_vals), |row| {
                 Ok((
@@ -1142,7 +1108,7 @@ impl Storage {
         let mut matched_ids: Vec<String> = Vec::new();
         let mut seen_convs: HashSet<(String, String)> = HashSet::new();
         let mut seen_msg_ids: HashSet<(String, String)> = HashSet::new();
-        for (msg_id, acc_id, conv_id, msg_id_hdr, from_addr, to_json, cc_json) in rows {
+        for (msg_id, acc_id, conv_id, delivery_key, from_addr, to_json, cc_json) in rows {
             let mut groups_hit: HashSet<usize> = HashSet::new();
             if let Some(&g) = addr_to_group.get(&from_addr) {
                 groups_hit.insert(g);
@@ -1163,11 +1129,8 @@ impl Storage {
                 {
                     continue;
                 }
-                if let Some(hdr) = msg_id_hdr
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    && !seen_msg_ids.insert((acc_id, hdr.to_ascii_lowercase()))
+                if let Some(key) = delivery_key
+                    && !seen_msg_ids.insert((acc_id, key))
                 {
                     continue;
                 }
@@ -1195,7 +1158,7 @@ struct AnchorHeaders {
     id: String,
     account_id: String,
     conversation_id: Option<String>,
-    message_id_header: Option<String>,
+    delivery_key: Option<String>,
     from: MailAddress,
     to: Vec<MailAddress>,
     cc: Vec<MailAddress>,

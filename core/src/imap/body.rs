@@ -80,6 +80,11 @@ pub(crate) async fn test_body_session(
     guard.check(result)
 }
 
+pub(crate) fn prefer_partial(size: Option<u64>, has_attachment: bool) -> bool {
+    (has_attachment && size.unwrap_or(u64::MAX) >= 96 * 1024)
+        || size.is_some_and(|n| n >= 256 * 1024)
+}
+
 impl Session {
     /// Fetches a complete message without changing its read flag. The caller
     /// must first EXAMINE and validate UIDVALIDITY on this independent session.
@@ -183,10 +188,7 @@ impl Session {
         if !self.is_body_reusable() {
             return Err(ContentFetchError::Imap(protocol()));
         }
-        if !force_full
-            && ((has_attachment && size.unwrap_or(u64::MAX) >= 96 * 1024)
-                || size.is_some_and(|size| size >= 256 * 1024))
-        {
+        if !force_full && prefer_partial(size, has_attachment) {
             if uid == 0 {
                 return Err(ContentFetchError::Imap(protocol()));
             }
