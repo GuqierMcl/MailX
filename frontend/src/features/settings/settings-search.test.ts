@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ensureLocaleLoaded } from '@/i18n'
 import { buildSettingsSearchDocuments } from './settings-search-state'
 import { filterSettingsSearch, settingsSearchHighlight, type SettingsSearchDocument } from './settings-search'
 import { SETTINGS_SEARCH_ENTRIES, type SettingsSearchEntry } from './settings-search-index'
@@ -138,5 +139,19 @@ describe('settings search documents', () => {
     expect(zh.label).not.toBe('')
     expect(en.label).toBe('Automatic updates')
     expect(en.description).not.toBe('')
+  })
+
+  it('resolves Traditional Chinese and Japanese labels once their lazy locale bundles load', async () => {
+    await Promise.all([ensureLocaleLoaded('zh-TW'), ensureLocaleLoaded('ja')])
+    const entries = SETTINGS_SEARCH_ENTRIES.filter((entry) => entry.id === 'appearance.theme')
+    const [zhTw] = buildSettingsSearchDocuments(entries, 'zh-TW')
+    expect(zhTw.label).toBe('色彩模式')
+    expect(zhTw.alternateShort).toContain('Color mode')
+    expect(zhTw.alternateShort).toContain('颜色模式')
+
+    const [ja] = buildSettingsSearchDocuments(entries, 'ja')
+    expect(ja.label).toBe('カラーモード')
+    expect(ja.alternateShort).toContain('Color mode')
+    expect(ja.alternateShort).toContain('颜色模式')
   })
 })

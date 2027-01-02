@@ -1,14 +1,7 @@
 import { createContext, useCallback, useId, useMemo, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useIsMobile } from '@/hooks/use-mobile'
-import enSettings from '../../../../locales/en/settings.json'
-import enUpdater from '../../../../locales/en/updater.json'
-import jaSettings from '../../../../locales/ja/settings.json'
-import jaUpdater from '../../../../locales/ja/updater.json'
-import zhSettings from '../../../../locales/zh-CN/settings.json'
-import zhUpdater from '../../../../locales/zh-CN/updater.json'
-import zhTwSettings from '../../../../locales/zh-TW/settings.json'
-import zhTwUpdater from '../../../../locales/zh-TW/updater.json'
+import { i18n } from '@/i18n'
 import { isSupportedLocale, type SupportedLocale } from '@/i18n/locale'
 import type { SettingsSearchEntry } from './settings-search-index'
 import { settingsSectionGroupKey, settingsSectionNameKey } from './settings-sections'
@@ -16,13 +9,6 @@ import { filterSettingsSearch, type SettingsSearchDocument } from './settings-se
 
 type Language = SupportedLocale
 type Catalog = Record<string, unknown>
-
-const CATALOGS: Record<Language, Record<string, Catalog>> = {
-  'zh-CN': { settings: zhSettings as Catalog, updater: zhUpdater as Catalog },
-  en: { settings: enSettings as Catalog, updater: enUpdater as Catalog },
-  'zh-TW': { settings: zhTwSettings as Catalog, updater: zhTwUpdater as Catalog },
-  ja: { settings: jaSettings as Catalog, updater: jaUpdater as Catalog },
-}
 
 function readPath(catalog: Catalog, path: string): string {
   let current: unknown = catalog
@@ -37,7 +23,7 @@ function readKey(language: Language, key: string): string {
   const separator = key.indexOf(':')
   const namespace = separator >= 0 ? key.slice(0, separator) : 'settings'
   const path = separator >= 0 ? key.slice(separator + 1) : key
-  const catalog = CATALOGS[language][namespace]
+  const catalog = (i18n.getResourceBundle(language, namespace) ?? i18n.getResourceBundle('en', namespace)) as Catalog | undefined
   return catalog ? readPath(catalog, path) : ''
 }
 

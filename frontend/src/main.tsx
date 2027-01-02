@@ -22,7 +22,7 @@ if (host === 'desktop' && isMac) {
 // (index.css restores text weight on 1x macOS screens). Set before the first text
 // paint: a late switch would change glyph weight visibly.
 if (host === 'desktop') document.documentElement.setAttribute('data-os', os)
-initializeLanguage(bootInstance)
+const localeReady = initializeLanguage(bootInstance)
 if (host === 'browser') {
   installCrossTabAppearanceSync()
   installCrossTabLanguageSync()
@@ -32,12 +32,17 @@ if (host === 'browser') {
 // reload and the inspector for working on the UI.
 if (import.meta.env.PROD && host === 'desktop') installBrowserDefaultGuards()
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    {/* The desktop CSP (style-src 'self') blocks the <style> tags Base UI would
-        inject to hide native scrollbars; index.css carries those rules instead. */}
-    <CSPProvider disableStyleElements>
-      <App />
-    </CSPProvider>
-  </StrictMode>,
-)
+const mount = () => {
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      {/* The desktop CSP (style-src 'self') blocks the <style> tags Base UI would
+          inject to hide native scrollbars; index.css carries those rules instead. */}
+      <CSPProvider disableStyleElements>
+        <App />
+      </CSPProvider>
+    </StrictMode>,
+  )
+}
+
+if (localeReady) void localeReady.finally(mount)
+else mount()

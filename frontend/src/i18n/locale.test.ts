@@ -1,3 +1,4 @@
+import { waitFor } from '@/test/render'
 import { afterEach, describe, expect, it } from 'vitest'
 import { i18n } from './index'
 import { applyLanguage, installCrossTabLanguageSync, systemLocale } from './locale'
@@ -36,7 +37,7 @@ describe('cross-tab language sync', () => {
     applyLanguage('zh-CN')
   })
 
-  it('updates i18n and document lang on mailx.language storage events and stops after cleanup', () => {
+  it('updates i18n and document lang on mailx.language storage events and stops after cleanup', async () => {
     applyLanguage('zh-CN', 'zh-CN')
     const stop = installCrossTabLanguageSync()
 
@@ -51,13 +52,15 @@ describe('cross-tab language sync', () => {
 
     localStorage.setItem('mailx.language', JSON.stringify({ language: 'zh-TW', effectiveLocale: 'zh-TW' }))
     window.dispatchEvent(new StorageEvent('storage', { key: 'mailx.language' }))
-    expect(i18n.language).toBe('zh-TW')
+    await waitFor(() => expect(i18n.language).toBe('zh-TW'))
     expect(document.documentElement.lang).toBe('zh-TW')
+    expect(i18n.t('common:close')).toBe('關閉')
 
     localStorage.setItem('mailx.language', JSON.stringify({ language: 'ja', effectiveLocale: 'ja' }))
     window.dispatchEvent(new StorageEvent('storage', { key: 'mailx.language' }))
-    expect(i18n.language).toBe('ja')
+    await waitFor(() => expect(i18n.language).toBe('ja'))
     expect(document.documentElement.lang).toBe('ja')
+    expect(i18n.t('common:close')).toBe('閉じる')
 
     stop()
     localStorage.setItem('mailx.language', JSON.stringify({ language: 'zh-CN', effectiveLocale: 'zh-CN' }))

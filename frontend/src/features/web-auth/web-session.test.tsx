@@ -1626,9 +1626,11 @@ it.each([
   expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法确认操作结果')
   if (action === 'rename') expect(screen.getByLabelText('会话备注')).toHaveValue('草稿')
   else expect(screen.getByPlaceholderText('当前本地密码')).toHaveValue('')
-  expect(listing).toHaveBeenCalledTimes(2)
-  expect(history).toHaveBeenCalledTimes(2)
-  expect(fetch).toHaveBeenCalledTimes(2)
+  await waitFor(() => {
+    expect(listing).toHaveBeenCalledTimes(2)
+    expect(history).toHaveBeenCalledTimes(2)
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
   expect(channel.postMessage).not.toHaveBeenCalled()
 })
 

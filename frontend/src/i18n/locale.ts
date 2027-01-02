@@ -1,6 +1,6 @@
 import { refreshInterfaceFont } from '@/lib/appearance'
 import { instanceStorageKey } from '@/lib/instance-storage'
-import { i18n } from './index'
+import { ensureLocaleLoaded, i18n, isLocaleLoaded } from './index'
 
 // Canonical UI language order: zh-CN, en, zh-TW, ja (future: ko).
 export const SUPPORTED_LOCALES = ['zh-CN', 'en', 'zh-TW', 'ja'] as const
@@ -55,17 +55,34 @@ export function cachedLanguage(bootInstance?: string): { language: LanguagePrefe
   return { language: 'system', effectiveLocale: systemLocale() }
 }
 
-export function applyLanguage(locale: SupportedLocale, preference?: LanguagePreference) {
-  if (i18n.language !== locale) void i18n.changeLanguage(locale)
-  document.documentElement.lang = locale
-  refreshInterfaceFont()
+let requestedLocale: SupportedLocale = 'zh-CN'
+
+function loadAndCommitLanguage(locale: SupportedLocale, preference?: LanguagePreference): Promise<void> | undefined {
+  requestedLocale = locale
   if (preference) {
     try { localStorage.setItem(instanceStorageKey(CACHE_KEY), JSON.stringify({ language: preference, effectiveLocale: locale })) } catch { /* Optional cache. */ }
   }
+  const commit = () => {
+    if (requestedLocale !== locale) return
+    if (i18n.language !== locale) void i18n.changeLanguage(locale)
+    document.documentElement.lang = locale
+    refreshInterfaceFont()
+  }
+  if (isLocaleLoaded(locale)) {
+    commit()
+    return undefined
+  }
+  return ensureLocaleLoaded(locale)
+    .catch(() => undefined)
+    .then(commit)
 }
 
-export function initializeLanguage(bootInstance?: string) {
-  applyLanguage(cachedLanguage(bootInstance).effectiveLocale)
+export function applyLanguage(locale: SupportedLocale, preference?: LanguagePreference): void {
+  void loadAndCommitLanguage(locale, preference)
+}
+
+export function initializeLanguage(bootInstance?: string): Promise<void> | undefined {
+  return loadAndCommitLanguage(cachedLanguage(bootInstance).effectiveLocale)
 }
 
 export function installCrossTabLanguageSync(): () => void {
