@@ -67,6 +67,7 @@ const ORGANIZE_TOOLS: &[&str] = &[
     "mail_set_aside",
     "mail_move",
     "mail_tags",
+    "mail_set_category",
     "mail_snooze",
     "mail_watch_reply",
     "reminders_dismiss",
@@ -76,6 +77,9 @@ const ORGANIZE_TOOLS: &[&str] = &[
 /// Non-undoable folder creation and full-MIME local archival copies always
 /// pause on a confirmation card regardless of organize settings.
 const FOLDER_CONFIRM_TOOLS: &[&str] = &["mail_folder_create", "mail_save_to_local"];
+/// Category catalog / auto-classification mutations and reusable template saves
+/// always pause on a confirmation card regardless of organize or draft settings.
+const CATALOG_CONFIRM_TOOLS: &[&str] = &["categories_upsert", "templates_save"];
 const NEW_DRAFT_TOOLS: &[&str] = &["draft_create", "draft_reply"];
 const DRAFT_CHANGE_TOOLS: &[&str] = &["draft_update", "draft_delete", "draft_attachments"];
 const SEND_TOOLS: &[&str] = &["outbox_send", "outbox_cancel"];
@@ -101,6 +105,7 @@ pub(crate) fn is_known(tool: &str) -> bool {
         READ_TOOLS,
         ORGANIZE_TOOLS,
         FOLDER_CONFIRM_TOOLS,
+        CATALOG_CONFIRM_TOOLS,
         NEW_DRAFT_TOOLS,
         DRAFT_CHANGE_TOOLS,
         SEND_TOOLS,
@@ -131,7 +136,10 @@ pub(crate) fn classify(tool: &str, settings: &AssistantSettings, source: DraftSo
             DraftSource::Missing => Decision::Run,
             DraftSource::Other | DraftSource::Unknown => Decision::Ask,
         }
-    } else if RULE_TOOLS.contains(&tool) || FOLDER_CONFIRM_TOOLS.contains(&tool) {
+    } else if RULE_TOOLS.contains(&tool)
+        || FOLDER_CONFIRM_TOOLS.contains(&tool)
+        || CATALOG_CONFIRM_TOOLS.contains(&tool)
+    {
         Decision::Ask
     } else if SEND_TOOLS.contains(&tool) {
         match settings.send {
@@ -141,6 +149,21 @@ pub(crate) fn classify(tool: &str, settings: &AssistantSettings, source: DraftSo
     } else {
         Decision::Ask
     }
+}
+
+/// Argument-aware classification: bulk category sweeps via `mail_archive`
+/// (`category` set, affecting up to 200 Inbox messages) always ask the user
+/// before archiving, while explicit `emailIds` archiving follows `settings.organize`.
+pub(crate) fn classify_with_args(
+    tool: &str,
+    arguments: &serde_json::Value,
+    settings: &AssistantSettings,
+    source: DraftSource,
+) -> Decision {
+    if tool == "mail_archive" && arguments.get("category").is_some_and(|v| !v.is_null()) {
+        return Decision::Ask;
+    }
+    classify(tool, settings, source)
 }
 
 /// The grant for one call: shared mail actions, excluding MCP-only file exports, over the

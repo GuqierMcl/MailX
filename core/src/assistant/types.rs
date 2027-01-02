@@ -428,6 +428,10 @@ pub enum ToolUndo {
     Flags { restore: Vec<FlagRestore> },
     /// Inverse local tag operations for each email changed by `mail_tags`.
     Tags { restore: Vec<TagRestore> },
+    /// Prior per-message manual category overrides for each email changed by `mail_set_category`.
+    Category {
+        restore: Vec<crate::PreviousEmailCategoryOverride>,
+    },
     /// Prior local tracking statuses for each item changed by `action_item_set_status`.
     ActionItems {
         restore: Vec<ActionItemStatusRestore>,
@@ -557,6 +561,10 @@ pub enum ConfirmAction {
     UserDraft,
     /// Creating, updating, deleting, or running an incoming mail rule.
     Rule,
+    /// Creating or updating an inbox category.
+    Category,
+    /// Creating or updating a reusable email template.
+    Template,
 }
 
 /// Why a send deserves a second look.
@@ -588,6 +596,11 @@ pub struct ConfirmAttachment {
 )]
 pub enum OrganizeChange {
     Archive,
+    ArchiveCategory {
+        category_id: crate::MailCategory,
+        category_name: String,
+        capped: bool,
+    },
     Unarchive,
     SetAside,
     UnsetAside,
@@ -599,6 +612,14 @@ pub enum OrganizeChange {
     Tags {
         add: Vec<String>,
         remove: Vec<String>,
+    },
+    SetCategory {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        category_id: Option<crate::MailCategory>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        category_name: Option<String>,
     },
     Snooze {
         /// Normalized UTC RFC 3339 wake time, or `None` when unsnoozing.
@@ -677,6 +698,30 @@ pub enum ConfirmRuleWarning {
     SkipInbox,
     GlobalAllAccounts,
     GlobalAffectsExcludedAccounts,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ConfirmCategoryChange {
+    Create,
+    Update,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ConfirmCategoryWarning {
+    MuteNotification,
+    FoldInFocused,
+    DisablesCategory,
+    GlobalAffectsExcludedAccounts,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ConfirmTemplateChange {
+    Create,
+    Update,
+    FromDraft,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, TS)]
@@ -782,6 +827,49 @@ pub enum ConfirmationDetails {
         preview_subjects: Vec<String>,
         can_run_now: bool,
         warnings: Vec<ConfirmRuleWarning>,
+    },
+    Category {
+        change: ConfirmCategoryChange,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        category_id: Option<crate::MailCategory>,
+        name: String,
+        icon: crate::CategoryIcon,
+        color: String,
+        enabled: bool,
+        fold_in_focused: bool,
+        mute_notifications: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        auto_rule_senders: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        auto_rule_keywords: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        scope_accounts: Vec<String>,
+        warnings: Vec<ConfirmCategoryWarning>,
+    },
+    Template {
+        change: ConfirmTemplateChange,
+        name: String,
+        subject: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        to: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        cc: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        bcc: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        variables: Vec<String>,
+        body_preview: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        source_draft_subject: Option<String>,
     },
 }
 

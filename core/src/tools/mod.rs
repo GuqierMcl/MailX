@@ -9,9 +9,9 @@
 mod accounts;
 mod attachments;
 mod audit;
-mod context;
+pub(crate) mod context;
 mod discovery;
-mod drafts;
+pub(crate) mod drafts;
 mod error;
 mod help;
 mod mail;
@@ -40,7 +40,8 @@ pub use context::{
 pub use discovery::{ContactsInput, ContactsOutput, ConversationInput, ConversationOutput};
 pub use drafts::{
     CreateDraftInput, CreateDraftOutput, DeleteDraftInput, DeleteDraftOutput, DraftIdInput,
-    ListDraftsInput, ListDraftsOutput, ReadDraftOutput, UpdateDraftInput, UpdateDraftOutput,
+    ListDraftsInput, ListDraftsOutput, ReadDraftOutput, SaveTemplateInput, SaveTemplateOutput,
+    UpdateDraftInput, UpdateDraftOutput,
 };
 pub use error::{ToolError, ToolErrorCode};
 pub use help::{HelpEntry, HelpInput, HelpOutput};
@@ -51,7 +52,9 @@ pub use mail::{
 pub use organize::{
     ArchiveEmailsInput, ArchiveEmailsOutput, CategorySummary, ListCategoriesInput,
     ListCategoriesOutput, ListTagsInput, ListTagsOutput, SetEmailFlagsInput, SetEmailFlagsOutput,
-    SetMailTagsInput, SetMailTagsOutput, TagSummary, UndoBatchKind, UndoMailInput, UndoMailOutput,
+    SetMailCategoryInput, SetMailCategoryOutput, SetMailTagsInput, SetMailTagsOutput, TagSummary,
+    ToolCategoryAutoRule, ToolCategoryAutoRuleInput, ToolCategoryIcon, UndoBatchKind,
+    UndoMailInput, UndoMailOutput, UpsertCategoryInput, UpsertCategoryOutput,
 };
 pub use reminders::{
     ActionItemTargetInput, DismissRemindersInput, DismissRemindersOutput, ListCalendarItemsInput,

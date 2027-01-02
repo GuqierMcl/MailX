@@ -3746,7 +3746,7 @@ export type FinishedReason = "stop" | "limit" | "length";
 
 export type ToolStatus = "running" | "done" | "failed" | "denied";
 
-export type ToolUndo = { "type": "archive", token: string, } | { "type": "setAside", token: string, } | { "type": "snooze", token: string, } | { "type": "watchReply", token: string, } | { "type": "remindersDismiss", snoozeToken: string | null, watchReplyToken: string | null, awaitingReplyEmailIds: Array<string>, } | { "type": "flags", restore: Array<FlagRestore>, } | { "type": "tags", restore: Array<TagRestore>, } | { "type": "actionItems", restore: Array<ActionItemStatusRestore>, } | { "type": "move", batchId: string | null, undoUntil: string | null, emailIds: Array<string>, sourceFolderId: string | null, };
+export type ToolUndo = { "type": "archive", token: string, } | { "type": "setAside", token: string, } | { "type": "snooze", token: string, } | { "type": "watchReply", token: string, } | { "type": "remindersDismiss", snoozeToken: string | null, watchReplyToken: string | null, awaitingReplyEmailIds: Array<string>, } | { "type": "flags", restore: Array<FlagRestore>, } | { "type": "tags", restore: Array<TagRestore>, } | { "type": "category", restore: Array<PreviousEmailCategoryOverride>, } | { "type": "actionItems", restore: Array<ActionItemStatusRestore>, } | { "type": "move", batchId: string | null, undoUntil: string | null, emailIds: Array<string>, sourceFolderId: string | null, };
 
 export type FlagRestore = { emailId: string, isRead: boolean | null, isStarred: boolean | null, };
 
@@ -3754,13 +3754,13 @@ export type TagRestore = { undoVersion?: string, emailId: string, addTagIds: Arr
 
 export type ActionItemStatusRestore = { emailId: string, itemId: string, status: ActionItemStatus, };
 
-export type ConfirmAction = "send" | "cancelSend" | "organize" | "aiDraft" | "userDraft" | "rule";
+export type ConfirmAction = "send" | "cancelSend" | "organize" | "aiDraft" | "userDraft" | "rule" | "category" | "template";
 
 export type ConfirmWarning = "newRecipient" | "notInConversation" | "hasAttachments";
 
 export type ConfirmAttachment = { fileName: string, size: number, };
 
-export type OrganizeChange = { "type": "archive" } | { "type": "unarchive" } | { "type": "setAside" } | { "type": "unsetAside" } | { "type": "flags", isRead: boolean | null, isStarred: boolean | null, } | { "type": "tags", add: Array<string>, remove: Array<string>, } | { "type": "snooze",
+export type OrganizeChange = { "type": "archive" } | { "type": "archiveCategory", categoryId: MailCategory, categoryName: string, capped: boolean, } | { "type": "unarchive" } | { "type": "setAside" } | { "type": "unsetAside" } | { "type": "flags", isRead: boolean | null, isStarred: boolean | null, } | { "type": "tags", add: Array<string>, remove: Array<string>, } | { "type": "setCategory", categoryId?: MailCategory, categoryName?: string, } | { "type": "snooze",
 /**
  * Normalized UTC RFC 3339 wake time, or `None` when unsnoozing.
  */
@@ -3777,6 +3777,12 @@ export type ConfirmRuleChange = "create" | "update" | "delete" | "run";
 export type ConfirmRuleWarning = "moveToTrash" | "muteNotification" | "skipInbox" | "globalAllAccounts" | "globalAffectsExcludedAccounts";
 
 export type ConfirmRuleActions = { tagNames: Array<string>, newTagNames: Array<string>, skipInbox: boolean, folderName?: string, markRead: boolean, markStarred: boolean, muteNotification: boolean, moveToTrash: boolean, categoryId?: MailCategory, categoryName?: string, stopProcessing: boolean, };
+
+export type ConfirmCategoryChange = "create" | "update";
+
+export type ConfirmCategoryWarning = "muteNotification" | "foldInFocused" | "disablesCategory" | "globalAffectsExcludedAccounts";
+
+export type ConfirmTemplateChange = "create" | "update" | "fromDraft";
 
 export type ConfirmationDetails = { "type": "send", accountName: string, accountAddress: string, to: Array<MailAddress>, cc: Array<MailAddress>, bcc: Array<MailAddress>, subject: string,
 /**
@@ -3809,7 +3815,7 @@ cc?: Array<string>,
  * Explicit `bcc` recipients supplied on `draft_create` or as overrides
  * on `draft_reply`.
  */
-bcc?: Array<string>, } | { "type": "rule", change: ConfirmRuleChange, ruleName: string, scopeAccountName?: string, scopeAccountAddress?: string, matchMode?: MailRuleMatchMode, conditions: Array<MailRuleCondition>, actions: ConfirmRuleActions, previewMatched: number, previewActionable: number, previewCapped: boolean, previewSubjects: Array<string>, canRunNow: boolean, warnings: Array<ConfirmRuleWarning>, };
+bcc?: Array<string>, } | { "type": "rule", change: ConfirmRuleChange, ruleName: string, scopeAccountName?: string, scopeAccountAddress?: string, matchMode?: MailRuleMatchMode, conditions: Array<MailRuleCondition>, actions: ConfirmRuleActions, previewMatched: number, previewActionable: number, previewCapped: boolean, previewSubjects: Array<string>, canRunNow: boolean, warnings: Array<ConfirmRuleWarning>, } | { "type": "category", change: ConfirmCategoryChange, categoryId?: MailCategory, name: string, icon: CategoryIcon, color: string, enabled: boolean, foldInFocused: boolean, muteNotifications: boolean, autoRuleSenders?: Array<string>, autoRuleKeywords?: Array<string>, scopeAccounts?: Array<string>, warnings: Array<ConfirmCategoryWarning>, } | { "type": "template", change: ConfirmTemplateChange, name: string, subject: string, to?: Array<string>, cc?: Array<string>, bcc?: Array<string>, variables?: Array<string>, bodyPreview: string, sourceDraftSubject?: string, };
 
 export type ConfirmationRequest = { action: ConfirmAction,
 /**

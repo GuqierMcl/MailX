@@ -232,6 +232,20 @@ pub fn resolve_mcp_account_scope(
     }
 }
 
+/// Snapshot pinned when the built-in assistant pauses on a confirmation card
+/// so approval executes against the exact items/revision the user reviewed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PinnedApproval {
+    ArchiveCategory {
+        email_ids: Vec<String>,
+        capped: bool,
+    },
+    TemplateFromDraft {
+        draft_id: String,
+        revision: u32,
+    },
+}
+
 /// Everything a host decides about one call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestContext {
@@ -239,6 +253,7 @@ pub struct RequestContext {
     pub grant: Grant,
     /// Correlates log lines; hosts pass their transport's request id.
     pub request_id: String,
+    pub(crate) pinned_approval: Option<PinnedApproval>,
 }
 
 impl RequestContext {
@@ -247,6 +262,12 @@ impl RequestContext {
             principal,
             grant,
             request_id: request_id.into(),
+            pinned_approval: None,
         }
+    }
+
+    pub(crate) fn with_pinned_approval(mut self, pinned: Option<PinnedApproval>) -> Self {
+        self.pinned_approval = pinned;
+        self
     }
 }

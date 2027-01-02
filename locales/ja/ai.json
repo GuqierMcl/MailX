@@ -112,6 +112,9 @@
     "openContactNamed": "連絡先を開く：{{name}}",
     "openRuleNamed": "ルールを開く：{{name}}",
     "ruleDisabled": "無効",
+    "openCategoryNamed": "カテゴリを開く：{{name}}",
+    "categoryDisabled": "無効",
+    "openTemplateNamed": "テンプレートを開く：{{name}}",
     "folderUnread": "未読 {{count}} 件",
     "copyCode": "コードをコピー",
     "codeCopied": "コピーしました",
@@ -156,9 +159,25 @@
         "running": "カテゴリを確認中…",
         "done": "カテゴリを確認しました"
       },
+      "categories_upsert": {
+        "running": "カテゴリを保存中…",
+        "done": "カテゴリを保存しました"
+      },
+      "mail_set_category": {
+        "running": "メールのカテゴリを変更中…",
+        "done_other": "{{count}} 件のメッセージのカテゴリを変更しました"
+      },
       "tags_list": {
         "running": "タグを確認中…",
         "done": "タグを確認しました"
+      },
+      "templates_list": {
+        "running": "テンプレートを確認中…",
+        "done": "テンプレートを確認しました"
+      },
+      "templates_save": {
+        "running": "テンプレートを保存中…",
+        "done": "テンプレートを保存しました"
       },
       "draft_list": {
         "running": "下書きを確認中…",
@@ -302,6 +321,7 @@
         "retrySend": "このメッセージを再送信しますか？",
         "cancelSend": "送信をキャンセルしますか？",
         "archive": "これらのメッセージをアーカイブしますか？",
+        "archiveCategory": "このカテゴリの受信トレイのメッセージを一括アーカイブしますか？",
         "unarchive": "これらのメッセージのアーカイブを解除しますか？",
         "setAside": "これらのメッセージを保留にしますか？",
         "unsetAside": "保留にしたメッセージを受信トレイに戻しますか？",
@@ -316,6 +336,8 @@
         "actionItemStatus": "これらの予定・タスクの MailX 内の状態を更新しますか？",
         "flags": "これらのメッセージの既読・スターの状態を変更しますか？",
         "tags": "これらのメッセージのタグを変更しますか？",
+        "setCategory": "これらのメッセージのカテゴリを変更しますか？",
+        "clearCategory": "これらのメッセージの手動カテゴリを解除しますか？",
         "refresh": "メールを今すぐ同期しますか？",
         "draftCreate": "この下書きを作成しますか？",
         "draftUpdate": "この下書きを変更しますか？",
@@ -323,13 +345,19 @@
         "ruleCreate": "このメールルールを作成しますか？",
         "ruleUpdate": "このメールルールを更新しますか？",
         "ruleDelete": "このメールルールを削除しますか？",
-        "ruleRun": "このメールルールを現在の受信トレイのメッセージに今すぐ適用しますか？"
+        "ruleRun": "このメールルールを現在の受信トレイのメッセージに今すぐ適用しますか？",
+        "categoryCreate": "この受信トレイカテゴリを作成しますか？",
+        "categoryUpdate": "この受信トレイカテゴリを更新しますか？",
+        "templateCreate": "このメールテンプレートを作成しますか？",
+        "templateUpdate": "このメールテンプレートを更新しますか？",
+        "templateFromDraft": "この下書きをメールテンプレートとして保存しますか？"
       },
       "action": {
         "send": "送信",
         "retrySend": "再送信",
         "cancelSend": "送信をキャンセル",
         "archive": "アーカイブ",
+        "archiveCategory": "一括アーカイブ",
         "unarchive": "アーカイブを解除",
         "setAside": "保留",
         "unsetAside": "受信トレイに戻す",
@@ -344,6 +372,8 @@
         "actionItemStatus": "状態を更新",
         "flags": "変更",
         "tags": "変更",
+        "setCategory": "カテゴリを変更",
+        "clearCategory": "自動分類に戻す",
         "refresh": "更新",
         "draftCreate": "作成",
         "draftUpdate": "変更",
@@ -351,7 +381,12 @@
         "ruleCreate": "ルールを作成",
         "ruleUpdate": "ルールを更新",
         "ruleDelete": "ルールを削除",
-        "ruleRun": "今すぐ実行"
+        "ruleRun": "今すぐ実行",
+        "categoryCreate": "カテゴリを作成",
+        "categoryUpdate": "カテゴリを更新",
+        "templateCreate": "テンプレートを保存",
+        "templateUpdate": "テンプレートを更新",
+        "templateFromDraft": "テンプレートとして保存"
       },
       "field": {
         "from": "送信者",
@@ -377,7 +412,15 @@
         "conditions": "条件",
         "actions": "アクション",
         "newTags": "新しく作成するタグ",
-        "matched": "テスト実行プレビュー"
+        "matched": "テスト実行プレビュー",
+        "category": "カテゴリ",
+        "appearance": "アイコンと色",
+        "behavior": "動作設定",
+        "autoRuleSenders": "自動分類する送信者・ドメイン",
+        "autoRuleKeywords": "自動分類する件名キーワード",
+        "template": "テンプレート",
+        "sourceDraft": "元の下書き",
+        "variables": "変数"
       },
       "ruleMoveToFolder": "{{folder}} に移動",
       "rulePreviewEmpty": "現在の受信トレイに一致するメッセージはありません",
@@ -394,6 +437,20 @@
       "emailCount_other": "{{count}} 件のメッセージ",
       "reminderCount_other": "{{count}} 件のリマインダー",
       "andMore": "全 {{count}} 件",
+      "archiveCategoryCappedWarning": "このカテゴリに一致する受信トレイのメッセージは 200 件を超えています。今回は最新の 200 件のみアーカイブされます",
+      "categoryState": {
+        "enabled": "有効",
+        "disabled": "無効",
+        "folded": "集中受信トレイで折りたたむ",
+        "inMainList": "メイン一覧に表示",
+        "muted": "新着通知をミュート"
+      },
+      "categoryWarning": {
+        "muteNotification": "このカテゴリのメッセージはミュートされ、新着メール通知は届きません",
+        "foldInFocused": "このカテゴリのメッセージは集中受信トレイで折りたたんで表示されます",
+        "disablesCategory": "無効にすると受信トレイのタブに表示されなくなり、既存のメッセージは他のカテゴリとして表示されます",
+        "globalAffectsExcludedAccounts": "受信トレイのカテゴリとアカウント制限のない自動分類ルールは共通設定のため、AI の対象外になっているアカウントにも適用されます"
+      },
       "folderCreateRemoteWarning": "メールサーバーに直接フォルダーを作成します。チャットからは元に戻せません",
       "noSubject": "（件名なし）",
       "change": {
@@ -408,6 +465,8 @@
         "unstar": "スターを外す",
         "addTags": "タグ {{tags}} を追加",
         "removeTags": "タグ {{tags}} を外す",
+        "setCategory": "「{{category}}」に分類",
+        "clearCategory": "手動カテゴリを解除して自動分類に戻す",
         "saveToLocal": "元のメッセージは変更せず、ローカルフォルダーにオフライン用の完全なコピーを保存します",
         "actionItemStatus_other": "{{count}} 件の予定・タスクを「{{status}}」にします（MailX 内の状態のみを更新し、外部カレンダーには書き込みません）",
         "separator": "、"
@@ -438,7 +497,9 @@
           "cancelSend": "承認済み · 送信をキャンセル済み",
           "organize": "承認済み · 完了",
           "draft": "承認済み · 下書き更新済み",
-          "rule": "承認済み · ルール更新済み"
+          "rule": "承認済み · ルール更新済み",
+          "category": "承認済み · カテゴリ保存済み",
+          "template": "承認済み · テンプレート保存済み"
         },
         "denied": "キャンセル済み",
         "expired": "応答なし"

@@ -409,6 +409,22 @@ describe('mailx references', () => {
     }
   })
 
+  it('parses mailx://category/<id> and mailx://template/<id> as cards or inline chips', () => {
+    expect(parseMarkdown('[通知](mailx://category/notifications)')).toEqual([{ type: 'ref', kind: 'category', id: 'notifications', label: '通知' }])
+    expect(parseMarkdown(`查看[财务](mailx://category/${UUID})分类。`)).toEqual([{
+      type: 'paragraph',
+      children: [{ type: 'text', text: '查看' }, { type: 'ref', kind: 'category', id: UUID, label: '财务' }, { type: 'text', text: '分类。' }],
+    }])
+    expect(parseMarkdown(`[周报模板](mailx://template/${UUID})`)).toEqual([{ type: 'ref', kind: 'template', id: UUID, label: '周报模板' }])
+    expect(parseMarkdown(`已保存[周报模板](mailx://template/${UUID})。`)).toEqual([{
+      type: 'paragraph',
+      children: [{ type: 'text', text: '已保存' }, { type: 'ref', kind: 'template', id: UUID, label: '周报模板' }, { type: 'text', text: '。' }],
+    }])
+    for (const bad of ['mailx://category/', 'mailx://category/a/b', 'mailx://category/../x', 'mailx://template/', 'mailx://template/a/b']) {
+      expect(parseInline(`[label](${bad})`), bad).toEqual([{ type: 'text', text: 'label' }])
+    }
+  })
+
   it('keeps any other mailx address, or a malformed id, as plain text', () => {
     for (const bad of ['mailx://email/', 'mailx://email/../x', 'mailx://email/a/b', 'mailx://folder/', 'mailx://folder/-x', 'mailx://folder/a?b=1', 'mailx://other/1', 'mailx:email/abc', `mailx://email/${'a'.repeat(129)}`]) {
       expect(parseInline(`[label](${bad})`), bad).toEqual([{ type: 'text', text: 'label' }])

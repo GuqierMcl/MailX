@@ -4,9 +4,11 @@ import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { File01Icon, FilterHorizontalIcon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
-import type { Account, Contact, Draft, EmailSummary, Folder, MailRule } from '@/generated/accounts'
+import type { Account, Contact, Draft, EmailSummary, Folder, MailCategoryDef, MailRule, Template } from '@/generated/accounts'
 import { AccountTag } from '@/features/accounts/account-mark'
+import { subjectForDisplay, templatePreviewText } from '@/features/composer/template-variables'
 import { useContactDirectory } from '@/features/contacts/contact-directory'
+import { categoryDisplayName, categoryIconElement, hasAutoRuleContent } from '@/features/mail/category-utils'
 import { displayName } from '@/features/mail/format'
 import { countedUnread } from '@/features/mail/folder-tree'
 import { folderLabel } from '@/features/mail/mailbox'
@@ -18,6 +20,7 @@ import { useMinuteClock } from '@/features/now/visit'
 import { MailRowCard, cardClass } from '@/features/now/mail-row-card'
 import { summarizeRuleActions, summarizeRuleConditions } from '@/features/settings/rule-summary'
 import { requestSettings } from '@/features/settings/settings-requests'
+import { useTemplates } from '@/features/settings/template-queries'
 import { composeKeys, contactKeys, ruleKeys } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import type { RefKind } from './markdown'
@@ -255,10 +258,127 @@ function ContactRef({ env, id, label, block }: RefProps & { env: ChatEnv }) {
   )
 }
 
+function CategoryRef({ env, id, label, block }: RefProps & { env: ChatEnv }) {
+  useTranslation(['ai', 'mail', 'settings'])
+  const { categoriesById, isPending } = useMailCategories(env.client)
+  const category: MailCategoryDef | undefined = categoriesById.get(id)
+  if (!category) {
+    if (isPending && block) return <div aria-hidden data-slot="ref-card-placeholder" className="h-12 rounded-lg bg-muted/50" />
+    return <Plain label={label} block={block} />
+  }
+  const name = categoryDisplayName(category)
+  const Icon = categoryIconElement(category.icon)
+  const hasAuto = hasAutoRuleContent(category.autoRule)
+  const open = () => {
+    if (env.onOpenCategory) env.onOpenCategory(category.id)
+    else requestSettings({ section: 'categories', anchor: `category:${category.id}` })
+  }
+  const aria = t('ai:chat.openCategoryNamed', { name })
+  if (block) {
+    const autoParts = category.autoRule
+      ? [...category.autoRule.sendersAndDomains, ...category.autoRule.subjectKeywords].slice(0, 4)
+      : []
+    const detail = autoParts.join(' · ')
+    return (
+      <button
+        type="button"
+        aria-label={aria}
+        onClick={open}
+        className={cn(cardClass, 'flex-col items-stretch gap-1 py-2.5', !category.enabled && 'opacity-70')}
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <span
+            className="flex size-5 shrink-0 items-center justify-center rounded-md"
+            style={{ backgroundColor: `${category.color}18`, color: category.color }}
+          >
+            <HugeiconsIcon icon={Icon} aria-hidden strokeWidth={2} className="size-3.5" />
+          </span>
+          <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
+          {!category.enabled && (
+            <span className="shrink-0 rounded-full bg-muted px-1.5 py-px text-[10px] text-muted-foreground">
+              {t('ai:chat.categoryDisabled')}
+            </span>
+          )}
+          {hasAuto && (
+            <span className="shrink-0 rounded-full bg-emerald-500/12 px-1.5 py-px text-[10px] text-emerald-700 dark:text-emerald-400">
+              {t('settings:categoryAutoRuleBadge')}
+            </span>
+          )}
+          {category.inboxTotalCount > 0 && (
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+              {t('mail:categoryInboxCount', { count: category.inboxTotalCount })}
+            </span>
+          )}
+        </span>
+        {detail && (
+          <span className="block truncate pl-7 text-xs text-muted-foreground" title={detail}>
+            {detail}
+          </span>
+        )}
+      </button>
+    )
+  }
+  return (
+    <button type="button" aria-label={aria} onClick={open} className={cn(chipClass, 'pl-1.5', !category.enabled && 'opacity-70')}>
+      <HugeiconsIcon icon={Icon} aria-hidden strokeWidth={2} className="size-3.5 shrink-0" style={{ color: category.color }} />
+      <span className="truncate">{name}</span>
+    </button>
+  )
+}
+
+function TemplateRef({ env, id, label, block }: RefProps & { env: ChatEnv }) {
+  useTranslation(['ai', 'settings'])
+  const templatesQuery = useTemplates(env.client)
+  const template: Template | undefined = templatesQuery.data?.templates.find((item) => item.id === id)
+  if (!template) {
+    if (templatesQuery.isPending && block) return <div aria-hidden data-slot="ref-card-placeholder" className="h-12 rounded-lg bg-muted/50" />
+    return <Plain label={label} block={block} />
+  }
+  const open = () => {
+    if (env.onOpenTemplate) env.onOpenTemplate(template.id)
+    else requestSettings({ section: 'compose', anchor: `template:${template.id}` })
+  }
+  const aria = t('ai:chat.openTemplateNamed', { name: template.name })
+  if (block) {
+    const subject = subjectForDisplay(template.subject).replace(/\{([^{}]+)\}/g, '[$1]').trim()
+    const body = templatePreviewText(template.bodyHtml).trim()
+    const detail = [subject, body].filter(Boolean).join(' · ')
+    return (
+      <button
+        type="button"
+        aria-label={aria}
+        onClick={open}
+        className={cn(cardClass, 'flex-col items-stretch gap-1 py-2.5')}
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <HugeiconsIcon icon={File01Icon} aria-hidden strokeWidth={2} className="size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate font-medium">{template.name}</span>
+          {template.attachments.length > 0 && (
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {t('settings:templatesAttachmentCount', { count: template.attachments.length })}
+            </span>
+          )}
+        </span>
+        {detail && (
+          <span className="block truncate pl-6 text-xs text-muted-foreground" title={detail}>
+            {detail}
+          </span>
+        )}
+      </button>
+    )
+  }
+  return (
+    <button type="button" aria-label={aria} onClick={open} className={cn(chipClass, 'pl-1.5')}>
+      <HugeiconsIcon icon={File01Icon} aria-hidden strokeWidth={2} className="size-3.5 shrink-0 text-muted-foreground" />
+      <span className="truncate">{template.name}</span>
+    </button>
+  )
+}
+
 /**
  * A `mailx://` link in a reply (ai-chat-ui.md 4.2): a card when it stands alone on its line, a small chip
  * inside a sentence. The words come from local data, never from the model's label, which is only the
- * fallback when the mail, folder, draft, contact, or rule is not here. Outside a chat there is nothing to open, so it is plain text.
+ * fallback when the mail, folder, draft, contact, rule, category, or template is not here. Outside a chat there is nothing to open, so it is plain text.
  */
 export function RefView({ kind, id, label, block }: { kind: RefKind } & RefProps) {
   const env = useContext(ChatEnvContext)
@@ -267,5 +387,7 @@ export function RefView({ kind, id, label, block }: { kind: RefKind } & RefProps
   if (kind === 'folder') return <FolderRef env={env} id={id} label={label} block={block} />
   if (kind === 'draft') return <DraftRef env={env} id={id} label={label} block={block} />
   if (kind === 'contact') return <ContactRef env={env} id={id} label={label} block={block} />
+  if (kind === 'category') return <CategoryRef env={env} id={id} label={label} block={block} />
+  if (kind === 'template') return <TemplateRef env={env} id={id} label={label} block={block} />
   return <RuleRef env={env} id={id} label={label} block={block} />
 }

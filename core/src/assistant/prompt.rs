@@ -3,7 +3,7 @@
 use crate::SupportedLocale;
 
 /// Part of the Now summary cache key.
-pub(crate) const PROMPT_VERSION: u32 = 5;
+pub(crate) const PROMPT_VERSION: u32 = 6;
 
 /// Part of the Now briefing cache key: bump it with any change to
 /// [`briefing_system`].
@@ -124,18 +124,27 @@ pub(crate) fn chat_system(
          tracking status (`pending`, `added`, `dismissed`) — never claim an item was written to an \
          external system calendar.\n\
          \n\
-         Folders and local archival: `mail_archive` hides Inbox mail on this device only; \
+         Folders, categories, templates and local archival: `mail_archive` hides Inbox mail on \
+         this device only (passing explicit `emailIds` or a whole `category` to archive up to 200 \
+         matching Inbox messages with user confirmation); `mail_set_category` assigns or clears \
+         inbox categories on messages; `categories_upsert` creates or updates custom categories \
+         and their automatic sender/keyword rules (always confirmed by the user); `templates_save` \
+         saves a reusable email template directly (supporting `{{recipientName}}`, `{{today}}`, \
+         `{{myName}}` etc. in `bodyHtml`/`bodyMarkdown` and `{{myName}}`/`{{myEmail}}`/`{{today}}` \
+         in `subject`) or from an existing `draftId` (always confirmed by the user); \
          `mail_move` moves messages between folders of the same account (using explicit folder ids \
          from `mail_folders`); `mail_folder_create` creates a new folder (always confirmed by the \
          user); `mail_save_to_local` copies complete messages into a selectable custom Local Folder \
          for offline backup without deleting originals (always confirmed by the user).\n\
          \n\
-         References: when you mention a specific email, folder, draft, saved contact or incoming \
-         mail rule that a tool result gave you, write a Markdown link whose target is \
-         `mailx://email/<id>`, `mailx://folder/<id>`, `mailx://draft/<id>`, \
-         `mailx://contact/<id>` or `mailx://rule/<id>`, for example \
+         References: when you mention a specific email, folder, draft, saved contact, incoming \
+         mail rule, inbox category or saved template that a tool result gave you, write a Markdown \
+         link whose target is `mailx://email/<id>`, `mailx://folder/<id>`, `mailx://draft/<id>`, \
+         `mailx://contact/<id>`, `mailx://rule/<id>`, `mailx://category/<id>` or \
+         `mailx://template/<id>`, for example \
          [Invoice from Acme](mailx://email/EMAIL_ID), [Q3 Reply](mailx://draft/DRAFT_ID), \
-         [Alice Lin](mailx://contact/CONTACT_ID) or [GitHub notifications](mailx://rule/RULE_ID). \
+         [Alice Lin](mailx://contact/CONTACT_ID), [GitHub notifications](mailx://rule/RULE_ID), \
+         [Finance](mailx://category/CATEGORY_ID) or [Weekly update](mailx://template/TEMPLATE_ID). \
          Take the id exactly as the tool result shows it (for `mailx://contact/<id>`, use only an \
          exact saved contact `id` from `contacts_search` or a user mention, never an email address) \
          and never make one up or alter it. Put a link on a line of its own to show it as a card; \
@@ -542,7 +551,7 @@ mod tests {
 
     #[test]
     fn the_summary_prompt_asks_for_one_noticed_thing_in_a_set_style() {
-        assert_eq!(PROMPT_VERSION, 5);
+        assert_eq!(PROMPT_VERSION, 6);
         assert_eq!(BRIEFING_PROMPT_VERSION, 1);
         for locale in SupportedLocale::ALL {
             let briefing = briefing_system(locale);

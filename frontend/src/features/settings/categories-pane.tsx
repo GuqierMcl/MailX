@@ -159,7 +159,7 @@ export function CategoriesPane({
           </div>
 
           {personal && (
-            <div className="flex items-center gap-2 rounded-lg bg-muted/40 px-2.5 py-2">
+            <div data-settings-anchor={`category:${personal.id}`} className="flex items-center gap-2 rounded-lg bg-muted/40 px-2.5 py-2">
               <span
                 className="flex size-7 shrink-0 items-center justify-center rounded-lg"
                 style={{ backgroundColor: `${personal.color}18`, color: personal.color }}
@@ -440,6 +440,7 @@ function SortableCategoryRow({
     <li
       ref={ref}
       data-dragging={isDragging}
+      data-settings-anchor={`category:${category.id}`}
       className={cn(
         'flex items-center gap-1.5 rounded-lg bg-transparent px-1 py-1.5 data-[dragging=true]:z-10 data-[dragging=true]:bg-(--settings-card) data-[dragging=true]:shadow-md data-[dragging=true]:ring-1 data-[dragging=true]:ring-foreground/10',
         !category.enabled && 'opacity-60',

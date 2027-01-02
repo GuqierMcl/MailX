@@ -446,6 +446,11 @@ impl ToolCall<'_> {
         self.trusted.borrow_mut().archive_undo_token = token;
     }
 
+    /// Keeps sampled email ids for a category-based `mail_archive` step.
+    pub(super) fn keep_archive_email_ids(&self, ids: Vec<String>) {
+        self.trusted.borrow_mut().archive_email_ids = ids;
+    }
+
     /// Keeps the set-aside undo token for the host UI. It never enters the
     /// tool's output.
     pub(super) fn keep_set_aside_undo(&self, token: Option<String>) {
@@ -480,6 +485,14 @@ impl ToolCall<'_> {
     /// Keeps inverse tag edits for the host UI's undo.
     pub(super) fn keep_tag_restores(&self, restores: Vec<super::trusted::PreviousEmailTags>) {
         self.trusted.borrow_mut().tag_restores = restores;
+    }
+
+    /// Keeps prior per-message manual category overrides for the host UI's undo.
+    pub(super) fn keep_category_restores(
+        &self,
+        restores: Vec<crate::PreviousEmailCategoryOverride>,
+    ) {
+        self.trusted.borrow_mut().category_restores = restores;
     }
 
     /// Keeps prior action-item statuses for the host UI's undo.

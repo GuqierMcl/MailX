@@ -167,7 +167,7 @@ export function TemplatesSection({ client }: { client: MailxClient }) {
                 const preview = templatePreview(template)
                 const kinds = defaultKinds(template.id)
                 return (
-                  <li key={template.id} className="group -mx-2 flex items-center gap-2 rounded-lg px-2 py-2 transition-colors hover:bg-foreground/5">
+                  <li key={template.id} data-settings-anchor={`template:${template.id}`} className="group -mx-2 flex items-center gap-2 rounded-lg px-2 py-2 transition-colors hover:bg-foreground/5">
                     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <div className="flex min-w-0 items-center gap-2">
                         <span className="truncate text-sm font-medium">{template.name}</span>

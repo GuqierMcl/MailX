@@ -98,9 +98,10 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "mail_archive",
-        "Local to this device: archive:true hides messages from the inbox, false brings them back. It is neither \
-         a move nor a delete, and the server copy stays in INBOX for other devices. The batch is atomic: one bad \
-         id changes nothing.",
+        "Local to this device: archive:true hides 1 to 50 explicit emailIds from the inbox (or up to 200 \
+         visible inbox messages in a category when passing category instead of emailIds, with optional \
+         accountId and unreadOnly), and archive:false brings explicit emailIds back. It is neither \
+         a move nor a delete, and the server copy stays in INBOX for other devices.",
     ),
     (
         "mail_set_aside",
@@ -148,8 +149,30 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "categories_list",
-        "Lists all enabled built-in and custom mail categories on this device with id, name, icon, color, \
-         foldInFocused, inboxUnreadCount and inboxTotalCount. Pass a category id or name to mail_search category.",
+        "Lists built-in and custom mail categories on this device with id, name, icon, color, enabled, \
+         foldInFocused, muteNotifications, autoRule, inboxUnreadCount and inboxTotalCount (pass \
+         includeDisabled:true to include disabled ones). Pass a category id or name to mail_search, \
+         mail_set_category, or mail_archive.",
+    ),
+    (
+        "mail_set_category",
+        "Sets or clears per-message manual inbox category overrides on 1 to 50 visible messages. Pass an \
+         enabled category id or name from categories_list, or omit/null category to return messages to \
+         automatic classification. Local only and atomic across the batch.",
+    ),
+    (
+        "categories_upsert",
+        "Creates a custom inbox category (omit categoryId) or updates an existing category (provide \
+         categoryId), including display name, icon, color, enabled, foldInFocused, muteNotifications, and \
+         deterministic autoRule (sendersAndDomains, subjectKeywords, accountIds). Local only; cannot delete \
+         categories.",
+    ),
+    (
+        "templates_save",
+        "Saves a reusable local email template directly (create or update by templateId) or from an \
+         existing saved draftId. Automatically expands {{recipientName}}, {{recipientEmail}}, {{myName}}, \
+         {{myEmail}}, {{today}}, {{originalSender}}, {{originalSubject}}, and {{originalDate}} (with \
+         optional {{key|fallback}}) in bodyHtml/bodyMarkdown into native interactive variable chips.",
     ),
     (
         "tags_list",

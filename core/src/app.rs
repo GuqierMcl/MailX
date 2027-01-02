@@ -3740,8 +3740,16 @@ impl MailxCore {
         &self,
         request: crate::SaveTemplateRequest,
     ) -> Result<crate::TemplatesState, AppError> {
+        let (_, state) = self.save_template_with_id(request)?;
+        Ok(state)
+    }
+
+    pub(crate) fn save_template_with_id(
+        &self,
+        request: crate::SaveTemplateRequest,
+    ) -> Result<(String, crate::TemplatesState), AppError> {
         let explicit_id = request.id.clone();
-        let (before_ids, state) = {
+        let (saved_id, state) = {
             let mut accounts = self.accounts()?;
             let before: std::collections::HashSet<String> = accounts
                 .templates_state()?
@@ -3750,29 +3758,38 @@ impl MailxCore {
                 .map(|t| t.id)
                 .collect();
             let state = accounts.save_template(request)?;
-            (before, state)
+            let id = match explicit_id {
+                Some(id) => id,
+                None => state
+                    .templates
+                    .iter()
+                    .find(|t| !before.contains(&t.id))
+                    .map(|t| t.id.clone())
+                    .ok_or_else(|| AppError::new(ErrorCode::Internal))?,
+            };
+            (id, state)
         };
-        if let Some(id) = explicit_id {
-            self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::TEMPLATE, &id, false);
-        } else {
-            for tmpl in &state.templates {
-                if !before_ids.contains(&tmpl.id) {
-                    self.notify_e2ee_dirty(
-                        crate::e2ee_sync::model::record_kinds::TEMPLATE,
-                        &tmpl.id,
-                        false,
-                    );
-                }
-            }
-        }
-        Ok(state)
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::TEMPLATE,
+            &saved_id,
+            false,
+        );
+        Ok((saved_id, state))
     }
 
     pub fn save_template_from_draft(
         &self,
         request: crate::SaveTemplateFromDraftRequest,
     ) -> Result<crate::TemplatesState, AppError> {
-        let (before_ids, state) = {
+        let (_, state) = self.save_template_from_draft_with_id(request)?;
+        Ok(state)
+    }
+
+    pub(crate) fn save_template_from_draft_with_id(
+        &self,
+        request: crate::SaveTemplateFromDraftRequest,
+    ) -> Result<(String, crate::TemplatesState), AppError> {
+        let (saved_id, state) = {
             let mut accounts = self.accounts()?;
             let before: std::collections::HashSet<String> = accounts
                 .templates_state()?
@@ -3781,18 +3798,20 @@ impl MailxCore {
                 .map(|t| t.id)
                 .collect();
             let state = accounts.save_template_from_draft(request)?;
-            (before, state)
+            let id = state
+                .templates
+                .iter()
+                .find(|t| !before.contains(&t.id))
+                .map(|t| t.id.clone())
+                .ok_or_else(|| AppError::new(ErrorCode::Internal))?;
+            (id, state)
         };
-        for tmpl in &state.templates {
-            if !before_ids.contains(&tmpl.id) {
-                self.notify_e2ee_dirty(
-                    crate::e2ee_sync::model::record_kinds::TEMPLATE,
-                    &tmpl.id,
-                    false,
-                );
-            }
-        }
-        Ok(state)
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::TEMPLATE,
+            &saved_id,
+            false,
+        );
+        Ok((saved_id, state))
     }
 
     pub fn delete_template(&self, id: &str) -> Result<crate::TemplatesState, AppError> {

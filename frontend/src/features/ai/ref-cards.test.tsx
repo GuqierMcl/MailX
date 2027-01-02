@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { render, screen, waitFor } from '@/test/render'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
-import type { Contact, Draft, EmailDetail, EmailSummary, Folder, MailRule } from '@/generated/accounts'
+import type { Contact, Draft, EmailDetail, EmailSummary, Folder, MailCategoryDef, MailRule, Template } from '@/generated/accounts'
 import * as settingsRequests from '@/features/settings/settings-requests'
 import { ChatEnvContext, type ChatEnv } from './chat-env'
 import { Markdown } from './markdown-view'
@@ -14,6 +14,47 @@ const FOLDER = '9a8b7c6d-1111-4222-8333-444455556666'
 const RULE = '77777777-8888-4999-8aaa-bbbbbbbbbbbb'
 const DRAFT = '44444444-5555-4666-8777-888888888888'
 const CONTACT = '55555555-6666-4777-8888-999999999999'
+const CATEGORY = '66666666-7777-4888-8999-aaaaaaaaaaaa'
+const TEMPLATE = '88888888-9999-4aaa-8bbb-cccccccccccc'
+
+const categoryItem = (over: Partial<MailCategoryDef> = {}): MailCategoryDef => ({
+  id: CATEGORY,
+  isBuiltin: false,
+  name: '财务账单',
+  icon: 'finance',
+  color: '#0891b2',
+  sortOrder: 30,
+  enabled: true,
+  foldInFocused: true,
+  muteNotifications: false,
+  autoRule: {
+    sendersAndDomains: ['billing.example.com'],
+    subjectKeywords: ['发票'],
+    accountIds: [],
+  },
+  inboxUnreadCount: 2,
+  inboxTotalCount: 5,
+  createdAt: '2026-10-01T00:00:00Z',
+  updatedAt: '2026-10-01T00:00:00Z',
+  ...over,
+})
+
+const templateItem = (over: Partial<Template> = {}): Template => ({
+  id: TEMPLATE,
+  name: '每周同步模板',
+  subject: '本周进展 - {{today}}',
+  to: [],
+  cc: [],
+  bcc: [],
+  bodyHtml: '<p>你好 <span data-mailx-var="recipientName"></span>，以下是本周重点。</p>',
+  bodyText: '你好，以下是本周重点。',
+  images: [],
+  attachments: [],
+  variables: ['today', 'recipientName'],
+  createdAt: '2026-10-01T00:00:00Z',
+  updatedAt: '2026-10-01T00:00:00Z',
+  ...over,
+})
 
 const draftItem = (over: Partial<Draft> = {}): Draft => ({
   id: DRAFT,
@@ -101,6 +142,8 @@ function setup(
     rules = [rule()],
     draft = draftItem(),
     contacts = [contactItem()],
+    categories = [categoryItem()],
+    templates = [templateItem()],
     withOpenContact = true,
   }: {
     email?: EmailDetail | Error
@@ -108,6 +151,8 @@ function setup(
     rules?: MailRule[]
     draft?: Draft | Error
     contacts?: Contact[]
+    categories?: MailCategoryDef[]
+    templates?: Template[]
     withOpenContact?: boolean
   } = {},
 ) {
@@ -116,6 +161,8 @@ function setup(
   client.listMailRules.mockResolvedValue(rules)
   client.getDraft.mockImplementation(async () => { if (draft instanceof Error) throw draft; return draft })
   client.listContacts.mockResolvedValue(contacts)
+  client.listMailCategories.mockResolvedValue(categories)
+  client.listTemplates.mockResolvedValue({ templates, defaults: [], accountDefaults: [] })
   const env: ChatEnv = {
     client, accounts: [account], folders, onOpenEmail: vi.fn(), onOpenDraft: vi.fn(), onOpenFolder: vi.fn(),
     onOpenContact: withOpenContact ? vi.fn() : undefined,
@@ -300,5 +347,51 @@ describe('mail and folder references in a reply', () => {
     expect(fourth.client.listContacts).not.toHaveBeenCalled()
     expect(document.querySelector('[data-slot="ref-card-placeholder"]')).toBeNull()
     fourth.unmount()
+  })
+
+  it('draws a category card and inline chip and navigates to Settings categories with anchor', async () => {
+    const reqSpy = vi.spyOn(settingsRequests, 'requestSettings').mockImplementation(() => {})
+    const first = setup(`[随便分类](mailx://category/${CATEGORY})`)
+    const card = await screen.findByRole('button', { name: '打开分类：财务账单' })
+    expect(card).toHaveTextContent('财务账单')
+    expect(card).toHaveTextContent('billing.example.com · 发票')
+    expect(screen.queryByText('随便分类')).not.toBeInTheDocument()
+    await userEvent.click(card)
+    expect(reqSpy).toHaveBeenCalledWith({ section: 'categories', anchor: `category:${CATEGORY}` })
+    first.unmount()
+
+    const second = setup(`查看[这个分类](mailx://category/${CATEGORY})。`)
+    const chip = await screen.findByRole('button', { name: '打开分类：财务账单' })
+    expect(chip.closest('p')).toHaveTextContent('查看财务账单。')
+    second.unmount()
+
+    const third = setup(`[已删分类](mailx://category/${CATEGORY})`, { categories: [] })
+    await waitFor(() => expect(third.client.listMailCategories).toHaveBeenCalled())
+    expect(await screen.findByText('已删分类')).toBeInTheDocument()
+    third.unmount()
+    reqSpy.mockRestore()
+  })
+
+  it('draws a template card and inline chip and navigates to Settings compose with anchor', async () => {
+    const reqSpy = vi.spyOn(settingsRequests, 'requestSettings').mockImplementation(() => {})
+    const first = setup(`[随便模板](mailx://template/${TEMPLATE})`)
+    const card = await screen.findByRole('button', { name: '打开模板：每周同步模板' })
+    expect(card).toHaveTextContent('每周同步模板')
+    expect(card).toHaveTextContent('以下是本周重点')
+    expect(screen.queryByText('随便模板')).not.toBeInTheDocument()
+    await userEvent.click(card)
+    expect(reqSpy).toHaveBeenCalledWith({ section: 'compose', anchor: `template:${TEMPLATE}` })
+    first.unmount()
+
+    const second = setup(`使用[模板](mailx://template/${TEMPLATE})起草。`)
+    const chip = await screen.findByRole('button', { name: '打开模板：每周同步模板' })
+    expect(chip.closest('p')).toHaveTextContent('使用每周同步模板起草。')
+    second.unmount()
+
+    const third = setup(`[已删模板](mailx://template/${TEMPLATE})`, { templates: [] })
+    await waitFor(() => expect(third.client.listTemplates).toHaveBeenCalled())
+    expect(await screen.findByText('已删模板')).toBeInTheDocument()
+    third.unmount()
+    reqSpy.mockRestore()
   })
 })

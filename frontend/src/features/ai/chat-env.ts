@@ -16,6 +16,10 @@ export type ChatEnv = {
   onOpenFolder: (folder: Folder) => void
   /** Opens a saved incoming mail rule in Settings (defaults to `requestSettings`). */
   onOpenRule?: (ruleId: string) => void
+  /** Opens a saved inbox category in Settings (defaults to `requestSettings`). */
+  onOpenCategory?: (categoryId: string) => void
+  /** Opens a saved email template in Settings (defaults to `requestSettings`). */
+  onOpenTemplate?: (templateId: string) => void
   /** Opens a saved contact in the Contacts workspace. */
   onOpenContact?: (contactId: string) => void
   /** Answers the pending confirmation. */
