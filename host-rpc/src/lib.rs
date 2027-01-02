@@ -297,6 +297,7 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "emails_clear_move_pin",
     "emails_archive",
     "emails_archive_category",
+    "emails_migrate_local_archives",
     "emails_unarchive",
     "emails_undo_archive",
     "emails_set_aside",
@@ -610,6 +611,7 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "emails_undo_move"
         | "emails_archive"
         | "emails_archive_category"
+        | "emails_migrate_local_archives"
         | "emails_unarchive"
         | "emails_undo_archive"
         | "emails_set_aside"

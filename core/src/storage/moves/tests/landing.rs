@@ -378,3 +378,323 @@ fn record_tag_survives_disambiguation_and_restart() {
             .contains(&label)
     );
 }
+
+#[test]
+fn gmail_sibling_absorption_upgrades_partial_body_merges_caches_and_preserves_pending_flags() {
+    let mut f = gmail();
+    let first = id(&f, &f.inbox, 1);
+    f.db.execute(
+        "INSERT INTO message_provider_identities SELECT id,account_id,mailbox_source_id,'gmail_message_id','123',0 FROM messages WHERE id=?1",
+        [&first],
+    )
+    .unwrap();
+    // Source has a partial on-demand body; destination sibling in target has a full offline body.
+    let partial_sha = "1111111111111111111111111111111111111111111111111111111111111111";
+    let full_sha = "2222222222222222222222222222222222222222222222222222222222222222";
+    f.db.execute(
+        "UPDATE messages SET body_state='ready', is_read=1 WHERE id=?1",
+        [&first],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_bodies (message_id, raw_sha256, raw_size, is_partial, plain_text,
+            sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
+         VALUES (?1, ?2, 10, 1, 'partial', '<p>partial</p>', 1, '[]', 0, 0, '2026-10-31T00:00:00.000Z')",
+        params![first, partial_sha],
+    )
+    .unwrap();
+    let target = f.work.folder_id.clone();
+    schedule(&mut f, std::slice::from_ref(&first), &target);
+    arrival(&mut f);
+    let other = id(&f, &f.work, 51);
+    // Give `other` a full offline body, a non-zero position_version (re-archive scenario),
+    // overlapping summary/translation/extraction caches, and a matching pending flag change.
+    f.db.execute(
+        "UPDATE messages SET body_state='ready', body_retention='pinned', is_read=1 WHERE id=?1",
+        [&other],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_versions(message_id, position_version, content_version) VALUES (?1, 1, 0)",
+        [&other],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_bodies (message_id, raw_sha256, raw_size, is_partial, plain_text,
+            sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
+         VALUES (?1, ?2, 200, 0, 'full', '<p>full</p>', 1, '[]', 0, 0, '2026-10-31T00:00:00.000Z')",
+        params![other, full_sha],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO flag_changes (message_id, flag, wanted, state, attempts, created_at, updated_at, operation_version)
+         VALUES (?1, 'seen', 1, 'pending', 0, 't', 't', 7)",
+        [&other],
+    )
+    .unwrap();
+    for (msg, text) in [(&first, "source-summary"), (&other, "other-summary")] {
+        f.db.execute(
+            "INSERT INTO message_summaries (message_id, style, language, source_sha256, prompt_version, text, created_at)
+             VALUES (?1, 'brief', 'en', 'sha', 1, ?2, 't')",
+            params![msg, text],
+        )
+        .unwrap();
+        f.db.execute(
+            "INSERT INTO message_translations (message_id, target_language, include_quotes, raw_sha256, sanitizer_version, segmenter_version, provider, source_language, subject, segments, partial, created_at)
+             VALUES (?1, 'zh-CN', 0, 'sha', 1, 1, 'ai', 'en', 'sub', '[]', 0, 't')",
+            [msg],
+        )
+        .unwrap();
+        f.db.execute(
+            "INSERT INTO message_action_extractions (message_id, source_sha256, prompt_version, items_json, updated_at)
+             VALUES (?1, 'sha', 1, '[]', 't')",
+            [msg],
+        )
+        .unwrap();
+    }
+    let row = confirmed_row(&mut f, 51);
+    let Outcome::Confirmed(change) = f
+        .service
+        .storage_mut()
+        .settle_move(&row, Decision::Land(51))
+        .unwrap()
+    else {
+        panic!("expected gmail sibling absorption to confirm")
+    };
+    assert_eq!(change.absorbed, Some((other, 1)));
+    assert_eq!(id(&f, &f.work, 51), first);
+    // Full body won and displaced partial sha was retired; pinned retention was preserved.
+    let (kept_sha, kept_partial, retention): (String, bool, String) =
+        f.db.query_row(
+            "SELECT b.raw_sha256, b.is_partial, m.body_retention
+             FROM messages m JOIN message_bodies b ON b.message_id = m.id
+             WHERE m.id = ?1",
+            [&first],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(kept_sha, full_sha);
+    assert!(!kept_partial);
+    assert_eq!(retention, "pinned");
+    let retired: bool = f
+        .db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM blob_retirements WHERE raw_sha256=?1 AND reason='move_absorb')",
+            [partial_sha],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(retired);
+    // Source summary kept on collision; pending flag change transferred from `other`.
+    let summary_text: String =
+        f.db.query_row(
+            "SELECT text FROM message_summaries WHERE message_id=?1",
+            [&first],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(summary_text, "source-summary");
+    let pending_seen: bool = f
+        .db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM flag_changes WHERE message_id=?1 AND flag='seen' AND operation_version=7)",
+            [&first],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(pending_seen);
+}
+
+#[test]
+fn gmail_sibling_absorption_keeps_source_full_body_and_blocks_dual_action_states() {
+    // Part 1: source full body beats destination partial body and retires destination sha.
+    let mut f = gmail();
+    let first = id(&f, &f.inbox, 1);
+    f.db.execute(
+        "INSERT INTO message_provider_identities SELECT id,account_id,mailbox_source_id,'gmail_message_id','123',0 FROM messages WHERE id=?1",
+        [&first],
+    )
+    .unwrap();
+    let full_sha = "3333333333333333333333333333333333333333333333333333333333333333";
+    let partial_sha = "4444444444444444444444444444444444444444444444444444444444444444";
+    f.db.execute(
+        "UPDATE messages SET body_state='ready' WHERE id=?1",
+        [&first],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_bodies (message_id, raw_sha256, raw_size, is_partial, plain_text,
+            sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
+         VALUES (?1, ?2, 200, 0, 'full', '<p>full</p>', 1, '[]', 0, 0, '2026-10-31T00:00:00.000Z')",
+        params![first, full_sha],
+    )
+    .unwrap();
+    let target = f.work.folder_id.clone();
+    schedule(&mut f, std::slice::from_ref(&first), &target);
+    arrival(&mut f);
+    let other = id(&f, &f.work, 51);
+    f.db.execute(
+        "UPDATE messages SET body_state='ready' WHERE id=?1",
+        [&other],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_bodies (message_id, raw_sha256, raw_size, is_partial, plain_text,
+            sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
+         VALUES (?1, ?2, 10, 1, 'partial', '<p>partial</p>', 1, '[]', 0, 0, '2026-10-31T00:00:00.000Z')",
+        params![other, partial_sha],
+    )
+    .unwrap();
+    let row = confirmed_row(&mut f, 51);
+    assert!(matches!(
+        f.service
+            .storage_mut()
+            .settle_move(&row, Decision::Land(51))
+            .unwrap(),
+        Outcome::Confirmed(_)
+    ));
+    let kept_sha: String =
+        f.db.query_row(
+            "SELECT raw_sha256 FROM message_bodies WHERE message_id=?1",
+            [&first],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept_sha, full_sha);
+    let retired: bool = f
+        .db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM blob_retirements WHERE raw_sha256=?1 AND reason='move_absorb')",
+            [partial_sha],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(retired);
+
+    // Part 2: conflicting user action_states on both rows conservatively stay unresolved.
+    let mut f2 = gmail();
+    let first2 = id(&f2, &f2.inbox, 1);
+    f2.db.execute(
+        "INSERT INTO message_provider_identities SELECT id,account_id,mailbox_source_id,'gmail_message_id','123',0 FROM messages WHERE id=?1",
+        [&first2],
+    )
+    .unwrap();
+    f2.db
+        .execute(
+            "INSERT INTO message_action_states VALUES (?1, 'k1', 'added', 't')",
+            [&first2],
+        )
+        .unwrap();
+    let target2 = f2.work.folder_id.clone();
+    schedule(&mut f2, std::slice::from_ref(&first2), &target2);
+    arrival(&mut f2);
+    let other2 = id(&f2, &f2.work, 51);
+    f2.db
+        .execute(
+            "INSERT INTO message_action_states VALUES (?1, 'k2', 'dismissed', 't')",
+            [&other2],
+        )
+        .unwrap();
+    let row2 = confirmed_row(&mut f2, 51);
+    assert_eq!(
+        f2.service
+            .storage_mut()
+            .settle_move(&row2, Decision::Land(51))
+            .unwrap(),
+        Outcome::Unresolved
+    );
+}
+
+#[test]
+fn gmail_sibling_absorption_protects_usable_body_clears_pending_and_keeps_action_extraction() {
+    // Part 1: invalidated (`message_content_pending`) full body on target must NOT overwrite
+    // source's usable ready partial body.
+    let mut f = gmail();
+    let first = id(&f, &f.inbox, 1);
+    let partial_sha = "1111111111111111111111111111111111111111111111111111111111111111";
+    let invalid_sha = "2222222222222222222222222222222222222222222222222222222222222222";
+    f.db.execute(
+        "INSERT INTO message_provider_identities SELECT id,account_id,mailbox_source_id,'gmail_message_id','123',0 FROM messages WHERE id=?1",
+        [&first],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET body_state='ready', offline_failure='tooLarge' WHERE id=?1",
+        [&first],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_bodies (message_id, raw_sha256, raw_size, is_partial, plain_text,
+            sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
+         VALUES (?1, ?2, 10, 1, 'partial', '<p>partial</p>', 1, '[]', 0, 0, '2026-10-31T00:00:00.000Z')",
+        params![first, partial_sha],
+    )
+    .unwrap();
+    let target = f.work.folder_id.clone();
+    schedule(&mut f, std::slice::from_ref(&first), &target);
+    arrival(&mut f);
+    let other = id(&f, &f.work, 51);
+    f.db.execute(
+        "INSERT INTO message_bodies (message_id, raw_sha256, raw_size, is_partial, plain_text,
+            sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
+         VALUES (?1, ?2, 200, 0, 'stale', '<p>stale</p>', 2, '[]', 0, 0, '2026-10-31T00:00:00.000Z')",
+        params![other, invalid_sha],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_content_pending(message_id, rebound) VALUES (?1, 0)",
+        [&other],
+    )
+    .unwrap();
+    // Source has an action extraction while target has only an action state (no extraction).
+    f.db.execute(
+        "INSERT INTO message_action_extractions (message_id, source_sha256, prompt_version, items_json, updated_at)
+         VALUES (?1, ?2, 1, '[]', '2026-10-31T00:00:00.000Z')",
+        params![first, partial_sha],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_action_states VALUES (?1, 'ics-1', 'added', 't')",
+        [&other],
+    )
+    .unwrap();
+
+    let row = confirmed_row(&mut f, 51);
+    assert!(matches!(
+        f.service
+            .storage_mut()
+            .settle_move(&row, Decision::Land(51))
+            .unwrap(),
+        Outcome::Confirmed(_)
+    ));
+    let (body_state, kept_sha): (String, String) = f
+        .db
+        .query_row(
+            "SELECT m.body_state, b.raw_sha256 FROM messages m JOIN message_bodies b ON b.message_id = m.id WHERE m.id = ?1",
+            [&first],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(body_state, "ready");
+    assert_eq!(kept_sha, partial_sha);
+    let extraction_kept: bool =
+        f.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM message_action_extractions WHERE message_id = ?1)",
+            [&first],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        extraction_kept,
+        "source action extraction must not be deleted when target has no extraction"
+    );
+    let state_moved: bool = f
+        .db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM message_action_states WHERE message_id = ?1 AND item_key = 'ics-1')",
+            [&first],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(state_moved);
+}

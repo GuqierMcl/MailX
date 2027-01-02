@@ -174,7 +174,7 @@ async fn send_batch(
             report.record(store, m, decision);
         }
     };
-    if copy && !session.supports("UIDPLUS") {
+    if copy && (!session.supports("UIDPLUS") || rows[0].source_is_all_mail) {
         stop(rows, report, Decision::Return);
         return Ok(());
     }
@@ -364,7 +364,10 @@ async fn inspect(
     let mut presence = session.move_presence(m.uid, m.uid_validity).await?;
     let usable = Presence::Present { deleted: false };
     let removing = Presence::Present { deleted: true };
-    let can_remove = target == usable && !source.read_only && session.supports("UIDPLUS");
+    let can_remove = target == usable
+        && !source.read_only
+        && session.supports("UIDPLUS")
+        && !m.source_is_all_mail;
     if can_remove && presence == usable && m.progress.step == Step::Copied {
         if !store
             .prepare(std::slice::from_mut(m), Command::MarkDeleted)

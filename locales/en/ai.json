@@ -263,7 +263,7 @@
       "ruleWarning": {
         "moveToTrash": "Matching mail will automatically move to Trash",
         "muteNotification": "Matching mail will be muted with no new-mail notifications",
-        "skipInbox": "Matching mail will skip Inbox and archive locally",
+        "skipInbox": "Matching mail will skip Inbox and archive",
         "globalAllAccounts": "This global rule applies to all mail accounts",
         "globalAffectsExcludedAccounts": "Saving or changing a global rule also affects future incoming mail in accounts excluded from AI (preview only scans allowed accounts)"
       },

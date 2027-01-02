@@ -1225,16 +1225,22 @@ impl Storage {
         request: &RunMailRuleRequest,
         now: DateTime<Utc>,
     ) -> Result<(MailRuleRunOutcome, IncomingRuleEffects), AppError> {
-        self.run_mail_rule_scoped(request, None, now)
+        self.run_mail_rule_scoped_with_policy(
+            request,
+            None,
+            now,
+            &crate::settings::ArchivePolicy::default(),
+        )
     }
 
     /// Executes one saved or draft rule over up to `MAX_MANUAL_RULE_BATCH` existing Inbox messages,
     /// optionally restricted to `allowed_accounts`.
-    pub(crate) fn run_mail_rule_scoped(
+    pub(crate) fn run_mail_rule_scoped_with_policy(
         &mut self,
         request: &RunMailRuleRequest,
         allowed_accounts: Option<&[String]>,
         now: DateTime<Utc>,
+        archive_policy: &crate::settings::ArchivePolicy,
     ) -> Result<(MailRuleRunOutcome, IncomingRuleEffects), AppError> {
         let backends = self.account_backend_map()?;
         let (stored, saved_rule_id) = self.resolve_manual_rule(request, &backends)?;
@@ -1259,7 +1265,13 @@ impl Storage {
         let effects = if matched.is_empty() {
             IncomingRuleEffects::default()
         } else {
-            self.execute_rules_for_candidates(&matched, &[stored], saved_rule_id.is_some(), now)?
+            self.execute_rules_for_candidates(
+                &matched,
+                &[stored],
+                saved_rule_id.is_some(),
+                now,
+                archive_policy,
+            )?
         };
         Ok((
             MailRuleRunOutcome {
@@ -1274,11 +1286,27 @@ impl Storage {
     /// Evaluates enabled incoming rules once per incremental newly arrived INBOX UID
     /// (for IMAP, Graph, and EWS). Already-processed messages in `mail_rule_applied`
     /// are skipped.
+    #[cfg(test)]
     pub(crate) fn apply_incoming_rules_to_uids(
         &mut self,
         target: &super::messages::SyncTarget,
         uids: &[u32],
         now: DateTime<Utc>,
+    ) -> Result<IncomingRuleEffects, AppError> {
+        self.apply_incoming_rules_to_uids_with_policy(
+            target,
+            uids,
+            now,
+            &crate::settings::ArchivePolicy::default(),
+        )
+    }
+
+    pub(crate) fn apply_incoming_rules_to_uids_with_policy(
+        &mut self,
+        target: &super::messages::SyncTarget,
+        uids: &[u32],
+        now: DateTime<Utc>,
+        archive_policy: &crate::settings::ArchivePolicy,
     ) -> Result<IncomingRuleEffects, AppError> {
         if uids.is_empty() {
             return Ok(IncomingRuleEffects::default());
@@ -1356,15 +1384,16 @@ impl Storage {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             candidates.extend(batch);
         }
-        self.evaluate_incoming_candidates(&candidates, &rules, now)
+        self.evaluate_incoming_candidates(&candidates, &rules, now, archive_policy)
     }
 
     /// Evaluates enabled incoming rules once per incremental newly arrived POP3 message ID.
-    pub(crate) fn apply_incoming_rules_to_message_ids(
+    pub(crate) fn apply_incoming_rules_to_message_ids_with_policy(
         &mut self,
         account_id: &str,
         message_ids: &[String],
         now: DateTime<Utc>,
+        archive_policy: &crate::settings::ArchivePolicy,
     ) -> Result<IncomingRuleEffects, AppError> {
         if message_ids.is_empty() {
             return Ok(IncomingRuleEffects::default());
@@ -1425,7 +1454,7 @@ impl Storage {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             candidates.extend(batch);
         }
-        self.evaluate_incoming_candidates(&candidates, &rules, now)
+        self.evaluate_incoming_candidates(&candidates, &rules, now, archive_policy)
     }
 
     fn evaluate_incoming_candidates(
@@ -1433,11 +1462,12 @@ impl Storage {
         candidates: &[RuleCandidateMessage],
         rules: &[StoredRule],
         now: DateTime<Utc>,
+        archive_policy: &crate::settings::ArchivePolicy,
     ) -> Result<IncomingRuleEffects, AppError> {
         let mut effects = if candidates.is_empty() {
             IncomingRuleEffects::default()
         } else {
-            self.execute_rules_for_candidates(candidates, rules, true, now)?
+            self.execute_rules_for_candidates(candidates, rules, true, now, archive_policy)?
         };
         effects.notifications.evaluated = Some(
             candidates
@@ -1455,6 +1485,7 @@ impl Storage {
         rules: &[StoredRule],
         record_hits: bool,
         now: DateTime<Utc>,
+        archive_policy: &crate::settings::ArchivePolicy,
     ) -> Result<IncomingRuleEffects, AppError> {
         let stamp = now.to_rfc3339_opts(SecondsFormat::Millis, true);
         let mut effects = IncomingRuleEffects::default();
@@ -1487,6 +1518,7 @@ impl Storage {
             }
             drop(mark_applied);
 
+            let mut server_archive_targets: HashMap<String, Option<String>> = HashMap::new();
             for msg in candidates {
                 let merged = merge_rules_for_message(msg, rules);
                 if merged.matched_rule_ids.is_empty() {
@@ -1529,7 +1561,29 @@ impl Storage {
                     star_ids.push(msg.id.clone());
                 }
                 if merged.skip_inbox {
-                    archive_ids.push(msg.id.clone());
+                    let server_target = if archive_policy.mode_for(&msg.account_id)
+                        == crate::settings::ArchiveMode::Server
+                    {
+                        if let Some(cached) = server_archive_targets.get(&msg.account_id) {
+                            cached.clone()
+                        } else {
+                            let resolved =
+                                Storage::resolve_server_archive_folder_in(&tx, &msg.account_id)?
+                                    .map(|(folder_id, _)| folder_id);
+                            server_archive_targets.insert(msg.account_id.clone(), resolved.clone());
+                            resolved
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(target_folder_id) = server_target {
+                        remote_moves
+                            .entry(target_folder_id)
+                            .or_default()
+                            .push(msg.id.clone());
+                    } else {
+                        archive_ids.push(msg.id.clone());
+                    }
                 }
                 match merged.disposition {
                     Some(MergedDisposition::MoveToTrash) => {
@@ -1632,8 +1686,18 @@ impl Storage {
 
         // Apply local skip-inbox archive.
         if !archive_ids.is_empty() {
+            let local_policy = crate::settings::ArchivePolicy::default();
             for chunk in archive_ids.chunks(500) {
-                if self.change_archive_with(chunk, true, true, false).is_err() {
+                let archived = self.change_archive_with_policy(
+                    chunk,
+                    true,
+                    true,
+                    false,
+                    &local_policy,
+                    now,
+                    Duration::zero(),
+                );
+                if archived.is_err() {
                     effects
                         .notifications
                         .unverified
@@ -2176,10 +2240,11 @@ mod tests {
 
         // Neither lookup path may reuse evidence from a previous evaluation.
         let empty = storage
-            .apply_incoming_rules_to_message_ids(
+            .apply_incoming_rules_to_message_ids_with_policy(
                 &target.account_id,
                 std::slice::from_ref(&second),
                 Utc::now(),
+                &crate::settings::ArchivePolicy::default(),
             )
             .unwrap();
         assert!(!verified(&empty.notifications, &second));
@@ -2722,5 +2787,146 @@ mod tests {
         let after_list = service.storage().list_mail_rules().unwrap();
         assert!(after_list[0].actions.move_to_folder_id.is_some());
         assert!(after_list[0].unresolved_folder_name.is_none());
+    }
+
+    #[test]
+    fn skip_inbox_rule_routes_to_server_archive_when_archive_mode_is_server() {
+        let (_dir, mut service, account_id, _inbox_id, _receipts_id) = test_service();
+        let source_id = service
+            .sync_identity(&account_id)
+            .unwrap()
+            .mailbox_source_id;
+        service
+            .storage_mut()
+            .replace_folders(
+                &account_id,
+                &source_id,
+                &[
+                    FolderRecord {
+                        remote_name: "INBOX".into(),
+                        parent_remote_name: None,
+                        name: "INBOX".into(),
+                        delimiter: Some("/".into()),
+                        role: FolderRole::Inbox,
+                        selectable: true,
+                        attributes: vec![],
+                        status: None,
+                    },
+                    FolderRecord {
+                        remote_name: "Archive".into(),
+                        parent_remote_name: None,
+                        name: "Archive".into(),
+                        delimiter: Some("/".into()),
+                        role: FolderRole::Archive,
+                        selectable: true,
+                        attributes: vec!["\\Archive".into()],
+                        status: None,
+                    },
+                ],
+                "2026-10-18T12:00:00.000Z",
+            )
+            .unwrap();
+        let folders = service.storage().mail_folders(&account_id).unwrap();
+        let inbox_id = folders
+            .iter()
+            .find(|f| f.role == FolderRole::Inbox)
+            .unwrap()
+            .id
+            .clone();
+        let archive_id = folders
+            .iter()
+            .find(|f| f.role == FolderRole::Archive)
+            .unwrap()
+            .id
+            .clone();
+        let target = crate::storage::messages::SyncTarget {
+            account_id: account_id.clone(),
+            mailbox_source_id: source_id.clone(),
+            folder_id: inbox_id.clone(),
+            uid_validity: 1,
+        };
+        service
+            .storage_mut()
+            .ensure_generation(&target, "2026-10-18T12:00:00.000Z")
+            .unwrap();
+        service
+            .storage_mut()
+            .store_message_batch(
+                &target,
+                &[make_record(
+                    42,
+                    "bot@example.test",
+                    "me@example.test",
+                    "Auto archive me",
+                    false,
+                )],
+                42,
+            )
+            .unwrap();
+        service
+            .storage_mut()
+            .upsert_mail_rule(&UpsertMailRuleRequest {
+                id: None,
+                name: "Archive bot".into(),
+                enabled: true,
+                account_id: Some(account_id.clone()),
+                match_mode: MailRuleMatchMode::All,
+                conditions: vec![MailRuleCondition::From {
+                    op: MailRuleTextOp::Contains,
+                    values: vec!["bot@example.test".into()],
+                }],
+                actions: MailRuleActions {
+                    skip_inbox: true,
+                    ..Default::default()
+                },
+                stop_processing: false,
+                keep_unresolved_folder: false,
+            })
+            .unwrap();
+
+        let policy = crate::settings::ArchivePolicy {
+            default_mode: crate::settings::ArchiveMode::Server,
+            account_modes: std::collections::BTreeMap::new(),
+        };
+        let effects = service
+            .storage_mut()
+            .apply_incoming_rules_to_uids_with_policy(&target, &[42], Utc::now(), &policy)
+            .unwrap();
+        assert!(effects.wake_accounts.contains(&account_id));
+        // The queued move must hide the arrival from notification rechecks at once.
+        let arrived: String = service
+            .storage()
+            .db
+            .query_row("SELECT id FROM messages WHERE uid = 42", [], |r| r.get(0))
+            .unwrap();
+        assert!(
+            service
+                .unread_inbox_email_ids(std::slice::from_ref(&arrived))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            service
+                .storage()
+                .notification_header(&arrived)
+                .unwrap()
+                .is_none()
+        );
+        // A failed archive leaves the mail in the inbox, without trustworthy evidence.
+        assert!(!effects.notifications.unverified.contains(&arrived));
+        let moved_target: String = service
+            .storage()
+            .db
+            .query_row("SELECT target_folder_id FROM message_moves", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(moved_target, archive_id);
+        let local_archive_rows: i64 = service
+            .storage()
+            .db
+            .query_row("SELECT COUNT(*) FROM message_archives", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(local_archive_rows, 0);
     }
 }

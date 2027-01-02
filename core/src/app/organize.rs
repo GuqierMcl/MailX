@@ -63,6 +63,7 @@ struct UndoReceipt {
     expires_at: Instant,
     keys: BTreeSet<ArchiveKey>,
     entries: Vec<ArchiveEntry>,
+    move_batch_ids: Vec<String>,
 }
 
 #[derive(Default)]
@@ -81,7 +82,7 @@ impl ArchiveUndoRegistry {
         self.receipts.retain(|r| r.keys.is_disjoint(keys));
     }
 
-    fn add(&mut self, entries: Vec<ArchiveEntry>) -> String {
+    fn add(&mut self, entries: Vec<ArchiveEntry>, move_batch_ids: Vec<String>) -> String {
         while self.receipts.len() >= MAX_UNDO_RECEIPTS {
             self.receipts.pop_front();
         }
@@ -91,8 +92,16 @@ impl ArchiveUndoRegistry {
             expires_at: Instant::now() + UNDO_LIFETIME,
             keys: entries.iter().map(|entry| entry.key.clone()).collect(),
             entries,
+            move_batch_ids,
         });
         token
+    }
+}
+
+fn server_archive_undo_window(source: MailChangeSource) -> chrono::Duration {
+    match source {
+        MailChangeSource::Ai => super::AI_MOVE_UNDO_WINDOW,
+        MailChangeSource::User | MailChangeSource::Mcp => super::DELETE_UNDO_WINDOW,
     }
 }
 
@@ -258,13 +267,22 @@ impl MailxCore {
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let mark_read =
             archive && source == MailChangeSource::User && self.mark_read_on_archive_or_delete();
-        let changed = service.change_archive_with(email_ids, archive, partial, mark_read)?;
+        let move_delay = server_archive_undo_window(source);
+        let changed = service.change_archive_with_policy(
+            email_ids,
+            archive,
+            partial,
+            mark_read,
+            chrono::Utc::now(),
+            move_delay,
+        )?;
         // A later explicit operation, even a no-op, supersedes old undo intent.
         registry.invalidate(&changed.touched_keys);
         snooze_registry.invalidate(&changed.touched_keys);
         set_aside_registry.invalidate(&changed.touched_keys);
-        let undo_token = if !changed.entries.is_empty() {
-            Some(registry.add(changed.entries))
+        let has_moves = !changed.move_batch_ids.is_empty();
+        let undo_token = if !changed.entries.is_empty() || has_moves {
+            Some(registry.add(changed.entries, changed.move_batch_ids))
         } else {
             None
         };
@@ -278,6 +296,9 @@ impl MailxCore {
         drop(snooze_registry);
         drop(registry);
         drop(service);
+        if has_moves {
+            self.rethread_notify.notify_one();
+        }
         for account in changed.wake_accounts {
             self.sync.changes_waiting(&account);
         }
@@ -316,12 +337,19 @@ impl MailxCore {
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let mark_read = source == MailChangeSource::User && self.mark_read_on_archive_or_delete();
-        let changed = service.archive_inbox_category(&request, mark_read)?;
+        let move_delay = server_archive_undo_window(source);
+        let changed = service.archive_inbox_category_with_policy(
+            &request,
+            mark_read,
+            chrono::Utc::now(),
+            move_delay,
+        )?;
         registry.invalidate(&changed.touched_keys);
         snooze_registry.invalidate(&changed.touched_keys);
         set_aside_registry.invalidate(&changed.touched_keys);
-        let undo_token = if !changed.entries.is_empty() {
-            Some(registry.add(changed.entries))
+        let has_moves = !changed.move_batch_ids.is_empty();
+        let undo_token = if !changed.entries.is_empty() || has_moves {
+            Some(registry.add(changed.entries, changed.move_batch_ids))
         } else {
             None
         };
@@ -335,6 +363,9 @@ impl MailxCore {
         drop(snooze_registry);
         drop(registry);
         drop(service);
+        if has_moves {
+            self.rethread_notify.notify_one();
+        }
         for account in changed.wake_accounts {
             self.sync.changes_waiting(&account);
         }
@@ -348,8 +379,9 @@ impl MailxCore {
         Ok(outcome)
     }
 
-    /// Trusted host action: restores only this operation's changed keys. A
-    /// later operation on any of them invalidates the entire short-lived token.
+    /// Trusted host action: restores only this operation's changed keys and/or
+    /// cancels queued server archive moves. A later operation on any local key
+    /// invalidates the entire short-lived token.
     pub fn undo_archive(&self, token: &str) -> Result<(), AppError> {
         if uuid::Uuid::parse_str(token).is_err() {
             return Err(AppError::new(ErrorCode::NotFound));
@@ -368,13 +400,18 @@ impl MailxCore {
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
         registry.prune();
-        let receipt = registry
+        let receipt_idx = registry
             .receipts
             .iter()
-            .find(|r| r.token == token)
+            .position(|r| r.token == token)
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
-        let affected = service.restore_archive(&receipt.entries)?;
-        let keys = receipt.keys.clone();
+        let (affected, wake_accounts) = {
+            let receipt = &registry.receipts[receipt_idx];
+            service.restore_archive_with_moves(&receipt.entries, &receipt.move_batch_ids)?
+        };
+        let keys = registry.receipts[receipt_idx].keys.clone();
+        let had_moves = !registry.receipts[receipt_idx].move_batch_ids.is_empty();
+        registry.receipts.remove(receipt_idx);
         registry.invalidate(&keys);
         snooze_registry.invalidate(&keys);
         set_aside_registry.invalidate(&keys);
@@ -382,6 +419,12 @@ impl MailxCore {
         drop(snooze_registry);
         drop(registry);
         drop(service);
+        if had_moves {
+            self.rethread_notify.notify_one();
+        }
+        for account in wake_accounts {
+            self.sync.changes_waiting(&account);
+        }
         self.snooze.wake();
         self.emit_mail_state(
             affected,
@@ -390,6 +433,61 @@ impl MailxCore {
             None,
         );
         Ok(())
+    }
+
+    /// Moves up to 500 locally-archived inbox messages on eligible server-archive
+    /// accounts into each account's server Archive folder (or Gmail All Mail).
+    /// When `account_ids` is `Some(slice)`, migration is strictly scoped to those
+    /// accounts (e.g. a single account or the active Profile).
+    pub fn migrate_local_archives(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<crate::mail::MigrateLocalArchivesOutcome, AppError> {
+        let single = account_id.map(|id| vec![id.to_owned()]);
+        self.migrate_local_archives_for_accounts(single.as_deref())
+    }
+
+    pub fn migrate_local_archives_for_accounts(
+        &self,
+        account_ids: Option<&[String]>,
+    ) -> Result<crate::mail::MigrateLocalArchivesOutcome, AppError> {
+        let mut service = self.accounts()?;
+        let mut registry = self
+            .archive_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut snooze_registry = self
+            .snooze_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut set_aside_registry = self
+            .set_aside_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let (outcome, effects, touched_keys, wake_accounts) =
+            service.migrate_local_archives(account_ids, chrono::Utc::now())?;
+        if !touched_keys.is_empty() {
+            registry.invalidate(&touched_keys);
+            snooze_registry.invalidate(&touched_keys);
+            set_aside_registry.invalidate(&touched_keys);
+        }
+        drop(set_aside_registry);
+        drop(snooze_registry);
+        drop(registry);
+        drop(service);
+        if outcome.moved_count > 0 {
+            self.rethread_notify.notify_one();
+            for account in wake_accounts {
+                self.sync.changes_waiting(&account);
+            }
+            self.emit_mail_state(
+                effects,
+                MailChangeSource::User,
+                MailStateChangeKind::Archive,
+                None,
+            );
+        }
+        Ok(outcome)
     }
 
     pub fn list_mail_tags(&self) -> Result<Vec<crate::mail::MailTag>, AppError> {
@@ -731,6 +829,9 @@ impl MailxCore {
         let (outcome, effects) =
             self.accounts()?
                 .run_mail_rule_scoped(request, allowed_accounts, chrono::Utc::now())?;
+        if !effects.wake_accounts.is_empty() {
+            self.rethread_notify.notify_one();
+        }
         for account_id in &effects.wake_accounts {
             if self.is_pop3(account_id) {
                 self.pop3.start(account_id);

@@ -100,6 +100,7 @@ pub struct AccountService {
     sync_events: Option<std::sync::Weak<dyn crate::events::EventSink>>,
     secrets: Arc<dyn SecretStore>,
     default_route: Arc<std::sync::RwLock<DefaultRouteState>>,
+    archive_policy: Arc<std::sync::RwLock<crate::settings::ArchivePolicy>>,
     oauth_managers: OAuthManagers,
     oauth_registrations: OAuthRegistrations,
     retired_oauth_managers: RetiredOAuthManagers,
@@ -138,6 +139,9 @@ impl AccountService {
             sync_events: None,
             secrets,
             default_route: Arc::new(std::sync::RwLock::new(DefaultRouteState::default())),
+            archive_policy: Arc::new(std::sync::RwLock::new(
+                crate::settings::ArchivePolicy::default(),
+            )),
             oauth_managers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             oauth_registrations: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
             retired_oauth_managers: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -191,6 +195,7 @@ impl AccountService {
             sync_events: None,
             secrets: primary.secrets.clone(),
             default_route: primary.default_route.clone(),
+            archive_policy: primary.archive_policy.clone(),
             oauth_managers: primary.oauth_managers.clone(),
             oauth_registrations: primary.oauth_registrations.clone(),
             retired_oauth_managers: primary.retired_oauth_managers.clone(),
@@ -229,6 +234,27 @@ impl AccountService {
         state.route = route;
         state.revision = state.revision.saturating_add(1);
         true
+    }
+
+    pub(crate) fn archive_policy_handle(
+        &self,
+    ) -> Arc<std::sync::RwLock<crate::settings::ArchivePolicy>> {
+        self.archive_policy.clone()
+    }
+
+    pub(crate) fn archive_policy(&self) -> crate::settings::ArchivePolicy {
+        self.archive_policy
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn set_archive_policy(&self, policy: crate::settings::ArchivePolicy) {
+        let mut guard = self
+            .archive_policy
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = policy;
     }
 
     /// Advances `default_route_revision` (for example after changing the global proxy password).

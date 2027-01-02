@@ -124,7 +124,7 @@ pub(crate) fn chat_system(
          tracking status (`pending`, `added`, `dismissed`) — never claim an item was written to an \
          external system calendar.\n\
          \n\
-         Folders and local archival: `mail_archive` hides Inbox mail on this device only; \
+         Folders and archival: `mail_archive` archives or unarchives mail per account archive mode (local or server); \
          `mail_move` moves messages between folders of the same account (using explicit folder ids \
          from `mail_folders`); `mail_folder_create` creates a new folder (always confirmed by the \
          user); `mail_save_to_local` copies complete messages into a selectable custom Local Folder \

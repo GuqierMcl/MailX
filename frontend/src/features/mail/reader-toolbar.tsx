@@ -140,6 +140,8 @@ export type ReaderToolbarProps = {
     archived?: boolean
     allLocalOnly?: boolean
   }
+  /** Override for single-message archived state (e.g. server Archive folder); defaults to `summary?.archived`. */
+  isArchived?: boolean
   /** Optional toggle for the reader's Context Inspector side panel (#379). */
   contextInspector?: {
     open: boolean
@@ -267,6 +269,7 @@ export function ReaderToolbar({
   printConversation = false,
   pinnedRight,
   conversationTriage,
+  isArchived,
   contextInspector,
   report,
 }: ReaderToolbarProps) {
@@ -282,7 +285,7 @@ export function ReaderToolbar({
   const localOnly = summary?.localOnly === true
   const triageConversation = Boolean(conversationTriage?.active)
   const triageLocalOnly = conversationTriage ? Boolean(conversationTriage.allLocalOnly) : localOnly
-  const triageArchived = conversationTriage ? Boolean(conversationTriage.archived) : Boolean(summary?.archived)
+  const triageArchived = conversationTriage ? Boolean(conversationTriage.archived) : Boolean(isArchived ?? summary?.archived)
   const archiveLabel = t(
     triageConversation
       ? (triageArchived ? 'mail:unarchiveConversation' : 'mail:archiveConversation')

@@ -68,6 +68,8 @@ describe('createCoreRpcMethods', () => {
     await rpc.getEmailHeaderInsights('mail-1')
     await rpc.setFlag('mail-1', 'read', true)
     await rpc.archiveInboxCategory({ category: 'notifications', accountId: 'acc-1', focusedOnly: true })
+    await rpc.migrateLocalArchives('acc-1')
+    await rpc.migrateLocalArchives({ accountIds: ['acc-1', 'acc-2'] })
     await rpc.listMailTags()
     await rpc.createMailTag({ name: 'To reply', color: '#d97706' })
     await rpc.updateMailTag({ id: 'tag-1', name: 'Follow up' })
@@ -134,6 +136,8 @@ describe('createCoreRpcMethods', () => {
       ['emails_header_insights', { emailId: 'mail-1' }],
       ['emails_set_flag', { emailId: 'mail-1', flag: 'read', wanted: true }],
       ['emails_archive_category', { category: 'notifications', accountId: 'acc-1', focusedOnly: true }],
+      ['emails_migrate_local_archives', { accountId: 'acc-1' }],
+      ['emails_migrate_local_archives', { accountIds: ['acc-1', 'acc-2'] }],
       ['tags_list'],
       ['tags_create', { request: { name: 'To reply', color: '#d97706' } }],
       ['tags_update', { request: { id: 'tag-1', name: 'Follow up' } }],

@@ -59,7 +59,16 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                     .await
                 {
                     if let Ok(core) = ctx.core() {
+                        core.set_archive_policy(
+                            snapshot.settings.mail.archive_mode,
+                            snapshot.settings.mail.account_archive_modes.clone(),
+                        );
                         core.notify_profiles_dirty();
+                        core.notify_e2ee_dirty(
+                            mailx_core::e2ee_sync::model::record_kinds::PREF_MAIL,
+                            "singleton",
+                            false,
+                        );
                     }
                     ctx.on_settings_updated(&snapshot);
                 }

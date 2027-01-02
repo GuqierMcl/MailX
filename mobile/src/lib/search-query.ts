@@ -1,6 +1,44 @@
-import type { EmailListQuery } from "@mailx/generated/accounts";
+import type {
+  ArchiveMode,
+  EmailListQuery,
+  EmailSummary,
+  Folder,
+  MailSettings,
+} from "@mailx/generated/accounts";
 
 import type { MailboxScope } from "@/state/app-context";
+
+export function effectiveAccountArchiveMode(
+  accountId: string,
+  mailSettings?: Pick<MailSettings, "archiveMode" | "accountArchiveModes"> | null,
+): ArchiveMode {
+  return (
+    mailSettings?.accountArchiveModes?.[accountId.toLowerCase()] ??
+    mailSettings?.accountArchiveModes?.[accountId] ??
+    mailSettings?.archiveMode ??
+    "local"
+  );
+}
+
+export function isArchivedOrInArchiveFolder(
+  email: Pick<EmailSummary, "archived" | "folderId"> & { localOnly?: boolean },
+  folders: readonly Pick<
+    Folder,
+    "id" | "origin" | "selectable" | "role" | "serverArchiveTarget" | "allMail"
+  >[],
+  inServerArchiveView = false,
+): boolean {
+  if (email.localOnly) return false;
+  if (email.archived) return true;
+  const folder = folders.find((f) => f.id === email.folderId);
+  if (!folder || folder.origin !== "remote" || !folder.selectable) {
+    return false;
+  }
+  return (
+    folder.role === "archive" ||
+    (inServerArchiveView && Boolean(folder.serverArchiveTarget))
+  );
+}
 
 export type SearchScopeMode = "all" | "current";
 
@@ -160,6 +198,8 @@ export function buildScopedEmailListQuery(args: {
   hasAttachmentOnly?: boolean;
   tagIds?: readonly string[];
   groupConversations?: boolean;
+  serverArchive?: boolean;
+  serverArchiveAccountIds?: readonly string[] | null;
   limit?: number;
 }): Omit<EmailListQuery, "cursor"> {
   const {
@@ -169,6 +209,8 @@ export function buildScopedEmailListQuery(args: {
     hasAttachmentOnly = false,
     tagIds,
     groupConversations = false,
+    serverArchive = false,
+    serverArchiveAccountIds = null,
     limit = DEFAULT_SEARCH_PAGE_SIZE,
   } = args;
   const trimmedText = args.text?.trim() ?? "";
@@ -242,8 +284,18 @@ export function buildScopedEmailListQuery(args: {
     q.setAside = "only";
     q.archive = null;
   } else if (scope.kind === "archived") {
-    q.archive = "only";
-    q.accountIds = scope.accountId ? [scope.accountId] : null;
+    if (serverArchive) {
+      q.serverArchive = true;
+      q.archive = null;
+      q.accountIds = scope.accountId
+        ? [scope.accountId]
+        : serverArchiveAccountIds && serverArchiveAccountIds.length > 0
+          ? [...serverArchiveAccountIds]
+          : null;
+    } else {
+      q.archive = "only";
+      q.accountIds = scope.accountId ? [scope.accountId] : null;
+    }
   } else if (scope.kind === "tag") {
     q.tagId = scope.tagId;
     q.archive = "include";
@@ -270,6 +322,8 @@ export function buildSearchEmailQuery(args: {
   starredOnly: boolean;
   hasAttachmentOnly: boolean;
   tagIds?: readonly string[];
+  serverArchive?: boolean;
+  serverArchiveAccountIds?: readonly string[] | null;
   limit?: number;
 }): Omit<EmailListQuery, "cursor"> {
   const {
@@ -279,6 +333,8 @@ export function buildSearchEmailQuery(args: {
     starredOnly,
     hasAttachmentOnly,
     tagIds,
+    serverArchive = false,
+    serverArchiveAccountIds = null,
     limit = DEFAULT_SEARCH_PAGE_SIZE,
   } = args;
   const trimmedText = args.text.trim();
@@ -316,6 +372,8 @@ export function buildSearchEmailQuery(args: {
     scope,
     text: trimmedText || null,
     unreadOnly,
+    serverArchive,
+    serverArchiveAccountIds,
     limit,
   });
 

@@ -422,7 +422,7 @@ impl Storage {
             ..Default::default()
         };
         let folders = self.scoped_folders(&query)?;
-        let overlap = self.overlapping_label_accounts_in_scope(&folders)?;
+        let overlap = self.overlapping_label_accounts_in_scope(&folders, false)?;
         let scope = super::ScopeFilter::new(&query)?;
         let (filter, ..) = super::content_filters(
             &query,

@@ -447,6 +447,8 @@ export type FolderRole = "inbox" | "sent" | "drafts" | "archive" | "junk" | "tra
 
 export type FolderOrigin = "remote" | "local";
 
+export type MigrateLocalArchivesOutcome = { movedCount: number, remainingCount: number, };
+
 export type Folder = { id: string, accountId: string, parentId: string | null, name: string, role: FolderRole,
 /**
  * `remote` for server folders; `local` for the local container.
@@ -505,6 +507,16 @@ systemProtected?: boolean,
  * added to parent or account totals or shown as a folder unread badge.
  */
 virtualSummary?: boolean,
+/**
+ * `true` when this remote folder is tagged `\All` / `\AllMail`.
+ */
+allMail?: boolean,
+/**
+ * `true` when this remote folder is the account's resolved server-archive
+ * destination (the active selectable `role == 'archive'` folder, or `\All`
+ * on providers such as Gmail).
+ */
+serverArchiveTarget?: boolean,
 /**
  * `true` when the folder is a virtual mirror (`\Flagged`, `\Important`)
  * skipped during automatic background polling and synced on demand when
@@ -1028,6 +1040,12 @@ excludeFolderRoles: Array<FolderRole>,
  */
 archive: ArchiveScope | null,
 /**
+ * When `Some(true)`, lists the resolved server-archive folder of each scoped
+ * account (and on `\All` accounts excludes messages still present in Inbox,
+ * Sent, Drafts, Trash, or Junk).
+ */
+serverArchive?: boolean,
+/**
  * `None` hides actively snoozed messages, except in a text search, which finds them.
  */
 snooze?: SnoozeScope,
@@ -1505,6 +1523,8 @@ export type BackfillControlAction = "pause" | "resume" | "cancel";
 export type AccountBackfillTask = { accountId: string, phase: BackfillPhase, targetDate: string | null, coveredSince: string | null, fetched: number, total: number | null, activeFolderName: string | null, failure: SyncFailure | null, };
 
 export type SyncWindow = "days30" | "days90" | "year1" | "all";
+
+export type ArchiveMode = "local" | "server";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -2053,6 +2073,16 @@ autoMarkAsReadDelaySeconds?: number,
  * Automatically mark unread messages as read when archived locally or moved to Trash.
  */
 markReadOnArchiveOrDelete: boolean,
+/**
+ * Global default archive behavior (`local` for zero-surprise upgrade compatibility;
+ * `server` to move mail into the account's server Archive folder / Gmail All Mail).
+ */
+archiveMode?: ArchiveMode,
+/**
+ * Per-account archive mode overrides keyed by canonical lowercase account UUID.
+ * Accounts omitted from this map inherit `archive_mode`.
+ */
+accountArchiveModes?: { [key in string]?: ArchiveMode },
 /**
  * Inbox list presentation mode (`focused`, `simple`).
  */

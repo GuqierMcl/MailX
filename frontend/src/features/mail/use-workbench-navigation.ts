@@ -48,7 +48,7 @@ export function sameMailbox(a: Mailbox, b: Mailbox): boolean {
     case 'archived':
       return b.kind === 'archived'
         && (a.accountId ?? null) === (b.accountId ?? null)
-        && (a.source ?? 'local') === (b.source ?? 'local')
+        && (a.source ?? null) === (b.source ?? null)
     case 'unread':
     case 'starred':
     case 'snoozed':

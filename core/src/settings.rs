@@ -2344,6 +2344,87 @@ pub enum InboxView {
     Simple,
 }
 
+/// How archiving an inbox message behaves by default or for a specific account.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ArchiveMode {
+    /// Hide from Inbox on this device only (`message_archives`); never moves mail on the server.
+    #[default]
+    Local,
+    /// Move out of `INBOX` into the account's server Archive folder (or Gmail `All Mail`)
+    /// when available, falling back to `Local` for accounts without a server archive folder.
+    Server,
+    #[serde(skip)]
+    #[ts(skip)]
+    Invalid,
+}
+
+impl<'de> Deserialize<'de> for ArchiveMode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) => match value.as_str() {
+                "local" => Self::Local,
+                "server" => Self::Server,
+                _ => Self::Invalid,
+            },
+            _ => Self::Invalid,
+        })
+    }
+}
+
+/// Live archive-mode policy shared between `MailxCore` and `AccountService`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ArchivePolicy {
+    pub default_mode: ArchiveMode,
+    pub account_modes: std::collections::BTreeMap<String, ArchiveMode>,
+}
+
+impl ArchivePolicy {
+    pub(crate) fn from_parts(
+        default_mode: ArchiveMode,
+        account_modes: std::collections::BTreeMap<String, ArchiveMode>,
+    ) -> Self {
+        let mut normalized = std::collections::BTreeMap::new();
+        for (key, mode) in account_modes {
+            if let Ok(uuid) = Uuid::parse_str(key.trim()) {
+                let effective = match mode {
+                    ArchiveMode::Server => ArchiveMode::Server,
+                    ArchiveMode::Local | ArchiveMode::Invalid => ArchiveMode::Local,
+                };
+                normalized.insert(uuid.to_string(), effective);
+            }
+        }
+        Self {
+            default_mode: match default_mode {
+                ArchiveMode::Server => ArchiveMode::Server,
+                ArchiveMode::Local | ArchiveMode::Invalid => ArchiveMode::Local,
+            },
+            account_modes: normalized,
+        }
+    }
+
+    pub(crate) fn from_mail_settings(mail: &MailSettings) -> Self {
+        Self::from_parts(mail.archive_mode, mail.account_archive_modes.clone())
+    }
+
+    pub(crate) fn mode_for(&self, account_id: &str) -> ArchiveMode {
+        let key = Uuid::parse_str(account_id.trim())
+            .map(|u| u.to_string())
+            .unwrap_or_else(|_| account_id.trim().to_ascii_lowercase());
+        match self
+            .account_modes
+            .get(&key)
+            .copied()
+            .unwrap_or(self.default_mode)
+        {
+            ArchiveMode::Server => ArchiveMode::Server,
+            ArchiveMode::Local | ArchiveMode::Invalid => ArchiveMode::Local,
+        }
+    }
+}
+
+const MAX_ACCOUNT_ARCHIVE_MODES: usize = 128;
+
 /// Allowed delays (in seconds) before automatically marking an opened unread
 /// message as read when `MailSettings::auto_mark_as_read` is enabled.
 pub const AUTO_MARK_AS_READ_DELAY_SECONDS: [u32; 5] = [0, 1, 2, 3, 5];
@@ -2387,6 +2468,19 @@ pub struct MailSettings {
     pub auto_mark_as_read_delay_seconds: u32,
     /// Automatically mark unread messages as read when archived locally or moved to Trash.
     pub mark_read_on_archive_or_delete: bool,
+    /// Global default archive behavior (`local` for zero-surprise upgrade compatibility;
+    /// `server` to move mail into the account's server Archive folder / Gmail All Mail).
+    #[serde(default)]
+    #[ts(as = "Option<ArchiveMode>", optional)]
+    pub archive_mode: ArchiveMode,
+    /// Per-account archive mode overrides keyed by canonical lowercase account UUID.
+    /// Accounts omitted from this map inherit `archive_mode`.
+    #[serde(default)]
+    #[ts(
+        as = "Option<std::collections::BTreeMap<String, ArchiveMode>>",
+        optional
+    )]
+    pub account_archive_modes: std::collections::BTreeMap<String, ArchiveMode>,
     /// Inbox list presentation mode (`focused`, `simple`).
     #[serde(default)]
     #[ts(as = "Option<InboxView>", optional)]
@@ -2429,6 +2523,8 @@ impl Default for MailSettings {
             auto_mark_as_read: true,
             auto_mark_as_read_delay_seconds: 0,
             mark_read_on_archive_or_delete: false,
+            archive_mode: ArchiveMode::default(),
+            account_archive_modes: std::collections::BTreeMap::new(),
             inbox_view: InboxView::default(),
             subject_change_threading: SubjectChangeThreading::default(),
             conversation_delete_sent: ConversationDeleteSentPolicy::default(),
@@ -2436,6 +2532,49 @@ impl Default for MailSettings {
             resurface_overdue_watch_in_inbox: true,
             auto_group_senders: false,
         }
+    }
+}
+
+impl MailSettings {
+    /// Returns the effective archive mode for `account_id`, falling back to `archive_mode`.
+    pub fn effective_archive_mode(&self, account_id: &str) -> ArchiveMode {
+        ArchivePolicy::from_mail_settings(self).mode_for(account_id)
+    }
+
+    fn normalized_account_archive_modes(
+        &self,
+    ) -> Option<std::collections::BTreeMap<String, ArchiveMode>> {
+        if self.account_archive_modes.len() > MAX_ACCOUNT_ARCHIVE_MODES {
+            return None;
+        }
+        let mut normalized = std::collections::BTreeMap::new();
+        for (raw_key, &mode) in &self.account_archive_modes {
+            if mode == ArchiveMode::Invalid {
+                return None;
+            }
+            let uuid = Uuid::parse_str(raw_key.trim()).ok()?;
+            let key = uuid.to_string();
+            if normalized.insert(key, mode).is_some() {
+                return None;
+            }
+        }
+        Some(normalized)
+    }
+
+    fn sanitized_account_archive_modes(&self) -> std::collections::BTreeMap<String, ArchiveMode> {
+        let mut sanitized = std::collections::BTreeMap::new();
+        for (raw_key, &mode) in &self.account_archive_modes {
+            if sanitized.len() >= MAX_ACCOUNT_ARCHIVE_MODES {
+                break;
+            }
+            if mode == ArchiveMode::Invalid {
+                continue;
+            }
+            if let Ok(uuid) = Uuid::parse_str(raw_key.trim()) {
+                sanitized.entry(uuid.to_string()).or_insert(mode);
+            }
+        }
+        sanitized
     }
 }
 
@@ -2599,6 +2738,17 @@ impl AppSettings {
         if !AUTO_MARK_AS_READ_DELAY_SECONDS.contains(&self.mail.auto_mark_as_read_delay_seconds) {
             return Err(AppError::validation("mail.autoMarkAsReadDelaySeconds"));
         }
+        if self.mail.archive_mode == ArchiveMode::Invalid {
+            return Err(AppError::validation("mail.archiveMode"));
+        }
+        let account_archive_modes = self
+            .mail
+            .normalized_account_archive_modes()
+            .ok_or_else(|| AppError::validation("mail.accountArchiveModes"))?;
+        let mail = MailSettings {
+            account_archive_modes,
+            ..self.mail
+        };
         let appearance = self.appearance;
         if !(INTERFACE_FONT_SIZE_MIN..=INTERFACE_FONT_SIZE_MAX)
             .contains(&appearance.interface_font_size)
@@ -2698,7 +2848,7 @@ impl AppSettings {
         Ok(Self {
             general: self.general,
             network: self.network.normalized()?,
-            mail: self.mail,
+            mail,
             security: self.security.normalized()?,
             layout,
             notifications,
@@ -2787,6 +2937,11 @@ impl AppSettings {
                 } else {
                     0
                 },
+                archive_mode: match self.mail.archive_mode {
+                    ArchiveMode::Invalid => ArchiveMode::default(),
+                    mode => mode,
+                },
+                account_archive_modes: self.mail.sanitized_account_archive_modes(),
                 ..self.mail
             },
             general: if valid_language(&self.general.language) {
@@ -3282,7 +3437,13 @@ impl SettingsStore {
             Uuid::parse_str(account_id).map_err(|_| AppError::validation("accountId"))?;
         let mut state = self.state.lock().map_err(|_| storage_error())?;
         let mut settings = state.settings.clone();
-        if !settings.profiles.remove_account(account_id) {
+        let removed_profile = settings.profiles.remove_account(account_id);
+        let removed_archive = settings
+            .mail
+            .account_archive_modes
+            .remove(&account_id.to_string())
+            .is_some();
+        if !removed_profile && !removed_archive {
             return Ok(None);
         }
         write_file(&self.directory, &settings)?;
@@ -3834,6 +3995,35 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<(AppSettings, Notif
                     )
                 }) {
                     mail.remove("syncInterval");
+                }
+                if mail.get("archiveMode").is_some_and(|value| {
+                    matches!(
+                        serde_json::from_value::<ArchiveMode>(value.clone()),
+                        Ok(ArchiveMode::Invalid) | Err(_)
+                    )
+                }) {
+                    mail.remove("archiveMode");
+                }
+                if let Some(modes_val) = mail.get_mut("accountArchiveModes") {
+                    if let Some(modes_obj) = modes_val.as_object_mut() {
+                        let mut kept = 0usize;
+                        modes_obj.retain(|k, v| {
+                            if kept >= MAX_ACCOUNT_ARCHIVE_MODES {
+                                return false;
+                            }
+                            let valid = Uuid::parse_str(k.trim()).is_ok()
+                                && matches!(
+                                    serde_json::from_value::<ArchiveMode>(v.clone()),
+                                    Ok(ArchiveMode::Local | ArchiveMode::Server)
+                                );
+                            if valid {
+                                kept += 1;
+                            }
+                            valid
+                        });
+                    } else {
+                        mail.remove("accountArchiveModes");
+                    }
                 }
             } else {
                 settings.remove("mail");

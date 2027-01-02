@@ -188,9 +188,9 @@ pub use openpgp::{
 pub use providers::help_url as provider_help_url;
 pub use send::types::*;
 pub use settings::{
-    ActionItemSettings, AiConsent, AppIcon, AppSettings, AppearanceSettings, AssistantMode,
-    AssistantSendMode, AssistantSettings, AttachmentDisplay, AttachmentPosition, BadgeSettings,
-    CloseBehavior, ComposeOpenMode, ComposeSettings, ConversationDeleteSentPolicy,
+    ActionItemSettings, AiConsent, AppIcon, AppSettings, AppearanceSettings, ArchiveMode,
+    AssistantMode, AssistantSendMode, AssistantSettings, AttachmentDisplay, AttachmentPosition,
+    BadgeSettings, CloseBehavior, ComposeOpenMode, ComposeSettings, ConversationDeleteSentPolicy,
     ConversationMode, DEFAULT_MCP_MAX_CONNECTIONS, DefaultNetworkRoute, GeneralSettings,
     INTERFACE_FONT_SIZE_DEFAULT, INTERFACE_FONT_SIZE_MAX, INTERFACE_FONT_SIZE_MIN, InboxView,
     LayoutSettings, LayoutSettingsPatch, ListDensity, MAIL_FONT_SIZE_DEFAULT, MAIL_FONT_SIZE_MAX,

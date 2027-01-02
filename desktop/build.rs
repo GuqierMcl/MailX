@@ -165,6 +165,7 @@ fn main() {
             "emails_clear_move_pin",
             "emails_archive",
             "emails_archive_category",
+            "emails_migrate_local_archives",
             "emails_unarchive",
             "emails_undo_archive",
             "emails_set_aside",

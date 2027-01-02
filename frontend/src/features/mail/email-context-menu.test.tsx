@@ -46,7 +46,7 @@ type ContactCallbacks =
   | 'onAiCreateRule'
   | 'canAiCreateRule'
 
-function everything(): Required<Omit<EmailMenuCallbacks, ContactCallbacks | 'onPrint'>> {
+function everything(): Required<Omit<EmailMenuCallbacks, ContactCallbacks | 'onPrint' | 'isArchived'>> {
   return {
     onOpen: vi.fn(), onRespond: vi.fn(), onFlag: vi.fn(), onArchive: vi.fn(), onSnooze: vi.fn(), onUnsnooze: vi.fn(), onOpenCustomSnooze: vi.fn(), canSnooze: () => true, onSetAside: vi.fn(), onUnsetAside: vi.fn(), canSetAside: () => true, onWatchReply: vi.fn(), onUnwatchReply: vi.fn(), onOpenCustomWatchReply: vi.fn(), canWatchReply: () => false, onDelete: vi.fn(), onRemoveLocal: vi.fn(), canArchive: () => true,
     // Move items have their own test below; the rest keep their layout.

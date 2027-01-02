@@ -122,7 +122,9 @@ import {
 import {
   buildScopedEmailListQuery,
   countActiveMailListFilters,
+  effectiveAccountArchiveMode,
   EMPTY_MAIL_LIST_FILTERS,
+  isArchivedOrInArchiveFolder,
   resolveScopeDisplayTitle,
   sanitizeMailListFiltersForScope,
   toggleMailFilterTagId,
@@ -295,6 +297,46 @@ export default function InboxScreen() {
     setSelectedIds(new Set());
   }, [scope, groupConversations, effectiveFilters]);
 
+  const allFolders = useMemo(
+    () => folderQueries.flatMap((q) => q.data ?? []),
+    [folderQueries],
+  );
+  const serverArchiveAccountIds = useMemo(() => {
+    if (scope.kind !== "archived") return [];
+    const mailSettings = settings?.settings.mail;
+    const scopedAccounts = scope.accountId
+      ? accounts.filter((a) => a.id === scope.accountId)
+      : accounts;
+    return scopedAccounts
+      .filter((account) => {
+        if (effectiveAccountArchiveMode(account.id, mailSettings) !== "server") {
+          return false;
+        }
+        return allFolders.some(
+          (folder) =>
+            folder.accountId === account.id &&
+            folder.origin === "remote" &&
+            folder.selectable &&
+            Boolean(folder.serverArchiveTarget),
+        );
+      })
+      .map((account) => account.id);
+  }, [accounts, allFolders, scope, settings]);
+
+  const useServerArchive = useMemo(() => {
+    if (scope.kind !== "archived" || serverArchiveAccountIds.length === 0) {
+      return false;
+    }
+    if (scope.accountId) return true;
+    const serverSet = new Set(serverArchiveAccountIds);
+    const localModeArchivedCount = allFolders.reduce(
+      (sum, folder) =>
+        serverSet.has(folder.accountId) ? sum : sum + folder.archivedCount,
+      0,
+    );
+    return localModeArchivedCount === 0;
+  }, [allFolders, scope, serverArchiveAccountIds]);
+
   const baseQuery = useMemo(
     () =>
       buildScopedEmailListQuery({
@@ -304,9 +346,17 @@ export default function InboxScreen() {
         hasAttachmentOnly: effectiveFilters.hasAttachmentOnly,
         tagIds: effectiveFilters.tagIds,
         groupConversations,
+        serverArchive: useServerArchive,
+        serverArchiveAccountIds,
         limit: PAGE_SIZE,
       }),
-    [scope, effectiveFilters, groupConversations],
+    [
+      scope,
+      effectiveFilters,
+      groupConversations,
+      useServerArchive,
+      serverArchiveAccountIds,
+    ],
   );
 
   const isDraftsScope = scope.kind === "drafts";
@@ -959,9 +1009,13 @@ export default function InboxScreen() {
         handleToggleSelection(email);
         return;
       }
-      router.push(`/email/${encodeURIComponent(email.id)}`);
+      router.push(
+        useServerArchive
+          ? `/email/${encodeURIComponent(email.id)}?serverArchive=1`
+          : `/email/${encodeURIComponent(email.id)}`,
+      );
     },
-    [selectionMode, handleToggleSelection, router],
+    [selectionMode, handleToggleSelection, router, useServerArchive],
   );
 
   const executeDelete = useCallback(
@@ -1076,7 +1130,10 @@ export default function InboxScreen() {
             const serverIds = serverMembers.map((member) => member.id);
             const unarchiving =
               scope.kind === "archived" ||
-              serverMembers.every((member) => member.archived);
+              (scope.kind === "folder" && scope.folderRole === "archive") ||
+              serverMembers.every((member) =>
+                isArchivedOrInArchiveFolder(member, allFolders, useServerArchive),
+              );
             const outcome = unarchiving
               ? await mobileClient.emailUnarchive(
                   serverIds,
@@ -1173,7 +1230,17 @@ export default function InboxScreen() {
         showToast(formatMobileError(error, t));
       }
     },
-    [beginAction, canAct, executeDelete, invalidateMail, scope.kind, showToast, t],
+    [
+      allFolders,
+      beginAction,
+      canAct,
+      executeDelete,
+      invalidateMail,
+      scope,
+      showToast,
+      t,
+      useServerArchive,
+    ],
   );
 
   const selectedMembers = useMemo(
@@ -1223,15 +1290,20 @@ export default function InboxScreen() {
       return;
     }
     const ids = serverMembers.map((member) => member.id);
-    const isArchivedScope = scope.kind === "archived";
+    const unarchiving =
+      scope.kind === "archived" ||
+      (scope.kind === "folder" && scope.folderRole === "archive") ||
+      serverMembers.every((member) =>
+        isArchivedOrInArchiveFolder(member, allFolders, useServerArchive),
+      );
     try {
-      const outcome = isArchivedScope
+      const outcome = unarchiving
         ? await mobileClient.emailUnarchive(ids, true)
         : await mobileClient.emailArchive(ids, true);
       invalidateMail();
       if (canAct()) setSelectedIds(new Set());
       showToast(
-        isArchivedScope
+        unarchiving
           ? t("mail:movedToInbox", { defaultValue: "Moved to Inbox" })
           : t("mail:archivedSuccess", { defaultValue: "Archived" }),
         outcome.undoToken
@@ -3012,9 +3084,26 @@ export default function InboxScreen() {
             />
             <GlassDockAction
               onPress={() => void handleBatchArchive()}
-              accessibilityLabel={t("mail:actions.archive", {
-                defaultValue: "Archive",
-              })}
+              accessibilityLabel={(() => {
+                const serverSelected = selectedMembers.filter(
+                  (member) => !member.localOnly,
+                );
+                const isUnarchiving =
+                  scope.kind === "archived" ||
+                  (scope.kind === "folder" &&
+                    scope.folderRole === "archive") ||
+                  (serverSelected.length > 0 &&
+                    serverSelected.every((member) =>
+                      isArchivedOrInArchiveFolder(
+                        member,
+                        allFolders,
+                        useServerArchive,
+                      ),
+                    ));
+                return isUnarchiving
+                  ? t("mail:actions.unarchive", { defaultValue: "Unarchive" })
+                  : t("mail:actions.archive", { defaultValue: "Archive" });
+              })()}
               icon={
                 <Ionicons
                   name="archive-outline"

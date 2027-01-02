@@ -14,7 +14,7 @@ MCP 服务实现驻留在核心所在进程：桌面版由桌面核心托管，�
 
 ### 启用与生命周期
 
-MCP 默认关闭，在设置的“MCP”页用“开启 MCP 服务器”开关启用；开启时弹出确认，说明外部 Agent 将能读取全部账号的本地邮件和草稿，创建、修改和删除草稿，并可标记邮件、本机归档 / 取消归档、在同一 IMAP 账号内移动服务器邮件、请求刷新同步、打开草稿、直接发信、查询 / 取消发送任务、使用本机文件作为附件及导出收到的附件；默认不能删除邮件（将非废纸篓中的邮件移入废纸篓需由用户在“设置 → MCP”单独开启确认，且始终禁止清空废纸篓或永久删除）。发信无需逐封确认，不增加独立发送开关。开关状态保存在本机设置中，下次启动 MailX 时按该状态自动启动。
+MCP 默认关闭，在设置的“MCP”页用“开启 MCP 服务器”开关启用；开启时弹出确认，说明外部 Agent 将能读取全部账号的本地邮件和草稿，创建、修改和删除草稿，并可标记邮件、归档 / 取消归档（按账号归档模式在本机归档或移至服务器归档文件夹）、在同一 IMAP 账号内移动服务器邮件、请求刷新同步、打开草稿、直接发信、查询 / 取消发送任务、使用本机文件作为附件及导出收到的附件；默认不能删除邮件（将非废纸篓中的邮件移入废纸篓需由用户在“设置 → MCP”单独开启确认，且始终禁止清空废纸篓或永久删除）。发信无需逐封确认，不增加独立发送开关。开关状态保存在本机设置中，下次启动 MailX 时按该状态自动启动。
 
 MCP 服务随 MailX 进程运行：关窗行为为“在后台运行”时，关闭窗口不影响 MCP；从托盘或菜单真正退出 MailX，或关闭开关时，服务停止并断开所有连接。之后 bridge 返回 `CORE_UNAVAILABLE` 和启动应用的提示。
 
@@ -103,7 +103,7 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 | `mailx_draft_delete` | `draftId, expectedRevision` | `deleted` | `draft:write` |
 | `mailx_mail_flags` | `emailIds`（1–50 个不同 ID）、`isRead?`、`isStarred?` | `results[]`：每封、每个请求字段的 `status`（queued / unchanged / localOnly / failed）与失败时的 `errorCode` | `mail:organize` |
 | `mailx_mail_tags` | `emailIds`（1–50 个不同 ID）、`addTags?[]`、`removeTags?[]`（标签 UUID 或名称）、`createMissing?`（默认 `false`）、`color?`（`#rrggbb`） | `processedCount, changedCount, createdTags?[]{id,name,color,unreadCount,totalCount}`；仅本机，严格校验邮件账号授权范围 | `mail:organize` |
-| `mailx_mail_archive` | `emailIds`（1–50 个不同 ID）、`archive`（必填布尔：true 隐藏，false 恢复本机收件箱显示） | `processedCount, changedCount`，仅本机，全有或全无 | `mail:archive` |
+| `mailx_mail_archive` | `emailIds`（1–50 个不同 ID）、`archive`（必填布尔：true 归档，false 移回收件箱） | `processedCount, changedCount`，全有或全无；按各账号归档模式执行本机归档或排队移至服务器归档文件夹（`archive: false` 同样支持将服务器归档文件夹中的邮件移回收件箱）；注解标注 `writesServerData: true`、`openWorld: true`、`idempotent: true` | `mail:archive` |
 | `mailx_mail_set_aside` | `emailIds`（1–50 个不同 ID）、`setAside`（必填布尔：true 暂放到收件箱外且不设提醒，false 移回收件箱） | `processedCount, changedCount`，仅本机，全有或全无（与本机归档和延后互斥，内置 AI 对话确认后执行并提供撤销） | `mail:archive` |
 | `mailx_mail_snooze` | `emailIds`（1–50 个不同收件箱邮件 ID）、`snoozedUntil?`（带时区偏移的未来 RFC 3339，1 分钟至 366 天；省略取消延后，运行时亦兼容 `null`） | `processedCount, changedCount, snoozedUntil?`（取消延后时省略）；仅本机，全有或全无，内置 AI 提供一键撤销 | `mail:organize` |
 | `mailx_mail_watch_reply` | `emailIds`（1–50 个不同本人已发邮件 ID，支持 `local-sent:<outboxId>`）、`dueAt?`（带时区偏移的未来 RFC 3339，1 分钟至 366 天；省略取消跟进，运行时亦兼容 `null`） | `processedCount, changedCount, dueAt?`（取消跟进时省略）；仅本机，全有或全无，收到回复自动解除，内置 AI 提供一键撤销 | `mail:organize` |

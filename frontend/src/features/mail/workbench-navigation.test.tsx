@@ -464,7 +464,10 @@ describe('NavigationHistoryController unit invariants', () => {
 
   it('bounds history to MAX_NAVIGATION_HISTORY and distinguishes archived local vs server', () => {
     expect(sameMailbox({ kind: 'archived', accountId: 'a1' }, { kind: 'archived', accountId: 'a1', source: undefined })).toBe(true)
+    expect(sameMailbox({ kind: 'archived', accountId: 'a1' }, { kind: 'archived', accountId: 'a1', source: 'local' })).toBe(false)
     expect(sameMailbox({ kind: 'archived', accountId: 'a1' }, { kind: 'archived', accountId: 'a1', source: 'server' })).toBe(false)
+    expect(sameMailbox({ kind: 'archived', accountId: 'a1', source: 'local' }, { kind: 'archived', accountId: 'a1', source: 'local' })).toBe(true)
+    expect(sameMailbox({ kind: 'archived', accountId: 'a1', source: 'local' }, { kind: 'archived', accountId: 'a1', source: 'server' })).toBe(false)
 
     const ctrl = createNavigationHistoryController()
     for (let i = 0; i < MAX_NAVIGATION_HISTORY + 10; i++) {

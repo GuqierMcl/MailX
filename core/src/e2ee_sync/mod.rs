@@ -14273,4 +14273,150 @@ mod integration_tests {
 
         server_task.abort();
     }
+
+    #[tokio::test]
+    async fn e2ee_sync_remaps_mail_account_archive_modes_across_distinct_device_uuids() {
+        let (addr, server_task) = spawn_mock_webdav().await;
+        let noop_events: Events = Arc::new(|_: &CoreEvent| {});
+        let webdav_backend = || {
+            Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("dav-pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            })
+        };
+
+        // Device A creates account with UUID `acct_a.id`, sets global Server archive mode
+        // with per-account Local opt-out for `acct_a.id`, and pushes to the vault.
+        let dir_a = TempDir::new().unwrap();
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop_events.clone(),
+        )
+        .unwrap();
+        let acct_a = core_a
+            .accounts()
+            .unwrap()
+            .create(make_imap_account_request(
+                "archive-remap@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let mut mail_a = core_a
+            .e2ee_sync()
+            .settings_store()
+            .get()
+            .unwrap()
+            .settings
+            .mail;
+        mail_a.archive_mode = crate::settings::ArchiveMode::Server;
+        mail_a
+            .account_archive_modes
+            .insert(acct_a.id.clone(), crate::settings::ArchiveMode::Local);
+        let patch_a = SettingsPatch {
+            mail: Some(mail_a),
+            ..Default::default()
+        };
+        core_a
+            .e2ee_sync()
+            .settings_store()
+            .patch(patch_a.clone())
+            .unwrap();
+        core_a.notify_settings_patch_dirty(&patch_a);
+
+        core_a
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("archive-remap-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        // Device B independently creates the same mailbox (getting a distinct local UUID `acct_b.id`).
+        let dir_b = TempDir::new().unwrap();
+        let core_b = crate::MailxCore::open(
+            dir_b.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop_events,
+        )
+        .unwrap();
+        let acct_b = core_b
+            .accounts()
+            .unwrap()
+            .create(make_imap_account_request(
+                "archive-remap@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        assert_ne!(acct_a.id, acct_b.id);
+
+        core_b
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("archive-remap-pass".into()),
+                recovery_key: None,
+                confirm_merge: Some(E2eeMergeStrategy::PreferRemote),
+            })
+            .await
+            .unwrap();
+
+        let mail_b = core_b
+            .e2ee_sync()
+            .settings_store()
+            .get()
+            .unwrap()
+            .settings
+            .mail;
+        assert_eq!(mail_b.archive_mode, crate::settings::ArchiveMode::Server);
+        assert_eq!(
+            mail_b.account_archive_modes.get(&acct_b.id),
+            Some(&crate::settings::ArchiveMode::Local),
+            "Device B must remap account_archive_modes key from acct_a.id to acct_b.id"
+        );
+        assert!(
+            !mail_b.account_archive_modes.contains_key(&acct_a.id),
+            "Device B must not retain stale Device A UUID in account_archive_modes"
+        );
+        assert_eq!(
+            core_b
+                .accounts()
+                .unwrap()
+                .archive_policy()
+                .mode_for(&acct_b.id),
+            crate::settings::ArchiveMode::Local,
+            "live AccountService ArchivePolicy must reflect remapped opt-out immediately"
+        );
+
+        server_task.abort();
+    }
 }

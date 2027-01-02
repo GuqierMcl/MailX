@@ -29,7 +29,8 @@ pub(in crate::storage) const SNAPSHOT:&str="SELECT r.batch_id,r.account_id,r.mai
     e.message_id IS NOT NULL AND (e.rebound OR e.item_id IS NOT coalesce(gs.item_id,es.item_id)
       OR (e.backend='graph')<>(gs.item_id IS NOT NULL)),
     e.revision IS 0 AND e.change_key IS coalesce(gs.change_key,es.change_key)
-      AND e.content_version=coalesce((SELECT content_version FROM message_versions WHERE message_id=m.id),0)
+      AND e.content_version=coalesce((SELECT content_version FROM message_versions WHERE message_id=m.id),0),
+    f.attributes
     FROM message_move_resolutions r
     JOIN accounts a ON a.id=r.account_id AND a.mailbox_source_id=r.mailbox_source_id
     JOIN messages m ON m.id=r.message_id AND m.sync_link_state='detached'
@@ -126,6 +127,9 @@ fn snapshot(db: &Connection, id: &str) -> Result<Option<Check>, AppError> {
                         target_uid_next: r.get(15)?,
                         message_id_header: None,
                         attempts: 0,
+                        source_is_all_mail: r
+                            .get::<_, Option<String>>(37)?
+                            .is_some_and(|attrs| super::super::folders::has_all_mail_attr(&attrs)),
                         folder_remote_name: r.get::<_, Option<String>>(20)?.unwrap_or_default(),
                         target_remote_name: r.get::<_, Option<String>>(21)?.unwrap_or_default(),
                     },

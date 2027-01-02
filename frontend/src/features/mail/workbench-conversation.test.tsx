@@ -120,10 +120,17 @@ describe('conversation reader', () => {
     await screen.findByText('正文 m2')
     const sibling = await screen.findByText('正文 m1')
     await userEvent.click(sibling)
-    expect(sibling.closest('article')).toHaveAttribute('data-active', 'true')
+    const siblingArticle = sibling.closest('article')!
+    expect(siblingArticle).toHaveAttribute('data-active', 'true')
+    const moreBtn = siblingArticle.querySelector('[data-card-more="true"]')!
+    await userEvent.click(moreBtn)
+    await screen.findByRole('menu')
+    expect(screen.queryByRole('menuitem', { name: '归档' })).not.toBeInTheDocument()
+    await userEvent.click(moreBtn)
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
     await userEvent.keyboard('e')
     expect(client.archiveEmails).not.toHaveBeenCalled()
-    expect(client.unarchiveEmails).not.toHaveBeenCalled()
+    expect(client.unarchiveEmails).toHaveBeenCalledWith(['m2'])
   })
 
   it('shows the thread header once, count, and expands all messages by default for short threads', async () => {

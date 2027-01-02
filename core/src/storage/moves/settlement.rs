@@ -229,7 +229,7 @@ pub(super) fn land(
         Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))
     }).optional()?;
     if let Some((other, version)) = occupied {
-        if version != 0 || !transfer::compatible(tx, &change, &other)? {
+        if !transfer::compatible(tx, &change, &other)? {
             return Ok(None);
         }
         // During verification the synced copy owns the displayed count. A
@@ -295,6 +295,7 @@ pub(super) fn finish_landing(
         )?;
         clear_archive(tx, &m.message_id)?;
     } else {
+        crate::storage::organization::clear_orphaned(tx, &m.message_id, "message_archives")?;
         snoozes::clear_orphaned_for_message(tx, &m.message_id)?;
         set_aside::clear_orphaned_for_message(tx, &m.message_id)?;
     }

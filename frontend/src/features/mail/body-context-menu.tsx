@@ -471,13 +471,14 @@ export function BodyContextMenu({
         const organizeGroup: ReactNode[] = []
         if (!localOnly && actions.onArchive && actions.canArchive) {
           const onArchive = actions.onArchive
+          const archived = actions.isArchived ?? summary.archived
           organizeGroup.push(
             <DropdownMenuItem
               key="archive"
-              onClick={() => runAndClose(() => onArchive(summary, !summary.archived))}
+              onClick={() => runAndClose(() => onArchive(summary, !archived))}
             >
-              <HugeiconsIcon icon={summary.archived ? Unarchive03Icon : Archive03Icon} />
-              {summary.archived ? t('mail:unarchive') : t('mail:archive')}
+              <HugeiconsIcon icon={archived ? Unarchive03Icon : Archive03Icon} />
+              {archived ? t('mail:unarchive') : t('mail:archive')}
             </DropdownMenuItem>,
           )
         }

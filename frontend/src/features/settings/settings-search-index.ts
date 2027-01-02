@@ -120,6 +120,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'receiving.offlineWindow', section: 'receiving', labelKey: 'offlineWindow', descriptionKey: 'offlineWindowHint', keywords: 'offline cache window 离线 缓存 范围' },
   { id: 'receiving.offlineMarker', section: 'receiving', labelKey: 'offlineMarker', descriptionKey: 'offlineMarkerHint', keywords: 'offline marker icon 离线 标记' },
   { id: 'receiving.autoMarkAsRead', section: 'receiving', labelKey: 'autoMarkAsRead', descriptionKey: 'autoMarkAsReadHint', keywords: 'mark as read delay 自动 已读 延迟' },
+  { id: 'receiving.archiveMode', section: 'receiving', labelKey: 'archiveMode', descriptionKey: 'archiveModeHint', keywords: 'archive mode server local folder gmail all mail 归档 方式 服务器 本机 文件夹' },
   { id: 'receiving.markReadOnArchiveOrDelete', section: 'receiving', labelKey: 'markReadOnArchiveOrDelete', descriptionKey: 'markReadOnArchiveOrDeleteHint', keywords: 'mark read archive delete 已读 归档 删除' },
   { id: 'receiving.autoGroupSenders', section: 'receiving', labelKey: 'autoGroupSenders', descriptionKey: 'autoGroupSendersHint', keywords: 'auto group sender contact bundle 自动 聚合 发件人 联系人 默认' },
   { id: 'receiving.conversationMode', section: 'receiving', labelKey: 'conversationMode', descriptionKey: 'conversationModeHint', keywords: 'conversation threading 对话 视图 聚合' },

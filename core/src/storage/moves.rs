@@ -96,6 +96,7 @@ pub(crate) struct PendingMove {
     pub(crate) target_uid_next: Option<u32>,
     pub(crate) message_id_header: Option<String>,
     pub(crate) attempts: u32,
+    pub(crate) source_is_all_mail: bool,
 }
 
 fn timestamp(at: DateTime<Utc>) -> String {
@@ -346,7 +347,8 @@ fn read_moves(
                          AND m.folder_id = v.folder_id AND m.uid_validity = v.uid_validity
                          AND m.uid = v.uid AND coalesce((SELECT position_version FROM message_versions WHERE message_id=m.id),0) = v.position_version AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)) AS usable,
                         v.batch_id, v.mailbox_source_id, a.revision, v.position_version, v.attempt_id,
-                        v.step, v.receipt_uid, v.receipt_remote_id, v.receipt_change_key, (t.selectable = 1 AND t.mailbox_source_id = v.mailbox_source_id)
+                        v.step, v.receipt_uid, v.receipt_remote_id, v.receipt_change_key, (t.selectable = 1 AND t.mailbox_source_id = v.mailbox_source_id),
+                        f.attributes
                  FROM message_moves v
                  JOIN accounts a ON a.id = v.account_id
                  JOIN messages m ON m.id = v.message_id
@@ -376,6 +378,9 @@ fn read_moves(
                     target_uid_next: row.get(8)?,
                     message_id_header: row.get(9)?,
                     attempts: row.get(10)?,
+                    source_is_all_mail: row
+                        .get::<_, Option<String>>(22)?
+                        .is_some_and(|attrs| super::folders::has_all_mail_attr(&attrs)),
                     progress: journal::Progress {
                         batch_id: row.get(12)?,
                         account_id: account_id.to_owned(),
@@ -405,6 +410,255 @@ fn read_moves(
         .collect()
 }
 
+pub(super) fn schedule_move_in_tx(
+    tx: &Transaction<'_>,
+    backends: &std::collections::HashMap<String, super::AccountBackend>,
+    message_ids: &[String],
+    target_folder_id: &str,
+    mode: MoveMode<'_>,
+    now: DateTime<Utc>,
+    delay: Duration,
+) -> Result<ScheduledMove, AppError> {
+    let mut seen: HashSet<&str> = HashSet::with_capacity(message_ids.len());
+    let mut ids: Vec<&str> = Vec::with_capacity(message_ids.len());
+    for id in message_ids {
+        if seen.insert(id.as_str()) {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() || ids.len() > MAX_MOVE_BATCH {
+        return Err(AppError::new(ErrorCode::Validation));
+    }
+    let target: Option<(String, String, String, bool, String, String)> = tx
+        .query_row(
+            "SELECT f.account_id, f.mailbox_source_id, f.role, f.selectable, f.attributes, f.origin
+             FROM folders f JOIN accounts a ON a.id = f.account_id
+                  AND a.mailbox_source_id = f.mailbox_source_id
+             WHERE f.id = ?1 AND f.move_retention=0",
+            [target_folder_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((account_id, source_id, target_role, selectable, target_attrs, target_origin)) =
+        target
+    else {
+        return Err(AppError::new(ErrorCode::NotFound));
+    };
+    let target_is_all_mail = super::folders::has_all_mail_attr(&target_attrs);
+    let dispatch = backends
+        .get(&account_id)
+        .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+    let local_target = target_origin == crate::mail::FolderOrigin::Local.as_db_str();
+    let pop3_restore = !local_target && dispatch.backend == MailBackend::Pop3;
+    if local_target {
+        if !matches!(dispatch.backend, MailBackend::Pop3 | MailBackend::Local) {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+    } else if pop3_restore {
+        if target_role != "inbox" {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+    } else if !dispatch.capabilities.supports_server_move {
+        return Err(AppError::new(ErrorCode::Unsupported));
+    }
+    if !selectable || target_role == "drafts" {
+        return Err(AppError::new(ErrorCode::Validation));
+    }
+    let partial = matches!(mode, MoveMode::Partial);
+    if matches!(mode, MoveMode::Tool { .. })
+        && (!is_filing_folder(&target_role) || target_is_all_mail)
+    {
+        return Err(AppError::new(ErrorCode::Unsupported));
+    }
+    let batch_id = Uuid::new_v4().to_string();
+    let due_at = now + delay;
+    let stamp = timestamp(now);
+    let mut skipped_ids: Vec<String> = Vec::new();
+    let mut server_copies_gone = 0;
+    let mut touched: HashSet<String> = HashSet::new();
+    let mut scheduled = 0;
+    for id in ids {
+        let row: Option<(String, String, String, String, u32, u32, String)> = tx
+            .prepare_cached(
+                "SELECT m.account_id, m.mailbox_source_id, m.folder_id, f.role, m.uid_validity, m.uid, f.attributes
+                 FROM messages m
+                 JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                 JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+                      AND f.mailbox_source_id = m.mailbox_source_id
+                 WHERE m.id = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
+                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                   AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
+            )?
+            .query_row([id], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })
+            .optional()?;
+        let Some((
+            message_account,
+            message_source,
+            folder_id,
+            role,
+            uid_validity,
+            uid,
+            source_attrs,
+        )) = row
+        else {
+            if partial {
+                skipped_ids.push(id.to_owned());
+                continue;
+            }
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+        let source_is_all_mail = super::folders::has_all_mail_attr(&source_attrs);
+        if message_account != account_id || message_source != source_id {
+            return Err(AppError::new(ErrorCode::Validation));
+        }
+        match mode {
+            MoveMode::Tool { source_folder_id } => {
+                if let Some(expected) = source_folder_id
+                    && folder_id != expected
+                {
+                    return Err(AppError::new(ErrorCode::Validation));
+                }
+                if !is_tool_move_source_folder(&role) || source_is_all_mail {
+                    return Err(AppError::new(ErrorCode::Unsupported));
+                }
+            }
+            MoveMode::All | MoveMode::Partial => {}
+        }
+        if folder_id == target_folder_id || role == "drafts" {
+            if partial {
+                skipped_ids.push(id.to_owned());
+                continue;
+            }
+            return Err(AppError::new(ErrorCode::Validation));
+        }
+        if local_target {
+            move_into_local_folder(
+                tx,
+                &LocalMove {
+                    account_id: &account_id,
+                    message_id: id,
+                    source_role: &role,
+                    target_folder_id,
+                    target_role: &target_role,
+                },
+                dispatch.backend == MailBackend::Pop3,
+                &stamp,
+            )?;
+            touched.insert(folder_id);
+            touched.insert(target_folder_id.to_owned());
+            scheduled += 1;
+            continue;
+        }
+        if pop3_restore {
+            if restore_into_pop3_inbox(tx, &account_id, &source_id, id, target_folder_id, &stamp)? {
+                server_copies_gone += 1;
+            }
+            touched.insert(folder_id);
+            touched.insert(target_folder_id.to_owned());
+            scheduled += 1;
+            continue;
+        }
+        tx.prepare_cached(
+            "INSERT INTO message_moves (
+                message_id, batch_id, account_id, mailbox_source_id, folder_id,
+                uid_validity, uid, target_folder_id, due_at, created_at, position_version
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                       coalesce((SELECT position_version FROM message_versions WHERE message_id=?1),0))",
+        )?
+        .execute(params![
+            id,
+            batch_id,
+            account_id,
+            source_id,
+            folder_id,
+            uid_validity,
+            uid,
+            target_folder_id,
+            timestamp(due_at),
+            stamp,
+        ])?;
+        shift_unread(tx, id, &folder_id, target_folder_id)?;
+        // The target is provisional. Only landing can discard inbox organization.
+        scheduled += 1;
+    }
+    if scheduled == 0 {
+        return Err(AppError::new(ErrorCode::NotFound));
+    }
+    if !local_target && !pop3_restore {
+        tx.execute(
+            "INSERT INTO message_move_batches(batch_id, account_id, mailbox_source_id, total, executing, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+            params![batch_id, account_id, source_id, scheduled, stamp],
+        )?;
+    }
+    for folder_id in &touched {
+        super::sequenced::recount_folder(tx, folder_id, &stamp)?;
+    }
+    Ok(ScheduledMove {
+        batch_id,
+        due_at: if local_target || pop3_restore {
+            now
+        } else {
+            due_at
+        },
+        account_id,
+        skipped_ids,
+        immediate: local_target || pop3_restore,
+        server_copies_gone,
+    })
+}
+
+pub(super) fn cancel_move_in_tx(
+    tx: &Transaction<'_>,
+    batch_id: &str,
+    allowed: impl Fn(&str) -> bool,
+) -> Result<(String, Vec<String>), AppError> {
+    let rows: Vec<(String, String, bool)> = {
+        let mut statement = tx.prepare(
+            "SELECT message_id, account_id, started FROM message_moves WHERE batch_id = ?1",
+        )?;
+        statement
+            .query_map([batch_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect::<Result<_, _>>()?
+    };
+    let Some((_, account_id, _)) = rows.first().cloned() else {
+        return Err(AppError::new(ErrorCode::NotFound));
+    };
+    if rows.iter().any(|(_, acct, _)| !allowed(acct)) {
+        return Err(AppError::new(ErrorCode::NotFound));
+    }
+    if rows.iter().any(|(_, _, started)| *started) {
+        return Err(AppError::new(ErrorCode::AlreadyMoving));
+    }
+    let mut restored_ids = Vec::with_capacity(rows.len());
+    for (message_id, _, _) in rows {
+        give_back(tx, &message_id, MoveExit::Cancelled)?;
+        restored_ids.push(message_id);
+    }
+    Ok((account_id, restored_ids))
+}
+
 impl Storage {
     /// Moves the messages to `target_folder_id` and, for a server folder,
     /// schedules the server work for `due_at`.
@@ -429,240 +683,19 @@ impl Storage {
         now: DateTime<Utc>,
         delay: Duration,
     ) -> Result<ScheduledMove, AppError> {
-        let mut seen: HashSet<&str> = HashSet::with_capacity(message_ids.len());
-        let mut ids: Vec<&str> = Vec::with_capacity(message_ids.len());
-        for id in message_ids {
-            if seen.insert(id.as_str()) {
-                ids.push(id);
-            }
-        }
-        if ids.is_empty() || ids.len() > MAX_MOVE_BATCH {
-            return Err(AppError::new(ErrorCode::Validation));
-        }
         let backends = self.account_backend_map()?;
         let tx = self.db.transaction()?;
-        let target: Option<(String, String, String, bool, bool, String)> = tx
-            .query_row(
-                "SELECT f.account_id, f.mailbox_source_id, f.role, f.selectable,
-                        EXISTS (SELECT 1 FROM json_each(f.attributes) WHERE lower(value) IN ('\\all', '\\allmail')),
-                        f.origin
-                 FROM folders f JOIN accounts a ON a.id = f.account_id
-                      AND a.mailbox_source_id = f.mailbox_source_id
-                 WHERE f.id = ?1 AND f.move_retention=0",
-                [target_folder_id],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((
-            account_id,
-            source_id,
-            target_role,
-            selectable,
-            target_is_all_mail,
-            target_origin,
-        )) = target
-        else {
-            return Err(AppError::new(ErrorCode::NotFound));
-        };
-        let dispatch = backends
-            .get(&account_id)
-            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
-        // A local folder has no server side, so there is no server move to
-        // require. Only a backend that owns local folders may file mail into
-        // one; an IMAP or Exchange account keeps the server path. A POP3
-        // account's only server folder is its Inbox, and the only move onto
-        // it is the restore from the account's local Trash: POP3 has no
-        // server move, so the row lands there the way a fetch would have.
-        let local_target = target_origin == crate::mail::FolderOrigin::Local.as_db_str();
-        let pop3_restore = !local_target && dispatch.backend == MailBackend::Pop3;
-        if local_target {
-            if !matches!(dispatch.backend, MailBackend::Pop3 | MailBackend::Local) {
-                return Err(AppError::new(ErrorCode::Unsupported));
-            }
-        } else if pop3_restore {
-            if target_role != "inbox" {
-                return Err(AppError::new(ErrorCode::Unsupported));
-            }
-        } else if !dispatch.capabilities.supports_server_move {
-            return Err(AppError::new(ErrorCode::Unsupported));
-        }
-        if !selectable || target_role == "drafts" {
-            return Err(AppError::new(ErrorCode::Validation));
-        }
-        let partial = matches!(mode, MoveMode::Partial);
-        if matches!(mode, MoveMode::Tool { .. })
-            && (!is_filing_folder(&target_role) || target_is_all_mail)
-        {
-            return Err(AppError::new(ErrorCode::Unsupported));
-        }
-        let batch_id = Uuid::new_v4().to_string();
-        let due_at = now + delay;
-        let stamp = timestamp(now);
-        let mut skipped_ids: Vec<String> = Vec::new();
-        let mut server_copies_gone = 0;
-        // Folders whose counts a local move changed, read from their rows after.
-        let mut touched: HashSet<String> = HashSet::new();
-        let mut scheduled = 0;
-        for id in ids {
-            let row: Option<(String, String, String, String, u32, u32, bool)> = tx
-                .prepare_cached(
-                    "SELECT m.account_id, m.mailbox_source_id, m.folder_id, f.role, m.uid_validity, m.uid,
-                            EXISTS (SELECT 1 FROM json_each(f.attributes) WHERE lower(value) IN ('\\all', '\\allmail'))
-                     FROM messages m
-                     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-                     JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
-                          AND f.mailbox_source_id = m.mailbox_source_id
-                     WHERE m.id = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
-                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-                       AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
-                )?
-                .query_row([id], |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                    ))
-                })
-                .optional()?;
-            let Some((
-                message_account,
-                message_source,
-                folder_id,
-                role,
-                uid_validity,
-                uid,
-                source_is_all_mail,
-            )) = row
-            else {
-                if partial {
-                    skipped_ids.push(id.to_owned());
-                    continue;
-                }
-                return Err(AppError::new(ErrorCode::NotFound));
-            };
-            // Moving between accounts is copying plus deleting, which this
-            // does not do; the caller asked for something impossible.
-            if message_account != account_id || message_source != source_id {
-                return Err(AppError::new(ErrorCode::Validation));
-            }
-            match mode {
-                MoveMode::Tool { source_folder_id } => {
-                    if let Some(expected) = source_folder_id
-                        && folder_id != expected
-                    {
-                        return Err(AppError::new(ErrorCode::Validation));
-                    }
-                    if !is_tool_move_source_folder(&role) || source_is_all_mail {
-                        return Err(AppError::new(ErrorCode::Unsupported));
-                    }
-                }
-                MoveMode::All | MoveMode::Partial => {}
-            }
-            if folder_id == target_folder_id || role == "drafts" {
-                if partial {
-                    skipped_ids.push(id.to_owned());
-                    continue;
-                }
-                return Err(AppError::new(ErrorCode::Validation));
-            }
-            if local_target {
-                move_into_local_folder(
-                    &tx,
-                    &LocalMove {
-                        account_id: &account_id,
-                        message_id: id,
-                        source_role: &role,
-                        target_folder_id,
-                        target_role: &target_role,
-                    },
-                    dispatch.backend == MailBackend::Pop3,
-                    &stamp,
-                )?;
-                touched.insert(folder_id);
-                touched.insert(target_folder_id.to_owned());
-                scheduled += 1;
-                continue;
-            }
-            if pop3_restore {
-                if restore_into_pop3_inbox(
-                    &tx,
-                    &account_id,
-                    &source_id,
-                    id,
-                    target_folder_id,
-                    &stamp,
-                )? {
-                    server_copies_gone += 1;
-                }
-                touched.insert(folder_id);
-                touched.insert(target_folder_id.to_owned());
-                scheduled += 1;
-                continue;
-            }
-            tx.prepare_cached(
-                "INSERT INTO message_moves (
-                    message_id, batch_id, account_id, mailbox_source_id, folder_id,
-                    uid_validity, uid, target_folder_id, due_at, created_at, position_version
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-                           coalesce((SELECT position_version FROM message_versions WHERE message_id=?1),0))",
-            )?
-            .execute(params![
-                id,
-                batch_id,
-                account_id,
-                source_id,
-                folder_id,
-                uid_validity,
-                uid,
-                target_folder_id,
-                timestamp(due_at),
-                stamp,
-            ])?;
-            shift_unread(&tx, id, &folder_id, target_folder_id)?;
-            // The target is provisional. Only landing can discard inbox organization.
-            scheduled += 1;
-        }
-        if scheduled == 0 {
-            return Err(AppError::new(ErrorCode::NotFound));
-        }
-        if !local_target && !pop3_restore {
-            tx.execute(
-                "INSERT INTO message_move_batches(batch_id, account_id, mailbox_source_id, total, executing, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
-                params![batch_id, account_id, source_id, scheduled, stamp],
-            )?;
-        }
-        // A local move is already done: both folders' counts come from the
-        // rows they now hold.
-        for folder_id in &touched {
-            super::sequenced::recount_folder(&tx, folder_id, &stamp)?;
-        }
+        let outcome = schedule_move_in_tx(
+            &tx,
+            &backends,
+            message_ids,
+            target_folder_id,
+            mode,
+            now,
+            delay,
+        )?;
         tx.commit()?;
-        Ok(ScheduledMove {
-            batch_id,
-            due_at: if local_target || pop3_restore {
-                now
-            } else {
-                due_at
-            },
-            account_id,
-            skipped_ids,
-            immediate: local_target || pop3_restore,
-            server_copies_gone,
-        })
+        Ok(outcome)
     }
 
     /// Takes back a move the worker has not started, showing its messages in
@@ -682,33 +715,9 @@ impl Storage {
         allowed: impl Fn(&str) -> bool,
     ) -> Result<(String, Vec<String>), AppError> {
         let tx = self.db.transaction()?;
-        let rows: Vec<(String, String, bool)> = {
-            let mut statement = tx.prepare(
-                "SELECT message_id, account_id, started FROM message_moves WHERE batch_id = ?1",
-            )?;
-            statement
-                .query_map([batch_id], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })?
-                .collect::<Result<_, _>>()?
-        };
-        let Some((_, account_id, _)) = rows.first().cloned() else {
-            return Err(AppError::new(ErrorCode::NotFound));
-        };
-        if rows.iter().any(|(_, acct, _)| !allowed(acct)) {
-            return Err(AppError::new(ErrorCode::NotFound));
-        }
-        // All or nothing, as for deletions.
-        if rows.iter().any(|(_, _, started)| *started) {
-            return Err(AppError::new(ErrorCode::AlreadyMoving));
-        }
-        let mut restored_ids = Vec::with_capacity(rows.len());
-        for (message_id, _, _) in rows {
-            give_back(&tx, &message_id, MoveExit::Cancelled)?;
-            restored_ids.push(message_id);
-        }
+        let outcome = cancel_move_in_tx(&tx, batch_id, allowed)?;
         tx.commit()?;
-        Ok((account_id, restored_ids))
+        Ok(outcome)
     }
 
     /// Claims the account's moves that are due, so undo can no longer race

@@ -23,6 +23,7 @@ import type {
   ApplyDraftTemplateRequest,
   ArchiveInboxCategoryRequest,
   ArchiveOutcome,
+  MigrateLocalArchivesOutcome,
   AssistantEvent,
   AssistantPurpose,
   AttachmentPolicy,
@@ -494,6 +495,17 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
       call<ArchiveOutcome>('emails_archive', { emailIds, partial }),
     archiveInboxCategory: (request: ArchiveInboxCategoryRequest) =>
       call<ArchiveOutcome>('emails_archive_category', { ...request }),
+    migrateLocalArchives: (
+      scope?: string | { accountId?: string | null; accountIds?: string[] | null } | null,
+    ) => {
+      if (scope && typeof scope === 'object') {
+        if (scope.accountIds !== undefined) {
+          return call<MigrateLocalArchivesOutcome>('emails_migrate_local_archives', { accountIds: scope.accountIds })
+        }
+        return call<MigrateLocalArchivesOutcome>('emails_migrate_local_archives', { accountId: scope.accountId ?? null })
+      }
+      return call<MigrateLocalArchivesOutcome>('emails_migrate_local_archives', { accountId: scope ?? null })
+    },
     unarchiveEmails: (emailIds: string[], partial = false) =>
       call<ArchiveOutcome>('emails_unarchive', { emailIds, partial }),
     undoArchive: (undoToken: string) => call<void>('emails_undo_archive', { undoToken }),
