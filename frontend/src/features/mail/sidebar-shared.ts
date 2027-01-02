@@ -1,6 +1,6 @@
 import type { IconSvgElement } from '@hugeicons/react'
 import { Delete02Icon, Folder01Icon, InboxIcon, SentIcon, SpamIcon } from '@hugeicons/core-free-icons'
-import type { Account, AccountSyncState, CreateMailTagRequest, DefaultNetworkRoute, Folder, FolderOfflineStatus, FolderRole, MailTag, RemindersSnapshot, SidebarFolderStyle, SidebarMotion, SidebarSettings, UpdateMailTagRequest } from '@/generated/accounts'
+import type { Account, AccountGroup, AccountSyncState, CreateMailTagRequest, DefaultNetworkRoute, Folder, FolderOfflineStatus, FolderRole, MailTag, RemindersSnapshot, SidebarFolderStyle, SidebarMotion, SidebarSettings, UpdateMailTagRequest } from '@/generated/accounts'
 import { isMac } from '@/lib/host'
 import type { OpenIntent } from '@/features/outbox/use-compose'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -59,6 +59,30 @@ export type MailSidebarProps = {
   onRefresh: (accountId: string) => Promise<void>
   /** Persists a new display order for the currently visible remote accounts. */
   onReorderAccounts?: (accountIds: string[]) => Promise<void> | void
+  /** All remote accounts (including those outside the active MailProfile), for profile-safe group updates. */
+  allRemoteAccounts?: Account[]
+  /** Custom collapsible account groups (`layout.accountGroups`). */
+  accountGroups?: AccountGroup[]
+  /** Top-level interleaved order of groups and ungrouped accounts (`layout.accountTreeOrder`). */
+  accountTreeOrder?: string[]
+  /** Persists account group structure, top-level tree order, and flattened `accountOrder`. */
+  onUpdateAccountGroups?: (next: {
+    accountGroups: AccountGroup[]
+    accountTreeOrder: string[]
+    accountOrder: string[]
+  }) => Promise<void> | void
+  /** Optional external dialog opener (used when triggered from MailRail or CommandPalette). */
+  onOpenAccountGroupDialog?: (request: {
+    mode: 'create' | 'edit'
+    editingGroupId?: string | null
+    initialAccountIds?: string[]
+  }) => void
+  /** Optional external one-shot "Group by Provider" trigger (used from MailRail or CommandPalette). */
+  onGroupAccountsByProvider?: () => void
+  /** Optional external dissolve handler (for shared Undo toast management in Workbench). */
+  onDissolveAccountGroup?: (groupId: string) => void
+  /** Optional external dissolve-all handler (for shared Undo toast management in Workbench). */
+  onDissolveAllAccountGroups?: () => void
   /** Updates the account's identification color directly from the sidebar menu. */
   onChangeAccountColor?: (account: Account, color: string | null) => Promise<void>
   /** Whether global new-mail notifications are enabled. */

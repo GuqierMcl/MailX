@@ -18,6 +18,7 @@ import type {
   AccountBackfillTask,
   AccountCustomIconData,
   AccountFolderRoles,
+  AccountGroup,
   AccountIcon,
   AccountRemoval,
   AccountConfigInput,
@@ -144,6 +145,7 @@ import { aliasCredentialIssue, isValidIdentityAddress, pickRecipientIdentity, re
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
+import { MAX_ACCOUNT_GROUP_NAME_CHARS, MAX_ACCOUNT_GROUPS, MAX_ACCOUNT_TREE_ORDER } from '@/features/mail/account-groups'
 import { SHOWCASE_DATASET } from '@/lib/mock-showcase'
 import type { McpClientConfig, McpStatus } from '@/features/mcp/types'
 import { mockMcpAgents } from '@/features/mcp/mock-agents'
@@ -179,17 +181,122 @@ function normalizedModuleIds(ids: string[]): string[] {
   return [...new Set(ids.filter((id) => /^[a-z][A-Za-z]{0,31}$/.test(id)))].slice(0, 32)
 }
 
+function canonicalUuid(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const id = value.trim().replace(/^urn:uuid:/, '').replace(/^\{(.*)\}$/, '$1')
+  if (!/^(?:[\da-f]{32}|[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})$/i.test(id)) return null
+  const hex = id.replaceAll('-', '').toLowerCase()
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
 function normalizedAccountOrder(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.length > 256) return null
   const order = new Set<string>()
   for (const entry of value) {
-    if (typeof entry !== 'string') return null
-    const id = entry.trim().replace(/^urn:uuid:/, '').replace(/^\{(.*)\}$/, '$1')
-    if (!/^(?:[\da-f]{32}|[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})$/i.test(id)) return null
-    const hex = id.replaceAll('-', '').toLowerCase()
-    order.add(`${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`)
+    const id = canonicalUuid(entry)
+    if (!id) return null
+    order.add(id)
   }
   return [...order]
+}
+
+const ACCOUNT_GROUP_ALLOWED_KEYS = new Set(['id', 'name', 'color', 'accountIds'])
+
+function normalizedAccountGroups(value: unknown): AccountGroup[] | null {
+  if (!Array.isArray(value) || value.length > MAX_ACCOUNT_GROUPS) return null
+  const seenGroupIds = new Set<string>()
+  const seenMemberIds = new Set<string>()
+  let totalMembers = 0
+  const out: AccountGroup[] = []
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const entry = raw as Record<string, unknown>
+    for (const key of Object.keys(entry)) {
+      if (!ACCOUNT_GROUP_ALLOWED_KEYS.has(key)) return null
+    }
+    const id = canonicalUuid(entry.id)
+    if (!id || seenGroupIds.has(id)) return null
+    seenGroupIds.add(id)
+
+    if (typeof entry.name !== 'string') return null
+    const name = entry.name.trim()
+    if (!name || [...name].length > MAX_ACCOUNT_GROUP_NAME_CHARS || /\p{Cc}/u.test(name)) return null
+
+    let color: string | null = null
+    if (entry.color !== undefined && entry.color !== null) {
+      if (typeof entry.color !== 'string') return null
+      const trimmedColor = entry.color.trim()
+      if (trimmedColor.length > 0) {
+        if (!/^#[\da-fA-F]{6}$/.test(trimmedColor)) return null
+        color = trimmedColor.toLowerCase()
+      }
+    }
+
+    const rawMembers = entry.accountIds === undefined ? [] : entry.accountIds
+    if (!Array.isArray(rawMembers)) return null
+    const accountIds: string[] = []
+    const seenInGroup = new Set<string>()
+    for (const rawMember of rawMembers) {
+      const memberId = canonicalUuid(rawMember)
+      if (!memberId) return null
+      if (seenInGroup.has(memberId)) continue
+      seenInGroup.add(memberId)
+      if (seenMemberIds.has(memberId)) return null
+      seenMemberIds.add(memberId)
+      totalMembers += 1
+      if (totalMembers > 256) return null
+      accountIds.push(memberId)
+    }
+
+    out.push({ id, name, color, accountIds })
+  }
+  return out
+}
+
+function normalizedAccountTreeOrder(value: unknown, groups: readonly AccountGroup[]): string[] | null {
+  if (!Array.isArray(value) || value.length > MAX_ACCOUNT_TREE_ORDER) return null
+  const validGroupIds = new Set(groups.map((group) => group.id))
+  const groupedAccountIds = new Set(groups.flatMap((group) => group.accountIds))
+  const seen = new Set<string>()
+  const out: string[] = []
+  let accountCount = 0
+  for (const raw of value) {
+    if (typeof raw !== 'string') return null
+    const trimmed = raw.trim()
+    let kind: 'group' | 'account'
+    let uuidText: string
+    if (trimmed.startsWith('group:')) {
+      kind = 'group'
+      uuidText = trimmed.slice('group:'.length)
+    } else if (trimmed.startsWith('account:')) {
+      kind = 'account'
+      uuidText = trimmed.slice('account:'.length)
+    } else {
+      return null
+    }
+    const parsed = canonicalUuid(uuidText)
+    if (!parsed) return null
+    const canonical = `${kind}:${parsed}`
+    if (seen.has(canonical)) continue
+    seen.add(canonical)
+    if (kind === 'group') {
+      if (!validGroupIds.has(parsed)) continue
+    } else {
+      if (groupedAccountIds.has(parsed)) continue
+      accountCount += 1
+      if (accountCount > 256) return null
+    }
+    out.push(canonical)
+  }
+  if (groups.length === 0) return []
+  for (const group of groups) {
+    const token = `group:${group.id}`
+    if (!seen.has(token)) {
+      seen.add(token)
+      out.push(token)
+    }
+  }
+  return out.length <= MAX_ACCOUNT_TREE_ORDER ? out : null
 }
 
 /**
@@ -396,6 +503,11 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           layout: { ...DEFAULT_LAYOUT, ...value.settings.layout,
           readingMode: value.settings.layout.readingMode === 'single' ? 'single' : 'split',
           accountOrder: normalizedAccountOrder(value.settings.layout.accountOrder ?? []) ?? [],
+          accountGroups: normalizedAccountGroups(value.settings.layout.accountGroups ?? []) ?? [],
+          accountTreeOrder: normalizedAccountTreeOrder(
+            value.settings.layout.accountTreeOrder ?? [],
+            normalizedAccountGroups(value.settings.layout.accountGroups ?? []) ?? [],
+          ) ?? [],
           sidebar: normalizeSidebarSettings(value.settings.layout.sidebar) } } }
       }
     } catch { /* The browser preview cache is optional. */ }
@@ -2625,6 +2737,50 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       accounts.splice(index, 1)
       primarySettings.delete(accountId)
       dismissedSuggestions.delete(accountId)
+      const canonicalRemoved = accountId.toLowerCase()
+      const removedToken = `account:${canonicalRemoved}`
+      let prefsChanged = false
+      const nextProfiles = settings.settings.profiles.profiles.map((profile) => {
+        const filtered = profile.accountIds.filter((id) => id.toLowerCase() !== canonicalRemoved)
+        const nextSender = profile.defaultSenderAccountId?.toLowerCase() === canonicalRemoved
+          ? null
+          : profile.defaultSenderAccountId
+        if (filtered.length !== profile.accountIds.length || nextSender !== profile.defaultSenderAccountId) {
+          prefsChanged = true
+          return { ...profile, accountIds: filtered, defaultSenderAccountId: nextSender }
+        }
+        return profile
+      })
+      const nextOrder = settings.settings.layout.accountOrder.filter((id) => id.toLowerCase() !== canonicalRemoved)
+      if (nextOrder.length !== settings.settings.layout.accountOrder.length) prefsChanged = true
+      const nextGroups = (settings.settings.layout.accountGroups ?? []).map((group) => {
+        const filtered = group.accountIds.filter((id) => id.toLowerCase() !== canonicalRemoved)
+        if (filtered.length !== group.accountIds.length) {
+          prefsChanged = true
+          return { ...group, accountIds: filtered }
+        }
+        return group
+      })
+      const nextTreeOrder = (settings.settings.layout.accountTreeOrder ?? []).filter((token) => token.toLowerCase() !== removedToken)
+      if (nextTreeOrder.length !== (settings.settings.layout.accountTreeOrder ?? []).length) prefsChanged = true
+      if (prefsChanged) {
+        settings = {
+          ...settings,
+          revision: settings.revision + 1,
+          settings: {
+            ...settings.settings,
+            profiles: { ...settings.settings.profiles, profiles: nextProfiles },
+            layout: {
+              ...settings.settings.layout,
+              accountOrder: nextOrder,
+              accountGroups: nextGroups,
+              accountTreeOrder: nextTreeOrder,
+            },
+          },
+        }
+        try { localStorage.setItem('mailx.mock.settings', JSON.stringify(settings)) } catch { /* Optional preview cache. */ }
+        window.dispatchEvent(new CustomEvent('mailx:mock-settings', { detail: settings.revision }))
+      }
       for (let i = aliases.length - 1; i >= 0; i--) if (aliases[i].accountId === accountId) aliases.splice(i, 1)
       for (let i = folders.length - 1; i >= 0; i--) if (folders[i].accountId === accountId) folders.splice(i, 1)
       for (let i = emails.length - 1; i >= 0; i--) if (emails[i].summary.accountId === accountId) emails.splice(i, 1)
@@ -6662,6 +6818,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const order = normalizedAccountOrder(layout.accountOrder)
       if (!order) throw new MailxClientError({ code: 'validation', field: 'layout.accountOrder', message: '配置参数无效。' })
       layout.accountOrder = order
+      const accountGroups = normalizedAccountGroups(layout.accountGroups ?? [])
+      if (!accountGroups) throw new MailxClientError({ code: 'validation', field: 'layout.accountGroups', message: '配置参数无效。' })
+      layout.accountGroups = accountGroups
+      const accountTreeOrder = normalizedAccountTreeOrder(layout.accountTreeOrder ?? [], accountGroups)
+      if (!accountTreeOrder) throw new MailxClientError({ code: 'validation', field: 'layout.accountTreeOrder', message: '配置参数无效。' })
+      layout.accountTreeOrder = accountTreeOrder
       layout.sidebar = normalizeSidebarSettings(layout.sidebar)
       const prevMainListOnly = settings.settings.mail.unreadCountsMainListOnly === true
       settings = { revision: settings.revision + 1,

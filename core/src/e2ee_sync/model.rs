@@ -490,6 +490,10 @@ pub(crate) struct StoredSyncConfig {
     /// onto this device. Keep them across edits until the profile can show them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profiles_projection: Option<StoredProfilesProjection>,
+    /// Cloud account IDs omitted when projecting the last received account
+    /// groups onto this device. Keep them across edits until synced locally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_groups_projection: Option<StoredAccountGroupsProjection>,
     /// Unknown JSON fields received from newer MailX builds on `pref_*` singleton
     /// records, keyed by `record_key` (e.g. `"pref_now:singleton"`), preserved
     /// across local re-collection so older clients neither erase newer settings
@@ -538,6 +542,15 @@ impl StoredAiOpaqueProjection {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StoredProfilesProjection {
+    pub vault_id: String,
+    pub unavailable_accounts: BTreeSet<Uuid>,
+    #[serde(default)]
+    pub retired_accounts: BTreeSet<Uuid>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StoredAccountGroupsProjection {
     pub vault_id: String,
     pub unavailable_accounts: BTreeSet<Uuid>,
     #[serde(default)]
@@ -1078,6 +1091,8 @@ pub mod record_kinds {
     pub const PREF_NOW: &str = "pref_now";
     pub const PREF_PROFILES: &str = "pref_profiles";
     pub const PROFILES_KEY: &str = "pref_profiles:singleton";
+    pub const ACCOUNT_GROUPS: &str = "pref_account_groups";
+    pub const ACCOUNT_GROUPS_KEY: &str = "pref_account_groups:singleton";
     pub const PREF_SIDEBAR: &str = "pref_sidebar";
     pub const PREF_ALERT_RULES: &str = "pref_alert_rules";
     pub const PREF_AI: &str = "pref_ai";
@@ -1126,6 +1141,7 @@ pub mod record_kinds {
                 | PREF_ASSISTANT
                 | PREF_NOW
                 | PREF_PROFILES
+                | ACCOUNT_GROUPS
                 | PREF_SIDEBAR
                 | PREF_ALERT_RULES
                 | PREF_AI
@@ -1173,8 +1189,8 @@ pub mod record_kinds {
             | TEMPLATE_BINDING => categories.compose_assets,
             MAIL_CATEGORY | MAIL_TAG | MESSAGE_TAG | SENDER_RULE | MAIL_RULE => categories.organize,
             PREF_GENERAL | PREF_APPEARANCE | PREF_MAIL | PREF_SECURITY | PREF_COMPOSE
-            | PREF_TRANSLATION | PREF_ASSISTANT | PREF_NOW | PREF_PROFILES | PREF_SIDEBAR
-            | PREF_ALERT_RULES | PREF_AI => categories.preferences,
+            | PREF_TRANSLATION | PREF_ASSISTANT | PREF_NOW | PREF_PROFILES | ACCOUNT_GROUPS
+            | PREF_SIDEBAR | PREF_ALERT_RULES | PREF_AI => categories.preferences,
             PREF_NETWORK => categories.network_routes,
             PREF_OFFLINE | ACCOUNT_OFFLINE => categories.offline_cache,
             _ => false,

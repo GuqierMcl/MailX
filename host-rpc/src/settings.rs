@@ -18,11 +18,14 @@ pub struct NetworkPasswordArgs {
 /// revoking remote-image grants when restricted, and notifying the host.
 pub async fn apply_settings_patch<C: HostRpcContext>(
     ctx: &C,
-    patch: SettingsPatch,
+    mut patch: SettingsPatch,
 ) -> Result<SettingsSnapshot, AppError> {
     let changes_security = patch.security.is_some();
     let changes_mail = patch.mail.is_some();
     let changes_network = patch.network.is_some();
+    let needs_local_filter = patch.layout.as_ref().is_some_and(|layout| {
+        layout.account_groups.is_some() || layout.account_tree_order.is_some()
+    });
     if let Some(profiles) = patch
         .profiles
         .as_ref()
@@ -47,6 +50,33 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
                     .any(|account| account.id == id && account.can_send())
             }) {
                 return Err(AppError::validation("profiles.defaultSenderAccountId"));
+            }
+        }
+    }
+    if needs_local_filter && let Ok(accounts) = ctx.run_core(|core| core.accounts_list()).await {
+        let local_uuids: std::collections::HashSet<uuid::Uuid> = accounts
+            .into_iter()
+            .filter(|account| matches!(account.authentication, AccountAuthenticationSummary::Local))
+            .filter_map(|account| uuid::Uuid::parse_str(&account.id).ok())
+            .collect();
+        if !local_uuids.is_empty()
+            && let Some(layout) = patch.layout.as_mut()
+        {
+            if let Some(groups) = layout.account_groups.as_mut() {
+                for group in groups {
+                    group.account_ids.retain(|id| !local_uuids.contains(id));
+                }
+            }
+            if let Some(tree_order) = layout.account_tree_order.as_mut() {
+                tree_order.retain(|token| {
+                    let Some(rest) = token.trim().strip_prefix("account:") else {
+                        return true;
+                    };
+                    let Ok(parsed) = uuid::Uuid::parse_str(rest.trim()) else {
+                        return true;
+                    };
+                    !local_uuids.contains(&parsed)
+                });
             }
         }
     }

@@ -16,7 +16,10 @@ use crate::e2ee_sync::merge::finalize_document;
 use crate::e2ee_sync::model::{E2eeDocumentSource, E2eeMergeStrategy, record_kinds::PROFILES_KEY};
 use crate::secrets::SecretValue;
 use crate::secrets::test_support::MemorySecrets;
-use crate::{MailProfile, ProfilesSettingsPatch, SettingsPatch, SettingsStore};
+use crate::{
+    AccountGroup, LayoutSettingsPatch, MailProfile, ProfilesSettingsPatch, SettingsPatch,
+    SettingsStore,
+};
 
 const EMAIL: &str = "work@example.test";
 const PASSPHRASE: &str = "synthetic-backup-test-passphrase";
@@ -201,4 +204,79 @@ fn encrypted_backup_restores_profiles_with_local_mailbox_ids_and_saved_selection
             }]
         );
     }
+}
+
+#[test]
+fn encrypted_backup_restores_account_groups_and_tree_order_with_local_mailbox_ids() {
+    let src_dir = TempDir::new().unwrap();
+    let src_secrets = Arc::new(MemorySecrets::default());
+    let mut src = AccountService::open(src_dir.path(), src_secrets.clone()).unwrap();
+    let src_settings = SettingsStore::open(src_dir.path()).unwrap();
+    let src_mailbox = create_mailbox(&mut src);
+
+    let dst_dir = TempDir::new().unwrap();
+    let dst_secrets = Arc::new(MemorySecrets::default());
+    let mut dst = AccountService::open(dst_dir.path(), dst_secrets.clone()).unwrap();
+    let dst_settings = SettingsStore::open(dst_dir.path()).unwrap();
+    let dst_mailbox = create_mailbox(&mut dst);
+    assert_ne!(src_mailbox, dst_mailbox);
+
+    let group_id = Uuid::new_v4();
+    let group = AccountGroup {
+        id: group_id,
+        name: "Work Cluster".into(),
+        color: Some("#2563eb".into()),
+        account_ids: vec![src_mailbox, Uuid::new_v4()],
+    };
+    src_settings
+        .patch(SettingsPatch {
+            layout: Some(LayoutSettingsPatch {
+                account_groups: Some(vec![group.clone()]),
+                account_tree_order: Some(vec![format!("group:{group_id}")]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let bytes = export_backup_bytes(
+        &src,
+        &src_settings,
+        &*src_secrets,
+        PASSPHRASE,
+        false,
+        E2eeDocumentSource::ManualBackup,
+        Some(KdfParams::generate_fast_for_test().unwrap()),
+    )
+    .unwrap();
+    assert!(
+        !bytes
+            .windows(group.name.len())
+            .any(|part| part == group.name.as_bytes())
+    );
+
+    import_backup_bytes(
+        &mut dst,
+        &dst_settings,
+        &*dst_secrets,
+        dst_dir.path(),
+        &bytes,
+        VaultUnlock::Passphrase(PASSPHRASE),
+        PASSPHRASE,
+        E2eeMergeStrategy::Merge,
+    )
+    .unwrap();
+
+    let restored = dst_settings.get().unwrap().settings.layout;
+    assert_eq!(
+        restored.account_groups,
+        vec![AccountGroup {
+            account_ids: vec![dst_mailbox],
+            ..group
+        }]
+    );
+    assert_eq!(
+        restored.account_tree_order,
+        vec![format!("group:{group_id}")]
+    );
 }

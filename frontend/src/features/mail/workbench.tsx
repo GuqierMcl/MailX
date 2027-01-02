@@ -60,6 +60,20 @@ import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { mergeAccountOrder, sortAccountsForDisplay } from '@/features/accounts/account-order'
 import { canSend } from '@/features/accounts/account-status'
 import { useDebouncedLayoutSave, useSettings, useUpdateAppearance, useUpdateLayout, useUpdateMailSettings, useUpdateNotifications, useUpdateProfiles } from '@/features/settings/settings-queries'
+import { AccountGroupDialog } from './account-group-dialog'
+import {
+  MAX_ACCOUNT_GROUPS,
+  accountGroupStorageKey,
+  dissolveAccountGroup,
+  dissolveAllAccountGroups,
+  planProviderAutoGroups,
+  reconcileUndoAccountGroupState,
+  resolveAccountTree,
+  syncAccountTreeWithAccountOrder,
+  upsertAccountGroup,
+  type AccountGroupState,
+} from './account-groups'
+import { loadExpanded, saveExpanded } from './folder-tree'
 import { AvatarSourceProvider } from './sender-avatar'
 import { ContactDirectoryProvider } from '@/features/contacts/contact-directory'
 import { isMac, onDesktopShell, supports, transport } from '@/lib/host'
@@ -629,6 +643,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     setOnboarding({ mode, initialAct: mode === 'firstRun' && !skipWelcome ? 'welcome' : 'account' })
   }
   const accountOrder = settingsQuery.data?.settings.layout.accountOrder
+  const accountGroups = useMemo(() => settingsQuery.data?.settings.layout.accountGroups ?? [], [settingsQuery.data?.settings.layout.accountGroups])
+  const accountTreeOrder = useMemo(() => settingsQuery.data?.settings.layout.accountTreeOrder ?? [], [settingsQuery.data?.settings.layout.accountTreeOrder])
   const displayAccounts = useMemo(() => sortAccountsForDisplay(accounts, accountOrder ?? []), [accounts, accountOrder])
   const folders = useMemo(() => tree.data?.folders ?? [], [tree.data])
 
@@ -651,10 +667,156 @@ export function Workbench({ client }: { client: MailxClient }) {
     ? displayAccounts.filter((account) => activeProfile.accountIds.includes(account.id) && account.authentication.kind !== 'local')
     : displayAccounts, [activeProfile, displayAccounts])
   const profileAccountIds = useMemo(() => activeProfile ? profileAccounts.map(({ id }) => id).sort() : null, [activeProfile, profileAccounts])
-  const navAccounts = activeProfile ? [...profileAccounts, ...displayAccounts.filter((account) => account.authentication.kind === 'local')] : displayAccounts
+  const navAccounts = useMemo(() => activeProfile
+    ? [...profileAccounts, ...displayAccounts.filter((account) => account.authentication.kind === 'local')]
+    : displayAccounts, [activeProfile, displayAccounts, profileAccounts])
   const profileFolders = useMemo(() => profileAccountIds === null ? folders : folders.filter((folder) => profileAccountIds.includes(folder.accountId)), [folders, profileAccountIds])
   const navFolders = activeProfile ? [...profileFolders, ...folders.filter((folder) => folder.origin === 'local')] : folders
   const activeProfileId = activeProfile?.id ?? null
+  const [accountGroupDialog, setAccountGroupDialog] = useState<{
+    mode: 'create' | 'edit'
+    editingGroupId?: string | null
+    initialAccountIds?: string[]
+  } | null>(null)
+  const visibleRemoteAccounts = useMemo(
+    () => navAccounts.filter((account) => account.authentication.kind !== 'local'),
+    [navAccounts],
+  )
+  const visibleRemoteAccountIdSet = useMemo(
+    () => (activeProfile ? new Set(visibleRemoteAccounts.map((account) => account.id)) : null),
+    [activeProfile, visibleRemoteAccounts],
+  )
+  const remoteAccountsRef = useRef(remoteAccounts)
+  useEffect(() => { remoteAccountsRef.current = remoteAccounts }, [remoteAccounts])
+  const visibleAccountTree = useMemo(
+    () => resolveAccountTree({
+      allRemoteAccounts: remoteAccounts,
+      visibleAccountIds: visibleRemoteAccountIdSet,
+      accountGroups,
+      accountTreeOrder,
+    }),
+    [accountGroups, accountTreeOrder, remoteAccounts, visibleRemoteAccountIdSet],
+  )
+  const visibleGroups = useMemo(
+    () => visibleAccountTree.visibleNodes.filter((node) => node.kind === 'group'),
+    [visibleAccountTree.visibleNodes],
+  )
+  const showAccountGroupControls = Boolean(settingsQuery.data) && (visibleRemoteAccounts.length >= 2 || visibleGroups.length > 0)
+  const autoGroupPlan = useMemo(
+    () => (showAccountGroupControls ? planProviderAutoGroups({
+      allRemoteAccounts: remoteAccounts,
+      visibleAccountIds: visibleRemoteAccountIdSet,
+      accountGroups,
+      accountTreeOrder,
+    }) : null),
+    [accountGroups, accountTreeOrder, remoteAccounts, showAccountGroupControls, visibleRemoteAccountIdSet],
+  )
+  const saveAccountGroups = useCallback(async (next: AccountGroupState, options?: { silentErrorToast?: boolean }) => {
+    try {
+      await updateLayout.mutateAsync({
+        accountGroups: next.accountGroups,
+        accountTreeOrder: next.accountTreeOrder,
+        accountOrder: next.accountOrder,
+      })
+    } catch (cause) {
+      if (!options?.silentErrorToast) {
+        toast.error(t('mail:accountGroupSaveFailed'), { description: errorText(cause) })
+      }
+      throw cause
+    }
+  }, [updateLayout])
+  const runGroupByProvider = useCallback(() => {
+    const previousState: AccountGroupState = {
+      accountGroups,
+      accountTreeOrder,
+      accountOrder: remoteAccounts.map((account) => account.id),
+    }
+    const plan = planProviderAutoGroups({
+      allRemoteAccounts: remoteAccounts,
+      visibleAccountIds: visibleRemoteAccountIdSet,
+      accountGroups,
+      accountTreeOrder,
+    })
+    if (plan.newGroups.length === 0) {
+      toast.info(t('mail:accountGroupAutoNoneToast'))
+      return
+    }
+    void saveAccountGroups(plan.nextState).then(() => {
+      const expanded = loadExpanded()
+      for (const group of plan.newGroups) {
+        expanded.delete(accountGroupStorageKey(group.id))
+      }
+      saveExpanded(expanded)
+      toast.success(t('mail:accountGroupAutoCreatedToast', { count: plan.newGroups.length }), {
+        timeout: 5000,
+        action: {
+          label: t('mail:accountGroupUndo'),
+          onClick: () => {
+            void saveAccountGroups(reconcileUndoAccountGroupState({
+              snapshot: previousState,
+              liveRemoteAccounts: remoteAccountsRef.current,
+            })).catch(() => undefined)
+          },
+        },
+      })
+    }).catch(() => undefined)
+  }, [accountGroups, accountTreeOrder, remoteAccounts, saveAccountGroups, visibleRemoteAccountIdSet])
+  const runDissolveAccountGroup = useCallback((groupId: string) => {
+    const previousState: AccountGroupState = {
+      accountGroups,
+      accountTreeOrder,
+      accountOrder: remoteAccounts.map((account) => account.id),
+    }
+    const { dissolved, nextState } = dissolveAccountGroup({
+      allRemoteAccounts: remoteAccounts,
+      accountGroups,
+      accountTreeOrder,
+      groupId,
+    })
+    if (!dissolved) return
+    void saveAccountGroups(nextState).then(() => {
+      toast.success(t('mail:accountGroupDissolvedToast', { name: dissolved.name }), {
+        timeout: 5000,
+        action: {
+          label: t('mail:accountGroupUndo'),
+          onClick: () => {
+            void saveAccountGroups(reconcileUndoAccountGroupState({
+              snapshot: previousState,
+              liveRemoteAccounts: remoteAccountsRef.current,
+            })).catch(() => undefined)
+          },
+        },
+      })
+    }).catch(() => undefined)
+  }, [accountGroups, accountTreeOrder, remoteAccounts, saveAccountGroups])
+  const runDissolveAllAccountGroups = useCallback(() => {
+    if (visibleGroups.length === 0) return
+    const previousState: AccountGroupState = {
+      accountGroups,
+      accountTreeOrder,
+      accountOrder: remoteAccounts.map((account) => account.id),
+    }
+    const nextState = dissolveAllAccountGroups({
+      allRemoteAccounts: remoteAccounts,
+      visibleAccountIds: visibleRemoteAccountIdSet,
+      accountGroups,
+      accountTreeOrder,
+    })
+    void saveAccountGroups(nextState).then(() => {
+      toast.success(t('mail:accountGroupDissolvedAllToast'), {
+        timeout: 5000,
+        action: {
+          label: t('mail:accountGroupUndo'),
+          onClick: () => {
+            void saveAccountGroups(reconcileUndoAccountGroupState({
+              snapshot: previousState,
+              liveRemoteAccounts: remoteAccountsRef.current,
+            })).catch(() => undefined)
+          },
+        },
+      })
+    }).catch(() => undefined)
+  }, [accountGroups, accountTreeOrder, remoteAccounts, saveAccountGroups, visibleGroups.length, visibleRemoteAccountIdSet])
   const openOutsideProfile = useCallback((accountId: string, open: () => void) => {
     if (profileAccountIds === null || profileAccountIds.includes(accountId)) return open()
     void updateActiveProfile(null).then((ok) => {
@@ -4775,14 +4937,37 @@ export function Workbench({ client }: { client: MailxClient }) {
             remoteAccounts.map((account) => account.id),
             visibleAccountIds,
           )
+          const patch = accountGroups.length > 0
+            ? (() => {
+                const synced = syncAccountTreeWithAccountOrder({
+                  allRemoteAccounts: remoteAccounts,
+                  accountOrder: nextOrder,
+                  accountGroups,
+                  accountTreeOrder,
+                })
+                return {
+                  accountOrder: synced.accountOrder,
+                  accountGroups: synced.accountGroups,
+                  accountTreeOrder: synced.accountTreeOrder,
+                }
+              })()
+            : (accountTreeOrder.length > 0 ? { accountOrder: nextOrder, accountTreeOrder: [] } : { accountOrder: nextOrder })
           try {
-            await updateLayout.mutateAsync({ accountOrder: nextOrder })
+            await updateLayout.mutateAsync(patch)
           } catch (cause) {
             toast.error(t('accounts:accountOrderNotSaved'), { description: errorText(cause) })
             throw cause
           }
         }
       : undefined,
+    allRemoteAccounts: remoteAccounts,
+    accountGroups,
+    accountTreeOrder,
+    onUpdateAccountGroups: settingsQuery.data ? saveAccountGroups : undefined,
+    onOpenAccountGroupDialog: settingsQuery.data ? setAccountGroupDialog : undefined,
+    onGroupAccountsByProvider: settingsQuery.data ? runGroupByProvider : undefined,
+    onDissolveAccountGroup: settingsQuery.data ? runDissolveAccountGroup : undefined,
+    onDissolveAllAccountGroups: settingsQuery.data ? runDissolveAllAccountGroups : undefined,
     onChangeAccountColor: changeAccountColor,
     notificationsEnabled: settingsQuery.data?.settings.notifications.enabled ?? false,
     mutedAccountIds: settingsQuery.data?.settings.notifications.mutedAccounts,
@@ -4992,7 +5177,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         </>}
         onNavChange={saveLayout}
         nav={<MailSidebar {...sidebarProps} loading={treeLoading} />}
-        rail={<MailRail {...sidebarProps} />}
+        rail={<MailRail {...sidebarProps} loading={treeLoading} />}
         asideRoom={assistantShown ? { aside: assistantWidth, content: mailView ? READER_MIN : LIST_MIN + READER_MIN } : undefined}
         aside={assistantShown ? (overlay) => (
           <FailureBoundary area="assistant" onFailure={reportFailureTo(client)}>
@@ -5150,6 +5335,9 @@ export function Workbench({ client }: { client: MailxClient }) {
           preferredScope={preferredSearchScope}
           onPreferredScopeChange={changePreferredSearchScope}
           showBlocked={senderRules.blockedCount > 0 || blockedView}
+          onNewAccountGroup={showAccountGroupControls && accountGroups.length < MAX_ACCOUNT_GROUPS ? () => setAccountGroupDialog({ mode: 'create' }) : undefined}
+          onGroupAccountsByProvider={showAccountGroupControls ? runGroupByProvider : undefined}
+          canAutoGroupAccounts={Boolean(autoGroupPlan && autoGroupPlan.newGroups.length > 0)}
           categories={mailCategories.categories}
           tags={mailTags.tags}
           sourceIdentity={underlyingSourceIdentity}
@@ -6253,6 +6441,48 @@ export function Workbench({ client }: { client: MailxClient }) {
         onCancel={markScopeRead.cancel}
         onConfirm={markScopeRead.confirm}
       />
+      {accountGroupDialog && (() => {
+        const editingGroup = accountGroupDialog.mode === 'edit' && accountGroupDialog.editingGroupId
+          ? accountGroups.find((group) => group.id === accountGroupDialog.editingGroupId) ?? null
+          : null
+        const initialAccountIds = accountGroupDialog.mode === 'edit' && editingGroup
+          ? (visibleRemoteAccountIdSet
+              ? editingGroup.accountIds.filter((id) => visibleRemoteAccountIdSet.has(id))
+              : editingGroup.accountIds)
+          : (accountGroupDialog.initialAccountIds ?? [])
+        return (
+          <AccountGroupDialog
+            key={accountGroupDialog.mode === 'edit' ? `edit:${accountGroupDialog.editingGroupId}` : `create:${initialAccountIds.join(',')}`}
+            open
+            mode={accountGroupDialog.mode}
+            accounts={visibleRemoteAccounts}
+            allGroups={accountGroups}
+            editingGroupId={accountGroupDialog.editingGroupId ?? null}
+            initialName={editingGroup?.name ?? ''}
+            initialColor={editingGroup?.color ?? null}
+            initialAccountIds={initialAccountIds}
+            onClose={() => setAccountGroupDialog(null)}
+            onSubmit={async ({ name, color, accountIds }) => {
+              const { group, nextState } = upsertAccountGroup({
+                allRemoteAccounts: remoteAccounts,
+                visibleAccountIds: visibleRemoteAccountIdSet,
+                accountGroups,
+                accountTreeOrder,
+                editingGroupId: accountGroupDialog.mode === 'edit' ? accountGroupDialog.editingGroupId : null,
+                name,
+                color,
+                selectedAccountIds: accountIds,
+              })
+              await saveAccountGroups(nextState, { silentErrorToast: true })
+              if (accountGroupDialog.mode === 'create') {
+                const expanded = loadExpanded()
+                expanded.add(accountGroupStorageKey(group.id))
+                saveExpanded(expanded)
+              }
+            }}
+          />
+        )
+      })()}
       <TagPickerDialog
         open={tagPickerIds !== null}
         onOpenChange={(open) => { if (!open) setTagPickerIds(null) }}

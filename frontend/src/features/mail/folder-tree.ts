@@ -220,6 +220,9 @@ export function loadExpanded(): Set<string> {
 
 export function saveExpanded(expanded: Set<string>) {
   localStorage.setItem(instanceStorageKey(EXPANDED_KEY), JSON.stringify([...expanded]))
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('mailx:sidebar-expanded'))
+  }
 }
 
 /** Sentinel anchor meaning the virtual per-account Archived row sits before the first root folder. */

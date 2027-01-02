@@ -1482,6 +1482,11 @@ impl CloudSyncManager {
                 } else {
                     row.config.profiles_projection.clone()
                 },
+                account_groups_projection: if location_changed {
+                    None
+                } else {
+                    row.config.account_groups_projection.clone()
+                },
                 pref_opaque_fields: if location_changed {
                     BTreeMap::new()
                 } else {
@@ -2086,6 +2091,7 @@ impl CloudSyncManager {
                         row.config.account_id_aliases.clear();
                         row.config.pending_rebound_accounts.clear();
                         row.config.profiles_projection = None;
+                        row.config.account_groups_projection = None;
                         row.config.pref_opaque_fields.clear();
                         row.config.ai_opaque = None;
                         row.last_remote_etag = None;
@@ -2376,6 +2382,7 @@ impl CloudSyncManager {
                 row.config.account_id_aliases.clear();
                 row.config.pending_rebound_accounts.clear();
                 row.config.profiles_projection = None;
+                row.config.account_groups_projection = None;
                 row.config.pref_opaque_fields.clear();
                 row.config.ai_opaque = None;
                 row.last_remote_etag = None;
@@ -2657,6 +2664,7 @@ impl CloudSyncManager {
             row.config.account_id_aliases.clear();
             row.config.pending_rebound_accounts.clear();
             row.config.profiles_projection = None;
+            row.config.account_groups_projection = None;
             row.config.pref_opaque_fields.clear();
             row.config.ai_opaque = None;
             row.last_remote_etag = None;
@@ -3892,30 +3900,39 @@ impl CloudSyncManager {
             let remote_profiles = remote_doc
                 .as_ref()
                 .and_then(|doc| doc.records.get(record_kinds::PROFILES_KEY));
-            let (mut collected, local_passthrough) = {
-                let service = self.upgrade_service()?;
-                let svc = lock_service(&service);
-                let c = collect_local_records(
-                    &svc,
-                    &settings,
-                    &*self.secrets,
-                    dek,
-                    vault_id,
-                    &state_row.config.categories,
-                    &state_row.config.account_id_aliases,
-                    now_ms,
-                    ProfileTransfer::Cloud(remote_doc.as_ref().map(|doc| &doc.records)),
-                )?;
-                let mut pt = svc.storage().list_e2ee_passthrough()?;
-                if state_row.config.categories.preferences
-                    && pt
-                        .get(record_kinds::PROFILES_KEY)
-                        .is_some_and(|env| env.schema_version <= collector::CURRENT_SCHEMA_VERSION)
+            let remote_account_groups = remote_doc
+                .as_ref()
+                .and_then(|doc| doc.records.get(record_kinds::ACCOUNT_GROUPS_KEY));
+            let (mut collected, local_passthrough) =
                 {
-                    pt.remove(record_kinds::PROFILES_KEY);
-                }
-                (c, pt)
-            };
+                    let service = self.upgrade_service()?;
+                    let svc = lock_service(&service);
+                    let c = collect_local_records(
+                        &svc,
+                        &settings,
+                        &*self.secrets,
+                        dek,
+                        vault_id,
+                        &state_row.config.categories,
+                        &state_row.config.account_id_aliases,
+                        now_ms,
+                        ProfileTransfer::Cloud(remote_doc.as_ref().map(|doc| &doc.records)),
+                    )?;
+                    let mut pt = svc.storage().list_e2ee_passthrough()?;
+                    if state_row.config.categories.preferences {
+                        if pt.get(record_kinds::PROFILES_KEY).is_some_and(|env| {
+                            env.schema_version <= collector::CURRENT_SCHEMA_VERSION
+                        }) {
+                            pt.remove(record_kinds::PROFILES_KEY);
+                        }
+                        if pt.get(record_kinds::ACCOUNT_GROUPS_KEY).is_some_and(|env| {
+                            env.schema_version <= collector::CURRENT_SCHEMA_VERSION
+                        }) {
+                            pt.remove(record_kinds::ACCOUNT_GROUPS_KEY);
+                        }
+                    }
+                    (c, pt)
+                };
 
             let untracked_offline_keys: std::collections::HashSet<String> = if initial_join {
                 std::collections::HashSet::new()
@@ -3956,6 +3973,15 @@ impl CloudSyncManager {
                 merge_out
                     .remote_winners
                     .push((record_kinds::PROFILES_KEY.to_owned(), remote.clone()));
+            }
+            // Same hydration rule for account groups carrying previously unavailable accounts.
+            if strategy == E2eeMergeStrategy::Merge
+                && let Some(remote) = remote_account_groups
+                && collected.records.get(record_kinds::ACCOUNT_GROUPS_KEY) == Some(remote)
+            {
+                merge_out
+                    .remote_winners
+                    .push((record_kinds::ACCOUNT_GROUPS_KEY.to_owned(), remote.clone()));
             }
 
             // Under `PreferLocal`, ensure other devices actually converge to local
@@ -4183,6 +4209,7 @@ impl CloudSyncManager {
                     let mut row = svc.storage().ensure_e2ee_sync_state()?;
                     row.vault_id = None;
                     row.config.profiles_projection = None;
+                    row.config.account_groups_projection = None;
                     row.last_remote_etag = None;
                     row.last_remote_updated_at = None;
                     row.last_synced_hlc = None;
@@ -4778,6 +4805,8 @@ mod integration_tests {
     use crate::settings::{MailProfile, ProfilesSettingsPatch, SettingsPatch};
     use tempfile::TempDir;
 
+    static GIST_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     fn make_imap_account_request(email: &str, tls: TlsMode) -> CreateAccountRequest {
         CreateAccountRequest {
             request_id: Uuid::new_v4().to_string(),
@@ -5130,6 +5159,551 @@ mod integration_tests {
     }
 
     #[test]
+    fn cloud_account_groups_remap_accounts_preserve_unavailable_members_and_adopt_passthrough() {
+        use crate::{AccountGroup, LayoutSettingsPatch};
+        use std::collections::HashSet;
+
+        let source_dir = TempDir::new().unwrap();
+        let source_secrets = Arc::new(MemorySecrets::default());
+        let mut source = AccountService::open(source_dir.path(), source_secrets.clone()).unwrap();
+        let source_settings = SettingsStore::open(source_dir.path()).unwrap();
+        let shared = source
+            .create(make_imap_account_request(
+                "shared@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let missing = source
+            .create(make_imap_account_request(
+                "missing@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let flat = source
+            .create(make_imap_account_request(
+                "flat@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let shared_id = Uuid::parse_str(&shared.id).unwrap();
+        let missing_id = Uuid::parse_str(&missing.id).unwrap();
+        let flat_id = Uuid::parse_str(&flat.id).unwrap();
+        let group_id = Uuid::new_v4();
+
+        source_settings
+            .patch(SettingsPatch {
+                layout: Some(LayoutSettingsPatch {
+                    account_groups: Some(vec![AccountGroup {
+                        id: group_id,
+                        name: "Work".into(),
+                        color: Some("#2563eb".into()),
+                        account_ids: vec![shared_id, missing_id],
+                    }]),
+                    account_tree_order: Some(vec![
+                        format!("account:{flat_id}"),
+                        format!("group:{group_id}"),
+                    ]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let receiver_dir = TempDir::new().unwrap();
+        let receiver_secrets = Arc::new(MemorySecrets::default());
+        let mut receiver =
+            AccountService::open(receiver_dir.path(), receiver_secrets.clone()).unwrap();
+        let receiver_settings = SettingsStore::open(receiver_dir.path()).unwrap();
+        let receiver_shared = receiver
+            .create(make_imap_account_request(
+                "shared@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let receiver_flat = receiver
+            .create(make_imap_account_request(
+                "flat@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let receiver_shared_id = Uuid::parse_str(&receiver_shared.id).unwrap();
+        let receiver_flat_id = Uuid::parse_str(&receiver_flat.id).unwrap();
+
+        let dek = VaultDek::generate().unwrap();
+        let vault_id = "account-groups-test-vault";
+        let no_aliases = BTreeMap::new();
+        let categories = model::E2eeSyncCategories {
+            accounts: false,
+            contacts: false,
+            secrets: false,
+            compose_assets: false,
+            organize: false,
+            preferences: true,
+            openpgp: false,
+            network_routes: false,
+            offline_cache: false,
+        };
+        let collected = collect_local_records(
+            &source,
+            &source_settings,
+            &*source_secrets,
+            &dek,
+            vault_id,
+            &categories,
+            &no_aliases,
+            now_utc_ms(),
+            ProfileTransfer::Cloud(None),
+        )
+        .unwrap();
+        let key = record_kinds::ACCOUNT_GROUPS_KEY;
+        let doc = finalize_document(
+            &dek,
+            vault_id.to_owned(),
+            HlcTimestamp::zero().encode(),
+            None,
+            now_utc_ms(),
+            "groups-source".to_owned(),
+            E2eeDocumentSource::CloudSync,
+            Vec::new(),
+            collected.records,
+            BTreeMap::new(),
+        )
+        .unwrap();
+        let remote = &doc.records[key];
+
+        // Simulate a future build adding unknown per-group metadata; lenient wire decoder must accept it.
+        let future_bytes = serde_json::to_vec(&serde_json::json!({
+            "groups": [{
+                "id": group_id,
+                "name": "Future",
+                "color": "#2563eb",
+                "accountIds": [shared_id, missing_id],
+                "futureBadge": "star",
+                "nested": { "flag": true }
+            }],
+            "treeOrder": [format!("account:{flat_id}"), format!("group:{group_id}")]
+        }))
+        .unwrap();
+        let decoded_future = collector::decode_account_groups_bytes(&future_bytes).unwrap();
+        assert_eq!(decoded_future.groups[0].name, "Future");
+        assert_eq!(
+            decoded_future.groups[0].account_ids,
+            vec![shared_id, missing_id]
+        );
+
+        // Put `missing_top` at index 0 before `group_id` so we verify relative position preservation.
+        let missing_top = Uuid::new_v4();
+        let leading_bytes = serde_json::to_vec(&serde_json::json!({
+            "groups": [{
+                "id": group_id,
+                "name": "Work",
+                "color": "#2563eb",
+                "accountIds": [shared_id, missing_id]
+            }],
+            "treeOrder": [
+                format!("account:{missing_top}"),
+                format!("account:{flat_id}"),
+                format!("group:{group_id}")
+            ]
+        }))
+        .unwrap();
+        let (lead_nonce, lead_ct) = crypto::encrypt_record(
+            &dek,
+            vault_id,
+            key,
+            record_kinds::ACCOUNT_GROUPS,
+            "singleton",
+            &remote.hlc,
+            false,
+            collector::CURRENT_SCHEMA_VERSION,
+            &leading_bytes,
+        )
+        .unwrap();
+        let leading_remote = model::SyncRecordEnvelope {
+            nonce_b64: lead_nonce,
+            ciphertext_b64: lead_ct,
+            ..remote.clone()
+        };
+        let mut leading_records = doc.records.clone();
+        leading_records.insert(key.to_owned(), leading_remote.clone());
+
+        let aliases = BTreeMap::from([
+            (receiver_shared.id.clone(), shared.id.clone()),
+            (receiver_flat.id.clone(), flat.id.clone()),
+        ]);
+        let apply_groups =
+            |receiver: &mut AccountService,
+             record: &model::SyncRecordEnvelope,
+             manifest: Option<&BTreeMap<String, model::SyncRecordEnvelope>>| {
+                apply_remote_winners(
+                    receiver,
+                    &receiver_settings,
+                    &*receiver_secrets,
+                    &dek,
+                    vault_id,
+                    &[(key.to_owned(), record.clone())],
+                    &BTreeMap::new(),
+                    &categories,
+                    &aliases,
+                    ProfileTransfer::Cloud(manifest),
+                    false,
+                )
+                .unwrap()
+            };
+
+        apply_groups(&mut receiver, remote, None);
+        let partial = receiver_settings.get().unwrap().settings.layout;
+        assert_eq!(partial.account_groups.len(), 1);
+        assert_eq!(partial.account_groups[0].id, group_id);
+        assert_eq!(partial.account_groups[0].name, "Work");
+        assert_eq!(
+            partial.account_groups[0].account_ids,
+            vec![receiver_shared_id]
+        );
+        assert_eq!(
+            partial.account_tree_order,
+            vec![
+                format!("account:{receiver_flat_id}"),
+                format!("group:{group_id}")
+            ]
+        );
+
+        // Steady-state re-collect must match remote verbatim (zero dirty writes / HLC ping-pong).
+        let steady = collect_local_records(
+            &receiver,
+            &receiver_settings,
+            &*receiver_secrets,
+            &dek,
+            vault_id,
+            &categories,
+            &aliases,
+            now_utc_ms(),
+            ProfileTransfer::Cloud(Some(&doc.records)),
+        )
+        .unwrap();
+        assert_eq!(&steady.records[key], remote);
+        assert!(
+            apply_groups(&mut receiver, remote, None)
+                .settings_revision
+                .is_none()
+        );
+
+        // Receiver edits group name without having `missing`: StoredAccountGroupsProjection must preserve `missing`.
+        let mut renamed = partial.account_groups.clone();
+        renamed[0].name = "Office".into();
+        receiver_settings
+            .patch(SettingsPatch {
+                layout: Some(LayoutSettingsPatch {
+                    account_groups: Some(renamed),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let edited = collect_local_records(
+            &receiver,
+            &receiver_settings,
+            &*receiver_secrets,
+            &dek,
+            vault_id,
+            &categories,
+            &aliases,
+            now_utc_ms(),
+            ProfileTransfer::Cloud(Some(&doc.records)),
+        )
+        .unwrap();
+        let edited_record = &edited.records[key];
+        apply_remote_winners(
+            &mut source,
+            &source_settings,
+            &*source_secrets,
+            &dek,
+            vault_id,
+            &[(key.to_owned(), edited_record.clone())],
+            &BTreeMap::new(),
+            &categories,
+            &no_aliases,
+            ProfileTransfer::Cloud(None),
+            false,
+        )
+        .unwrap();
+        let source_layout = source_settings.get().unwrap().settings.layout;
+        assert_eq!(source_layout.account_groups[0].name, "Office");
+        assert_eq!(
+            source_layout.account_groups[0].account_ids,
+            vec![shared_id, missing_id]
+        );
+        assert_eq!(
+            source_layout.account_tree_order,
+            vec![format!("account:{flat_id}"), format!("group:{group_id}")]
+        );
+
+        // Verify leading unavailable top-level account keeps index 0 (not moved to the end).
+        let mut leading_portable = collector::decode_account_groups_bytes(&leading_bytes).unwrap();
+        leading_portable
+            .tree_order
+            .retain(|token| token != &format!("account:{missing_top}"));
+        let leading_remote_decoded =
+            collector::decode_account_groups_bytes(&leading_bytes).unwrap();
+        collector::preserve_unavailable_account_groups(
+            &mut leading_portable,
+            leading_remote_decoded,
+            &HashSet::from([shared.id.clone(), flat.id.clone()]),
+            &HashSet::new(),
+            None,
+        );
+        assert_eq!(
+            leading_portable.tree_order,
+            vec![
+                format!("account:{missing_top}"),
+                format!("account:{flat_id}"),
+                format!("group:{group_id}"),
+            ]
+        );
+        let _ = leading_records;
+    }
+
+    #[tokio::test]
+    async fn cloud_sync_manager_adopts_legacy_account_groups_passthrough() {
+        let _gist_lock = GIST_TEST_LOCK.lock().await;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stored: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
+        let stored_srv = stored.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let stored = stored_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 512 * 1024];
+                    let mut n = 0usize;
+                    let header_end = loop {
+                        let Ok(read) = sock.read(&mut buf[n..]).await else {
+                            return;
+                        };
+                        if read == 0 {
+                            return;
+                        }
+                        n += read;
+                        if let Some(pos) = buf[..n].windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let headers = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                    let content_len: usize = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse().ok())?
+                        })
+                        .unwrap_or(0);
+                    while n < header_end + content_len {
+                        let Ok(read) = sock.read(&mut buf[n..]).await else {
+                            return;
+                        };
+                        if read == 0 {
+                            break;
+                        }
+                        n += read;
+                    }
+                    let method = headers
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().next())
+                        .unwrap_or("");
+                    let body = &buf[header_end..n.min(header_end + content_len)];
+                    let resp_body = match method {
+                        "POST" | "PATCH" => {
+                            let val: serde_json::Value = serde_json::from_slice(body).unwrap();
+                            let content = val["files"]["mailx-sync.v1.json"]["content"]
+                                .as_str()
+                                .unwrap()
+                                .to_owned();
+                            *stored.lock().unwrap() = Some(content.clone());
+                            serde_json::json!({
+                                "id": "gist-groups-pt",
+                                "updated_at": "2026-12-10T01:00:00Z",
+                                "files": {
+                                    "mailx-sync.v1.json": { "content": content, "truncated": false }
+                                }
+                            })
+                            .to_string()
+                        }
+                        "GET" => {
+                            let content = stored.lock().unwrap().clone();
+                            match content {
+                                Some(c) => serde_json::json!({
+                                    "id": "gist-groups-pt",
+                                    "updated_at": "2026-12-10T01:00:00Z",
+                                    "files": {
+                                        "mailx-sync.v1.json": { "content": c, "truncated": false }
+                                    }
+                                })
+                                .to_string(),
+                                None => {
+                                    let resp = "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}";
+                                    let _ = sock.write_all(resp.as_bytes()).await;
+                                    return;
+                                }
+                            }
+                        }
+                        _ => "{}".to_owned(),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"etag-{}\"\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{resp_body}",
+                        resp_body.len(),
+                        resp_body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let _api_guard =
+            transport::gist::override_github_api_base_for_test(format!("http://{addr}/gists"));
+        let noop_events: Events = Arc::new(|_: &CoreEvent| {});
+        let dir_a = TempDir::new().unwrap();
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop_events.clone(),
+        )
+        .unwrap();
+        let acc_a = core_a
+            .create_account(make_imap_account_request(
+                "pt@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let acc_a_id = Uuid::parse_str(&acc_a.id).unwrap();
+        let group_id = Uuid::new_v4();
+        core_a
+            .e2ee_sync()
+            .settings_store()
+            .patch(SettingsPatch {
+                layout: Some(crate::LayoutSettingsPatch {
+                    account_groups: Some(vec![crate::AccountGroup {
+                        id: group_id,
+                        name: "Migrated".into(),
+                        color: Some("#2563eb".into()),
+                        account_ids: vec![acc_a_id],
+                    }]),
+                    account_tree_order: Some(vec![format!("group:{group_id}")]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        core_a
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::GithubGist {
+                    gist_id: String::new(),
+                    filename: "mailx-sync.v1.json".into(),
+                    api_url: String::new(),
+                    token: SecretUpdate::Replace {
+                        value: SecretValue::new("ghp_a".into()),
+                    },
+                    allow_insecure_http: false,
+                    trusted_certificate: None,
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("pt-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        let dir_b = TempDir::new().unwrap();
+        let core_b = crate::MailxCore::open(
+            dir_b.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop_events,
+        )
+        .unwrap();
+        let acc_b = core_b
+            .create_account(make_imap_account_request(
+                "pt@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let acc_b_id = Uuid::parse_str(&acc_b.id).unwrap();
+        core_b
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::GithubGist {
+                    gist_id: "gist-groups-pt".into(),
+                    filename: "mailx-sync.v1.json".into(),
+                    api_url: String::new(),
+                    token: SecretUpdate::Replace {
+                        value: SecretValue::new("ghp_b".into()),
+                    },
+                    allow_insecure_http: false,
+                    trusted_certificate: None,
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        let _ = core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("pt-pass".into()),
+                recovery_key: None,
+                confirm_merge: Some(E2eeMergeStrategy::Merge),
+            })
+            .await
+            .unwrap();
+
+        // Seed the remote envelope into local passthrough table to emulate upgrading from v0.10.x.
+        let remote_raw = stored.lock().unwrap().clone().unwrap();
+        let remote_doc: SyncDocument = serde_json::from_str(&remote_raw).unwrap();
+        let env = remote_doc.records[record_kinds::ACCOUNT_GROUPS_KEY].clone();
+        {
+            let svc = core_b.accounts().unwrap();
+            svc.storage()
+                .replace_e2ee_passthrough(&[(record_kinds::ACCOUNT_GROUPS_KEY.to_owned(), env)])
+                .unwrap();
+        }
+        core_b.e2ee_sync().run_now().await.unwrap();
+
+        let leftover_pt = core_b
+            .accounts()
+            .unwrap()
+            .storage()
+            .list_e2ee_passthrough()
+            .unwrap();
+        assert!(!leftover_pt.contains_key(record_kinds::ACCOUNT_GROUPS_KEY));
+        let layout_b = core_b
+            .e2ee_sync()
+            .settings_store()
+            .get()
+            .unwrap()
+            .settings
+            .layout;
+        assert_eq!(layout_b.account_groups.len(), 1);
+        assert_eq!(layout_b.account_groups[0].name, "Migrated");
+        assert_eq!(layout_b.account_groups[0].account_ids, vec![acc_b_id]);
+    }
+
+    #[test]
     fn backup_roundtrip_redacts_secrets_by_default_and_demotes_dangerous_connections() {
         let src_dir = TempDir::new().unwrap();
         let src_secrets = Arc::new(MemorySecrets::default());
@@ -5474,6 +6048,7 @@ mod integration_tests {
             }
         });
 
+        let _gist_lock = GIST_TEST_LOCK.lock().await;
         let _api_guard =
             transport::gist::override_github_api_base_for_test(format!("http://{addr}/gists"));
 

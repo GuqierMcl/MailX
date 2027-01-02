@@ -454,7 +454,7 @@ html[data-translucent]:not([data-opaque-canvas]).dark .app-canvas {
   --account-fade-alpha: 0;
   text-overflow: clip;
 }
-.sidebar-account-row:is(:hover, :has([data-slot="account-sync"]:focus-within), :has([data-sync-active])) .sidebar-account-name {
+.sidebar-account-row:is(:hover, :has([data-slot="account-sync"]:focus-within), :has([data-slot="account-group-actions"]:focus-within), :has([data-sync-active]), [data-menu-open]) .sidebar-account-name {
   --account-fade-clear: var(--account-fade-active, 1.125rem);
   --account-fade-alpha: 0;
   text-overflow: clip;

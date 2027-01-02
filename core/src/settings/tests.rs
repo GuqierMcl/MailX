@@ -5838,3 +5838,437 @@ fn appearance_conversation_mode_defaults_to_list_and_reader_and_recovers_invalid
         ConversationMode::ListAndReader
     );
 }
+
+#[test]
+fn account_groups_and_tree_order_normalize_validate_recover_and_clean_on_remove() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+
+    let g1 = Uuid::new_v4();
+    let g2 = Uuid::new_v4();
+    let a1 = Uuid::new_v4();
+    let a2 = Uuid::new_v4();
+    let a3 = Uuid::new_v4();
+    let unknown_group = Uuid::new_v4();
+
+    // Normalize trimmed name, uppercase hex color -> lowercase, intra-group dedup,
+    // prune unknown group token & grouped account token, append missing group token.
+    let saved = store
+        .patch(
+            serde_json::from_value::<SettingsPatch>(serde_json::json!({
+                "layout": {
+                    "accountOrder": [a1, a2, a3],
+                    "accountGroups": [
+                        {
+                            "id": g1,
+                            "name": "  Work  ",
+                            "color": "#2563EB",
+                            "accountIds": [a1, a1]
+                        },
+                        {
+                            "id": g2,
+                            "name": "Personal",
+                            "color": "",
+                            "accountIds": [a2]
+                        }
+                    ],
+                    "accountTreeOrder": [
+                        format!("group:{unknown_group}"),
+                        format!("account:{a1}"),
+                        format!("account:{a3}"),
+                        format!("account:{a3}"),
+                        format!("group:{g1}")
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+    assert_eq!(saved.settings.layout.account_groups.len(), 2);
+    assert_eq!(saved.settings.layout.account_groups[0].name, "Work");
+    assert_eq!(
+        saved.settings.layout.account_groups[0].color.as_deref(),
+        Some("#2563eb")
+    );
+    assert_eq!(
+        saved.settings.layout.account_groups[0].account_ids,
+        vec![a1]
+    );
+    assert_eq!(saved.settings.layout.account_groups[1].color, None);
+    assert_eq!(
+        saved.settings.layout.account_tree_order,
+        vec![
+            format!("account:{a3}"),
+            format!("group:{g1}"),
+            format!("group:{g2}"),
+        ]
+    );
+
+    // Patching unrelated layout.sidebar must preserve accountGroups and accountTreeOrder.
+    let after_sidebar = store
+        .patch(
+            serde_json::from_value::<SettingsPatch>(serde_json::json!({
+                "layout": {
+                    "sidebar": { "header": ["inbox"], "main": [], "more": [], "hidden": [] }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        after_sidebar.settings.layout.account_groups,
+        saved.settings.layout.account_groups
+    );
+    assert_eq!(
+        after_sidebar.settings.layout.account_tree_order,
+        saved.settings.layout.account_tree_order
+    );
+
+    // Reject duplicate group ID, cross-group duplicate member, invalid name (empty, >40 chars, control),
+    // and invalid tree order token with exact field names.
+    for invalid_groups in [
+        serde_json::json!([
+            { "id": g1, "name": "A", "accountIds": [] },
+            { "id": g1, "name": "B", "accountIds": [] }
+        ]),
+        serde_json::json!([
+            { "id": g1, "name": "A", "accountIds": [a1] },
+            { "id": g2, "name": "B", "accountIds": [a1] }
+        ]),
+        serde_json::json!([{ "id": g1, "name": "   ", "accountIds": [] }]),
+        serde_json::json!([{ "id": g1, "name": "x".repeat(41), "accountIds": [] }]),
+        serde_json::json!([{ "id": g1, "name": "bad\nname", "accountIds": [] }]),
+        serde_json::json!([{ "id": g1, "name": "BadColor", "color": "blue", "accountIds": [] }]),
+        serde_json::json!([{ "id": g1, "name": "Extra", "unknownKey": true, "accountIds": [] }]),
+    ] {
+        let patch: SettingsPatch = serde_json::from_value(serde_json::json!({
+            "layout": { "accountGroups": invalid_groups }
+        }))
+        .unwrap();
+        let err = store.patch(patch).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Validation);
+        assert_eq!(err.field.as_deref(), Some("layout.accountGroups"));
+    }
+
+    for invalid_order in [
+        serde_json::json!(["bad-token"]),
+        serde_json::json!([format!("folder:{a1}")]),
+        serde_json::json!(["group:not-a-uuid"]),
+    ] {
+        let patch: SettingsPatch = serde_json::from_value(serde_json::json!({
+            "layout": { "accountTreeOrder": invalid_order }
+        }))
+        .unwrap();
+        let err = store.patch(patch).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Validation);
+        assert_eq!(err.field.as_deref(), Some("layout.accountTreeOrder"));
+    }
+
+    // 40-char non-ASCII name is accepted.
+    let forty_chars = "组".repeat(40);
+    let ok_40 = store
+        .patch(
+            serde_json::from_value::<SettingsPatch>(serde_json::json!({
+                "layout": {
+                    "accountGroups": [{ "id": g1, "name": forty_chars, "accountIds": [a1] }]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(ok_40.settings.layout.account_groups[0].name, forty_chars);
+
+    // Restoring profile + archive mode + accountGroups + accountTreeOrder and removing accounts cleans all refs.
+    let mut mail_with_archive_modes = store.get().unwrap().settings.mail;
+    mail_with_archive_modes
+        .account_archive_modes
+        .insert(a1.to_string(), super::ArchiveMode::Server);
+    mail_with_archive_modes
+        .account_archive_modes
+        .insert(a2.to_string(), super::ArchiveMode::Local);
+    store
+        .patch(
+            serde_json::from_value::<SettingsPatch>(serde_json::json!({
+                "mail": mail_with_archive_modes,
+                "profiles": {
+                    "profiles": [{
+                        "id": Uuid::new_v4(),
+                        "name": "Mixed",
+                        "color": "#2563eb",
+                        "accountIds": [a1, a3],
+                        "defaultSenderAccountId": a1
+                    }]
+                },
+                "layout": {
+                    "accountOrder": [a1, a2, a3],
+                    "accountGroups": [
+                        { "id": g1, "name": "Work", "color": "#2563eb", "accountIds": [a1] },
+                        { "id": g2, "name": "Personal", "color": null, "accountIds": [a2] }
+                    ],
+                    "accountTreeOrder": [format!("account:{a3}"), format!("group:{g1}"), format!("group:{g2}")]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+    let removed_grouped = store
+        .remove_account_references(&a1.to_string())
+        .unwrap()
+        .unwrap();
+    assert!(removed_grouped.profiles_changed);
+    assert!(removed_grouped.archive_modes_changed);
+    assert!(removed_grouped.account_order_changed);
+    assert!(removed_grouped.account_groups_changed);
+    assert!(
+        !removed_grouped
+            .snapshot
+            .settings
+            .mail
+            .account_archive_modes
+            .contains_key(&a1.to_string())
+    );
+    assert_eq!(
+        removed_grouped
+            .snapshot
+            .settings
+            .mail
+            .account_archive_modes
+            .get(&a2.to_string()),
+        Some(&super::ArchiveMode::Local)
+    );
+    assert_eq!(
+        removed_grouped.snapshot.settings.layout.account_order,
+        vec![a2.to_string(), a3.to_string()]
+    );
+    assert!(
+        removed_grouped.snapshot.settings.layout.account_groups[0]
+            .account_ids
+            .is_empty()
+    );
+    assert_eq!(
+        removed_grouped.snapshot.settings.profiles.profiles[0].account_ids,
+        vec![a3]
+    );
+
+    let removed_flat = store
+        .remove_account_references(&a3.to_string())
+        .unwrap()
+        .unwrap();
+    assert!(removed_flat.account_groups_changed);
+    assert_eq!(
+        removed_flat.snapshot.settings.layout.account_tree_order,
+        vec![format!("group:{g1}"), format!("group:{g2}")]
+    );
+
+    // Malformed saved fields recover only the affected field without marking `recovered = true`.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": {
+                "appearance": { "theme": "dark" },
+                "layout": {
+                    "accountGroups": "corrupt",
+                    "accountTreeOrder": 123
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let recovered = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!recovered.recovered);
+    assert_eq!(recovered.settings.appearance.theme, ThemeMode::Dark);
+    assert!(recovered.settings.layout.account_groups.is_empty());
+    assert!(recovered.settings.layout.account_tree_order.is_empty());
+
+    // Per-element recovery drops only malformed entries while keeping valid sibling groups and tokens.
+    let valid_g1 = serde_json::json!({ "id": g1, "name": "Valid One", "color": "#2563eb", "accountIds": [a1] });
+    let valid_g2 =
+        serde_json::json!({ "id": g2, "name": "Valid Two", "color": null, "accountIds": [a2] });
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": {
+                "appearance": { "theme": "dark" },
+                "layout": {
+                    "accountGroups": [
+                        valid_g1.clone(),
+                        { "id": "not-a-uuid", "name": "Broken" },
+                        { "id": g2, "name": "Extra", "unexpectedField": true },
+                        valid_g2
+                    ],
+                    "accountTreeOrder": [
+                        format!("account:{a3}"),
+                        123,
+                        format!("group:{g2}"),
+                        "corrupt",
+                        format!("group:{g1}")
+                    ]
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let recovered_partial = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!recovered_partial.recovered);
+    assert_eq!(recovered_partial.settings.layout.account_groups.len(), 2);
+    assert_eq!(recovered_partial.settings.layout.account_groups[0].id, g1);
+    assert_eq!(recovered_partial.settings.layout.account_groups[1].id, g2);
+    assert_eq!(
+        recovered_partial.settings.layout.account_tree_order,
+        vec![
+            format!("account:{a3}"),
+            format!("group:{g2}"),
+            format!("group:{g1}"),
+        ]
+    );
+
+    // RPC patch path still strictly rejects any malformed array element sentinel.
+    let bad_group_err = store
+        .patch(
+            serde_json::from_value::<SettingsPatch>(serde_json::json!({
+                "layout": {
+                    "accountGroups": [
+                        valid_g1.clone(),
+                        { "id": "not-a-uuid", "name": "Broken" }
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap_err();
+    assert_eq!(bad_group_err.code, ErrorCode::Validation);
+    assert_eq!(bad_group_err.field.as_deref(), Some("layout.accountGroups"));
+    let bad_order_err = store
+        .patch(
+            serde_json::from_value::<SettingsPatch>(serde_json::json!({
+                "layout": {
+                    "accountGroups": [valid_g1],
+                    "accountTreeOrder": [format!("group:{g1}"), 123]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap_err();
+    assert_eq!(bad_order_err.code, ErrorCode::Validation);
+    assert_eq!(
+        bad_order_err.field.as_deref(),
+        Some("layout.accountTreeOrder")
+    );
+
+    // Idempotency boundary: 1 group + 320 ungrouped accounts must be rejected rather than
+    // persisting 321 entries that break subsequent unrelated settings saves.
+    let overflow_tokens: Vec<String> = (0..320)
+        .map(|_| format!("account:{}", Uuid::new_v4()))
+        .collect();
+    let overflow_err = store
+        .patch(
+            serde_json::from_value::<SettingsPatch>(serde_json::json!({
+                "layout": {
+                    "accountGroups": [{ "id": g1, "name": "One", "accountIds": [] }],
+                    "accountTreeOrder": overflow_tokens
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap_err();
+    assert_eq!(overflow_err.code, ErrorCode::Validation);
+    assert_eq!(
+        overflow_err.field.as_deref(),
+        Some("layout.accountTreeOrder")
+    );
+
+    // 64 groups + 256 ungrouped accounts (320 total) succeeds and stays idempotent.
+    let max_groups: Vec<serde_json::Value> = (0..64)
+        .map(|i| serde_json::json!({ "id": Uuid::new_v4(), "name": format!("G{i}"), "accountIds": [] }))
+        .collect();
+    let max_accounts: Vec<String> = (0..256)
+        .map(|_| format!("account:{}", Uuid::new_v4()))
+        .collect();
+    let max_saved = store
+        .patch(
+            serde_json::from_value::<SettingsPatch>(serde_json::json!({
+                "layout": {
+                    "accountGroups": max_groups,
+                    "accountTreeOrder": max_accounts
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(max_saved.settings.layout.account_groups.len(), 64);
+    assert_eq!(max_saved.settings.layout.account_tree_order.len(), 320);
+    // Subsequent unrelated patch must succeed cleanly.
+    store
+        .patch(
+            serde_json::from_value::<SettingsPatch>(serde_json::json!({
+                "appearance": { "theme": "dark" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+    // Canonical empty-groups rule: clearing accountGroups clears accountTreeOrder to [].
+    let cleared = store
+        .patch(
+            serde_json::from_value::<SettingsPatch>(serde_json::json!({
+                "layout": {
+                    "accountGroups": [],
+                    "accountTreeOrder": [format!("account:{a1}")]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(cleared.settings.layout.account_groups.is_empty());
+    assert!(cleared.settings.layout.account_tree_order.is_empty());
+
+    // First-wins sanitized() recovery: duplicate member across groups and bad color preserve valid groups.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": {
+                "layout": {
+                    "accountGroups": [
+                        { "id": g1, "name": "First", "color": "#2563EB", "accountIds": [a1, a2] },
+                        { "id": g2, "name": "Second", "color": "not-hex", "accountIds": [a1, a3] }
+                    ],
+                    "accountTreeOrder": [format!("group:{g2}"), format!("group:{g1}")]
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let deduped = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!deduped.recovered);
+    assert_eq!(deduped.settings.layout.account_groups.len(), 2);
+    assert_eq!(
+        deduped.settings.layout.account_groups[0].account_ids,
+        vec![a1, a2]
+    );
+    assert_eq!(deduped.settings.layout.account_groups[1].color, None);
+    assert_eq!(
+        deduped.settings.layout.account_groups[1].account_ids,
+        vec![a3]
+    );
+    assert_eq!(
+        deduped.settings.layout.account_tree_order,
+        vec![format!("group:{g2}"), format!("group:{g1}")]
+    );
+}

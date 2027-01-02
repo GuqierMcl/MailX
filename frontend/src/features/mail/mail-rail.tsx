@@ -1,4 +1,4 @@
-import { Fragment, useId, useMemo, useState } from 'react'
+import { Fragment, useEffect, useId, useMemo, useState } from 'react'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
@@ -25,12 +25,15 @@ import {
   UnavailableIcon,
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
-import type { FolderRole } from '@/generated/accounts'
+import type { Account, FolderRole } from '@/generated/accounts'
 import {
+  ContextMenu,
+  ContextMenuContent,
   ContextMenuItem,
   ContextMenuSub,
   ContextMenuSubContent,
   ContextMenuSubTrigger,
+  ContextMenuTrigger,
 } from '@/components/ui/context-menu'
 import {
   DropdownMenu,
@@ -38,17 +41,35 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
+import { accountInitial, accountTextColor } from '@/features/accounts/account-color'
 import { AccountBar } from '@/features/accounts/account-mark'
+import { accountProblem, needsTrust, type AccountProblem } from '@/features/accounts/account-status'
+import { signInNeeded } from '@/features/accounts/sign-in-state'
 import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
-import { buildFolderTree, countedUnread, folderPathLabel, partitionFolderTree, resolveAccountRootEntries, type ArchivedPlacementMap, type FolderNode } from './folder-tree'
+import { errorText } from '@/i18n/errors'
+import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
+import { buildFolderTree, countedUnread, folderPathLabel, loadExpanded, partitionFolderTree, resolveAccountRootEntries, saveExpanded, type ArchivedPlacementMap, type FolderNode } from './folder-tree'
 import { folderLabel, mailboxAccountId, type Mailbox } from './mailbox'
 import { openIntent } from '@/features/outbox/use-compose'
-import { AccountContextMenu } from './account-context-menu'
+import { AccountContextMenu, type AccountGroupContextMenuConfig } from './account-context-menu'
+import {
+  MAX_ACCOUNT_GROUPS,
+  accountGroupStorageKey,
+  moveAccountToGroup,
+  planProviderAutoGroups,
+  resolveAccountTree,
+  setAccountGroupColor,
+  type ResolvedAccountTreeGroup,
+} from './account-groups'
+import { AccountGroupContextMenuItems, type AccountGroupMenuCallbacks } from './account-group-menus'
 import { FolderContextMenu, type MarkAllReadMenuAction } from './folder-context-menu'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { SidebarIcon } from './sidebar-icon'
@@ -84,12 +105,20 @@ function RailCount({ count, tone = 'default' }: { count: number; tone?: 'default
   )
 }
 
-/** A dot on an icon, for junk or an account with unread mail; red for a failed sync. */
-function RailDot({ alert = false }: { alert?: boolean }) {
+/** A dot on an icon, for junk or an account with unread mail; red for stopped, amber for retrying. */
+function RailDot({ alert = false, tone }: { alert?: boolean; tone?: 'default' | 'alert' | 'amber' }) {
+  const effectiveTone = tone ?? (alert ? 'alert' : 'default')
   return (
     <span
       aria-hidden
-      className={cn('pointer-events-none absolute top-0 right-0 size-2 rounded-full ring-2 ring-sidebar', alert ? 'bg-destructive' : 'bg-primary')}
+      className={cn(
+        'pointer-events-none absolute top-0 right-0 size-2 rounded-full ring-2 ring-sidebar',
+        effectiveTone === 'alert'
+          ? 'bg-destructive'
+          : effectiveTone === 'amber'
+            ? 'bg-amber-500 dark:bg-amber-400'
+            : 'bg-primary',
+      )}
     />
   )
 }
@@ -175,11 +204,17 @@ function flatten(nodes: FolderNode[], depth = 0): { node: FolderNode; depth: num
  * 更多 and each account open a menu rather than a tree, so the rail stays one
  * column wide.
  */
-export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, outboxCount, reminders, showBlocked = false, onRefresh, onChangeAccountColor, notificationsEnabled, mutedAccountIds, onToggleAccountMute, onMarkScopeRead, tags = [], sidebar, onUpdateSidebar, onCustomizeSidebar, sidebarMotion = 'full' }: Omit<MailSidebarProps, 'loading'>) {
+export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, outboxCount, reminders, showBlocked = false, onRefresh, allRemoteAccounts: externalAllRemoteAccounts, accountGroups = [], accountTreeOrder = [], onUpdateAccountGroups, onOpenAccountGroupDialog, onGroupAccountsByProvider, onDissolveAccountGroup, onDissolveAllAccountGroups, onChangeAccountColor, notificationsEnabled, mutedAccountIds, onToggleAccountMute, onMarkScopeRead, tags = [], sidebar, onUpdateSidebar, onCustomizeSidebar, sidebarMotion = 'full', loading = false }: Omit<MailSidebarProps, 'loading'> & { loading?: boolean }) {
   useTranslation()
   const { activeMailDrag } = useMailDnd()
   const reducedMotion = usePrefersReducedMotion()
   const motionRoot = useSidebarMotion(reducedMotion || Boolean(activeMailDrag), sidebarMotion)
+  const [expanded, setExpanded] = useState(loadExpanded)
+  useEffect(() => {
+    const syncExpanded = () => setExpanded(loadExpanded())
+    window.addEventListener('mailx:sidebar-expanded', syncExpanded)
+    return () => window.removeEventListener('mailx:sidebar-expanded', syncExpanded)
+  }, [])
   const [prevScopeKey, setPrevScopeKey] = useState(profileScopeKey)
   const [swapPhase, setSwapPhase] = useState<'a' | 'b' | null>(null)
   if (profileScopeKey !== undefined && profileScopeKey !== prevScopeKey) {
@@ -632,136 +667,396 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
         <div data-profile-swap={swapPhase ?? undefined} className={cn(hasScrollingTopIcons && 'mt-2', 'flex flex-col items-stretch gap-1')}>
         {(() => {
           const archivedPlacement: ArchivedPlacementMap = sidebar?.archivedPlacement ?? {}
-          return accounts.filter((account) => account.authentication.kind !== 'local').map((account) => {
-          const own = folders.filter((folder) => folder.accountId === account.id)
-          const tree = buildFolderTree(own)
-          const partitioned = partitionFolderTree(own)
-          const rootEntries = resolveAccountRootEntries(account.id, partitioned.visible, tree, archivedPlacement[account.id])
-          const foldersById = new Map(own.map((folder) => [folder.id, folder]))
-          const unread = partitioned.visible.reduce((total, node) => total + node.unreadWithChildren, 0)
-          const fullUnread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
-          const fullCountsKnown = tree.every((node) => node.countsKnown)
-          const accountArchivedUnread = own
-            .filter((folder) => folder.selectable && folder.role === 'inbox')
-            .reduce((total, folder) => total + folder.archivedUnreadCount, 0)
-          const accountTotalUnread = fullUnread + accountArchivedUnread
-          const failure = Boolean(visibleSyncFailure(syncStates[account.id]))
-          const active = mailboxAccountId(mailbox) === account.id
-          const name = failure ? `${account.displayName} · ${t('mail:mailSyncFailed')}` : withUnread(account.displayName, unread)
-          return (
-            <AccountContextMenu
-              key={account.id}
-              account={account}
-              sync={syncStates[account.id]}
-              onRefresh={onRefresh}
-              onCompose={onCompose}
-              onOpenAccounts={onOpenAccounts}
-              onChangeAccountColor={onChangeAccountColor}
-              notificationsEnabled={notificationsEnabled}
-              mutedAccountIds={mutedAccountIds}
-              onToggleAccountMute={onToggleAccountMute}
-              markAllRead={onMarkScopeRead ? {
-                enabled: own.length > 0 && (!fullCountsKnown || accountTotalUnread > 0),
-                onTrigger: () => onMarkScopeRead({
-                  scope: { kind: 'account', accountId: account.id },
-                  label: account.displayName,
-                  unreadCount: accountTotalUnread,
-                  countsKnown: fullCountsKnown,
-                  alwaysConfirm: true,
-                }),
-              } : undefined}
-            >
-              <div className="relative flex w-full items-center justify-center">
-                <AccountBar color={account.color} className="pointer-events-none absolute top-1/2 left-0 h-[14px] w-[3px] -translate-y-1/2 rounded-l-none rounded-r-full" />
-                <DropdownMenu>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={(
-                        <DropdownMenuTrigger
-                          // An avatar is not a glyph: the account in use stays on the light tint.
-                          render={<button type="button" aria-label={name} data-active={active || undefined} className={cn(railBase, active ? 'bg-sidebar-accent hover:bg-sidebar-accent data-popup-open:bg-sidebar-accent' : railIdle)} />}
-                        />
-                      )}
-                    >
-                      <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} showColorRing={false} className="size-[22px] text-[11px]" />
-                      {(failure || unread > 0) && <RailDot alert={failure} />}
-                    </TooltipTrigger>
-                    <TooltipContent side="right">{name}</TooltipContent>
-                  </Tooltip>
-                  <DropdownMenuContent side="right" align="start" className="max-h-[min(28rem,var(--available-height))] w-56">
-                    <DropdownMenuGroup>
-                      <DropdownMenuLabel className="truncate" title={account.emailAddress}>{account.displayName}</DropdownMenuLabel>
-                      {rootEntries.length === 0 && <div className="px-2 py-1.5 text-xs text-muted-foreground">{t('mail:noFolders')}</div>}
-                      {rootEntries.flatMap((entry) => {
-                        if (entry.kind === 'archived') {
-                          return [(
-                            <MenuRow
-                              key={`${entry.inbox.id}:archived`}
-                              icon={Archive03Icon}
-                              label={t('mail:archivedFolder')}
-                              depth={0}
-                              count={entry.inbox.archivedUnreadCount}
-                              active={mailbox.kind === 'archived' && mailbox.accountId === account.id}
-                              onClick={choose({ kind: 'archived', accountId: account.id })}
-                            />
-                          )]
-                        }
-                        return flatten([entry.node]).flatMap(({ node, depth }) => {
-                          const { folder } = node
-                          const row = (
-                            <MenuRow
-                              key={folder.id}
-                              icon={ROLE_ICONS[folder.role]}
-                              label={folderLabel(folder)}
-                              title={folderPathLabel(folder, foldersById)}
-                              depth={depth}
-                              disabled={!folder.selectable}
-                              count={countedUnread(folder)}
-                              dot={folder.role === 'junk' && folder.selectable && folder.countsKnown && folder.unreadCount > 0}
-                              active={mailbox.kind === 'folder' && mailbox.folder.id === folder.id}
-                              onClick={choose({ kind: 'folder', folder })}
-                            />
-                          )
-                          if (folder.role !== 'inbox' || !folder.selectable) return [row]
-                          const items = [row]
-                          const acctRem = remindersByAccount.get(account.id)
-                          const acctRemTotal = Math.max(folder.snoozedCount ?? 0, (acctRem?.dueCount ?? 0) + (acctRem?.upcomingCount ?? 0))
-                          if (acctRemTotal > 0 || (mailbox.kind === 'snoozed' && mailbox.accountId === account.id)) {
-                            items.push(
-                              <MenuRow
-                                key={`${folder.id}:snoozed`}
-                                icon={Clock01Icon}
-                                label={t('mail:snoozedFolder')}
-                                depth={depth}
-                                count={acctRemTotal}
-                                active={mailbox.kind === 'snoozed' && mailbox.accountId === account.id}
-                                onClick={choose({ kind: 'snoozed', accountId: account.id })}
-                              />,
-                            )
-                          }
-                          if ((folder.setAsideCount ?? 0) > 0 || (mailbox.kind === 'setAside' && mailbox.accountId === account.id)) {
-                            items.push(
-                              <MenuRow
-                                key={`${folder.id}:setAside`}
-                                icon={Bookmark02Icon}
-                                label={t('mail:setAsideFolder')}
-                                depth={depth}
-                                count={folder.setAsideCount ?? 0}
-                                active={mailbox.kind === 'setAside' && mailbox.accountId === account.id}
-                                onClick={choose({ kind: 'setAside', accountId: account.id })}
-                              />,
-                            )
-                          }
-                          return items
-                        })
-                      })}
-                    </DropdownMenuGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-            </AccountContextMenu>
+          const remoteAccounts = accounts.filter((account) => account.authentication.kind !== 'local')
+          if (loading && remoteAccounts.length === 0) {
+            return null
+          }
+          const allRemoteAccounts = (externalAllRemoteAccounts ?? remoteAccounts).filter((account) => account.authentication.kind !== 'local')
+          const isProfileFiltered = Boolean(profileScopeKey && profileScopeKey !== 'all')
+            || Boolean(externalAllRemoteAccounts && allRemoteAccounts.length !== remoteAccounts.length)
+          const visibleAccountIds = isProfileFiltered ? new Set(remoteAccounts.map((account) => account.id)) : null
+          const accountTree = resolveAccountTree({
+            allRemoteAccounts: allRemoteAccounts.length > 0 ? allRemoteAccounts : remoteAccounts,
+            visibleAccountIds,
+            accountGroups,
+            accountTreeOrder,
+          })
+          const visibleGroups = accountTree.visibleNodes
+            .filter((node): node is ResolvedAccountTreeGroup => node.kind === 'group')
+            .map((node) => node.group)
+          const canCreateGroup = accountGroups.length < MAX_ACCOUNT_GROUPS
+          const showAccountGroupControls = Boolean(onUpdateAccountGroups) && (remoteAccounts.length >= 2 || visibleGroups.length > 0)
+          const autoGroupPlan = showAccountGroupControls
+            ? planProviderAutoGroups({ allRemoteAccounts, visibleAccountIds, accountGroups, accountTreeOrder })
+            : null
+          const canAutoGroup = Boolean(autoGroupPlan && autoGroupPlan.newGroups.length > 0)
+
+          const renderFolderRows = (account: Account, rootEntries: ReturnType<typeof resolveAccountRootEntries>, foldersById: Map<string, typeof folders[number]>) => (
+            rootEntries.flatMap((entry) => {
+              if (entry.kind === 'archived') {
+                return [(
+                  <MenuRow
+                    key={`${entry.inbox.id}:archived`}
+                    icon={Archive03Icon}
+                    label={t('mail:archivedFolder')}
+                    depth={0}
+                    count={entry.inbox.archivedUnreadCount}
+                    active={mailbox.kind === 'archived' && mailbox.accountId === account.id}
+                    onClick={choose({ kind: 'archived', accountId: account.id })}
+                  />
+                )]
+              }
+              return flatten([entry.node]).flatMap(({ node, depth }) => {
+                const { folder } = node
+                const row = (
+                  <MenuRow
+                    key={folder.id}
+                    icon={ROLE_ICONS[folder.role]}
+                    label={folderLabel(folder)}
+                    title={folderPathLabel(folder, foldersById)}
+                    depth={depth}
+                    disabled={!folder.selectable}
+                    count={countedUnread(folder)}
+                    dot={folder.role === 'junk' && folder.selectable && folder.countsKnown && folder.unreadCount > 0}
+                    active={mailbox.kind === 'folder' && mailbox.folder.id === folder.id}
+                    onClick={choose({ kind: 'folder', folder })}
+                  />
+                )
+                if (folder.role !== 'inbox' || !folder.selectable) return [row]
+                const items = [row]
+                const acctRem = remindersByAccount.get(account.id)
+                const acctRemTotal = Math.max(folder.snoozedCount ?? 0, (acctRem?.dueCount ?? 0) + (acctRem?.upcomingCount ?? 0))
+                if (acctRemTotal > 0 || (mailbox.kind === 'snoozed' && mailbox.accountId === account.id)) {
+                  items.push(
+                    <MenuRow
+                      key={`${folder.id}:snoozed`}
+                      icon={Clock01Icon}
+                      label={t('mail:snoozedFolder')}
+                      depth={depth}
+                      count={acctRemTotal}
+                      active={mailbox.kind === 'snoozed' && mailbox.accountId === account.id}
+                      onClick={choose({ kind: 'snoozed', accountId: account.id })}
+                    />,
+                  )
+                }
+                if ((folder.setAsideCount ?? 0) > 0 || (mailbox.kind === 'setAside' && mailbox.accountId === account.id)) {
+                  items.push(
+                    <MenuRow
+                      key={`${folder.id}:setAside`}
+                      icon={Bookmark02Icon}
+                      label={t('mail:setAsideFolder')}
+                      depth={depth}
+                      count={folder.setAsideCount ?? 0}
+                      active={mailbox.kind === 'setAside' && mailbox.accountId === account.id}
+                      onClick={choose({ kind: 'setAside', accountId: account.id })}
+                    />,
+                  )
+                }
+                return items
+              })
+            })
           )
-        })
+
+          const renderAccountTile = (account: Account, expandedGroupId?: string) => {
+            const own = folders.filter((folder) => folder.accountId === account.id)
+            const tree = buildFolderTree(own)
+            const partitioned = partitionFolderTree(own)
+            const rootEntries = resolveAccountRootEntries(account.id, partitioned.visible, tree, archivedPlacement[account.id])
+            const foldersById = new Map(own.map((folder) => [folder.id, folder]))
+            const unread = partitioned.visible.reduce((total, node) => total + node.unreadWithChildren, 0)
+            const fullUnread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
+            const fullCountsKnown = tree.every((node) => node.countsKnown)
+            const accountArchivedUnread = own
+              .filter((folder) => folder.selectable && folder.role === 'inbox')
+              .reduce((total, folder) => total + folder.archivedUnreadCount, 0)
+            const accountTotalUnread = fullUnread + accountArchivedUnread
+            const failure = Boolean(visibleSyncFailure(syncStates[account.id]))
+            const active = mailboxAccountId(mailbox) === account.id
+            const name = failure ? `${account.displayName} · ${t('mail:mailSyncFailed')}` : withUnread(account.displayName, unread)
+            const accountGroupMenu: AccountGroupContextMenuConfig | undefined = showAccountGroupControls
+              ? {
+                  groups: accountGroups,
+                  currentGroupId: accountTree.groupByAccountId.get(account.id)?.id ?? null,
+                  canAutoGroup,
+                  canCreateGroup,
+                  onMoveToGroup: (targetAccount, targetGroupId) => {
+                    if (!onUpdateAccountGroups) return
+                    const nextState = moveAccountToGroup({
+                      allRemoteAccounts,
+                      accountGroups,
+                      accountTreeOrder,
+                      accountId: targetAccount.id,
+                      targetGroupId,
+                    })
+                    if (targetGroupId) {
+                      const nextExpanded = new Set(expanded)
+                      nextExpanded.add(accountGroupStorageKey(targetGroupId))
+                      setExpanded(nextExpanded)
+                      saveExpanded(nextExpanded)
+                    }
+                    void onUpdateAccountGroups(nextState)
+                  },
+                  onCreateGroupWithAccount: (targetAccount) => {
+                    onOpenAccountGroupDialog?.({ mode: 'create', initialAccountIds: [targetAccount.id] })
+                  },
+                  onGroupByProvider: () => { onGroupAccountsByProvider?.() },
+                  ...(expandedGroupId ? {
+                    onCollapseCurrentGroup: () => {
+                      const nextExpanded = new Set(expanded)
+                      nextExpanded.delete(accountGroupStorageKey(expandedGroupId))
+                      setExpanded(nextExpanded)
+                      saveExpanded(nextExpanded)
+                    },
+                    onEditCurrentGroup: () => onOpenAccountGroupDialog?.({ mode: 'edit', editingGroupId: expandedGroupId }),
+                    onDissolveCurrentGroup: () => onDissolveAccountGroup?.(expandedGroupId),
+                    ...(visibleGroups.length > 0 && onDissolveAllAccountGroups
+                      ? { onDissolveAllGroups: () => onDissolveAllAccountGroups() }
+                      : {}),
+                  } : {}),
+                }
+              : undefined
+            return (
+              <AccountContextMenu
+                key={account.id}
+                account={account}
+                sync={syncStates[account.id]}
+                onRefresh={onRefresh}
+                onCompose={onCompose}
+                onOpenAccounts={onOpenAccounts}
+                onChangeAccountColor={onChangeAccountColor}
+                accountGroupMenu={accountGroupMenu}
+                notificationsEnabled={notificationsEnabled}
+                mutedAccountIds={mutedAccountIds}
+                onToggleAccountMute={onToggleAccountMute}
+                markAllRead={onMarkScopeRead ? {
+                  enabled: own.length > 0 && (!fullCountsKnown || accountTotalUnread > 0),
+                  onTrigger: () => onMarkScopeRead({
+                    scope: { kind: 'account', accountId: account.id },
+                    label: account.displayName,
+                    unreadCount: accountTotalUnread,
+                    countsKnown: fullCountsKnown,
+                    alwaysConfirm: true,
+                  }),
+                } : undefined}
+              >
+                <div className="relative flex w-full items-center justify-center">
+                  <AccountBar color={account.color} className="pointer-events-none absolute top-1/2 left-0 h-[14px] w-[3px] -translate-y-1/2 rounded-l-none rounded-r-full" />
+                  <DropdownMenu>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={(
+                          <DropdownMenuTrigger
+                            // An avatar is not a glyph: the account in use stays on the light tint.
+                            render={<button type="button" aria-label={name} data-active={active || undefined} className={cn(railBase, active ? 'bg-sidebar-accent hover:bg-sidebar-accent data-popup-open:bg-sidebar-accent' : railIdle)} />}
+                          />
+                        )}
+                      >
+                        <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} showColorRing={false} className="size-[22px] text-[11px]" />
+                        {(failure || unread > 0) && <RailDot alert={failure} />}
+                      </TooltipTrigger>
+                      <TooltipContent side="right">{name}</TooltipContent>
+                    </Tooltip>
+                    <DropdownMenuContent side="right" align="start" className="max-h-[min(28rem,var(--available-height))] w-56">
+                      <DropdownMenuGroup>
+                        <DropdownMenuLabel className="truncate" title={account.emailAddress}>{account.displayName}</DropdownMenuLabel>
+                        {rootEntries.length === 0 && <div className="px-2 py-1.5 text-xs text-muted-foreground">{t('mail:noFolders')}</div>}
+                        {renderFolderRows(account, rootEntries, foldersById)}
+                      </DropdownMenuGroup>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              </AccountContextMenu>
+            )
+          }
+
+          if (accountGroups.length === 0) {
+            return remoteAccounts.map((account) => renderAccountTile(account))
+          }
+
+          return accountTree.visibleNodes.flatMap((node) => {
+            if (node.kind === 'account') return [renderAccountTile(node.account)]
+            const { group, visibleMembers } = node
+            const isExpanded = expanded.has(accountGroupStorageKey(group.id))
+            if (isExpanded && visibleMembers.length > 0) {
+              return visibleMembers.map((member) => renderAccountTile(member, group.id))
+            }
+            const groupUnread = visibleMembers.reduce((sum, member) => {
+              const part = partitionFolderTree(folders.filter((folder) => folder.accountId === member.id))
+              return sum + part.visible.reduce((acc, item) => acc + item.unreadWithChildren, 0)
+            }, 0)
+            const groupFullUnread = visibleMembers.reduce((sum, member) => {
+              const own = folders.filter((folder) => folder.accountId === member.id)
+              const full = buildFolderTree(own)
+              const archivedUnread = own
+                .filter((folder) => folder.selectable && folder.role === 'inbox')
+                .reduce((total, folder) => total + folder.archivedUnreadCount, 0)
+              return sum + full.reduce((acc, item) => acc + item.unreadWithChildren, 0) + archivedUnread
+            }, 0)
+            const groupCountsKnown = visibleMembers.every((member) => (
+              buildFolderTree(folders.filter((folder) => folder.accountId === member.id)).every((item) => item.countsKnown)
+            ))
+            const problemList: Array<{ account: Account; problem: AccountProblem; reason: string }> = []
+            for (const member of visibleMembers) {
+              const sync = syncStates[member.id]
+              const p = accountProblem(member, sync)
+              if (!p) continue
+              const reason = needsTrust(member)
+                ? t('accounts:credentialsNeedConfirmationShort')
+                : signInNeeded(member)
+                  ? t('accounts:oauthNeedsReauthorization')
+                  : sync?.failure
+                    ? errorText(sync.failure)
+                    : p === 'stopped'
+                      ? t('mail:accountGroupProblemStopped')
+                      : t('mail:accountGroupProblemRetrying')
+              problemList.push({ account: member, problem: p, reason })
+            }
+            const highestProblem: AccountProblem | null = problemList.some((item) => item.problem === 'stopped')
+              ? 'stopped'
+              : problemList.some((item) => item.problem === 'retrying')
+                ? 'retrying'
+                : null
+            const selectedAccountId = mailboxAccountId(mailbox)
+            const groupActive = Boolean(selectedAccountId && visibleMembers.some((member) => member.id === selectedAccountId))
+            const groupTooltip = highestProblem
+              ? `${group.name}\n${problemList.map((item) => t('mail:accountGroupProblemLine', { account: item.account.displayName, reason: item.reason })).join('\n')}`
+              : withUnread(group.name, groupUnread)
+            const groupMenuCallbacks: AccountGroupMenuCallbacks = {
+              group,
+              memberCount: visibleMembers.length,
+              syncing: visibleMembers.some((member) => syncStates[member.id]?.phase === 'syncing'),
+              canMarkAllRead: Boolean(onMarkScopeRead) && visibleMembers.length > 0 && (!groupCountsKnown || groupFullUnread > 0),
+              canAutoGroup,
+              canCreateGroup,
+              ...(visibleMembers.length > 0 ? {
+                onExpandGroup: () => {
+                  const nextExpanded = new Set(expanded)
+                  nextExpanded.add(accountGroupStorageKey(group.id))
+                  setExpanded(nextExpanded)
+                  saveExpanded(nextExpanded)
+                },
+              } : {}),
+              onSyncGroup: () => {
+                for (const member of visibleMembers) void onRefresh(member.id).catch(() => undefined)
+              },
+              onMarkAllRead: () => {
+                if (!onMarkScopeRead) return
+                onMarkScopeRead({
+                  scope: { kind: 'accounts', accountIds: visibleMembers.map((member) => member.id) },
+                  label: group.name,
+                  unreadCount: groupFullUnread,
+                  countsKnown: groupCountsKnown,
+                  alwaysConfirm: true,
+                })
+              },
+              onEditGroup: () => onOpenAccountGroupDialog?.({ mode: 'edit', editingGroupId: group.id }),
+              onChangeColor: (nextColor) => {
+                if (!onUpdateAccountGroups) return
+                void onUpdateAccountGroups(setAccountGroupColor({
+                  allRemoteAccounts,
+                  accountGroups,
+                  accountTreeOrder,
+                  groupId: group.id,
+                  color: nextColor,
+                }))
+              },
+              onCreateGroup: () => onOpenAccountGroupDialog?.({ mode: 'create' }),
+              onGroupByProvider: () => onGroupAccountsByProvider?.(),
+              onDissolveGroup: () => onDissolveAccountGroup?.(group.id),
+            }
+            const dotTone = highestProblem === 'stopped' ? 'alert' : highestProblem === 'retrying' ? 'amber' : 'default'
+            return [(
+              <ContextMenu key={`group:${group.id}`}>
+                <ContextMenuTrigger
+                  render={<div className="relative flex w-full items-center justify-center" />}
+                  onContextMenu={(event) => { anchorContextMenuAt(event, event.currentTarget) }}
+                >
+                  <AccountBar
+                    color={group.color ?? null}
+                    className="pointer-events-none absolute top-1/2 left-0 h-[14px] w-[3px] -translate-y-1/2 rounded-l-none rounded-r-full"
+                  />
+                  <DropdownMenu>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={(
+                          <DropdownMenuTrigger
+                            render={(
+                              <button
+                                type="button"
+                                data-slot="rail-account-group"
+                                data-group-id={group.id}
+                                aria-label={groupTooltip}
+                                data-active={groupActive || undefined}
+                                className={cn(railBase, groupActive ? 'bg-sidebar-accent hover:bg-sidebar-accent data-popup-open:bg-sidebar-accent' : railIdle)}
+                              />
+                            )}
+                          />
+                        )}
+                      >
+                        <span
+                          aria-hidden="true"
+                          style={group.color ? { backgroundColor: group.color, color: accountTextColor(group.color) } : undefined}
+                          className={cn(
+                            'relative flex size-[22px] items-center justify-center rounded-md text-[11px] font-semibold ring-1 ring-sidebar-border/70',
+                            !group.color && 'bg-sidebar-accent text-sidebar-foreground',
+                          )}
+                        >
+                          {accountInitial(group.name)}
+                        </span>
+                        {(highestProblem !== null || groupUnread > 0) && (
+                          <RailDot tone={dotTone} />
+                        )}
+                      </TooltipTrigger>
+                      <TooltipContent side="right" className="max-w-72 whitespace-pre-line">{groupTooltip}</TooltipContent>
+                    </Tooltip>
+                    <DropdownMenuContent side="right" align="start" className="max-h-[min(28rem,var(--available-height))] w-56">
+                      <DropdownMenuGroup>
+                        <DropdownMenuLabel className="truncate">{group.name}</DropdownMenuLabel>
+                        {visibleMembers.length === 0 ? (
+                          <div className="px-2 py-1.5 text-xs text-muted-foreground">{t('mail:accountGroupEmptyHint')}</div>
+                        ) : visibleMembers.map((member) => {
+                          const own = folders.filter((folder) => folder.accountId === member.id)
+                          const tree = buildFolderTree(own)
+                          const partitioned = partitionFolderTree(own)
+                          const rootEntries = resolveAccountRootEntries(member.id, partitioned.visible, tree, archivedPlacement[member.id])
+                          const foldersById = new Map(own.map((folder) => [folder.id, folder]))
+                          const memberUnread = partitioned.visible.reduce((total, item) => total + item.unreadWithChildren, 0)
+                          return (
+                            <DropdownMenuSub key={member.id}>
+                              <DropdownMenuSubTrigger>
+                                <AccountAvatar
+                                  accountId={member.id}
+                                  displayName={member.displayName}
+                                  color={member.color}
+                                  providerId={member.providerId}
+                                  useProviderIcon={member.useProviderIcon}
+                                  icon={member.icon}
+                                  showColorRing={false}
+                                  className="size-4 shrink-0 text-[9px]"
+                                />
+                                <span className="min-w-0 flex-1 truncate">{member.displayName}</span>
+                                {memberUnread > 0 && (
+                                  <span className="ml-auto text-xs text-muted-foreground tabular-nums">{memberUnread}</span>
+                                )}
+                              </DropdownMenuSubTrigger>
+                              <DropdownMenuSubContent className="max-h-[min(28rem,var(--available-height))] w-56">
+                                {rootEntries.length === 0
+                                  ? <div className="px-2 py-1.5 text-xs text-muted-foreground">{t('mail:noFolders')}</div>
+                                  : renderFolderRows(member, rootEntries, foldersById)}
+                              </DropdownMenuSubContent>
+                            </DropdownMenuSub>
+                          )
+                        })}
+                      </DropdownMenuGroup>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </ContextMenuTrigger>
+                <ContextMenuContent className="min-w-44">
+                  <AccountGroupContextMenuItems {...groupMenuCallbacks} />
+                </ContextMenuContent>
+              </ContextMenu>
+            )]
+          })
         })()}
         </div>
       </div>

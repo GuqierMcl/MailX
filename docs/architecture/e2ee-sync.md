@@ -59,13 +59,15 @@ Layer 1 所有核心表均已使用稳定 `TEXT` UUID 或自然键（`address` /
 | **联系人与通讯录**（`contacts`） | 开启（老配置缺省继承 `organize`） | `contact_group`、`contact`（`local-default` 本地通讯录）、`contact_aggregation`（`contact_aggregations` 发件人聚合规则与自动聚合豁免）、`contact_suppression`（`contact_suggestion_suppressions` 补全隐藏地址） | 聚合规则与补全隐藏地址均按小写地址 HMAC 做外层 `recordId` 保护隐私 |
 | **分类、标签与自动化规则**（`organize`） | 开启 | `mail_category`（自定义/内置邮件分类与自动规则）、`mail_tag`（标签定义）、`message_tag`（按 `account_id + Message-ID` HMAC 的单封邮件标签绑定）、`sender_rule`（优先/屏蔽/分类覆盖）、`mail_rule`（收件自动化规则） | 邮件级暂存/提醒/待办勾选与本机归档暂不纳入 |
 | **签名与模板**（`composeAssets`） | 开启 | `signature`（`signatures` + `signature_images` 元数据）、`signature_binding`（`account_signatures`、`identity_signatures`）、`signature_reply_binding`、`template`（`templates` + `template_files` 元数据）、`template_binding` | 内嵌图片与模板附件按内容哈希引用（WebDAV/S3 走独立加密 Blob；Gist/Gitee/Git 后端受体积上限约束） |
-| **应用偏好与工作台视图**（`preferences`） | 开启 | `pref_general`（剔除桌面生命周期与路径）、`pref_appearance`、`pref_mail`（剔除离线窗口）、`pref_security`、`pref_compose`、`pref_profiles`、`pref_sidebar`（侧栏导航编排、可移植置顶顺序与账号内虚拟「已归档」排序位置，剔除折叠态）、`pref_alert_rules`（通知静音发件人/账号、通知范围与角标排除账号）、`pref_translation`、`pref_assistant`、`pref_now`（含氛围背景模式与场景）、`pref_ai` | 仅同步跨设备有意义的字段，剔除本机窗口像素宽度、宿主通知/更新开关、MCP 与本地路径 |
+| **应用偏好与工作台视图**（`preferences`） | 开启 | `pref_general`（剔除桌面生命周期与路径）、`pref_appearance`、`pref_mail`（剔除离线窗口）、`pref_security`、`pref_compose`、`pref_profiles`、`pref_account_groups`（侧栏自定义账号分组与顶层混排顺序，剔除本机展开/折叠态）、`pref_sidebar`（侧栏导航编排、可移植置顶顺序与账号内虚拟「已归档」排序位置，剔除折叠态）、`pref_alert_rules`（通知静音发件人/账号、通知范围与角标排除账号）、`pref_translation`、`pref_assistant`、`pref_now`（含氛围背景模式与场景）、`pref_ai` | 仅同步跨设备有意义的字段，剔除本机窗口像素宽度、宿主通知/更新开关、MCP 与本地路径 |
 | **OpenPGP 公钥与加密偏好**（`openpgp`） | 开启 | `openpgp_key`（`openpgp_keys.public_key` 按指纹无损合并）、`openpgp_sender_key`（`openpgp_sender_keys` 个人密钥绑定与默认加密/签名开关） | 仅含公钥与绑定偏好；若目标设备尚未持有对应私钥，`openpgp_sender_key` 暂存 `e2ee_sync_pending` 不误删远端绑定 |
 | **敏感凭据与服务密钥**（`secrets`） | **关闭**（需用户显式开启） | `secret_account`、`secret_identity_smtp`、`secret_ai`、`secret_translation`、`secret_network`（需同时开启网络代理分类）、`secret_openpgp`（OpenPGP 个人私钥，接收设备以新生成的随机 256 位口令重新加密存入本机 `SecretStore`） | **独立于业务记录存储**；不含 OAuth `refresh_token`；关闭该开关的设备既不读取也不写入/删除远端 `secret_*` 记录；「清除云端凭据」发出的 `secret_openpgp` 墓碑不会删除本机已保存的 OpenPGP 私钥 |
 | **网络代理配置**（`networkRoutes`） | **关闭**（需用户显式开启） | `pref_network`（默认网络代理路由设置）及账号/翻译/AI 路由字段 | 始终不同步“同步与备份”自身的专用网络路由 |
 | **离线下载时间范围**（`offlineCache`） | **关闭**（需用户显式开启） | `pref_offline`（全局 `mail.offlineWindow`）、`account_offline`（单账号 `accounts.offline_window` 覆盖） | 默认关闭以免大容量主机配置撑满小容量设备；单文件夹 `keep_offline` 与已缓存正文始终仅保存在本机；`.mailxbak` 本地加密备份默认保留以便换机恢复 |
 
 `pref_profiles` 保存分组定义和固定快捷键 `shortcutSlots`。分组 ID 跨设备不变；邮箱成员和默认发件账号通过账号别名映射到本机账号。已删除或本机尚不存在的邮箱不会出现在本机分组中；默认发件账号不可用时回退到自动选择。云同步保留本机的 `activeProfileId`，仅在所选分组已删除时回到“全部账号”。离线 `.mailxbak` 则会保存选中的分组，恢复时选中仍然存在的分组，否则回到“全部账号”。
+
+`pref_account_groups`（`pref_account_groups:singleton`）独立保存侧栏「邮箱」区的自定义 `accountGroups` 与顶层 `accountTreeOrder`（不混入 `pref_sidebar`，旧版本客户端经 `passthrough_records` 原样加密透传而不会丢失）。同步时经 `account_id_aliases` 将成员与顶层账号键映射到本机账号 UUID，并通过 `StoredAccountGroupsProjection` 保留本机尚未同步到的云端账号成员关系，以免多端编辑互踩丢失；各分组展开 / 折叠状态始终留在本机 `localStorage`，不上传云端。
 
 > **关于 `secret_*` 与配置记录拆分的意义**：若设备 A 开启了“凭据与 API 密钥”，设备 B 关闭了该开关，当设备 B 修改了某账号显示名或 AI 模型列表并触发推送时，由于 `secret_*` 是独立记录，设备 B 只合并并透传远端已有的 `secret_*` 记录（不解密、不改写、不写墓碑），**绝不会把设备 A 同步的加密凭据清空**。仅当用户显式执行“清除远端已同步凭据”操作时，才为 `secret_*` 写入删除墓碑。
 

@@ -1646,6 +1646,8 @@ trustedImageDomains?: Array<string>, };
 
 export type ReadingMode = "split" | "single";
 
+export type AccountGroup = { id: string, name: string, color: string | null, accountIds: string[], };
+
 export type SidebarSettings = {
 /**
  * Item ids fixed in the non-scrolling top header (below Compose).
@@ -1732,11 +1734,19 @@ contextInspectorOpen: boolean,
  */
 accountOrder: Array<string>,
 /**
+ * Custom collapsible account groups in the Mailboxes sidebar section.
+ */
+accountGroups?: Array<AccountGroup>,
+/**
+ * Top-level interleaved order of `group:<uuid>` and ungrouped `account:<uuid>` tokens.
+ */
+accountTreeOrder?: Array<string>,
+/**
  * User placement and ordering of top-level sidebar views.
  */
 sidebar: SidebarSettings, };
 
-export type LayoutSettingsPatch = { navWidth?: number, navCollapsed?: boolean, listWidth?: number, readerCollapsed?: boolean, readingMode?: ReadingMode, assistantWidth?: number, contactsListWidth?: number, contextInspectorOpen?: boolean, accountOrder?: Array<string>, sidebar?: SidebarSettings, };
+export type LayoutSettingsPatch = { navWidth?: number, navCollapsed?: boolean, listWidth?: number, readerCollapsed?: boolean, readingMode?: ReadingMode, assistantWidth?: number, contactsListWidth?: number, contextInspectorOpen?: boolean, accountOrder?: Array<string>, accountGroups?: Array<AccountGroup>, accountTreeOrder?: Array<string>, sidebar?: SidebarSettings, };
 
 export type AttachmentDisplay = "full" | "compact" | "hover";
 

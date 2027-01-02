@@ -6,6 +6,8 @@ import {
   Add01Icon,
   Cancel01Icon,
   Copy01Icon,
+  Folder01Icon,
+  Layers01Icon,
   MailOpen01Icon,
   Notification03Icon,
   NotificationOff03Icon,
@@ -13,11 +15,12 @@ import {
   PencilEdit02Icon,
   RefreshIcon,
   Settings01Icon,
+  Unlink04Icon,
   ViewIcon,
   ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { Account, AccountSyncState } from '@/generated/accounts'
+import type { Account, AccountGroup, AccountSyncState } from '@/generated/accounts'
 import {
   ContextMenuContent,
   ContextMenuItem,
@@ -37,6 +40,20 @@ import { t } from '@/i18n'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
 import type { MarkAllReadMenuAction } from './folder-context-menu'
 
+export type AccountGroupContextMenuConfig = {
+  groups: readonly AccountGroup[]
+  currentGroupId: string | null
+  canAutoGroup: boolean
+  canCreateGroup?: boolean
+  onMoveToGroup: (account: Account, targetGroupId: string | null) => void
+  onCreateGroupWithAccount: (account: Account) => void
+  onGroupByProvider: () => void
+  onCollapseCurrentGroup?: () => void
+  onEditCurrentGroup?: () => void
+  onDissolveCurrentGroup?: () => void
+  onDissolveAllGroups?: () => void
+}
+
 type AccountContextMenuProps = {
   account: Account
   sync: AccountSyncState | undefined
@@ -45,6 +62,7 @@ type AccountContextMenuProps = {
   onCompose: (intent?: OpenIntent) => void
   onOpenAccounts: (accountId?: string) => void
   onChangeAccountColor?: (account: Account, color: string | null) => Promise<void>
+  accountGroupMenu?: AccountGroupContextMenuConfig
   notificationsEnabled?: boolean
   mutedAccountIds?: readonly string[]
   onToggleAccountMute?: (account: Account, muted: boolean) => void
@@ -67,6 +85,7 @@ export function AccountContextMenu({
   onCompose,
   onOpenAccounts,
   onChangeAccountColor,
+  accountGroupMenu,
   notificationsEnabled = true,
   mutedAccountIds,
   onToggleAccountMute,
@@ -167,6 +186,91 @@ export function AccountContextMenu({
                   {t('accounts:noColor')}
                 </ContextMenuRadioItem>
               </ContextMenuRadioGroup>
+            </ContextMenuSubContent>
+          </ContextMenuSub>
+        )}
+        {accountGroupMenu && !isLocalAccount && (
+          <ContextMenuSub>
+            <ContextMenuSubTrigger>
+              <HugeiconsIcon icon={Folder01Icon} />
+              {t('mail:accountGroupSubmenu')}
+            </ContextMenuSubTrigger>
+            <ContextMenuSubContent className="min-w-44">
+              {accountGroupMenu.groups.length > 0 && (
+                <>
+                  <ContextMenuRadioGroup
+                    value={accountGroupMenu.currentGroupId ?? ''}
+                    onValueChange={(value) => {
+                      const target = typeof value === 'string' && value.length > 0 ? value : null
+                      if (target === accountGroupMenu.currentGroupId) return
+                      accountGroupMenu.onMoveToGroup(account, target)
+                    }}
+                  >
+                    {accountGroupMenu.groups.map((group) => (
+                      <ContextMenuRadioItem key={group.id} value={group.id}>
+                        <AccountBar color={group.color ?? null} className="h-3.5 w-[3px]" />
+                        <span className="truncate">{group.name}</span>
+                      </ContextMenuRadioItem>
+                    ))}
+                    <ContextMenuSeparator />
+                    <ContextMenuRadioItem value="">
+                      <HugeiconsIcon icon={Cancel01Icon} className="text-muted-foreground" />
+                      {t('mail:accountGroupUngroupedOption')}
+                    </ContextMenuRadioItem>
+                  </ContextMenuRadioGroup>
+                  <ContextMenuSeparator />
+                </>
+              )}
+              <ContextMenuItem
+                disabled={accountGroupMenu.canCreateGroup === false}
+                onClick={() => accountGroupMenu.onCreateGroupWithAccount(account)}
+              >
+                <HugeiconsIcon icon={Add01Icon} />
+                {t('mail:accountGroupNewWithAccount')}
+              </ContextMenuItem>
+              {accountGroupMenu.currentGroupId !== null && (
+                accountGroupMenu.onCollapseCurrentGroup
+                || accountGroupMenu.onEditCurrentGroup
+                || accountGroupMenu.onDissolveCurrentGroup
+                || accountGroupMenu.onDissolveAllGroups
+              ) && (
+                <>
+                  <ContextMenuSeparator />
+                  {accountGroupMenu.onCollapseCurrentGroup && (
+                    <ContextMenuItem onClick={accountGroupMenu.onCollapseCurrentGroup}>
+                      <HugeiconsIcon icon={Folder01Icon} />
+                      {t('mail:accountGroupCollapseThis')}
+                    </ContextMenuItem>
+                  )}
+                  {accountGroupMenu.onEditCurrentGroup && (
+                    <ContextMenuItem onClick={accountGroupMenu.onEditCurrentGroup}>
+                      <HugeiconsIcon icon={PencilEdit02Icon} />
+                      {t('mail:accountGroupEdit')}
+                    </ContextMenuItem>
+                  )}
+                  {accountGroupMenu.onDissolveCurrentGroup && (
+                    <ContextMenuItem onClick={accountGroupMenu.onDissolveCurrentGroup}>
+                      <HugeiconsIcon icon={Unlink04Icon} />
+                      {t('mail:accountGroupDissolve')}
+                    </ContextMenuItem>
+                  )}
+                  {accountGroupMenu.onDissolveAllGroups && (
+                    <ContextMenuItem onClick={accountGroupMenu.onDissolveAllGroups}>
+                      <HugeiconsIcon icon={Unlink04Icon} />
+                      {t('mail:accountGroupDissolveAll')}
+                    </ContextMenuItem>
+                  )}
+                </>
+              )}
+              {accountGroupMenu.groups.length === 0 && (
+                <ContextMenuItem
+                  disabled={!accountGroupMenu.canAutoGroup}
+                  onClick={accountGroupMenu.onGroupByProvider}
+                >
+                  <HugeiconsIcon icon={Layers01Icon} />
+                  {t('mail:accountGroupByProvider')}
+                </ContextMenuItem>
+              )}
             </ContextMenuSubContent>
           </ContextMenuSub>
         )}

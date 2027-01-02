@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
+  Add01Icon,
   Archive03Icon,
   AtSignIcon,
   Bookmark02Icon,
@@ -163,6 +164,10 @@ export type CommandPaletteProps = {
   tags?: MailTag[]
   profileCommands?: { id: string; title: string; run: () => void; preferExactMatch?: boolean }[]
   syncAccounts?: Account[]
+  /** Account group actions (only rendered when >= 2 accounts or existing groups). */
+  onNewAccountGroup?: () => void
+  onGroupAccountsByProvider?: () => void
+  canAutoGroupAccounts?: boolean
 }
 
 type Entry = { id: string; title: string; keywords?: string; color?: string | null; icon: Parameters<typeof HugeiconsIcon>[0]['icon']; run: () => void; keepOpen?: boolean }
@@ -188,6 +193,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 function PaletteBody({
   client, open, onOpenChange, initialView = 'default', scope, search, now, scopeQuery, sourceIdentity, allScope, allScopeQuery, allSourceIdentity, preferCurrentScope = false, preferredScope, onPreferredScopeChange, accounts, folders,
   onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, categories, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onComposeTo, onComposeToGroup, onOpenContact, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onSetAsideCurrent, onUnsetAsideCurrent, onWatchReplyCurrent, onUnwatchReplyCurrent, remindersTotal, onEditAsNewCurrent, onPrintCurrent, onConnectAi, translation, showBlocked = false, tags = [], profileCommands = [], syncAccounts = accounts,
+  onNewAccountGroup, onGroupAccountsByProvider, canAutoGroupAccounts = false,
 }: CommandPaletteProps) {
   const { i18n } = useTranslation()
   const [text, setText] = useState('')
@@ -664,6 +670,20 @@ function PaletteBody({
     ...updateCommand,
     { id: 'cmd:accounts', title: t('mail:manageAccounts'), keywords: 'account 账号 邮箱', icon: AtSignIcon, run: onOpenAccounts },
     { id: 'cmd:add-account', title: t('mail:addAccount'), keywords: 'account 新增', icon: UserAdd01Icon, run: onAddAccount },
+    ...(onNewAccountGroup ? [{
+      id: 'cmd:new-account-group',
+      title: t('mail:paletteNewAccountGroup'),
+      keywords: 'account group folder 账号分组 新建分组',
+      icon: Add01Icon,
+      run: onNewAccountGroup,
+    }] : []),
+    ...(onGroupAccountsByProvider && canAutoGroupAccounts ? [{
+      id: 'cmd:group-accounts-by-provider',
+      title: t('mail:paletteGroupAccountsByProvider'),
+      keywords: 'account group provider auto 自动分组 服务商 账号分组',
+      icon: Layers01Icon,
+      run: onGroupAccountsByProvider,
+    }] : []),
     ...(['light', 'dark', 'system'] as const).filter((mode) => mode !== theme).map((mode): Entry => ({
       id: `cmd:theme:${mode}`,
       title: t('mail:appearanceCommand', { theme: THEME_LABELS[mode] }),

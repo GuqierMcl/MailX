@@ -22,17 +22,17 @@ use crate::ai::AiSettings;
 use crate::error::{AppError, ErrorCode};
 use crate::secrets::{SecretStore, SecretValue};
 use crate::settings::{
-    AppIcon, AppSettings, AppearanceSettings, ArchiveMode, AssistantMode, AssistantSendMode,
-    AssistantSettings, AttachmentDisplay, AttachmentPosition, CloseBehavior, ComposeOpenMode,
-    ComposeSettings, ConversationDeleteSentPolicy, ConversationMode, GeneralSettings, InboxView,
-    ListDensity, MailProfile, MailSettings, MailTheme, MailboxLabel, NETWORK_PROXY_PASSWORD_SECRET,
-    NetworkSettings, NotificationScope, NowAmbientMode, NowArrangement, NowSettings, OfflineWindow,
-    PreviewLines, ProfilesSettings, QuoteFoldMode, RemoteImagePolicy, SecuritySettings,
-    ServiceRoute, SettingsStore, SidebarFolderStyle, SidebarMotion, SidebarSettings, StartupView,
-    SubjectChangeThreading, SummaryLanguage, SummaryStyle, SwipeAction, SyncInterval, SyncWindow,
-    TagIndicatorStyle, ThemeMode, ThreadExpand, ThreadOrder, TranslationComparisonLayout,
-    TranslationComparisonStyle, TranslationProviderId, TranslationSettings, UpdateSource,
-    WeekStartsOn,
+    AccountGroup, AppIcon, AppSettings, AppearanceSettings, ArchiveMode, AssistantMode,
+    AssistantSendMode, AssistantSettings, AttachmentDisplay, AttachmentPosition, CloseBehavior,
+    ComposeOpenMode, ComposeSettings, ConversationDeleteSentPolicy, ConversationMode,
+    GeneralSettings, InboxView, LayoutSettings, ListDensity, MailProfile, MailSettings, MailTheme,
+    MailboxLabel, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings, NotificationScope,
+    NowAmbientMode, NowArrangement, NowSettings, OfflineWindow, PreviewLines, ProfilesSettings,
+    QuoteFoldMode, RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsStore,
+    SidebarFolderStyle, SidebarMotion, SidebarSettings, StartupView, SubjectChangeThreading,
+    SummaryLanguage, SummaryStyle, SwipeAction, SyncInterval, SyncWindow, TagIndicatorStyle,
+    ThemeMode, ThreadExpand, ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle,
+    TranslationProviderId, TranslationSettings, UpdateSource, WeekStartsOn,
 };
 use crate::storage::bodies::StoredBlob;
 use crate::storage::e2ee_sync::{
@@ -79,8 +79,8 @@ use super::crypto::{
 };
 use super::hlc::HlcTimestamp;
 use super::model::{
-    E2eeMergePreview, E2eeSyncCategories, StoredAiOpaqueProjection, StoredProfilesProjection,
-    SyncDocument, SyncRecordEnvelope, record_kinds,
+    E2eeMergePreview, E2eeSyncCategories, StoredAccountGroupsProjection, StoredAiOpaqueProjection,
+    StoredProfilesProjection, SyncDocument, SyncRecordEnvelope, record_kinds,
 };
 
 pub const CURRENT_SCHEMA_VERSION: u16 = 1;
@@ -1941,6 +1941,9 @@ fn prevalidate_wire_payloads(
                     .normalized()
                     .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
             }
+            record_kinds::ACCOUNT_GROUPS => {
+                decode_account_groups_bytes(plain)?;
+            }
             record_kinds::PREF_AI => {
                 let (parsed, _, _) = decode_synced_ai(plain, current_settings)?;
                 pref_ai = Some(parsed);
@@ -2261,6 +2264,261 @@ fn preserve_unavailable_memberships(
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SyncedAccountGroupsPayload {
+    pub(super) groups: Vec<AccountGroup>,
+    pub(super) tree_order: Vec<String>,
+}
+
+/// Lenient wire representations for `pref_account_groups` so future builds can
+/// add per-group fields without breaking sync on older versions.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct WireAccountGroup {
+    id: Uuid,
+    name: String,
+    color: Option<String>,
+    account_ids: Vec<Uuid>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct WireAccountGroupsPayload {
+    groups: Vec<WireAccountGroup>,
+    tree_order: Vec<String>,
+}
+
+fn account_groups_bytes(state: &SyncedAccountGroupsPayload) -> Result<Vec<u8>, AppError> {
+    serde_json::to_vec(state).map_err(|_| AppError::new(ErrorCode::Internal))
+}
+
+pub(super) fn decode_account_groups_bytes(
+    bytes: &[u8],
+) -> Result<SyncedAccountGroupsPayload, AppError> {
+    let payload: WireAccountGroupsPayload =
+        serde_json::from_slice(bytes).map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+    let layout = LayoutSettings {
+        account_groups: payload
+            .groups
+            .into_iter()
+            .map(|group| AccountGroup {
+                id: group.id,
+                name: group.name,
+                color: group.color,
+                account_ids: group.account_ids,
+            })
+            .collect(),
+        account_tree_order: payload.tree_order,
+        ..LayoutSettings::default()
+    };
+    let groups = layout
+        .normalized_account_groups()
+        .ok_or_else(|| AppError::new(ErrorCode::SyncCorruptData))?;
+    let tree_order = layout
+        .normalized_account_tree_order(&groups)
+        .ok_or_else(|| AppError::new(ErrorCode::SyncCorruptData))?;
+    Ok(SyncedAccountGroupsPayload { groups, tree_order })
+}
+
+fn remap_account_groups(
+    state: SyncedAccountGroupsPayload,
+    mut resolve: impl FnMut(Uuid) -> Option<Uuid>,
+) -> SyncedAccountGroupsPayload {
+    let max_members = crate::settings::MAX_ACCOUNT_ORDER;
+    let max_tree = crate::settings::MAX_ACCOUNT_TREE_ORDER;
+    let mut seen_members = HashSet::new();
+    let mut groups =
+        Vec::with_capacity(state.groups.len().min(crate::settings::MAX_ACCOUNT_GROUPS));
+    for mut group in state.groups {
+        if groups.len() >= crate::settings::MAX_ACCOUNT_GROUPS {
+            break;
+        }
+        let mut next_ids = Vec::with_capacity(group.account_ids.len());
+        for raw_id in group.account_ids {
+            if seen_members.len() >= max_members {
+                break;
+            }
+            if let Some(mapped) = resolve(raw_id)
+                && seen_members.insert(mapped)
+            {
+                next_ids.push(mapped);
+            }
+        }
+        group.account_ids = next_ids;
+        groups.push(group);
+    }
+    if groups.is_empty() {
+        return SyncedAccountGroupsPayload {
+            groups,
+            tree_order: Vec::new(),
+        };
+    }
+    let valid_group_ids: HashSet<Uuid> = groups.iter().map(|g| g.id).collect();
+    let max_accounts = max_members.min(max_tree.saturating_sub(groups.len()));
+    let mut seen_tokens = HashSet::new();
+    let mut tree_order = Vec::with_capacity(state.tree_order.len().min(max_tree));
+    let mut account_count = 0usize;
+    for token in state.tree_order {
+        if tree_order.len() >= max_tree {
+            break;
+        }
+        if let Some(rest) = token.strip_prefix("group:") {
+            if let Ok(gid) = Uuid::parse_str(rest)
+                && valid_group_ids.contains(&gid)
+            {
+                let canonical = format!("group:{gid}");
+                if seen_tokens.insert(canonical.clone()) {
+                    tree_order.push(canonical);
+                }
+            }
+        } else if let Some(rest) = token.strip_prefix("account:")
+            && account_count < max_accounts
+            && let Ok(raw_id) = Uuid::parse_str(rest)
+            && let Some(mapped) = resolve(raw_id)
+            && !seen_members.contains(&mapped)
+        {
+            let canonical = format!("account:{mapped}");
+            if seen_tokens.insert(canonical.clone()) {
+                account_count += 1;
+                tree_order.push(canonical);
+            }
+        }
+    }
+    for group in &groups {
+        if tree_order.len() >= max_tree {
+            break;
+        }
+        let token = format!("group:{}", group.id);
+        if seen_tokens.insert(token.clone()) {
+            tree_order.push(token);
+        }
+    }
+    SyncedAccountGroupsPayload { groups, tree_order }
+}
+
+fn portable_account_groups(
+    groups: &[AccountGroup],
+    tree_order: &[String],
+    mailboxes: &HashMap<Uuid, bool>,
+    account_aliases: &BTreeMap<String, String>,
+    tombstoned_accounts: &HashSet<String>,
+) -> SyncedAccountGroupsPayload {
+    remap_account_groups(
+        SyncedAccountGroupsPayload {
+            groups: groups.to_vec(),
+            tree_order: tree_order.to_vec(),
+        },
+        |id| {
+            if !mailboxes.contains_key(&id) {
+                return None;
+            }
+            let id_text = id.to_string();
+            let vault_id = account_aliases.get(&id_text).unwrap_or(&id_text);
+            if tombstoned_accounts.contains(vault_id) {
+                return None;
+            }
+            Uuid::parse_str(vault_id).ok()
+        },
+    )
+}
+
+fn insert_preserving_relative_order<T: Eq + Clone>(
+    target: &mut Vec<T>,
+    reference: &[T],
+    idx: usize,
+    value: T,
+) {
+    for prev in reference[..idx].iter().rev() {
+        if let Some(pos) = target.iter().position(|item| item == prev) {
+            target.insert(pos + 1, value);
+            return;
+        }
+    }
+    for next in &reference[idx + 1..] {
+        if let Some(pos) = target.iter().position(|item| item == next) {
+            target.insert(pos, value);
+            return;
+        }
+    }
+    target.push(value);
+}
+
+pub(super) fn preserve_unavailable_account_groups(
+    portable: &mut SyncedAccountGroupsPayload,
+    remote: SyncedAccountGroupsPayload,
+    known_mailboxes: &HashSet<String>,
+    tombstoned_accounts: &HashSet<String>,
+    previous_projection: Option<&StoredAccountGroupsProjection>,
+) {
+    if portable.groups.is_empty() {
+        portable.tree_order.clear();
+        return;
+    }
+    let max_members = crate::settings::MAX_ACCOUNT_ORDER;
+    let max_tree = crate::settings::MAX_ACCOUNT_TREE_ORDER;
+    let unavailable = |account_id: Uuid| {
+        let id = account_id.to_string();
+        !tombstoned_accounts.contains(&id)
+            && (!known_mailboxes.contains(&id)
+                || previous_projection.is_some_and(|projection| {
+                    projection.unavailable_accounts.contains(&account_id)
+                }))
+    };
+    let mut claimed: HashSet<Uuid> = portable
+        .groups
+        .iter()
+        .flat_map(|g| g.account_ids.iter().copied())
+        .collect();
+    let remote_by_id: HashMap<_, _> = remote.groups.into_iter().map(|g| (g.id, g)).collect();
+    for group in &mut portable.groups {
+        let Some(remote_group) = remote_by_id.get(&group.id) else {
+            continue;
+        };
+        for (idx, &member_id) in remote_group.account_ids.iter().enumerate() {
+            if claimed.len() >= max_members {
+                break;
+            }
+            if unavailable(member_id) && claimed.insert(member_id) {
+                insert_preserving_relative_order(
+                    &mut group.account_ids,
+                    &remote_group.account_ids,
+                    idx,
+                    member_id,
+                );
+            }
+        }
+    }
+    let max_accounts = max_members.min(max_tree.saturating_sub(portable.groups.len()));
+    let mut account_count = portable
+        .tree_order
+        .iter()
+        .filter(|token| token.starts_with("account:"))
+        .count();
+    let mut seen_tokens: HashSet<String> = portable.tree_order.iter().cloned().collect();
+    for (idx, token) in remote.tree_order.iter().enumerate() {
+        if portable.tree_order.len() >= max_tree || account_count >= max_accounts {
+            break;
+        }
+        if let Some(rest) = token.strip_prefix("account:")
+            && let Ok(account_id) = Uuid::parse_str(rest)
+            && unavailable(account_id)
+            && !claimed.contains(&account_id)
+        {
+            let canonical = format!("account:{account_id}");
+            if seen_tokens.insert(canonical.clone()) {
+                account_count += 1;
+                insert_preserving_relative_order(
+                    &mut portable.tree_order,
+                    &remote.tree_order,
+                    idx,
+                    canonical,
+                );
+            }
+        }
+    }
+}
+
 fn apply_manifest_account_status(
     tombstones: &mut HashSet<String>,
     records: Option<&BTreeMap<String, SyncRecordEnvelope>>,
@@ -2545,6 +2803,20 @@ pub(super) fn collect_local_records(
     let previous_profile_projection = state_row
         .config
         .profiles_projection
+        .as_ref()
+        .filter(|projection| projection.vault_id == vault_id);
+    let remote_account_groups = transfer
+        .manifest()
+        .and_then(|records| records.get(record_kinds::ACCOUNT_GROUPS_KEY))
+        .filter(|env| {
+            env.kind == record_kinds::ACCOUNT_GROUPS
+                && env.schema_version <= CURRENT_SCHEMA_VERSION
+                && !env.deleted
+        });
+    let mut account_groups_for_publication = None;
+    let previous_account_groups_projection = state_row
+        .config
+        .account_groups_projection
         .as_ref()
         .filter(|projection| projection.vault_id == vault_id);
 
@@ -3205,6 +3477,80 @@ pub(super) fn collect_local_records(
                 ));
             }
 
+            if matches!(transfer, ProfileTransfer::Backup)
+                || !s.layout.account_groups.is_empty()
+                || !s.layout.account_tree_order.is_empty()
+                || existing_rows
+                    .get(record_kinds::ACCOUNT_GROUPS_KEY)
+                    .is_some_and(|row| !row.deleted)
+            {
+                let mailboxes = profile_mailboxes(service)?;
+                let portable = portable_account_groups(
+                    &s.layout.account_groups,
+                    &s.layout.account_tree_order,
+                    &mailboxes,
+                    account_aliases,
+                    &remotely_tombstoned_accounts,
+                );
+                let projected_bytes = account_groups_bytes(&portable)?;
+                if matches!(transfer, ProfileTransfer::Cloud(_))
+                    && let Some(env) = remote_account_groups
+                    && let Some(row) = existing_rows.get(record_kinds::ACCOUNT_GROUPS_KEY)
+                    && !row.deleted
+                    && (row.dirty
+                        || row.hlc != env.hlc
+                        || row.payload_hash.as_deref()
+                            != Some(sha256_hex(&projected_bytes).as_str()))
+                {
+                    let mut tombstones: HashSet<_> = existing_rows
+                        .values()
+                        .filter(|r| r.kind == record_kinds::ACCOUNT && r.deleted)
+                        .map(|r| r.record_id.clone())
+                        .collect();
+                    if let Some(projection) = previous_account_groups_projection {
+                        tombstones.extend(projection.retired_accounts.iter().map(Uuid::to_string));
+                    }
+                    apply_manifest_account_status(&mut tombstones, transfer.manifest());
+                    tombstones.extend(
+                        existing_rows
+                            .values()
+                            .filter(|r| r.kind == record_kinds::ACCOUNT && r.deleted && r.dirty)
+                            .map(|r| r.record_id.clone()),
+                    );
+                    let known_mailboxes = mailboxes
+                        .keys()
+                        .map(|id| map_account_id(&id.to_string()))
+                        .collect();
+                    let incoming = decrypt_record(
+                        dek,
+                        vault_id,
+                        record_kinds::ACCOUNT_GROUPS_KEY,
+                        &env.kind,
+                        &env.id,
+                        &env.hlc,
+                        false,
+                        env.schema_version,
+                        &env.nonce_b64,
+                        &env.ciphertext_b64,
+                    )
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    let mut merged = portable.clone();
+                    preserve_unavailable_account_groups(
+                        &mut merged,
+                        decode_account_groups_bytes(&incoming)?,
+                        &known_mailboxes,
+                        &tombstones,
+                        previous_account_groups_projection,
+                    );
+                    account_groups_for_publication = Some(account_groups_bytes(&merged)?);
+                }
+                plain_entries.push((
+                    record_kinds::ACCOUNT_GROUPS.to_owned(),
+                    "singleton".to_owned(),
+                    projected_bytes,
+                ));
+            }
+
             for kind in [
                 record_kinds::PREF_GENERAL,
                 record_kinds::PREF_APPEARANCE,
@@ -3507,6 +3853,9 @@ pub(super) fn collect_local_records(
             && (kind != record_kinds::PREF_PROFILES
                 || profiles_for_publication.is_none()
                 || remote_profiles.is_some())
+            && (kind != record_kinds::ACCOUNT_GROUPS
+                || account_groups_for_publication.is_none()
+                || remote_account_groups.is_some())
             && let Some(row) = existing_rows.get(&record_key)
             && !row.dirty
             && let Some(remote_env) = transfer.manifest().and_then(|m| m.get(&record_key))
@@ -3566,10 +3915,15 @@ pub(super) fn collect_local_records(
             }
         };
 
-        let outgoing = (kind == record_kinds::PREF_PROFILES)
-            .then_some(profiles_for_publication.as_deref())
-            .flatten()
-            .unwrap_or(&plaintext);
+        let outgoing = if kind == record_kinds::PREF_PROFILES {
+            profiles_for_publication.as_deref().unwrap_or(&plaintext)
+        } else if kind == record_kinds::ACCOUNT_GROUPS {
+            account_groups_for_publication
+                .as_deref()
+                .unwrap_or(&plaintext)
+        } else {
+            &plaintext
+        };
         let (nonce_b64, ciphertext_b64) = encrypt_record(
             dek,
             vault_id,
@@ -4046,6 +4400,20 @@ fn apply_remote_winners_inner(
                 ProfilesSettings::default()
             } else {
                 decode_profile_bytes(plain)?
+            };
+            Ok::<_, AppError>((key, env, state))
+        })
+        .transpose()?;
+    let incoming_account_groups = decrypted
+        .iter()
+        .find(|(key, env, _)| {
+            key == record_kinds::ACCOUNT_GROUPS_KEY && env.kind == record_kinds::ACCOUNT_GROUPS
+        })
+        .map(|(key, env, plain)| {
+            let state = if env.deleted {
+                SyncedAccountGroupsPayload::default()
+            } else {
+                decode_account_groups_bytes(plain)?
             };
             Ok::<_, AppError>((key, env, state))
         })
@@ -5085,8 +5453,8 @@ fn apply_remote_winners_inner(
                 report.applied_records += 1;
                 continue;
             }
-            // Persist this tracking row only after the settings write succeeds.
-            record_kinds::PREF_PROFILES => continue,
+            // Persist these tracking rows only after the settings write succeeds.
+            record_kinds::PREF_PROFILES | record_kinds::ACCOUNT_GROUPS => continue,
             record_kinds::PREF_AI if !env.deleted => {
                 let (parsed, opaque, ai_opaque) = decode_synced_ai(plain, &current_settings)?;
                 pref_ai = Some(parsed);
@@ -5368,9 +5736,75 @@ fn apply_remote_winners_inner(
         ));
     }
 
+    let mut account_groups_tracking = None;
+    let mut pref_account_groups = None;
+    if let Some((key, env, incoming)) = incoming_account_groups {
+        let mailboxes = profile_mailboxes(service)?;
+        let mut tombstones = HashSet::new();
+        if matches!(transfer, ProfileTransfer::Cloud(_)) {
+            let state = service.storage().ensure_e2ee_sync_state()?;
+            tombstones.extend(
+                service
+                    .storage()
+                    .list_e2ee_sync_records()?
+                    .into_iter()
+                    .filter(|row| row.kind == record_kinds::ACCOUNT && row.deleted && !row.dirty)
+                    .map(|row| row.record_id),
+            );
+            if let Some(projection) = state
+                .config
+                .account_groups_projection
+                .filter(|p| p.vault_id == vault_id)
+            {
+                tombstones.extend(projection.retired_accounts.iter().map(Uuid::to_string));
+            }
+            apply_manifest_account_status(&mut tombstones, transfer.manifest());
+        }
+        let mut unavailable_accounts = BTreeSet::new();
+        let mut retired_accounts = BTreeSet::new();
+        let mapped = remap_account_groups(incoming, |id| {
+            let id_text = id.to_string();
+            if tombstones.contains(&id_text) {
+                retired_accounts.insert(id);
+                return None;
+            }
+            let local_id = if let Some(local_id) = account_id_remap.get(&id_text) {
+                Uuid::parse_str(local_id).ok()?
+            } else {
+                id
+            };
+            if !mailboxes.contains_key(&local_id) {
+                unavailable_accounts.insert(id);
+                return None;
+            }
+            Some(local_id)
+        });
+        let current_layout = settings.get()?.settings.layout;
+        let payload_hash = sha256_hex(&account_groups_bytes(&portable_account_groups(
+            &mapped.groups,
+            &mapped.tree_order,
+            &mailboxes,
+            account_aliases,
+            &tombstones,
+        ))?);
+        if mapped.groups != current_layout.account_groups
+            || mapped.tree_order != current_layout.account_tree_order
+        {
+            pref_account_groups = Some(mapped);
+        }
+        account_groups_tracking = Some((
+            key,
+            env,
+            payload_hash,
+            unavailable_accounts,
+            retired_accounts,
+        ));
+    }
+
     // Apply all preference groups atomically to SettingsStore (preserves local-only fields).
     let applied_network = pref_network.clone();
     let profiles_changed = pref_profiles.is_some();
+    let account_groups_changed = pref_account_groups.is_some();
     let any_pref = pref_general.is_some()
         || pref_appearance.is_some()
         || pref_mail.is_some()
@@ -5380,6 +5814,7 @@ fn apply_remote_winners_inner(
         || pref_assistant.is_some()
         || pref_now.is_some()
         || profiles_changed
+        || account_groups_changed
         || pref_ai.is_some()
         || pref_network.is_some()
         || pref_offline.is_some()
@@ -5459,6 +5894,10 @@ fn apply_remote_winners_inner(
                     v.active_profile_id = app.profiles.active_profile_id;
                 }
                 app.profiles = v;
+            }
+            if let Some(v) = pref_account_groups {
+                app.layout.account_groups = v.groups;
+                app.layout.account_tree_order = v.tree_order;
             }
             if let Some(mut v) = pref_ai {
                 if !sync_routes {
@@ -5708,6 +6147,39 @@ fn apply_remote_winners_inner(
             })?;
         report.applied_keys.insert(key.clone());
         report.applied_records += u32::from(profiles_changed);
+    }
+
+    if let Some((key, env, payload_hash, unavailable_accounts, retired_accounts)) =
+        account_groups_tracking
+    {
+        if matches!(transfer, ProfileTransfer::Cloud(_)) {
+            let projection = (!unavailable_accounts.is_empty() || !retired_accounts.is_empty())
+                .then(|| StoredAccountGroupsProjection {
+                    vault_id: vault_id.to_owned(),
+                    unavailable_accounts,
+                    retired_accounts,
+                });
+            let mut state = service.storage().ensure_e2ee_sync_state()?;
+            if state.config.account_groups_projection != projection {
+                state.config.account_groups_projection = projection;
+                service.storage().save_e2ee_sync_state(&state)?;
+            }
+        }
+        service.storage().delete_e2ee_pending(key)?;
+        service
+            .storage()
+            .upsert_e2ee_sync_record(&E2eeSyncRecordRow {
+                record_key: key.clone(),
+                kind: env.kind.clone(),
+                record_id: env.id.clone(),
+                hlc: env.hlc.clone(),
+                deleted: env.deleted,
+                deleted_at_ms: env.deleted_at_ms,
+                dirty: false,
+                payload_hash: (!env.deleted).then_some(payload_hash),
+            })?;
+        report.applied_keys.insert(key.clone());
+        report.applied_records += u32::from(account_groups_changed);
     }
 
     Ok(report)
