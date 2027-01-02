@@ -503,7 +503,7 @@ export function OfflineStoragePane({
           <DialogContent>
             <DialogHeader>
               <DialogTitle>{t('settings:offlineStorageClearConfirmTitle')}</DialogTitle>
-              <DialogDescription>{t('settings:offlineStorageClearConfirmDescription')}</DialogDescription>
+              <DialogDescription>{t('settings:offlineStorageClearConfirmDescription')} {t('mail:movePinsKept')}</DialogDescription>
             </DialogHeader>
             {problem != null && <ErrorNotice message={t('settings:offlineStorageClearFailed')} detail={errorText(problem)} />}
             <DialogFooter>

@@ -41,6 +41,7 @@ type AccountContextMenuProps = {
   account: Account
   sync: AccountSyncState | undefined
   onRefresh: (accountId: string) => Promise<void>
+  onMoveHistory?: () => void
   onCompose: (intent?: OpenIntent) => void
   onOpenAccounts: (accountId?: string) => void
   onChangeAccountColor?: (account: Account, color: string | null) => Promise<void>
@@ -62,6 +63,7 @@ export function AccountContextMenu({
   account,
   sync,
   onRefresh,
+  onMoveHistory,
   onCompose,
   onOpenAccounts,
   onChangeAccountColor,
@@ -98,6 +100,12 @@ export function AccountContextMenu({
           <HugeiconsIcon icon={RefreshIcon} className={syncing ? 'animate-spin motion-reduce:animate-none' : undefined} />
           {syncing ? t('mail:accountMenu.syncing') : t('mail:accountMenu.syncNow')}
         </ContextMenuItem>
+        {onMoveHistory && !isLocalAccount && !('pop3' in account) && (
+          <ContextMenuItem onClick={onMoveHistory}>
+            <HugeiconsIcon icon={MailOpen01Icon} />
+            {t('mail:moveHistory')}
+          </ContextMenuItem>
+        )}
         {markAllRead && (
           <ContextMenuItem disabled={!markAllRead.enabled} onClick={markAllRead.onTrigger}>
             <HugeiconsIcon icon={MailOpen01Icon} />

@@ -27,7 +27,7 @@ import { toast } from '@/components/ui/toast'
 import { usePanelRef, type PanelImperativeHandle } from 'react-resizable-panels'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { cachedAppearance } from '@/lib/appearance'
-import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
+import { clientFailure, clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { composeKeys, contactKeys, identityKeys, mailKeys, markMailStaleAfterSync, rereadMailAfterSync, tagKeys } from '@/lib/query-client'
 import { beginSettingsResync } from '@/lib/settings-cache'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
@@ -104,6 +104,7 @@ import { extractSenderDomain, isPublicMailboxDomain, nextCategoryColor } from '.
 import type { SplitInboxTabValue } from './split-inbox-bar'
 import { useMailCategories } from './use-mail-categories'
 import { useItemSelection } from './use-item-selection'
+import { useCancelStaleTargets, useMailTargets } from './use-mail-targets'
 import { rowMembers, SELECTION_LIMIT, useListSelection } from './use-list-selection'
 import { subjectMembers } from './subject-group'
 import { selectionAvailability, useSelectionActions } from './use-selection-actions'
@@ -1449,8 +1450,29 @@ export function Workbench({ client }: { client: MailxClient }) {
     () => [...new Map((pages ?? []).flatMap((page) => page.items).map((email) => [email.id, email])).values()],
     [pages],
   )
-  // Picking messages: any change of mailbox, search or filter starts over.
-  const selection = useListSelection(emails, JSON.stringify([activeMailbox.kind, listKey]))
+  const scope = JSON.stringify([activeMailbox.kind, listKey])
+  const failure = clientFailure(list.error)
+  const groupingChanged = Boolean(pages?.length && !list.isPlaceholderData && failure.code === 'validation' && failure.field === 'cursorGrouping')
+  // Keep the invalidation on the cached page. Preview and flag patches can
+  // clear the query error without supplying a new first page, even offscreen.
+  const first = pages?.[0]
+  const suspended = groupingChanged || Boolean(first && 'regrouping' in first && first.regrouping)
+  const selection = useListSelection(emails, scope, suspended)
+  const captureTargets = useMailTargets(scope, suspended, emails, selection.items)
+  const regroupedView = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (regroupedView.current !== scope || (list.isSuccess && (pages?.length ?? 0) > 1)) {
+      regroupedView.current = null
+    }
+    if (!groupingChanged || list.isFetching || !first) return
+    // Only a network read can replace this page. Never append to it, even
+    // after the automatic retry has already been spent.
+    queryClient.setQueryData(listKey, { pages: [{ ...first, regrouping: true }], pageParams: [null] })
+    if (!regroupedView.current) {
+      regroupedView.current = scope
+      void listRefetch()
+    }
+  }, [first, groupingChanged, list.isFetching, list.isSuccess, listKey, listRefetch, pages, queryClient, scope])
   const selecting = mailView && selection.active
   const listedDrafts = selectedAccountId ? visibleDrafts?.filter((draft) => draft.accountId === selectedAccountId) : visibleDrafts
   const listedOutbox = selectedAccountId ? visibleOutbox?.filter((item) => item.accountId === selectedAccountId) : visibleOutbox
@@ -1833,9 +1855,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     setRemoveLocalChoice(null)
     if (choice) removeLocalCopy(choice.email, choice.settle)
   }, [removeLocalChoice, removeLocalCopy, setRemoveLocalChoice])
-  const deleteEmail = useDeleteEmail(client, folders, letGo)
-  const moveEmail = useMoveEmail(client, folders, letGo)
-  const saveLocal = useSaveToLocal(client)
+  useCancelStaleTargets(removeLocalChoice, (r) => [r.email.id], captureTargets, cancelRemoveLocal)
+  const deleteEmail = useDeleteEmail(client, folders, letGo, captureTargets)
+  const moveEmail = useMoveEmail(client, folders, letGo, captureTargets)
+  const saveLocal = useSaveToLocal(client, captureTargets)
   const [expandedThreadMessages, setExpandedThreadMessages] = useState<EmailSummary[] | null>(null)
   const { printMessages } = usePrintEmail({
     client,
@@ -1960,6 +1983,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     isWatching: boolean
     initialMode: 'presets' | 'custom'
   } | null>(null)
+  useCancelStaleTargets(snoozeDialog, (r) => r.emailIds, captureTargets, () => setSnoozeDialog(null))
+  useCancelStaleTargets(watchReplyDialog, (r) => r.emailIds, captureTargets, () => setWatchReplyDialog(null))
   const handleSnoozeOne = useCallback((email: EmailSummary, until: Date) => {
     void snoozeAction.snooze([email.id], until, {
       onSuccess: () => {
@@ -2250,6 +2275,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     setPendingConversationDelete(null)
     pending.externalSettle?.({ done: [], failed: pending.cancelIds })
   }, [pendingConversationDelete])
+  useCancelStaleTargets(pendingConversationDelete, (r) => [...r.cancelIds, ...r.sentTargets.map((item) => item.id)], captureTargets, handleConversationDeleteCancel)
   const handleConversationDeleteConfirm = useCallback((choice: DeleteConversationChoice) => {
     const pending = pendingConversationDelete
     if (!pending) return
@@ -2495,6 +2521,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     settle(ok ? { done: ids, failed: [] } : { done: [], failed: ids })
   }, [globalSearchActive, hideOpened, setAsideAction, setAsideView])
   const [tagPickerIds, setTagPickerIds] = useState<string[] | null>(null)
+  useCancelStaleTargets(tagPickerIds, (ids) => ids, captureTargets, () => setTagPickerIds(null))
   const toggleTagForIds = useCallback(async (emailIds: string[], tagId: string, attach: boolean, partial = false) => {
     if (emailIds.length === 0) return
     await mailTags.setEmailTags({
@@ -2509,14 +2536,16 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [activeTagId, globalSearchActive, mailTags, selection, tagView])
   const createAndApplyTagForIds = useCallback(async (emailIds: string[], name: string, color: string, partial = false) => {
     if (emailIds.length === 0) return
+    const valid = captureTargets(emailIds)
     const created = await mailTags.createTag({ name, color })
+    if (!valid()) return
     await mailTags.setEmailTags({
       emailIds,
       addTagIds: [created.id],
       removeTagIds: [],
     }, partial)
     selection.updateTags(emailIds, created.id, true)
-  }, [mailTags, selection])
+  }, [captureTargets, mailTags, selection])
   const tagPickerTargets = useMemo<TagTarget[]>(() => {
     if (!tagPickerIds || tagPickerIds.length === 0) return []
     const byId = new Map<string, readonly string[] | undefined>()
@@ -2742,7 +2771,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         if (failed) break
       }
     } catch (error) {
-      toast.error(t('mail:selectAllFailed'), { description: errorText(error) })
+      toast.error(t('mail:selectAllFailed'), { description: clientFailure(error).field === 'cursorGrouping' ? t('mail:groupingChanged') : errorText(error) })
     } finally {
       subjectActionBusy.current = false
       void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
@@ -2913,7 +2942,9 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [escapeGoesBack])
 
   const loadMore = () => {
-    if (list.hasNextPage && !list.isFetching) void list.fetchNextPage()
+    if (list.isFetching) return
+    if (suspended) void listRefetch()
+    else if (list.hasNextPage) void list.fetchNextPage()
   }
   const folderRequest = olderRequest?.folderId === folderId ? olderRequest : null
   const handleLoadOlder = useCallback(async () => {
@@ -5518,11 +5549,11 @@ export function Workbench({ client }: { client: MailxClient }) {
               syncStatus={folderSyncStatus(scopedFolders, currentSyncStates, pages?.at(-1)?.coverage.windowCapped ?? false)}
               localFolderRole={localFolderRole}
               emptyProfile={(globalSearchActive ? profileAccountIds : workspaceAccountIds)?.length === 0}
-              hasMore={list.hasNextPage}
+              hasMore={suspended || list.hasNextPage}
               loadingMore={list.isFetchingNextPage}
               refreshing={list.isFetching && !list.isFetchingNextPage}
-              stale={list.isPlaceholderData}
-              loadMoreError={list.isFetchNextPageError ? errorText(list.error) : null}
+              stale={list.isPlaceholderData || suspended}
+              loadMoreError={suspended ? t('mail:groupingChanged') : list.isFetchNextPageError ? errorText(list.error) : null}
               error={listLoadError}
               filter={effectiveFilter}
               search={queryText}
@@ -5699,7 +5730,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onPrint={(email) => void printMessages([email])}
               onRespond={(email, kind, intent) => void compose.respond(email.id, kind, intent)}
               onLoadMore={loadMore}
-              selection={selection}
+              selection={suspended ? undefined : selection}
               selectionActions={selectionActions}
               emptyFolderAction={!globalSearchActive && activeMailbox.kind === 'folder' && !contactView && activeMailbox.folder.selectable && (activeMailbox.folder.role === 'trash' || activeMailbox.folder.role === 'junk') && (activeMailbox.folder.origin === 'local' || canManageRemoteFolders(accounts.find((account) => account.id === activeMailbox.folder.accountId))) ? {
                 label: activeMailbox.folder.role === 'junk' ? t('mail:folderEmptyJunk') : t('mail:folderEmptyTrash'),
@@ -6039,7 +6070,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         onCancel={handleConversationDeleteCancel}
         onConfirm={handleConversationDeleteConfirm}
       />
-      <MoveToFolderDialog
+      {moveEmail.picker.request && <MoveToFolderDialog
         {...moveEmail.picker}
         folders={folders}
         ability={moveAbilityOf(moveEmail.picker.request?.items.find((item) => !item.localOnly)?.accountId ?? '')}
@@ -6065,7 +6096,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         })()}
         // `V` set the reader to advance; a cancelled picker moved nothing.
         onCancel={() => { advanceAfter.current = null; moveEmail.picker.onCancel() }}
-      />
+      />}
       {emptyingFolder && (
         <EmptyFolderDialog
           open

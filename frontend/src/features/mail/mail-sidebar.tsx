@@ -139,6 +139,7 @@ import { formatFullTime } from './format'
 import { useManualSync } from './use-manual-sync'
 import { removeAsUser } from './own-removals'
 import { openIntent } from '@/features/outbox/use-compose'
+import { MoveRecoveryDialog } from './move-recovery-dialog'
 import { AccountContextMenu } from './account-context-menu'
 import { FolderContextMenu, type MarkAllReadMenuAction } from './folder-context-menu'
 import { SidebarIcon } from './sidebar-icon'
@@ -401,6 +402,8 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
     setPrevScopeKey(profileScopeKey)
     setSwapPhase((current) => (current === 'a' ? 'b' : 'a'))
   }
+  const [historyId, setHistoryId] = useState<string | null>(null)
+  const historyAccount = accounts.find((a) => a.id === historyId)
   const [creatingLocalFolder, setCreatingLocalFolder] = useState(false)
   const [creatingLocalParent, setCreatingLocalParent] = useState<Folder | null>(null)
   const [creatingRemoteFolder, setCreatingRemoteFolder] = useState<{ account: Account; parent: Folder | null } | null>(null)
@@ -2003,6 +2006,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                       onRefresh={onRefresh}
                       onCompose={onCompose}
                       onOpenAccounts={onOpenAccounts}
+                      onMoveHistory={client ? () => setHistoryId(account.id) : undefined}
                       onChangeAccountColor={onChangeAccountColor}
                       notificationsEnabled={notificationsEnabled}
                       mutedAccountIds={mutedAccountIds}
@@ -2485,6 +2489,8 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {client && historyAccount && <MoveRecoveryDialog key={historyAccount.mailboxSourceId} client={client} account={historyAccount}
+        folders={folders} onClose={() => setHistoryId(null)} />}
       {client && transferRequest && (
         <FolderTransferDialog
           key={`${transferRequest.kind}:${transferRequest.folder.id}`}
@@ -3105,6 +3111,7 @@ function RemoteAccountItem({
   onRefresh,
   onCompose,
   onOpenAccounts,
+  onMoveHistory,
   onChangeAccountColor,
   notificationsEnabled,
   mutedAccountIds,
@@ -3137,6 +3144,7 @@ function RemoteAccountItem({
   onRefresh: (accountId: string) => Promise<void>
   onCompose: MailSidebarProps['onCompose']
   onOpenAccounts: MailSidebarProps['onOpenAccounts']
+  onMoveHistory?: () => void
   onChangeAccountColor?: MailSidebarProps['onChangeAccountColor']
   notificationsEnabled?: boolean
   mutedAccountIds?: readonly string[]
@@ -3235,6 +3243,7 @@ function RemoteAccountItem({
             onRefresh={onRefresh}
             onCompose={onCompose}
             onOpenAccounts={onOpenAccounts}
+            onMoveHistory={onMoveHistory}
             onChangeAccountColor={onChangeAccountColor}
             notificationsEnabled={notificationsEnabled}
             mutedAccountIds={mutedAccountIds}
@@ -3315,6 +3324,7 @@ function RemoteAccountItem({
           onRefresh={onRefresh}
           onCompose={onCompose}
           onOpenAccounts={onOpenAccounts}
+          onMoveHistory={onMoveHistory}
           onChangeAccountColor={onChangeAccountColor}
           notificationsEnabled={notificationsEnabled}
           mutedAccountIds={mutedAccountIds}

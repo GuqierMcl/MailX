@@ -7,6 +7,7 @@ import { toast } from '@/components/ui/toast'
 import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { forgetUserRemovals, removeAsUser } from './own-removals'
+import { useCancelStaleTargets, type CaptureTargets } from './use-mail-targets'
 import { SELECTION_LIMIT } from './use-list-selection'
 
 /**
@@ -44,7 +45,7 @@ function undoTimeout(undoUntil: string) {
  * of the returned deletion passes, and the toast stays up until then.
  * `onHidden` runs once an email is hidden, so the reader can let go of it.
  */
-export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden: (email: { id: string }) => void) {
+export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden: (email: { id: string }) => void, capture?: CaptureTargets) {
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState<Confirming | null>(null)
   const latest = useRef({ folders, onHidden })
@@ -79,6 +80,7 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
   }, [client, refresh])
 
   const run = useCallback(async (email: Pick<SelectedEmail, 'id' | 'accountId' | 'folderId'>, confirmed: boolean, settle?: BatchSettle) => {
+    const valid = capture?.([email.id])
     try {
       const deletion = await removeAsUser(client, ({ id }) => id === email.id, () => client.deleteEmails([email.id], confirmed))
       latest.current.onHidden(email)
@@ -91,13 +93,14 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
     } catch (error) {
       // The folder list was out of date; ask now rather than fail.
       if (error instanceof MailxClientError && error.failure.code === 'confirmationRequired' && !confirmed) {
+        if (valid && !valid()) return settle?.({ done: [], failed: [email.id] })
         setConfirming({ kind: 'one', email, settle })
         return
       }
       toast.error(t('mail:deleteFailed'), { description: errorText(error) })
       settle?.({ done: [], failed: [email.id] })
     }
-  }, [client, refresh, undo])
+  }, [capture, client, refresh, undo])
 
   const request = useCallback((email: Pick<SelectedEmail, 'id' | 'accountId' | 'folderId'>, settle?: BatchSettle) => {
     if (deletesForGood(email, latest.current.folders)) setConfirming({ kind: 'one', email, settle })
@@ -108,6 +111,7 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
   // undo), while local-only sent copies are never sent to `deleteEmails` and
   // are removed via `removeLocalCopy` after the user confirms.
   const runBatch = useCallback(async (items: SelectedEmail[], confirmed: boolean, settle: BatchSettle) => {
+    const valid = capture?.(items.map((item) => item.id))
     const capped = items.slice(0, SELECTION_LIMIT)
     const left = items.slice(SELECTION_LIMIT).map((item) => item.id)
     const serverIds = capped.filter((item) => !item.localOnly).map((item) => item.id)
@@ -128,6 +132,7 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
         serverSkipped = serverDeletion.skippedIds
       } catch (error) {
         if (error instanceof MailxClientError && error.failure.code === 'confirmationRequired' && !confirmed) {
+          if (valid && !valid()) return settle({ done: [], failed: items.map((item) => item.id) })
           setConfirming({ kind: 'batch', items, permanent: localIds.length, settle })
           return
         }
@@ -185,7 +190,7 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
       toast.info(t('mail:batchRemovedLocalCopies', { count: localDone.length }))
     }
     settle({ done, failed })
-  }, [client, refresh, undo])
+  }, [capture, client, refresh, undo])
 
   /** Deletes the selected messages, asking once first if any of them would be deleted for good. */
   const requestBatch = useCallback((items: SelectedEmail[], settle: BatchSettle) => {
@@ -227,6 +232,7 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
       else if (pending) void runBatch(pending.items, true, pending.settle)
     },
   }
+  useCancelStaleTargets(confirming, (c) => c.kind === 'batch' ? c.items.map((item) => item.id) : [c.email.id], capture, confirmation.onCancel)
   return { request, requestBatch, runConfirmed, confirmation }
 }
 

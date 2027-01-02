@@ -7,6 +7,7 @@ import { toast } from '@/components/ui/toast'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { forgetUserRemovals, removeAsUser } from './own-removals'
+import { useCancelStaleTargets, type CaptureTargets } from './use-mail-targets'
 import type { SaveToLocalRequest } from './save-to-local-dialog'
 
 const MAX_UNDO_TOAST_MS = 60_000
@@ -21,9 +22,11 @@ function undoTimeout(undoUntil: string) {
  * refreshing after the copies land, and offering the undo of an optional
  * deletion of the originals. See `SaveToLocalDialog`.
  */
-export function useSaveToLocal(client: MailxClient) {
+export function useSaveToLocal(client: MailxClient, capture?: CaptureTargets) {
   const queryClient = useQueryClient()
   const [request, setRequest] = useState<SaveToLocalRequest | null>(null)
+
+  useCancelStaleTargets(request, (r) => r.emailIds, capture, () => setRequest(null))
 
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
@@ -44,7 +47,12 @@ export function useSaveToLocal(client: MailxClient) {
 
   const finish = useCallback((save: LocalFolderSave) => {
     refresh()
-    toast.success(t('mail:savedToLocal', { count: save.copiedIds.length }), save.deletion ? {
+    const title = t('mail:savedToLocal', { count: save.copiedIds.length })
+    if (save.deletionFailed) {
+      toast.error(title, { description: t('mail:savedToLocalDeleteFailed') })
+      return
+    }
+    toast.success(title, save.deletion ? {
       timeout: undoTimeout(save.deletion.undoUntil),
       description: t('mail:savedToLocalDeleting'),
       action: { label: t('mail:undo'), onClick: () => void undoDelete(save.deletion!.batchId) },
@@ -71,7 +79,7 @@ export function useSaveToLocal(client: MailxClient) {
     /** Directly saves copies to a chosen local folder (used by drag-and-drop). */
     saveTo,
     onSaved: (save: LocalFolderSave) => {
-      setRequest(null)
+      setRequest((active) => active === request ? null : active)
       finish(save)
     },
     onCancel: () => setRequest(null),

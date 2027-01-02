@@ -6,6 +6,7 @@ import { exampleAccount, exampleFolderSyncState, exampleSyncState, testClient } 
 import { Toaster } from '@/components/ui/toast'
 import { expandAccount } from '@/test/sidebar'
 import { withTitleBar } from '@/test/title-bar'
+import { MailxClientError } from '@/lib/mailx-client'
 import { Workbench } from './workbench'
 
 const account = exampleAccount({ displayName: '工作邮箱' })
@@ -331,6 +332,26 @@ describe('subject rows in a sender rule', () => {
     await screen.findByRole('heading', { level: 1, name: subject })
     await userEvent.keyboard('{Escape}')
     await screen.findByRole('button', { name: /Alice · Order shipped/ })
+  })
+
+  it('rejects the entire subject action when regrouping interrupts collection', async () => {
+    const client = testClient([account])
+    client.listFolders.mockResolvedValue([inbox])
+    const subject = 'Weekly report'
+    const first = email('first', alice, { isRead: false, subject })
+    const group = { ...first, senderGroup: { address: alice.address, senderName: alice.name, subject, total: 501, unread: 501 } }
+    client.listEmails.mockImplementation(async (query) => {
+      if (!query.exactSubject) return page([group])
+      if (query.cursor) throw new MailxClientError({ code: 'validation', field: 'cursorGrouping', message: 'changed' })
+      return { ...page([first]), nextCursor: 'more' }
+    })
+    client.selectEmails.mockResolvedValue({ items: [], truncated: true })
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+    await screen.findByRole('button', { name: /Alice · Weekly report/ })
+    fireEvent.contextMenu(groupRow())
+    await userEvent.click(await screen.findByRole('menuitem', { name: '将此主题全部标为已读' }))
+    expect((await screen.findAllByText(/邮件分组已变化/)).length).toBeGreaterThan(0)
+    expect(client.setFlags).not.toHaveBeenCalled()
   })
 
   it('selects only this scoped subject for a group read, including batches beyond 500', async () => {

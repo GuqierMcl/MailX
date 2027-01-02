@@ -25,7 +25,7 @@ type Props = {
   initialError?: ClientFailure | null
   submitLabel: string
   submittingLabel: string
-  onSubmit(connection: ConnectionInput, draft: AccountDraft): Promise<void> | void
+  onSubmit(connection: ConnectionInput, draft: AccountDraft): Promise<void | false> | void
   onBusyChange(busy: boolean): void
   onDirtyChange(dirty: boolean): void
   onBack?(): void
@@ -227,7 +227,7 @@ export function EwsConnectionForm({ client, account, initialDraft: resume, initi
     test.current?.abort()
     const submitted = current
     setDraft(clearSecrets)
-    try { await onSubmit(connection, submitted); onDirtyChange(false) }
+    try { if (await onSubmit(connection, submitted) !== false) onDirtyChange(false) }
     catch (cause) { if (alive.current) reportFailure('save', cause) }
     finally { submission.current = false; if (alive.current) { setSaving(false); onBusyChange(false) } }
   }

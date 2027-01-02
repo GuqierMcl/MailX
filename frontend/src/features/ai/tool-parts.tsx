@@ -64,22 +64,17 @@ async function runSingleUndo(client: MailxClient, undo: SingleToolUndo) {
     return
   }
   if (undo.type === 'tags') {
-    const groups = new Map<string, { addTagIds: string[]; removeTagIds: string[]; emailIds: string[] }>()
+    const groups = new Map<string, { addTagIds: string[]; removeTagIds: string[]; emailIds: string[]; undoVersion?: string }>()
     for (const item of undo.restore) {
       const addTagIds = [...item.addTagIds].sort()
       const removeTagIds = [...item.removeTagIds].sort()
-      const key = `${addTagIds.join(',')}|${removeTagIds.join(',')}`
-      const group = groups.get(key) ?? { addTagIds, removeTagIds, emailIds: [] }
+      const key = `${item.undoVersion ?? ''}|${addTagIds.join(',')}|${removeTagIds.join(',')}`
+      const group = groups.get(key) ?? { addTagIds, removeTagIds, emailIds: [], undoVersion: item.undoVersion }
       group.emailIds.push(item.emailId)
       groups.set(key, group)
     }
     await Promise.all(
-      [...groups.values()].map((group) =>
-        client.setEmailTags(
-          { emailIds: group.emailIds, addTagIds: group.addTagIds, removeTagIds: group.removeTagIds },
-          true,
-        ),
-      ),
+      [...groups.values()].map((group) => client.setEmailTags(group, true)),
     )
     return
   }

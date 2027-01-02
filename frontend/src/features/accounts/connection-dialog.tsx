@@ -1,11 +1,17 @@
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
-import type { Account } from '@/generated/accounts'
+import { useEffect, useRef, useState } from 'react'
+import { moveImpact } from '@/features/mail/move-history'
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import type { Account, ConnectionInput } from '@/generated/accounts'
 import { Delayed } from '@/components/ui/delayed'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { SettingsLoadError, SettingsPage } from '@/features/settings/settings-layout'
-import type { MailxClient } from '@/lib/mailx-client'
+import { clientFailure, type MailxClient } from '@/lib/mailx-client'
 import { ConnectionForm } from './connection-form'
 import { EwsConnectionForm } from './ews-connection-form'
 import { Pop3ConnectionForm } from './pop3-connection-form'
@@ -29,6 +35,43 @@ export function ConnectionDialog({ client, accountId, onClose, onSaved }: Connec
   useTranslation()
   const guard = useLeaveGuard()
   const { account, error, version, reload } = useAccount(client, accountId)
+  const [warning, setWarning] = useState<{ accountId: string; count: number; moves: Awaited<ReturnType<typeof moveImpact>> } | null>(null)
+  const pending = useRef<((confirmed: boolean) => void) | null>(null)
+  const generation = useRef(0)
+  useEffect(() => () => {
+    generation.current++
+    pending.current?.(false)
+    pending.current = null
+    setWarning(null)
+  }, [accountId, client])
+
+  function decide(confirmed: boolean) {
+    pending.current?.(confirmed)
+    pending.current = null
+    setWarning(null)
+  }
+
+  async function save(connection: ConnectionInput): Promise<void | false> {
+    if (!account) return false
+    const current = generation.current
+    const request = { accountId: account.id, expectedRevision: account.revision, connection }
+    let saved: Account
+    try {
+      saved = await client.updateConnection(request)
+    } catch (error) {
+      const failure = clientFailure(error)
+      if (failure.code !== 'authoritativeDestroyConfirmationRequired') throw error
+      const moves = await moveImpact(client, account.id)
+      if (generation.current !== current) return false
+      const confirmed = await new Promise<boolean>((resolve) => {
+        pending.current = resolve
+        setWarning({ accountId: account.id, count: failure.affectedCount ?? 0, moves })
+      })
+      if (!confirmed || generation.current !== current) return false
+      saved = await client.updateConnection({ ...request, confirmAuthoritativeDestroy: true })
+    }
+    if (generation.current === current) onSaved(saved)
+  }
 
   return (
     <>
@@ -57,10 +100,7 @@ export function ConnectionDialog({ client, accountId, onClose, onSaved }: Connec
               <EwsConnectionForm key={version} client={client} account={account}
                 submitLabel={t('accounts:saveAndReconnect')} submittingLabel={t('accounts:savingEllipsis')}
                 onBusyChange={guard.setBusy} onDirtyChange={guard.setDirty} onReload={() => { guard.setDirty(false); void reload() }}
-                onSubmit={async (connection) => {
-                  const saved = await client.updateConnection({ accountId: account.id, expectedRevision: account.revision, connection })
-                  onSaved(saved)
-                }} />
+                onSubmit={save} />
             ) : 'pop3' in account ? (
               <Pop3ConnectionForm key={version} client={client} account={account}
                 submitLabel={t('accounts:saveAndReconnect')} submittingLabel={t('accounts:savingEllipsis')}
@@ -92,15 +132,27 @@ export function ConnectionDialog({ client, accountId, onClose, onSaved }: Connec
                   guard.setDirty(false)
                   void reload()
                 }}
-                onSubmit={async (connection) => {
-                  const saved = await client.updateConnection({ accountId: account.id, expectedRevision: account.revision, connection })
-                  onSaved(saved)
-                }}
+                onSubmit={save}
               />
             )}
           </div>
         </DialogContent>
       </Dialog>
+      {warning && warning.accountId === accountId && <AlertDialog open onOpenChange={(open) => { if (!open) decide(false) }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('mail:moveConfirmSource')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('mail:moveDestroy', { count: warning.count })}
+              {warning.moves.remaining > 0 && <span className="mt-2 block">{t('mail:moveImpact', warning.moves)}</span>}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('accounts:continueEditing')}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => decide(true)}>{t('accounts:saveAndReconnect')}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>}
       {guard.confirm}
     </>
   )
