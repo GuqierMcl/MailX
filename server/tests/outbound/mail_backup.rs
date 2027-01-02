@@ -10,7 +10,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 const DOWNLOAD: &str = "/api/v1/mail-backups/download";
-const JOBS: &str = "/api/v1/attachment-exports/jobs";
+
 async fn rpc(h: &Harness, s: &Session, cmd: &str, body: Value) -> Value {
     let r = h.send(s.post(&format!("/api/v1/rpc/{cmd}"), body)).await;
     let status = r.status();
@@ -123,106 +123,184 @@ async fn open(h: &Harness, s: &Session, other: &Session, copy: &Value) -> (Strin
     assert_eq!(file["fileName"], "invoice.txt", "{grant}");
     (path, file["index"].clone())
 }
-async fn transfer(
-    h: &Harness,
-    s: &Session,
-    root: &std::path::Path,
-    copy: &Value,
-    index: &Value,
-    expired: &Value,
-) -> String {
-    let dir = h
-        .auth_data(s.post(
-            "/api/v1/attachment-exports/directories",
-            json!({"name":"archive","parent":""}),
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod attachment_export {
+    use super::*;
+    use std::path::Path;
+
+    const JOBS: &str = "/api/v1/attachment-exports/jobs";
+
+    pub(super) async fn transfer(
+        h: &Harness,
+        s: &Session,
+        root: &Path,
+        copy: &Value,
+        index: &Value,
+        expired: &Value,
+    ) -> String {
+        let dir = h
+            .auth_data(s.post(
+                "/api/v1/attachment-exports/directories",
+                json!({"name":"archive","parent":""}),
+            ))
+            .await;
+        let req = |key: &Value| json!({"requestId":Uuid::new_v4(),"revision":1,"emailId":key["copyId"],"attachmentIds":[format!("backup:{index}")],"backup":key});
+        assert_ne!(
+            h.send(s.post(JOBS, req(copy))).await.status(),
+            StatusCode::OK
+        );
+        h.auth_data(write(
+            "PATCH",
+            "/api/v1/attachment-exports/settings",
+            s,
+            Some(&s.csrf),
+            json!({"revision":0,"enabled":true,"folder":dir["id"],"independent":false}),
         ))
         .await;
-    let req = |key: &Value| json!({"requestId":Uuid::new_v4(),"revision":1,"emailId":key["copyId"],"attachmentIds":[format!("backup:{index}")],"backup":key});
-    assert_ne!(
-        h.send(s.post(JOBS, req(copy))).await.status(),
-        StatusCode::OK
-    );
-    h.auth_data(write(
-        "PATCH",
-        "/api/v1/attachment-exports/settings",
-        s,
-        Some(&s.csrf),
-        json!({"revision":0,"enabled":true,"folder":dir["id"],"independent":false}),
-    ))
-    .await;
-    assert_ne!(
-        h.send(s.post(JOBS, req(expired))).await.status(),
-        StatusCode::OK
-    );
-    let input = req(copy);
-    let job = h.auth_data(s.post(JOBS, input.clone())).await;
-    assert_eq!(job, h.auth_data(s.post(JOBS, input.clone())).await);
-    let mut changed = input;
-    changed["backup"] = expired.clone();
-    assert_eq!(
-        h.send(s.post(JOBS, changed)).await.status(),
-        StatusCode::CONFLICT
-    );
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let result = h
-                .auth_data(get(
-                    &format!("{JOBS}/{}", job["id"].as_str().unwrap()),
-                    Some(s),
-                ))
-                .await;
-            match result["items"][0]["status"].as_str() {
-                Some("done") => break,
-                Some("failed") => panic!("{result}"),
-                _ => tokio::time::sleep(Duration::from_millis(20)).await,
+        assert_ne!(
+            h.send(s.post(JOBS, req(expired))).await.status(),
+            StatusCode::OK
+        );
+        let input = req(copy);
+        let job = h.auth_data(s.post(JOBS, input.clone())).await;
+        assert_eq!(job, h.auth_data(s.post(JOBS, input.clone())).await);
+        let mut changed = input;
+        changed["backup"] = expired.clone();
+        assert_eq!(
+            h.send(s.post(JOBS, changed)).await.status(),
+            StatusCode::CONFLICT
+        );
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let result = h
+                    .auth_data(get(
+                        &format!("{JOBS}/{}", job["id"].as_str().unwrap()),
+                        Some(s),
+                    ))
+                    .await;
+                match result["items"][0]["status"].as_str() {
+                    Some("done") => break,
+                    Some("failed") => panic!("{result}"),
+                    _ => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
             }
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        std::fs::read(root.join("archive/invoice.txt")).unwrap(),
-        b"data"
-    );
-    job["id"].as_str().unwrap().to_owned()
-}
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read(root.join("archive/invoice.txt")).unwrap(),
+            b"data"
+        );
+        job["id"].as_str().unwrap().to_owned()
+    }
 
-// Simulate a process exit immediately after publication. An expired source
-// prevents a fresh read but must never replace the published file.
-fn interrupt_publication(path: &std::path::Path, job: &str, expired: &Value) -> String {
-    let mut db = rusqlite::Connection::open(path.join("auth/instance.sqlite3")).unwrap();
-    let tx = db.transaction().unwrap();
-    let (journal, location): (String, i64) = tx
-        .query_row(
-            "SELECT json_object('temp',?1,'parent',l.parent,'name',l.name,'kind',l.kind,
-        'stamp',json_object('size',f.size,'digest',f.digest,'identity',l.identity)),l.id
-        FROM attachment_export_locations l JOIN attachment_export_files f ON l.file=f.id
-        JOIN attachment_export_items i ON i.location=l.id WHERE i.job=?2",
-            rusqlite::params![format!(".mailx-{}", Uuid::new_v4()), job],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+    // Simulate a process exit immediately after publication. An expired source
+    // prevents a fresh read but must never replace the published file.
+    fn interrupt_publication(path: &Path, job: &str, expired: &Value) -> String {
+        let mut db = rusqlite::Connection::open(path.join("auth/instance.sqlite3")).unwrap();
+        let tx = db.transaction().unwrap();
+        let (journal, location): (String, i64) = tx
+            .query_row(
+                "SELECT json_object('temp',?1,'parent',l.parent,'name',l.name,'kind',l.kind,
+            'stamp',json_object('size',f.size,'digest',f.digest,'identity',l.identity)),l.id
+            FROM attachment_export_locations l JOIN attachment_export_files f ON l.file=f.id
+            JOIN attachment_export_items i ON i.location=l.id WHERE i.job=?2",
+                rusqlite::params![format!(".mailx-{}", Uuid::new_v4()), job],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        tx.execute("UPDATE attachment_export_items SET status='running',location=NULL,kind=NULL,name=NULL,pending=?1 WHERE job=?2",[&journal,job]).unwrap();
+        tx.execute(
+            "DELETE FROM attachment_export_locations WHERE id=?1",
+            [location],
         )
         .unwrap();
-    tx.execute("UPDATE attachment_export_items SET status='running',location=NULL,kind=NULL,name=NULL,pending=?1 WHERE job=?2",[&journal,job]).unwrap();
-    tx.execute(
-        "DELETE FROM attachment_export_locations WHERE id=?1",
-        [location],
-    )
-    .unwrap();
-    tx.execute(
-        "UPDATE attachment_export_jobs SET finished=NULL WHERE id=?1",
-        [job],
-    )
-    .unwrap();
-    tx.execute(
-        "UPDATE attachment_export_backups SET copy_ref=?1 WHERE job=?2",
-        [&expired.to_string(), job],
-    )
-    .unwrap();
-    tx.commit().unwrap();
-    serde_json::from_str::<Value>(&journal).unwrap()["temp"]
-        .as_str()
-        .unwrap()
-        .to_owned()
+        tx.execute(
+            "UPDATE attachment_export_jobs SET finished=NULL WHERE id=?1",
+            [job],
+        )
+        .unwrap();
+        tx.execute(
+            "UPDATE attachment_export_backups SET copy_ref=?1 WHERE job=?2",
+            [&expired.to_string(), job],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        serde_json::from_str::<Value>(&journal).unwrap()["temp"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    pub(super) async fn verify_recovery(
+        h: Harness,
+        session: &Session,
+        root: &Path,
+        job: &str,
+        expired: &Value,
+    ) {
+        let (data, config) = h.stop().await;
+        interrupt_publication(data.path(), job, expired);
+        let h = Harness::open(data, config);
+        wait_for_ready(&h.app).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let result = h
+                    .auth_data(get(&format!("{JOBS}/{job}"), Some(session)))
+                    .await;
+                match result["items"][0]["status"].as_str() {
+                    Some("done") => break,
+                    Some("failed") => panic!("{result}"),
+                    _ => tokio::time::sleep(Duration::from_millis(30)).await,
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read_dir(root.join("archive")).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read(root.join("archive/invoice.txt")).unwrap(),
+            b"data"
+        );
+        // The same expired reference must not publish a file if the crash was
+        // before the rename. Preserve the stamp and inode from the first recovery.
+        let (data, config) = h.stop().await;
+        let temp = interrupt_publication(data.path(), job, expired);
+        let archive = root.join("archive");
+        std::fs::rename(archive.join("invoice.txt"), archive.join(temp)).unwrap();
+        let h = Harness::open(data, config);
+        wait_for_ready(&h.app).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let result = h
+                    .auth_data(get(&format!("{JOBS}/{job}"), Some(session)))
+                    .await;
+                let item = &result["items"][0];
+                match item["status"].as_str() {
+                    Some("failed") => {
+                        assert_eq!(item["error"], "changed", "{result}");
+                        break;
+                    }
+                    Some("done") => panic!("published expired backup: {result}"),
+                    _ => tokio::time::sleep(Duration::from_millis(30)).await,
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let (data, _) = h.stop().await;
+        assert_eq!(std::fs::read_dir(archive).unwrap().count(), 0);
+        let db = rusqlite::Connection::open(data.path().join("auth/instance.sqlite3")).unwrap();
+        assert!(
+            db.query_row(
+                "SELECT pending IS NULL FROM attachment_export_items WHERE job=?",
+                [job],
+                |row| row.get::<_, bool>(0)
+            )
+            .unwrap()
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
@@ -349,7 +427,8 @@ async fn mail_backup_survives_removal_and_revokes_body_and_streams_per_session()
     let (key, query) = history(&h, &s, &folder, true).await;
     let (doc, index) = open(&h, &s, &second, &key).await;
     let (other, _) = open(&h, &second, &s, &key).await;
-    let job = transfer(&h, &s, root.path(), &key, &index, &old).await;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let job = attachment_export::transfer(&h, &s, root.path(), &key, &index, &old).await;
     let download = |user: &Session, selection: Value, id: Uuid| {
         user.post(DOWNLOAD, json!({"requestId":id,"selection":selection}))
     };
@@ -416,72 +495,20 @@ async fn mail_backup_survives_removal_and_revokes_body_and_streams_per_session()
             .count(),
         2
     );
-    let (data, config) = h.stop().await;
-    interrupt_publication(data.path(), &job, &old);
-    let h = Harness::open(data, config);
-    wait_for_ready(&h.app).await;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let result = h
-                .auth_data(get(&format!("{JOBS}/{job}"), Some(&second)))
-                .await;
-            match result["items"][0]["status"].as_str() {
-                Some("done") => break,
-                Some("failed") => panic!("{result}"),
-                _ => tokio::time::sleep(Duration::from_millis(30)).await,
-            }
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        std::fs::read_dir(root.path().join("archive"))
-            .unwrap()
-            .count(),
-        1
-    );
-    assert_eq!(
-        std::fs::read(root.path().join("archive/invoice.txt")).unwrap(),
-        b"data"
-    );
-    // The same expired reference must not publish a file if the crash was
-    // before the rename. Preserve the stamp and inode from the first recovery.
-    let (data, config) = h.stop().await;
-    let temp = interrupt_publication(data.path(), &job, &old);
-    let archive = root.path().join("archive");
-    std::fs::rename(archive.join("invoice.txt"), archive.join(temp)).unwrap();
-    let h = Harness::open(data, config);
-    wait_for_ready(&h.app).await;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let result = h
-                .auth_data(get(&format!("{JOBS}/{job}"), Some(&second)))
-                .await;
-            let item = &result["items"][0];
-            match item["status"].as_str() {
-                Some("failed") => {
-                    assert_eq!(item["error"], "changed", "{result}");
-                    break;
-                }
-                Some("done") => panic!("published expired backup: {result}"),
-                _ => tokio::time::sleep(Duration::from_millis(30)).await,
-            }
-        }
-    })
-    .await
-    .unwrap();
-    let (data, _) = h.stop().await;
-    assert_eq!(std::fs::read_dir(archive).unwrap().count(), 0);
-    let db = rusqlite::Connection::open(data.path().join("auth/instance.sqlite3")).unwrap();
-    assert!(
-        db.query_row(
-            "SELECT pending IS NULL FROM attachment_export_items WHERE job=?",
-            [&job],
-            |row| row.get::<_, bool>(0)
-        )
-        .unwrap()
-    );
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    attachment_export::verify_recovery(h, &second, root.path(), &job, &old).await;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        // A configured export directory cannot enable transfers on unsupported targets.
+        let settings = h
+            .auth_data(get("/api/v1/attachment-exports/settings", Some(&second)))
+            .await;
+        assert_eq!(settings["supported"], false);
+        h.stop().await;
+    }
 }
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn automatic_backup_before_login_respects_pause_across_restarts() {
     let _guard = POLICY.lock().await;
