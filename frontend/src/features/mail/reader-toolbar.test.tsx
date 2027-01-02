@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@/test/render'
+import { act, fireEvent, render, screen, waitFor } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -241,6 +241,8 @@ describe('ReaderToolbar responsive overflow', () => {
     )
     await user.click(screen.getByRole('button', { name: '更多操作' }))
     expect(await screen.findByRole('menuitem', { name: '正在重新拉取…' })).toHaveAttribute('aria-disabled', 'true')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: '正在重新拉取…' })).not.toBeInTheDocument())
 
     rerender(
       <TooltipProvider>

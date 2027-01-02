@@ -115,6 +115,7 @@
   "syncCertificate": "同步後端的憑證不受系統信任，請測試連線並核對指紋後再決定是否信任。",
   "syncTimeout": "同步後端回應逾時，請稍後重試。",
   "syncUnavailable": "同步後端暫時無法使用或配額不足，請稍後重試。",
+  "syncRateLimited": "同步後端請求過於頻繁，已觸發流量限制，稍後將自動重試。",
   "openPgpNoKeys": "找不到可用的 OpenPGP 金鑰。",
   "openPgpKeyTooLarge": "金鑰檔案過大，無法匯入。",
   "openPgpPassphraseRequired": "這個私鑰受密碼保護，請輸入密碼。",
