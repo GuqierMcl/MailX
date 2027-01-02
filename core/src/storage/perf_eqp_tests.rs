@@ -2434,4 +2434,33 @@ fn label_representative_visits_only_linked_positions_without_analyze() {
             "{table}: {plan:?}"
         );
     }
+    assert!(
+        !plan.iter().any(|line| {
+            line.contains("sqlite_autoindex_messages_2 (folder_id=? AND uid_validity=?)")
+                || line.contains("SCAN m")
+        }),
+        "label_representative_sql must not scan a folder via messages_2: {plan:?}"
+    );
+    for query in [
+        "SELECT archive_key FROM organization_keys WHERE message_id = ?1",
+        "SELECT sibling_id FROM label_display_links WHERE message_id = ?1",
+        "SELECT 1 FROM label_membership_changes WHERE id = ?1",
+    ] {
+        let mut qstmt = storage
+            .db
+            .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+            .unwrap();
+        let qplan: Vec<String> = qstmt
+            .query_map(["msg-1"], |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            !qplan.iter().any(|line| {
+                line.contains("sqlite_autoindex_messages_2 (folder_id=? AND uid_validity=?)")
+                    || line.contains("SCAN m")
+            }),
+            "{query} must not scan a folder via messages_2: {qplan:?}"
+        );
+    }
 }

@@ -208,8 +208,9 @@ BEGIN
     DELETE FROM search_docs WHERE email_id=NEW.message_id;
 END;
 CREATE TRIGGER graph_item_changed AFTER UPDATE OF item_id,change_key,uid,folder_id ON graph_items
-WHEN OLD.item_id<>NEW.item_id OR OLD.change_key IS NOT NEW.change_key
-    OR OLD.uid<>NEW.uid OR OLD.folder_id<>NEW.folder_id
+WHEN OLD.item_id<>NEW.item_id OR OLD.uid<>NEW.uid OR OLD.folder_id<>NEW.folder_id
+    OR (OLD.change_key IS NOT NEW.change_key
+        AND EXISTS (SELECT 1 FROM folders f WHERE f.id=OLD.folder_id AND f.role='drafts'))
 BEGIN
     INSERT OR REPLACE INTO message_content_pending(message_id,rebound)
     SELECT id,(OLD.item_id<>NEW.item_id OR OLD.uid<>NEW.uid OR OLD.folder_id<>NEW.folder_id) FROM messages
@@ -228,8 +229,9 @@ BEGIN
 END;
 
 CREATE TRIGGER ews_item_changed AFTER UPDATE OF item_id,change_key,uid,folder_id ON ews_items
-WHEN OLD.item_id<>NEW.item_id OR OLD.change_key IS NOT NEW.change_key
-    OR OLD.uid<>NEW.uid OR OLD.folder_id<>NEW.folder_id
+WHEN OLD.item_id<>NEW.item_id OR OLD.uid<>NEW.uid OR OLD.folder_id<>NEW.folder_id
+    OR (OLD.change_key IS NOT NEW.change_key
+        AND EXISTS (SELECT 1 FROM folders f WHERE f.id=OLD.folder_id AND f.role='drafts'))
 BEGIN
     INSERT OR REPLACE INTO message_content_pending(message_id,rebound)
     SELECT id,(OLD.item_id<>NEW.item_id OR OLD.uid<>NEW.uid OR OLD.folder_id<>NEW.folder_id) FROM messages
@@ -252,7 +254,7 @@ END;
 CREATE VIEW live_object_positions AS
 SELECT p.account_id,p.mailbox_source_id,p.kind,p.value,p.message_id,m.folder_id
 FROM message_provider_identities p
-JOIN messages m ON m.id=p.message_id AND m.account_id=p.account_id AND m.mailbox_source_id=p.mailbox_source_id
+CROSS JOIN messages m ON m.id=p.message_id AND m.account_id=p.account_id AND m.mailbox_source_id=p.mailbox_source_id
 JOIN accounts a ON a.id=p.account_id AND a.mailbox_source_id=p.mailbox_source_id
 JOIN folders f ON f.id=m.folder_id AND f.account_id=p.account_id AND f.mailbox_source_id=p.mailbox_source_id
 JOIN folder_sync_cursors c ON c.folder_id=m.folder_id AND c.uid_validity=m.uid_validity

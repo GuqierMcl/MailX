@@ -38,6 +38,14 @@ fn proxy_content_change_invalidates_download_and_preserves_original_until_rechec
         assert!(f.service.storage().body_identity_current(&before).unwrap());
         assert!(f.service.storage().body_raw(&before).unwrap().is_some());
         assign(&mut f, backend, Some("v2"));
+        assert!(f.service.storage().body_identity_current(&before).unwrap());
+        assert!(f.service.storage().body_cache(&before).unwrap().is_some());
+        f.db.execute(
+            "UPDATE folders SET role='drafts' WHERE id=?1",
+            [&f.target.folder_id],
+        )
+        .unwrap();
+        assign(&mut f, backend, Some("v3"));
         let after = f.service.storage().body_identity(&id).unwrap();
         assert!(!after.same_message(&before), "{backend:?}");
         assert_eq!(after.position_version, before.position_version);
@@ -53,7 +61,7 @@ fn proxy_content_change_invalidates_download_and_preserves_original_until_rechec
         drop(f.service);
         f.service = AccountService::open(f.directory.path(), f.secrets.clone()).unwrap();
         assert!(f.service.storage().body_cache(&after).unwrap().is_none());
-        assign(&mut f, backend, Some("v2"));
+        assign(&mut f, backend, Some("v3"));
         assert_eq!(f.service.storage().body_identity(&id).unwrap(), after);
         assign(&mut f, backend, None);
         assert!(!f.service.storage().body_identity_current(&after).unwrap());

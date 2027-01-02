@@ -294,7 +294,7 @@ async fn graph_read_and_export_share_one_request_and_recheck_the_mapping() {
                 .unwrap()
                 .storage()
                 .db
-                .execute("UPDATE graph_items SET change_key='later'", [])
+                .execute("UPDATE graph_items SET item_id='later'", [])
                 .unwrap();
         }
         drop(permit);

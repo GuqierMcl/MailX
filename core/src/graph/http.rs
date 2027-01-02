@@ -298,7 +298,7 @@ impl GraphClient {
         item_id: &str,
         max_bytes: usize,
         kept: &mut KeptConnection,
-        expected_key: Option<&str>,
+        _expected_key: Option<&str>,
         attempt: &mut crate::mail::MimeAttempt,
     ) -> Result<Vec<u8>, GraphError> {
         let encoded = encode_path_segment(item_id);
@@ -354,16 +354,6 @@ impl GraphClient {
         }
         if stream.status == 412 {
             return Err(GraphError::NotFound);
-        }
-        if stream.status == 200
-            && let Some(key) = expected_key
-            && let Some(etag) = stream.headers.get(header::ETAG)
-        {
-            let tag = etag.to_str().map_err(|_| GraphError::Protocol)?;
-            let tag = tag.strip_prefix("W/").unwrap_or(tag);
-            if tag.strip_prefix('"').and_then(|s| s.strip_suffix('"')) != Some(key) {
-                return Err(GraphError::NotFound);
-            }
         }
         if stream.status != 200 {
             return Err(classify_status(stream.status, None, false));

@@ -203,10 +203,10 @@ fn item_id(id: &str, key: Option<&str>) -> String {
     format!("<t:ItemId Id=\"{}\"{key}/>", escape(id))
 }
 
-pub(super) fn get_mime(id: &str, key: Option<&str>) -> String {
+pub(super) fn get_mime(id: &str, _key: Option<&str>) -> String {
     envelope(format!(
         "<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:IncludeMimeContent>true</t:IncludeMimeContent></m:ItemShape><m:ItemIds>{}</m:ItemIds></m:GetItem>",
-        item_id(id, key)
+        item_id(id, None)
     ))
 }
 
@@ -313,7 +313,7 @@ pub(super) fn response_flags(id: &str, answered: bool, forwarded: bool) -> Strin
     ))
 }
 
-pub(super) fn delete(id: &str, key: Option<&str>, permanent: bool) -> String {
+pub(super) fn delete(id: &str, _key: Option<&str>, permanent: bool) -> String {
     envelope(format!(
         "<m:DeleteItem DeleteType=\"{}\" SendMeetingCancellations=\"SendToNone\" AffectedTaskOccurrences=\"AllOccurrences\"><m:ItemIds>{}</m:ItemIds></m:DeleteItem>",
         if permanent {
@@ -321,7 +321,7 @@ pub(super) fn delete(id: &str, key: Option<&str>, permanent: bool) -> String {
         } else {
             "MoveToDeletedItems"
         },
-        item_id(id, key)
+        item_id(id, None)
     ))
 }
 
@@ -1050,7 +1050,7 @@ pub(super) fn parse_mime(
     bytes: &[u8],
     limit: usize,
     id: &str,
-    key: Option<&str>,
+    _key: Option<&str>,
     attempt: &mut crate::mail::MimeAttempt,
 ) -> Result<Vec<u8>, EwsError> {
     let doc = document(bytes)?;
@@ -1081,10 +1081,7 @@ pub(super) fn parse_mime(
         other => other?,
     };
     if let Some(item_id) = child(item, TYPES, "ItemId")
-        && (item_id.attribute("Id") != Some(id)
-            || key
-                .zip(item_id.attribute("ChangeKey"))
-                .is_some_and(|(a, b)| a != b))
+        && item_id.attribute("Id") != Some(id)
     {
         return Err(EwsError::NotFound);
     }
@@ -1305,8 +1302,13 @@ mod count_tests {
     }
 
     #[test]
-    fn deletion_carries_the_checked_item_version_when_available() {
-        assert!(super::delete("item", Some("K&1"), false).contains(r#"ChangeKey="K&amp;1""#));
+    fn deletion_and_mime_fetch_omit_flag_rotated_change_key() {
+        let deleted = super::delete("item", Some("K&1"), false);
+        assert!(deleted.contains(r#"Id="item""#));
+        assert!(!deleted.contains("ChangeKey="));
+        let fetched = super::get_mime("item", Some("K&1"));
+        assert!(fetched.contains(r#"Id="item""#));
+        assert!(!fetched.contains("ChangeKey="));
         assert!(!super::delete("item", None, true).contains("ChangeKey="));
     }
     use super::*;
@@ -1326,7 +1328,7 @@ mod count_tests {
     }
 
     #[test]
-    fn mime_response_checks_change_key_identity_and_backoff() {
+    fn mime_response_checks_item_identity_and_backoff() {
         let wrap = |body: &str| {
             String::from_utf8(envelope(body))
                 .unwrap()
@@ -1340,12 +1342,15 @@ mod count_tests {
             parse_mime(ok.as_bytes(), 10, "i1", Some("v2"), &mut attempt).unwrap(),
             b"abc"
         );
-        for (id, key) in [("i1", "v1"), ("i2", "v2")] {
-            assert!(matches!(
-                parse_mime(ok.as_bytes(), 10, id, Some(key), &mut attempt),
-                Err(EwsError::NotFound)
-            ));
-        }
+        // Flag toggles rotate ChangeKey on Exchange without changing MIME identity.
+        assert_eq!(
+            parse_mime(ok.as_bytes(), 10, "i1", Some("v1"), &mut attempt).unwrap(),
+            b"abc"
+        );
+        assert!(matches!(
+            parse_mime(ok.as_bytes(), 10, "i2", Some("v2"), &mut attempt),
+            Err(EwsError::NotFound)
+        ));
         let busy = wrap(
             r#"<m:GetItemResponseMessage ResponseClass="Error"><m:ResponseCode>ErrorServerBusy</m:ResponseCode><m:MessageXml><t:Value Name="BackOffMilliseconds">120000</t:Value></m:MessageXml></m:GetItemResponseMessage>"#,
         );

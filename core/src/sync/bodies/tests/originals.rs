@@ -597,7 +597,7 @@ async fn ews_read_and_export_share_one_request_and_reject_a_changed_key() {
                 .unwrap()
                 .storage()
                 .db
-                .execute("UPDATE ews_items SET change_key='later'", [])
+                .execute("UPDATE ews_items SET item_id='later'", [])
                 .unwrap();
         }
         reply.send(Ok(Some(RAW.to_vec()))).unwrap();

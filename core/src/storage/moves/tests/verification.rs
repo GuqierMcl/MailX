@@ -43,6 +43,29 @@ fn assign(f: &mut Fixture, graph: bool, key: Option<&str>) -> u32 {
     }
 }
 
+fn assign_observed(f: &mut Fixture, graph: bool, key: Option<&str>, subject: &str) -> u32 {
+    let id = "item".to_string();
+    let key = key.map(str::to_owned);
+    let obs = crate::storage::exchange::Observation {
+        subject: Some(subject),
+        ..Default::default()
+    };
+    let items = [(&id, &key, obs)];
+    if graph {
+        f.service
+            .graph_observed(&f.inbox, items.into_iter())
+            .unwrap()
+            .unwrap()[0]
+            .uid
+    } else {
+        f.service
+            .ews_observed(&f.inbox, items.into_iter())
+            .unwrap()
+            .unwrap()[0]
+            .uid
+    }
+}
+
 fn exchange(graph: bool) -> (Fixture, String) {
     let mut f = setup();
     f.inbox.uid_validity = 1;
@@ -71,10 +94,16 @@ fn exchange_version_change_during_isolation_survives_replay() {
                 enter_recovery(&mut f, &message);
             }
             let uid = assign(&mut f, graph, Some("K2"));
-            f.service
-                .store_message_batch(&f.inbox, &[record(uid, false)], uid)
-                .unwrap();
-            if isolated {
+            if !isolated {
+                assert_eq!(
+                    body(&f, &message),
+                    ("ready".into(), 0, false, "pinned".into())
+                );
+                assign_observed(&mut f, graph, Some("K2"), "Updated");
+            } else {
+                f.service
+                    .store_message_batch(&f.inbox, &[record(uid, false)], uid)
+                    .unwrap();
                 f = reopen(f);
                 let check = checks(&f).pop().unwrap();
                 assert_eq!(check.source_item.as_deref(), Some("item"));
@@ -229,10 +258,12 @@ fn saved_copy_cannot_authorize_deletion_after_version_or_position_changes() {
                 .unwrap();
             if isolated {
                 enter_recovery(&mut f, &message);
-            }
-            assign(&mut f, graph, Some("K2"));
-            if isolated {
+                assign(&mut f, graph, Some("K2"));
                 assert_eq!(observe(&mut f, Some("K2")), Outcome::Returned);
+            } else {
+                assign(&mut f, graph, Some("K2"));
+                assert!(f.service.body_current(&identity).unwrap());
+                assign_observed(&mut f, graph, Some("K2"), "Updated");
             }
             assert!(!f.service.body_current(&identity).unwrap());
             assert!(f.service.export_message_blob(&message).is_err());
@@ -538,7 +569,7 @@ fn saved_copy_delete_checks_content_after_the_undo_window() {
                 );
             }
             if matches!(scenario, "changed" | "replayed" | "claimed") {
-                assign(&mut f, graph, Some("K2"));
+                assign_observed(&mut f, graph, Some("K2"), "Updated");
             }
             if scenario == "replayed" {
                 assign(&mut f, graph, Some("K1"));
@@ -803,7 +834,7 @@ fn a_server_receipt_still_belongs_to_the_same_source_after_the_copy_disappears()
             .deletion_authorized(&message, "old-batch", None)
             .unwrap()
     );
-    assign(&mut f, true, Some("K2"));
+    assign_observed(&mut f, true, Some("K2"), "Updated");
     assert!(
         !f.service
             .storage()

@@ -60,7 +60,7 @@ impl Observation<'_> {
             })
             .optional()?;
         let recorded = prior.is_some();
-        let old = if !recorded && existing && !key_changed {
+        let old = if !recorded && existing {
             tx.prepare_cached(LEGACY)?
                 .query_row(
                     params![
@@ -108,8 +108,7 @@ impl Observation<'_> {
             tx.prepare_cached("INSERT OR REPLACE INTO exchange_observations(folder_id,uid,subject,header,preview,size,attachments)
                 VALUES(?1,?2,?3,?4,?5,?6,?7)")?.execute(params![target.folder_id,uid,next.subject,next.header,next.preview,next.size,next.attachments])?;
         }
-        if conflict && !key_changed {
-            // Key changes already invalidate both paths through the mapping triggers.
+        if conflict {
             tx.prepare_cached("INSERT OR REPLACE INTO message_content_pending(message_id,rebound)
                 SELECT id,0 FROM messages WHERE folder_id=?1 AND uid_validity=1 AND uid=?2 AND account_id=?3 AND mailbox_source_id=?4
                 AND sync_link_state='linked' AND body_retention<>'authoritative'")?
