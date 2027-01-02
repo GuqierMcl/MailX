@@ -306,6 +306,8 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 ### 文件夹与同步状态
 
+以下单文件夹离线开关、状态、估算、下载与重试适用于桌面宿主。自托管 Web 使用[邮件备份与预取](#自托管-web-邮件备份)。Web 仍可查询和清除阅读缓存，清理一个文件夹保留预取设置，清除全部会重置预取设置，二者都保留独立备份。
+
 | 命令与参数 | 结果 |
 | --- | --- |
 | `folders_list`，`{ accountId }` | `Folder[]`：该账号当前服务器身份（`mailboxSourceId`）下的文件夹，含 `parentId` 层级、生效角色、`origin`（`remote` 服务器文件夹 / `local` 本地文件夹）、`selectable`（`false` 对应 IMAP `\Noselect` 分组）、可选 `noInferiors`（不可创建子文件夹）、`systemProtected`（如 Gmail `[Gmail]` 命名空间等受保护系统分组）、`virtualSummary`（`\All` / `\Flagged` / `\Important` 等虚拟汇总目录，不显示目录未读数且不计入父目录与账号总未读数）、`onDemandSync`（`\Flagged` / `\Important` 等纯镜像目录，跳过后台自动轮询并在直接打开时按需同步）、`roleOverridden`（是否由用户手动指定特殊文件夹角色）、`pinnedPosition` / `pinnedAlias`（侧栏置顶顺序与可选显示简称）、`hidden`（是否在默认侧栏树中隐藏）、`syncPaused`（用户是否暂停该远端目录的后台自动同步，改为点开时按需同步）、`keepOffline`（用户是否要求离线保存该远端目录；仅本机设置，不做 E2EE 同步）、`sortOrder`（同级本地自定义排序）、`countsKnown` 与未读 / 总数；countsKnown=false 时计数未知 |
@@ -762,13 +764,45 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **可选删除原信。** `deleteOriginal: true` 时复制成功后按删除流程把原邮件移入各自账号的「已删除」，返回的 `deletion` 带 `batchId`、`undoUntil` 与 `permanent`，撤销窗口内可用 `emails_undo_delete`；原邮件已在「已删除」时整批返回 `confirmationRequired`（那是永久删除，需要单独确认），复制也不会发生。
 - **保存与删除分别报告。** 复制前核对位置、内容版本及原文文件。全部副本持久提交并重新验证可读后，在删除事务内复核原件、目标副本和删除条件。位置变化、进入废纸篓或删除入队失败时保留已提交的 `copiedIds`，返回 `deletion: null` 与 `deletionFailed: true`。界面提示核对副本，保留原件，不自动重试。
 - **两个独立入口。** 右键菜单、阅读区工具栏（位于 `···` 更多菜单内）与多选工具栏分别提供「移动到…」与「保存到本地文件夹…」，本机容器内的邮件只提供移动。
-- **Web 宿主 HTTP 端点。** `folders_create`、`folders_rename`、`folders_delete`、`folders_empty`、`folders_role_overrides_get`、`folders_role_overrides_set`、`folders_preferences_set`、`folders_offline_status`、`folders_offline_estimate`、`folders_offline_download`、`folders_offline_retry`、`folders_offline_clear`、`folders_offline_clear_all`、`folders_offline_storage`、`folders_pinned_reorder`、`folders_reorder`、`folders_order_reset`、`folders_create_local`、`folders_rename_local`、`folders_delete_local`、`emails_save_to_local` 与 `local_import_undo` 经 `/api/v1/rpc/{command}` 走共享 `mailx-host-rpc`；文件导入导出由 `mailx-server` 的 3 个专用端点承担（需已登录会话，写接口校验 `Origin` 与 `X-CSRF-Token`，资源按当前实例的邮件库查询）：
+- **Web 宿主 HTTP 端点。** `folders_create`、`folders_rename`、`folders_delete`、`folders_empty`、`folders_role_overrides_get`、`folders_role_overrides_set`、`folders_preferences_set`、`folders_offline_clear`、`folders_offline_clear_all`、`folders_offline_storage`、`folders_pinned_reorder`、`folders_reorder`、`folders_order_reset`、`folders_create_local`、`folders_rename_local`、`folders_delete_local`、`emails_save_to_local` 与 `local_import_undo` 经 `/api/v1/rpc/{command}` 走共享 `mailx-host-rpc`；文件导入导出由 `mailx-server` 的 3 个专用端点承担（需已登录会话，写接口校验 `Origin` 与 `X-CSRF-Token`，资源按当前实例的邮件库查询）：
 
 | 端点 | 方法与输入 | 成功响应与边界 |
 | --- | --- | --- |
 | `/api/v1/folders/{id}/import` | `POST` `multipart/form-data`（字段 `files`，仅限用户创建的本地文件夹） | 流式写入实例邮件目录下的批次临时目录并清理，返回 `ApiResult<LocalImportReport>`；最多 100 个文件（`MAX_IMPORT_FILES`），总请求体上限 64 MiB |
 | `/api/v1/emails/{id}/export` | `GET` | `message/rfc822` 原文 `.eml` 附件下载，带 `nosniff`、`private, no-store` 与安全 `Content-Disposition` |
 | `/api/v1/folders/{id}/export` | `GET`，支持本地和可选中的在线文件夹 | `application/mbox` 流式导出正文已完整落盘的邮件。在线文件夹先调用 `folders_export_mbox` 补齐内容，核对跳过项，在返回 `ready` 后发起下载。 |
+
+### 自托管 Web 邮件备份
+
+仅主人会话可通过主站 `POST /api/v1/rpc/{command}` 调用。以下命令均以 `mail_backup_` 开头，表中省略前缀。事件 `mail-backup` 只提示重新查询。任务归实例所有，关闭网页和退出会话不取消任务。Server 对 `folders_backup_to_local`、`folders_offline_status`、`folders_offline_estimate`、`folders_offline_download` 和 `folders_offline_retry` 返回 `unsupported`，不再发送旧下载进度。`folders_preferences_set` 含 `keepOffline` 时整次拒绝，传空值也一样。桌面主窗口保留原命令。
+
+| 命令 | 输入和结果 |
+| --- | --- |
+| `scope` | `{ accountId }` 返回当前 `mailboxSourceId`、后端、可选目录、补取和预取能力、已选去向 `binding`（未绑定时为空）。需要选择时 `destinations` 含 `previousSourceId` 和候选集合的最近来源 `candidates`。查询不创建集合。 |
+| `choose` | `{ requestId, accountId, mailboxSourceId, previousSourceId, history }`。`history` 为候选的 `{ collectionId, sourceId, version }`，显式传空值表示新建。返回新绑定。仅当原来源、候选版本与占用仍有效时允许选择，重复请求回读同一绑定。仅决定去向，不开启任务。 |
+| `impact` | `{ accountId, change }`，其中 `change` 为 `remove`、`replace` 或 `replaceKeepingLocalFolders`。返回原件、已保护、未完成、待核实和未保护数量及 `confirmation`。按当前自动策略（含暂停）分列 `inScopeProtected`、`inScopeUnprotected`、`outsideProtected`、`outsideUnprotected`。分组中未确认保护包括未完成和待核实。无策略时全部在范围外。确认绑定策略版本、时间和文件夹。Web 在 `accounts_remove` 和更换收信来源的 `accounts_update_connection` 外层传 `{ request, backupConfirmation }`，保留原请求的本地销毁确认。风险或版本变化后须重新查询。 |
+| `preview` | 选择为 `{ accountId, mailboxSourceId, binding, folderIds, since?, timeZone? }`。仅计算已同步的目录位置、健康副本、待补目录、预计新增副本、本地可用量、下载请求与已知字节、未知大小、日期及接收缺口。日期以 RFC 3339 时间点为含端点下界，另存显示时区。 |
+| `coverage` | `{ selection, offset }` 返回同预览的覆盖统计、最近核验时间、未同步目录和最多 50 条缺口明细。按副本核对覆盖，目录位置另计。 |
+| `policy`、`update_policy` | 查询传 `{ accountId }`，返回范围、版本、开关状态与待办。修改传 `{ requestId, version, action, selection, fromNow? }`，按 UUID 去重，版本过期返回 `conflict`。动作有 `enable`（含调整范围）、`pause`、`resume`、`disable`、`recheck`。仅启用时可用服务端保存时间为起点。返回新轮次 ID 或空值。 |
+| `retry` | `{ runId }` 只重排当前有效且可重试的项目，不能提前解除退避。返回轮次详情，含 `waiting`、`retryAt`、`retryable` 和 `automatic`。只有来源有效、已到重试时间且仍能定位原信或持有原件的项目才计入 `retryable`。争议原件已释放的失败项不可重试。自动任务还须符合当前策略范围。可选的 `retryBlockedReason` 为 `paused`、`disabled`、`policyChanged`、`sourceDetached` 或 `bindingChanged`。 |
+| `update_window` | 传 `{ accountId, mailboxSourceId, expected, window }`，预取旧值和新值均必填，空值表示继承。来源或旧值已变时返回 conflict。Web 账号资料编辑始终保留当前预取设置。 |
+| `reading_cache` | `{ accountId }` 获取可预取账号按当前时间窗口的可用量、失败数、预计请求与字节数。POP3 返回 `unsupported`。 |
+| `search_removed` | `{ profileId, accountIds, folderIds, text, since?, until?, cursor? }` 单独分页返回在当前账号和目录可确认已移除原信的只读备份。与普通搜索游标、选择及批量操作隔离。 |
+| `start` | `{ requestId, selection }`，其中 `selection` 同预览。以 UUID 去重，来源仍有效且参数相同的重复请求返回原轮次，冲突返回 `conflict`。 |
+| `runs` | 传 `{ binding, before? }`。按来源当前版本查询轮次，按创建时间和 ID 倒序，每页至多 25 条，含 `id`、`createdAt`、`state` 和 `automatic`。下一页传最后一条轮次 ID 为 `before`。 |
+| `run`、`cancel`、`failures` | 传 `{ runId }`。前两项返回状态、版本、登记位置数、已保存位置数、独立与新增副本数、失败、未知日期、停止和接收缺口。取消只撤销该轮未完成的需求。明细另接受 `after`，按工作项 ID 每页最多 100 条。 |
+| `sources`、`library` | `{}` 列出当前及历史来源、原目录、累计留存和最近轮次。库查询传 `{ collectionId, sourceId, sourceVersion, folderId?, since?, until?, text?, cursor? }`。`dateKnown` 标记原始日期是否可信。日期筛选排除未知值，左闭右开，按时间、ID 倒序，每页 50 份，`next` 只适用于相同范围。 |
+| `read` | `{ copy, decrypt? }` 返回只读详情及绑定当前会话的 `documentToken`。副本引用 `copy` 一律为 `{ collectionId, sourceId, sourceVersion, copyId, version }`。正文和内嵌资源走隔离源，解密另验当前私钥。 |
+| `cleanup_preview` | 传 `{ scope, action, since?, until?, timeZone? }`。默认动作为 `trash`。选择 `permanent` 须单独预览并确认不可恢复的数量。`scope.kind` 为 `all`、带 `collectionId` 的 `collection` 或带 `binding` 和可选 `folderId` 的 `source`。同一来源以目录 ID 选择全部历史名称，预览和批次的 folderPaths 冻结这些名称。同名但不同 ID 的目录分开处理。按原始时间左闭右开，指定上界时携带时区。永久删除回收站内的副本仅传 `scope: { kind: "trashBatch", batchId, version }` 与 `action: "permanent"`，不接受日期、时区和策略调整。返回 15 分钟内有效的 `id`、`version`、`expiresAt`，分列 `present`、`deleted`、`unknown` 和重叠策略 `policies`。每项 count 为可能重新补齐的总数，unknown 为其中原信状态不明的数量。调整只应用于实际勾选的重叠组，默认仍保护状态不明的副本。另列 `shared` 及未选中的 `otherFolders` 路径、按日期排除的 `undated` 数量。这些副本始终保留，不计入确认数量。若调整后的策略含不可用文件夹，返回空的 change 并设置可选字段 adjustBlockedReason 为 folderUnavailable，允许不联动策略单独清理。无法精确排除时 `change` 为空。 |
+| `cleanup_confirm` | 传 `{ id, version, action, present, deleted, unknown, count, adjust }`，三个风险组选项和调整策略开关均为布尔值。默认只选原信可用组。核对会话与访问设置、范围快照、风险与总数，策略修改和批次登记同事务。返回批次 ID。同会话相同请求重复确认返回同一 ID。 |
+| `batches`、`restore` | 查询传 `{ before? }`，每页最多 20 批，下一页带上一页末项 ID。轮询执行中的批次可单传 `{ id }`，返回至多一项，不能与游标同时传入。返回确认时间、范围、版本、是否调整策略、执行状态、选中、移入、保留、跳过、剩余、恢复、已存在与冲突数量。`deleted` 是本次永久删除的数量。`purged` 和 `expired` 分别是原移入批次中后来手动删除和到期删除的数量。逻辑字节、站内去重原文字节与已释放字节分别列出。恢复传 `{ id, version, requestId }`，按 UUID 去重，返回批次 ID。实例同一时间只执行一个清理或恢复批次。冲突和版本变化后回读。 |
+| `retention` | `{}` 查询实例统一期限。返回 `settings: { version, days, effectiveAt }` 和已到期统计 `impact: { eligible, deleted, unknown }`，分别为等待核验、原信已删除和状态不明。后两组继续保留。 |
+| `retention_preview`、`retention_confirm` | 预览传 `{ version, days }`，天数可选 0（永久）、7、30、90。返回 `{ id, version, expiresAt, days, impact }`，按新设置统计立即到期的副本。确认传 `{ id, version, days }`，同一会话在 15 分钟内核对影响并保存，返回新设置。同请求重放返回原结果。版本或影响变化须重新预览。 |
+| `prepare_mbox`、`export_status` | 准备时传带目录且无游标的库查询。返回 `requestId`，仅原会话可在 60 秒内通过 `GET /api/v1/mail-backups/mbox/{requestId}` 领取一次。签票后即可查询，准备快照时为 `preparing`，未领取过期、取消和准备失败均为中断。状态查询传 `{ requestId }`，进入输出后返回 `streaming`、`complete` 或 `interrupted` 及服务端已输出数量 `sent` 与总数 `total`。进程重启或记录淘汰后无法查询。 |
+
+二进制下载用 `POST /api/v1/mail-backups/download`，传 `{ requestId, selection }`。选择可为 `{ kind: "eml", copy }`、`{ kind: "attachment", copy, index, decrypt? }` 或 `{ kind: "mbox", query }`。原文保持密文，目录按 mboxrd 逐封复核并输出。输出数不证明浏览器已保存文件。链接过期、会话撤销或副本不可读时停止读取。
+
+转存备份附件时，以下 `POST /jobs` 请求另含 `backup`，值为上述副本引用，`emailId` 等于 `copyId`，附件 ID 为 `backup:<index>`。此引用参与请求指纹。每次新读取及临时文件改为正式文件名前均复查该引用，重启后继续发布时同样复查。引用失效时停止发布，经确认属于本任务的临时文件按写入日志清理，任务项返回 changed。若改名已经完成且正式文件校验通过，即使引用已失效也只按原日志恢复记账。无法确认文件状态时保留日志待核实。省略该字段沿用普通邮件语义。
 
 ### 自托管 Web 附件转存
 

@@ -14,6 +14,8 @@ docker compose pull
 docker compose up -d
 ```
 
+Upgrading keeps pinned originals, local mail and POP3 originals. Existing per-folder downloads do not enable automatic backup. After upgrading, review coverage and choose folders under **Settings → Mail storage and backup**. To roll back, stop the server and restore the complete pre-upgrade data directory and its matching master key. Older versions reject a newer mail database. Switching images alone cannot undo changes to your data.
+
 ## Back up and restore an instance
 
 Stop the server before archiving `/data` so `auth/`, `mail/`, and the auto-generated `auth/master.key` stay consistent. If you use an external master key file, back it up separately as well:

@@ -39,4 +39,5 @@ Before enabling exports, MailX verifies read/write access, directory sync, and n
 
 - **One-click or multi-folder export**: click **Save on server** in a message to use the default folder, or **Save to folders…** to pick multiple subfolders. Existing files are never overwritten—duplicates are numbered automatically.
 - **Background jobs & cleanup**: jobs keep running after you close the tab. Check **Tasks** and **Files** under **Settings → Server → Attachment export** to track progress, retry failures, change the default folder (with optional migration), or remove exported files (removal and restoration require local password verification).
+- When exporting a backup attachment, MailX checks the backup again before renaming the temporary file. If the server restarts and the backup is no longer available, the pending export stops. Files already renamed and verified stay in place, and MailX restores their job records.
 - **Separate backups**: exported files live independently from your mail database—back up your export folder separately from `/data`.
