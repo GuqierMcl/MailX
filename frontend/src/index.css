@@ -1067,6 +1067,39 @@ html[data-translucent]:not([data-opaque-canvas]).dark .app-canvas {
 .profile-label-enter {
   animation: profile-label-in 160ms var(--ease-out-soft);
 }
+
+.mail-gesture {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9999;
+  color: #4385ff;
+}
+.mail-gesture > svg {
+  width: 100%;
+  height: 100%;
+  fill: currentColor;
+}
+.mail-gesture polyline {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mail-gesture > div {
+  position: absolute;
+  padding: 12px 21px;
+  border-radius: 12px;
+  background: #494949;
+  color: white;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 24%);
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 26px;
+  word-spacing: 3px;
+  white-space: nowrap;
+}
 @media (prefers-reduced-motion: reduce) {
   [data-profile-swap="a"],
   [data-profile-swap="b"],

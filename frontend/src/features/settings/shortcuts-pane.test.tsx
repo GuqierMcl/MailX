@@ -12,6 +12,25 @@ function WithSettingsShortcut({ available, children }: { available: boolean; chi
 }
 
 describe('keyboard shortcut settings', () => {
+  it('enables group gestures by default and keeps vertical browsing opt-in', async () => {
+    const client = testClient()
+    const user = userEvent.setup()
+    render(<ShortcutsPane client={client} />)
+    const gestures = await screen.findByRole('switch', { name: '启用鼠标手势' })
+    await waitFor(() => expect(gestures).not.toHaveAttribute('aria-disabled', 'true'))
+    const browse = screen.getByRole('switch', { name: '上下滑动切换邮件' })
+    expect(gestures).toBeChecked()
+    expect(browse).not.toBeChecked()
+    await user.click(browse)
+    await waitFor(() => expect(browse).toBeChecked())
+    await user.click(gestures)
+    await waitFor(() => expect(gestures).not.toBeChecked())
+    expect(browse).toHaveAttribute('aria-disabled', 'true')
+    expect((await client.getSettings()).settings.general).toMatchObject({
+      mouseGestures: false, mouseGestureBrowse: true, singleKeyShortcuts: true,
+    })
+  })
+
   it('lists every shortcut by group and turns the single keys off and on', async () => {
     const client = testClient()
     const user = userEvent.setup()

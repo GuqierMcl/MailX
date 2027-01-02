@@ -651,6 +651,7 @@
   "shortcutOpen": "打开邮件",
   "shortcutClose": "关闭邮件或返回",
   "shortcutBack": "后退",
+  "gestureBack": "返回",
   "shortcutForward": "前进",
   "shortcutSearch": "搜索邮件",
   "shortcutPalette": "打开命令面板，搜索邮件或切换邮箱分组",

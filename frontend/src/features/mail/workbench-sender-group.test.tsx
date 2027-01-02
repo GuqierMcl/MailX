@@ -73,6 +73,30 @@ const lastQuery = (client: Awaited<ReturnType<typeof setup>>['client']) => clien
 afterEach(() => vi.restoreAllMocks())
 
 describe('grouped sender rows', () => {
+  it('leaves the whole group with one right-button swipe after reading another message', async () => {
+    await setup()
+    await userEvent.click(groupRow())
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    await userEvent.click(rows()[1])
+    const reader = await screen.findByRole('heading', { name: '主题 a2' })
+    fireEvent.mouseDown(reader, { button: 2, clientX: 240 })
+    fireEvent.mouseMove(reader, { buttons: 2, clientX: 220 })
+    expect(document.querySelector('.mail-gesture polyline')).toHaveAttribute('points', '240,0 220,0')
+    expect(document.querySelector('.mail-gesture > div')).not.toBeVisible()
+    fireEvent.mouseMove(reader, { buttons: 2, clientX: 140 })
+    expect(document.querySelector('.mail-gesture > div')).toHaveTextContent('← 返回')
+    fireEvent.mouseUp(reader, { button: 2, clientX: 140 })
+    expect(document.querySelector('.mail-gesture')).toBeNull()
+    fireEvent.contextMenu(document.body, { button: 2, clientX: 140 })
+    await waitFor(() => expect(groupRow()).toBeDefined())
+    expect(reader).toBeInTheDocument()
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.mouseDown(groupRow(), { button: 2, clientX: 100 })
+    fireEvent.mouseUp(groupRow(), { button: 2, clientX: 180 })
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    expect(reader).toBeInTheDocument()
+  })
+
   it('collapses a grouped sender into one row with counts in Inbox but not Sent or Starred', async () => {
     const { client } = await setup()
     expect(lastQuery(client)).toMatchObject({ folderRole: 'inbox', groupSenders: true })
@@ -407,6 +431,8 @@ describe('subject rows in a sender rule', () => {
       correspondentAddresses: [alice.address],
       groupConversations: true,
     }))
+    // The contact query can start before the new list mounts.
+    await waitFor(() => expect(rows()).toHaveLength(2))
     fireEvent.contextMenu(rows()[0])
     await userEvent.click(await screen.findByRole('menuitem', { name: '改为按主题分别聚合' }))
     await waitFor(() =>

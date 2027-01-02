@@ -367,6 +367,12 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 `general.singleKeyShortcuts` 默认 true，控制主窗口的单键邮件快捷键（`j`、`e`、`s` 等）；旧文件缺少或存量值不是布尔值时补 true，保存的 false 保留。带修饰键的快捷键与 Esc 不受影响。这是设置文件扩展，无邮件数据库迁移。
 
+`general.mouseGestures` 默认 true，控制主窗口右键拖动返回邮件分组上一级及前进。`general.mouseGestureBrowse` 默认 false，开启后允许上下拖动打开相邻邮件，仅在鼠标手势开启时生效。两项独立于单键快捷键，旧文件中缺失或非布尔值按各自默认值恢复。
+
+隔离正文在右键按下时捕获指针，通过 `mailx:body-gesture` 发送 `begin: true`，同时报告正文内的起点 `startX`、`startY` 和当前位置 `x`、`y`。主窗口只接受已注册的隔离帧，起点必须在帧内。移出正文后，帧内坐标可以为负，映射后的点必须在主窗口内。预览消息只更新轨迹和方向提示，不执行导航，不持久化轨迹。
+
+正文收到右键松开时发送 `end: true`、`release: true` 和最终坐标 `x`、`y`，取消时只发送 `end: true`。正文和主窗口中先收到的有效松开事件按完整位移处理一次。手势执行成功或按 Esc 取消后，拦截相应的主窗口右键菜单或带 `fromGesture: true` 的 `mailx:body-context-menu`。普通右击和未触发动作的短拖仍显示菜单。
+
 `general.startupView` 为 `now`（默认）或 `inbox`，决定主窗口启动时打开全部收件箱还是「此刻」页面（[此刻页面](../architecture/now-page.md#2-入口)）；旧文件缺少该字段或存量值不是这两个取值时按 `now` 加载，保留其他合法设置；IPC 提交未知取值时整个请求反序列化失败，不落盘。这是设置文件扩展，无邮件数据库迁移。
 
 `general.downloadDirectory`（默认 `null`）与 `general.askDownloadLocation`（默认 `true`）控制附件保存位置：`downloadDirectory` 仅能由主窗口通过宿主原生目录选择器命令 `settings_pick_download_directory` / `settings_clear_download_directory` 修改，常规 `settings_update` 补丁携带的该字段会被核心忽略；首次设定目录时自动将 `askDownloadLocation` 置为 `false`，替换目录保留原偏好，清除目录则恢复 `true`。旧文件缺少或类型非法时独立恢复为默认值。这是设置文件扩展，无邮件数据库迁移。
