@@ -1935,16 +1935,14 @@ impl Storage {
                         .oauth_binding
                         .as_ref()
                         .ok_or_else(|| AppError::new(ErrorCode::SyncCorruptData))?;
-                    let base_url_str = crate::providers::oauth::lookup_registration(
+                    let base_url_str = crate::providers::oauth::reconstruct_trusted_registration(
                         &oauth.provider_id,
                         &oauth.client_registration_id,
+                        &oauth.client_id,
                     )
                     .ok()
-                    .and_then(|policy| {
-                        policy
-                            .registration()
-                            .graph_base_url()
-                            .map(|u| u.as_str().to_owned())
+                    .and_then(|registration| {
+                        registration.graph_base_url().map(|u| u.as_str().to_owned())
                     })
                     .unwrap_or_else(|| crate::providers::microsoft::GRAPH_BASE_URL.to_owned());
                     let parsed_url = url::Url::parse(&base_url_str)
@@ -1955,19 +1953,22 @@ impl Storage {
                          VALUES (?1,?2,'oauth2',1,1,?3,?4,?5)",
                         params![pid, payload.id, sref, encode(&trust)?, encode(oauth)?],
                     )?;
-                    if let Ok(policy) = crate::providers::oauth::lookup_registration(
-                        &oauth.provider_id,
-                        &oauth.client_registration_id,
-                    ) {
+                    if let Ok(registration) =
+                        crate::providers::oauth::reconstruct_trusted_registration(
+                            &oauth.provider_id,
+                            &oauth.client_registration_id,
+                            &oauth.client_id,
+                        )
+                    {
                         tx.execute(
                             "INSERT INTO oauth_client_registrations(id,provider_id,configuration_json)
                              VALUES (?1,?2,?3)
                              ON CONFLICT(id) DO UPDATE SET configuration_json=excluded.configuration_json
                              WHERE provider_id=excluded.provider_id",
                             params![
-                                policy.registration().registration_id,
-                                policy.registration().id,
-                                encode(policy.registration())?
+                                registration.registration_id,
+                                registration.id,
+                                encode(&registration)?
                             ],
                         )?;
                     }

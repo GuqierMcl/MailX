@@ -1807,3 +1807,487 @@ async fn session_coordinator_mobile_redirect_delivers_once_strips_bare_hash_and_
     coordinator.created(&start.session_id);
     oauth_task.abort();
 }
+
+#[tokio::test]
+async fn microsoft_imported_token_lifecycle_capabilities_reauth_and_e2ee_restore() {
+    use crate::accounts::types::{
+        AccountProfileInput, OAuthReauthorizationMode, RemoveAccountRequest,
+    };
+    use crate::auth::{GrantBinding, VerifiedAuthorization};
+    use crate::providers::microsoft::token_import::{
+        MicrosoftTokenScopeProfile, custom_token_registration,
+    };
+
+    let client_a = "11111111-2222-3333-4444-555555555555";
+    let client_b = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+    let raw_refresh_a = "M.C500_SECRET_REFRESH_TOKEN_A";
+    let raw_secret_b = "CONFIDENTIAL_SECRET_VALUE_B";
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let secrets = Arc::new(MemorySecrets::default());
+    let mut service = AccountService::open(dir.path(), secrets.clone()).unwrap();
+
+    // 1. Insert verified Graph read-only (g-r, public client) token into SessionCoordinator and create account.
+    let reg_ro = custom_token_registration(
+        "microsoft-personal",
+        MicrosoftTokenScopeProfile::GraphReadOnly,
+        false,
+        "consumers",
+        client_a,
+    )
+    .unwrap();
+    let auth_ro = VerifiedAuthorization {
+        binding: GrantBinding {
+            provider_id: reg_ro.id.clone(),
+            issuer: "https://login.microsoftonline.com/consumers/v2.0".into(),
+            client_registration_id: reg_ro.registration_id.clone(),
+            client_id: reg_ro.client_id.clone(),
+            subject: "graph-inbox:INBOX-STABLE-1".into(),
+            mailbox: "alice@outlook.com".into(),
+            grant_id: uuid::Uuid::new_v4().to_string(),
+            generation: 1,
+            resource: None,
+            scopes: reg_ro.scopes.clone(),
+        },
+        tokens: TokenSet {
+            access_token: SecretValue::new("access-ro".into()),
+            refresh_token: Some(SecretValue::new(raw_refresh_a.into())),
+            expires_at: u64::MAX / 2,
+            target: None,
+            scopes: reg_ro.scopes.clone(),
+            client_secret: None,
+        },
+    };
+
+    let coordinator = oauth_sessions::SessionCoordinator::default();
+    let session_id = coordinator
+        .insert_verified_ready(
+            reg_ro.clone(),
+            auth_ro,
+            NetRoute::default(),
+            RouteInput::Direct,
+        )
+        .unwrap();
+    let pending = coordinator.begin_create(&session_id).unwrap();
+    let req_id = uuid::Uuid::new_v4().to_string();
+    let create_req = super::oauth::create_request(
+        &pending.registration,
+        &pending.authorization.binding.mailbox,
+        pending.route,
+        req_id.clone(),
+        AccountProfileInput {
+            display_name: "Alice Outlook".into(),
+            color: Some("#2563eb".into()),
+            sender_name: None,
+            use_provider_icon: true,
+            sync_window: None,
+            sync_interval: None,
+            offline_window: None,
+        },
+    );
+    let account = service
+        .create_oauth(create_req, pending.authorization, pending.registration)
+        .unwrap();
+    coordinator.created(&session_id);
+
+    // Verify DTO capabilities, secret hygiene, and read-only clamping.
+    let account_json = serde_json::to_string(&account).unwrap();
+    assert!(!account_json.contains(raw_refresh_a), "{account_json}");
+    assert!(!account.can_send());
+    let AccountAuthenticationSummary::OAuth2(ref auth_summary) = account.authentication else {
+        panic!("expected oauth2 summary");
+    };
+    assert_eq!(
+        auth_summary.configuration.reauthorization,
+        OAuthReauthorizationMode::ImportedToken
+    );
+    assert!(!auth_summary.configuration.can_send);
+    assert!(!auth_summary.configuration.can_write);
+    assert_eq!(
+        auth_summary.configuration.custom_client_id.as_deref(),
+        Some(client_a)
+    );
+    assert_eq!(auth_summary.state, OAuthAuthenticationState::Connected);
+
+    // Verify Storage::account_backend clamps send & writeback flags for g-r
+    // while keeping supports_server_folders=true (offline special folder role overrides still work)
+    // and rejecting remote folder mutations.
+    let backend = service.storage.account_backend(&account.id).unwrap();
+    assert!(!backend.capabilities.supports_send);
+    assert!(!backend.capabilities.supports_flag_writeback);
+    assert!(!backend.capabilities.supports_server_move);
+    assert!(!backend.capabilities.supports_server_delete);
+    assert!(backend.capabilities.supports_server_folders);
+    assert_eq!(
+        service
+            .storage
+            .prepare_remote_folder_create(&account.id, "Projects", None)
+            .unwrap_err()
+            .code,
+        crate::ErrorCode::Unsupported
+    );
+    assert_eq!(
+        service.get(&account.id).unwrap().email_address,
+        "alice@outlook.com"
+    );
+
+    // 2. Request-ID idempotent replay returns the same account without hitting network.
+    let replayed = service
+        .check_imported_token_create_replay(&req_id, "ALICE@outlook.com")
+        .unwrap()
+        .expect("matching request_id should replay");
+    assert_eq!(replayed.id, account.id);
+    // Different email with same request_id conflicts.
+    assert_eq!(
+        service
+            .check_imported_token_create_replay(&req_id, "other@outlook.com")
+            .unwrap_err()
+            .code,
+        crate::ErrorCode::IdempotencyConflict
+    );
+
+    // 3. Reopen storage: public client (pub, client_secret: None) stays Connected!
+    let original_source_id = account.mailbox_source_id.clone();
+    drop(service);
+    let mut service = AccountService::open(dir.path(), secrets.clone()).unwrap();
+    let reopened = service.get(&account.id).unwrap();
+    let AccountAuthenticationSummary::OAuth2(ref reopened_auth) = reopened.authentication else {
+        panic!("expected oauth2");
+    };
+    assert_eq!(reopened_auth.state, OAuthAuthenticationState::Connected);
+
+    // 4. Reauthorize in place: different graph-inbox subject fails closed!
+    let reg_upgraded = custom_token_registration(
+        "microsoft-personal",
+        MicrosoftTokenScopeProfile::GraphReadWriteSend,
+        true,
+        "consumers",
+        client_b,
+    )
+    .unwrap();
+    let wrong_subject = VerifiedAuthorization {
+        binding: GrantBinding {
+            provider_id: reg_upgraded.id.clone(),
+            issuer: "https://login.microsoftonline.com/consumers/v2.0".into(),
+            client_registration_id: reg_upgraded.registration_id.clone(),
+            client_id: reg_upgraded.client_id.clone(),
+            subject: "graph-inbox:DIFFERENT-INBOX".into(),
+            mailbox: "alice@outlook.com".into(),
+            grant_id: uuid::Uuid::new_v4().to_string(),
+            generation: 1,
+            resource: None,
+            scopes: reg_upgraded.scopes.clone(),
+        },
+        tokens: TokenSet {
+            access_token: SecretValue::new("access-b".into()),
+            refresh_token: Some(SecretValue::new("rt-b".into())),
+            expires_at: u64::MAX / 2,
+            target: None,
+            scopes: reg_upgraded.scopes.clone(),
+            client_secret: Some(SecretValue::new(raw_secret_b.into())),
+        },
+    };
+    assert!(
+        service
+            .reauthorize_imported_token(
+                &account.id,
+                reopened.revision,
+                wrong_subject,
+                reg_upgraded.clone()
+            )
+            .is_err()
+    );
+
+    // 5. Same graph-inbox subject succeeds: rotates client_id, switches pub->sec, upgrades g-r -> g-rws,
+    //    preserves account.id and mailbox_source_id, and never leaks client_secret into DTO/SQLite.
+    let same_subject = VerifiedAuthorization {
+        binding: GrantBinding {
+            provider_id: reg_upgraded.id.clone(),
+            issuer: "https://login.microsoftonline.com/consumers/v2.0".into(),
+            client_registration_id: reg_upgraded.registration_id.clone(),
+            client_id: reg_upgraded.client_id.clone(),
+            subject: "graph-inbox:INBOX-STABLE-1".into(),
+            mailbox: "alice@outlook.com".into(),
+            grant_id: uuid::Uuid::new_v4().to_string(),
+            generation: 1,
+            resource: None,
+            scopes: reg_upgraded.scopes.clone(),
+        },
+        tokens: TokenSet {
+            access_token: SecretValue::new("access-b".into()),
+            refresh_token: Some(SecretValue::new("rt-b".into())),
+            expires_at: u64::MAX / 2,
+            target: None,
+            scopes: reg_upgraded.scopes.clone(),
+            client_secret: Some(SecretValue::new(raw_secret_b.into())),
+        },
+    };
+    let updated = service
+        .reauthorize_imported_token(
+            &account.id,
+            reopened.revision,
+            same_subject,
+            reg_upgraded.clone(),
+        )
+        .unwrap();
+    assert_eq!(updated.id, account.id);
+    assert_eq!(updated.mailbox_source_id, original_source_id);
+    assert!(updated.can_send());
+    let updated_json = serde_json::to_string(&updated).unwrap();
+    assert!(!updated_json.contains(raw_secret_b), "{updated_json}");
+    let reg_json: String = service
+        .storage
+        .db
+        .query_row(
+            "SELECT configuration_json FROM oauth_client_registrations WHERE id=?1",
+            [&reg_upgraded.registration_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!reg_json.contains(raw_secret_b), "{reg_json}");
+    let upgraded_backend = service.storage.account_backend(&account.id).unwrap();
+    assert!(upgraded_backend.capabilities.supports_send);
+    assert!(upgraded_backend.capabilities.supports_flag_writeback);
+
+    // 5b. Create a draft while upgraded, then downgrade back to g-r and verify prepare_send_scoped
+    //     rejects sending with SenderUnavailable while reading the account keeps working.
+    let draft = service
+        .draft_create(
+            crate::CreateDraftRequest {
+                account_id: Some(account.id.clone()),
+                sender_address: None,
+                to: vec![crate::MailAddress {
+                    name: None,
+                    address: "dest@example.com".into(),
+                }],
+                cc: vec![],
+                bcc: vec![],
+                subject: "Hello".into(),
+                body_html: "<p>Body</p>".into(),
+                client_mutation_id: uuid::Uuid::new_v4().to_string(),
+                signature: None,
+                template: None,
+            },
+            "",
+            crate::DraftOrigin::User,
+        )
+        .unwrap();
+    let downgraded_auth = VerifiedAuthorization {
+        binding: GrantBinding {
+            provider_id: reg_ro.id.clone(),
+            issuer: "https://login.microsoftonline.com/consumers/v2.0".into(),
+            client_registration_id: reg_ro.registration_id.clone(),
+            client_id: reg_ro.client_id.clone(),
+            subject: "graph-inbox:INBOX-STABLE-1".into(),
+            mailbox: "alice@outlook.com".into(),
+            grant_id: uuid::Uuid::new_v4().to_string(),
+            generation: 1,
+            resource: None,
+            scopes: reg_ro.scopes.clone(),
+        },
+        tokens: TokenSet {
+            access_token: SecretValue::new("access-ro2".into()),
+            refresh_token: Some(SecretValue::new("rt-ro2".into())),
+            expires_at: u64::MAX / 2,
+            target: None,
+            scopes: reg_ro.scopes.clone(),
+            client_secret: None,
+        },
+    };
+    let downgraded = service
+        .reauthorize_imported_token(
+            &account.id,
+            updated.revision,
+            downgraded_auth,
+            reg_ro.clone(),
+        )
+        .unwrap();
+    let send_err = service
+        .prepare_send_scoped(
+            &crate::QueueSendRequest {
+                draft_id: draft.id.clone(),
+                expected_revision: draft.revision,
+                client_mutation_id: uuid::Uuid::new_v4().to_string(),
+                scheduled_at: None,
+                watch_reply_until: None,
+                openpgp: None,
+            },
+            0,
+            chrono::Utc::now(),
+            None,
+        )
+        .err()
+        .expect("receive-only token must fail prepare_send_scoped");
+    assert_eq!(send_err.code, crate::ErrorCode::SenderUnavailable);
+    assert_eq!(
+        service.get(&account.id).unwrap().email_address,
+        "alice@outlook.com"
+    );
+
+    // Re-upgrade to confidential client (`sec`) for step 6 & 7.
+    let reupgraded_auth = VerifiedAuthorization {
+        binding: GrantBinding {
+            provider_id: reg_upgraded.id.clone(),
+            issuer: "https://login.microsoftonline.com/consumers/v2.0".into(),
+            client_registration_id: reg_upgraded.registration_id.clone(),
+            client_id: reg_upgraded.client_id.clone(),
+            subject: "graph-inbox:INBOX-STABLE-1".into(),
+            mailbox: "alice@outlook.com".into(),
+            grant_id: uuid::Uuid::new_v4().to_string(),
+            generation: 1,
+            resource: None,
+            scopes: reg_upgraded.scopes.clone(),
+        },
+        tokens: TokenSet {
+            access_token: SecretValue::new("access-b2".into()),
+            refresh_token: Some(SecretValue::new("rt-b2".into())),
+            expires_at: u64::MAX / 2,
+            target: None,
+            scopes: reg_upgraded.scopes.clone(),
+            client_secret: Some(SecretValue::new(raw_secret_b.into())),
+        },
+    };
+    let _ = service
+        .reauthorize_imported_token(
+            &account.id,
+            downgraded.revision,
+            reupgraded_auth,
+            reg_upgraded.clone(),
+        )
+        .unwrap();
+
+    // 6. Confidential (`sec`) token without stored client_secret degrades to NeedsReauthorization.
+    let secret_ref = service.storage.load(&account.id).unwrap().profiles[0]
+        .secret_ref
+        .clone();
+    secrets
+        .set(
+            &secret_ref,
+            &TokenSet {
+                access_token: SecretValue::new("access-b".into()),
+                refresh_token: Some(SecretValue::new("rt-b".into())),
+                expires_at: u64::MAX / 2,
+                target: None,
+                scopes: reg_upgraded.scopes.clone(),
+                client_secret: None,
+            }
+            .encode_secret()
+            .unwrap(),
+        )
+        .unwrap();
+    let missing_sec = service.get(&account.id).unwrap();
+    let AccountAuthenticationSummary::OAuth2(ref missing_sec_auth) = missing_sec.authentication
+    else {
+        panic!("expected oauth2");
+    };
+    assert_eq!(
+        missing_sec_auth.state,
+        OAuthAuthenticationState::NeedsReauthorization
+    );
+
+    // 7. Create an IMAP-only (`i-r`) token account and verify E2EE export/restore for BOTH Graph & IMAP tokens.
+    let reg_imap = custom_token_registration(
+        "microsoft-personal",
+        MicrosoftTokenScopeProfile::ImapOnly,
+        false,
+        "consumers",
+        client_a,
+    )
+    .unwrap();
+    let auth_imap = VerifiedAuthorization {
+        binding: GrantBinding {
+            provider_id: reg_imap.id.clone(),
+            issuer: "https://login.microsoftonline.com/consumers/v2.0".into(),
+            client_registration_id: reg_imap.registration_id.clone(),
+            client_id: reg_imap.client_id.clone(),
+            subject: "imap-mailbox:bob@outlook.com".into(),
+            mailbox: "bob@outlook.com".into(),
+            grant_id: uuid::Uuid::new_v4().to_string(),
+            generation: 1,
+            resource: None,
+            scopes: reg_imap.scopes.clone(),
+        },
+        tokens: TokenSet {
+            access_token: SecretValue::new("access-imap".into()),
+            refresh_token: Some(SecretValue::new("rt-imap".into())),
+            expires_at: u64::MAX / 2,
+            target: None,
+            scopes: reg_imap.scopes.clone(),
+            client_secret: None,
+        },
+    };
+    let imap_req_id = uuid::Uuid::new_v4().to_string();
+    let imap_account = service
+        .create_oauth(
+            super::oauth::create_request(
+                &reg_imap,
+                "bob@outlook.com",
+                RouteInput::Direct,
+                imap_req_id.clone(),
+                AccountProfileInput {
+                    display_name: "Bob IMAP".into(),
+                    color: None,
+                    sender_name: None,
+                    use_provider_icon: true,
+                    sync_window: None,
+                    sync_interval: None,
+                    offline_window: None,
+                },
+            ),
+            auth_imap,
+            reg_imap,
+        )
+        .unwrap();
+    assert!(!imap_account.can_send());
+    assert!(
+        !service
+            .storage
+            .account_backend(&imap_account.id)
+            .unwrap()
+            .capabilities
+            .supports_send
+    );
+
+    // E2EE sync export -> restore on device B reconstructs BOTH Graph and IMAP ms-token-v1:* accounts cleanly.
+    let exported = service.storage.export_synced_accounts().unwrap();
+    let dir_b = tempfile::TempDir::new().unwrap();
+    let secrets_b = Arc::new(MemorySecrets::default());
+    let mut service_b = AccountService::open(dir_b.path(), secrets_b).unwrap();
+    for (payload, _) in exported {
+        service_b
+            .storage
+            .apply_synced_account(&payload, "2027-01-02T00:00:00Z")
+            .unwrap();
+    }
+    for (id, expected_client) in [(&account.id, client_b), (&imap_account.id, client_a)] {
+        let restored = service_b.get(id).unwrap();
+        let AccountAuthenticationSummary::OAuth2(ref auth) = restored.authentication else {
+            panic!("expected oauth2 on device B");
+        };
+        assert_eq!(
+            auth.configuration.reauthorization,
+            OAuthReauthorizationMode::ImportedToken
+        );
+        assert_eq!(
+            auth.configuration.custom_client_id.as_deref(),
+            Some(expected_client)
+        );
+        assert_eq!(auth.state, OAuthAuthenticationState::NeedsReauthorization);
+    }
+
+    // 8. Removing an account records a tombstone so replaying its create request_id fails with IdempotencyConflict.
+    service
+        .remove(RemoveAccountRequest {
+            account_id: imap_account.id.clone(),
+            expected_revision: imap_account.revision,
+            confirm_authoritative_destroy: false,
+        })
+        .unwrap();
+    assert_eq!(
+        service
+            .check_imported_token_create_replay(&imap_req_id, "bob@outlook.com")
+            .unwrap_err()
+            .code,
+        crate::ErrorCode::IdempotencyConflict
+    );
+}

@@ -2446,3 +2446,134 @@ async fn mobile_custom_scheme_session_completes_and_enforces_exact_target() {
         Some(OAuthError::UnsupportedProvider)
     );
 }
+
+#[test]
+fn granted_scopes_normalizes_single_resource_short_names_and_rejects_cross_origin() {
+    let required_graph = vec![
+        "offline_access".to_owned(),
+        "https://graph.microsoft.com/Mail.ReadWrite".to_owned(),
+        "https://graph.microsoft.com/Mail.Send".to_owned(),
+    ];
+    // Microsoft Graph commonly echoes relative short names like `Mail.ReadWrite Mail.Send`.
+    let granted = transport::granted_scopes(
+        Some(vec!["Mail.ReadWrite".to_owned(), "Mail.Send".to_owned()]),
+        &required_graph,
+    )
+    .expect("relative short names should match single-resource URI scopes");
+    assert!(
+        granted
+            .iter()
+            .any(|s| s == "https://graph.microsoft.com/Mail.ReadWrite")
+    );
+    assert!(
+        granted
+            .iter()
+            .any(|s| s == "https://graph.microsoft.com/Mail.Send")
+    );
+
+    // Case-insensitive relative short names and outlook.office365.com alias match outlook.office.com scopes.
+    let required_imap = vec![
+        "offline_access".to_owned(),
+        "https://outlook.office.com/IMAP.AccessAsUser.All".to_owned(),
+    ];
+    assert!(
+        transport::granted_scopes(
+            Some(vec!["imap.accessasuser.all".to_owned()]),
+            &required_imap
+        )
+        .is_ok()
+    );
+    assert!(
+        transport::granted_scopes(
+            Some(vec![
+                "https://outlook.office365.com/IMAP.AccessAsUser.All".to_owned()
+            ]),
+            &required_imap
+        )
+        .is_ok()
+    );
+    // Look-alike host prefix must still be rejected.
+    assert_eq!(
+        transport::granted_scopes(
+            Some(vec![
+                "https://outlook.office365.com.evil.example/IMAP.AccessAsUser.All".to_owned()
+            ]),
+            &required_imap
+        ),
+        Err(OAuthError::InvalidResponse)
+    );
+
+    // Cross-origin full URI is NEVER normalized to match a different resource origin.
+    assert_eq!(
+        transport::granted_scopes(
+            Some(vec![
+                "https://evil.example/Mail.ReadWrite".to_owned(),
+                "https://evil.example/Mail.Send".to_owned(),
+            ]),
+            &required_graph,
+        ),
+        Err(OAuthError::InvalidResponse)
+    );
+
+    // Mixed-resource required scopes refuse relative short-name normalization (ambiguous origin).
+    let mixed = vec![
+        "https://graph.microsoft.com/Mail.Read".to_owned(),
+        "https://outlook.office.com/SMTP.Send".to_owned(),
+    ];
+    assert_eq!(
+        transport::granted_scopes(
+            Some(vec!["Mail.Read".to_owned(), "SMTP.Send".to_owned()]),
+            &mixed,
+        ),
+        Err(OAuthError::InvalidResponse)
+    );
+}
+
+#[tokio::test]
+async fn refresh_probe_extracts_aadsts_codes_and_never_retains_error_description() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let sentinel = "SENSITIVE_UPN_alice@contoso.com_TRACE_999";
+    let body = format!(
+        r#"{{"error":"invalid_grant","error_description":"AADSTS65001: {sentinel}","error_codes":[65001,70000],"suberror":"consent_required"}}"#
+    );
+    let task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = stream.read(&mut buf).await.unwrap();
+        let resp = format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(resp.as_bytes()).await.unwrap();
+    });
+
+    let endpoint = Url::parse(&format!("http://127.0.0.1:{port}/token")).unwrap();
+    let err = transport::refresh_probe(
+        &NetRoute::default(),
+        &endpoint,
+        "grant_type=refresh_token&refresh_token=rt-1".to_owned(),
+    )
+    .await
+    .unwrap_err();
+    task.await.unwrap();
+
+    let debug_text = format!("{err:?}");
+    assert!(
+        !debug_text.contains(sentinel),
+        "error_description must never be retained: {debug_text}"
+    );
+    match err {
+        transport::ProbeEndpointError::OAuthRejected {
+            error,
+            error_codes,
+            suberror,
+        } => {
+            assert_eq!(error, "invalid_grant");
+            assert_eq!(error_codes, vec![65001, 70000]);
+            assert_eq!(suberror.as_deref(), Some("consent_required"));
+        }
+        other => panic!("expected OAuthRejected, got {other:?}"),
+    }
+}

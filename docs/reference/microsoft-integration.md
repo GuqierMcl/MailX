@@ -20,7 +20,8 @@ QQ 邮箱、腾讯企业邮等服务商设置里的“Exchange”指 ActiveSync 
 | 路径 | 覆盖 | 评估 |
 | --- | --- | --- |
 | **Microsoft Graph REST API（`MailBackend::Graph`）** | Microsoft 365、Outlook.com | **当前默认方案**。全程 HTTPS（443），不依赖 IMAP 开关或 993/587 端口；支持文件夹层级与 `$batch` 角色识别、`/messages/delta` 增量同步、`/$value` 按需原始 MIME 流式读取、已读/星标/移动/删除写回，以及小邮件 `sendMail`（MIME Base64 `<= 4 MiB`）与大附件草稿分片上传（`createUploadSession` + 320 KiB 对齐分片 `PUT`）。 |
-| OAuth + IMAP / SMTP（XOAUTH2） | 既有旧账号兼容 | 保留 `microsoft-personal-v1` / `microsoft-work-v1` 注册项，使升级前已保存的 IMAP OAuth 账号可继续刷新令牌与重新授权。 |
+| **已有 OAuth 令牌导入（`Client ID` + `Refresh Token`）** | Outlook.com、Microsoft 365（含批量迁移） | 支持单账号导入与单次最多 50 个账号的批量导入（粘贴或加载 `.txt` 时立即丢弃明文密码列），自动探测 Graph 与 IMAP/SMTP 权限档位并兼容只读/仅收信令牌；支持在桌面端与自托管 Web 端原地「更新令牌」并保留本地邮件与归档。 |
+| OAuth + IMAP / SMTP（XOAUTH2） | 既有旧账号兼容与 IMAP 令牌导入 | 保留 `microsoft-personal-v1` / `microsoft-work-v1` 注册项，使升级前已保存的 IMAP OAuth 账号可继续刷新令牌与重新授权；导入的 IMAP 令牌通过 `ms-token-v1:*:i-rws` / `i-r` 注册项复用同一 XOAUTH2 链路。 |
 | EWS | 自建 Exchange Server | Exchange Online 自 2026-10-01 起开始阻断 EWS 请求，自建 Exchange 仍完整支持 [S4]。需要 SOAP、Autodiscover 与 NTLM / Kerberos，成本高，仅在确认大量“自建且关闭 IMAP”的需求后再评估。 |
 | Exchange ActiveSync | 移动端为主 | 不采用。 |
 

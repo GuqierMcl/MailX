@@ -127,7 +127,7 @@ export function OnboardingStage({
   )
   const actIndex = ACTS.indexOf(act)
   const canExitNow = mode === 'replay' && remoteAccounts.length > 0
-  const showAccountSummary = act === 'account' && remoteAccounts.length > 0 && !addingAnotherAccount
+  const showAccountSummary = act === 'account' && remoteAccounts.length > 0 && !addingAnotherAccount && !preview.batchActive
   const showAiAlreadyReady = act === 'ai' && assistant.usable && !addingAnotherAi
 
   const latestAccount = remoteAccounts.at(-1) ?? null
@@ -398,6 +398,9 @@ export function OnboardingStage({
                     accounts={accounts}
                     embedded
                     onCreated={handleCreated}
+                    onBatchFinished={(created) => {
+                      if (created.length > 0) handleCreated(created[created.length - 1])
+                    }}
                     onStateChange={handlePreviewChange}
                     leadingAction={
                       addingAnotherAccount && remoteAccounts.length > 0 ? (

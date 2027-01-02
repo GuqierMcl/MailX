@@ -810,7 +810,7 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
         };
         let has_more = changes.len() > BATCH;
         changes.truncate(BATCH);
-        let (moves, moves_given_back) = if capabilities.supports_sync {
+        let (moves, moves_given_back) = if capabilities.supports_server_move {
             service.claim_due_moves(&id, now)?
         } else {
             (Vec::new(), 0)

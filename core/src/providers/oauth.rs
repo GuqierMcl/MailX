@@ -2,7 +2,57 @@
 //! identity verifiers are added here and nowhere else; `crate::auth` only
 //! defines the neutral flow and the [`OAuthProvider`] trait.
 use super::{gmail, microsoft};
-use crate::auth::{OAuthError, OAuthProvider, ProviderRegistration};
+use crate::{
+    AppError, ErrorCode, OAuthTokenProtocolPreference, ResolvedOAuthMailProtocol,
+    accounts::types::OAuthReauthorizationMode,
+    auth::{OAuthError, OAuthProvider, ProviderRegistration, VerifiedAuthorization},
+    net::NetRoute,
+    secrets::SecretValue,
+};
+
+/// Provider-neutral capability summary derived from a reviewed or custom
+/// OAuth client registration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OAuthGrantCapabilities {
+    pub(crate) reauthorization: OAuthReauthorizationMode,
+    pub(crate) can_send: bool,
+    pub(crate) can_write: bool,
+    pub(crate) has_custom_client_id: bool,
+}
+
+impl Default for OAuthGrantCapabilities {
+    fn default() -> Self {
+        Self {
+            reauthorization: OAuthReauthorizationMode::Browser,
+            can_send: true,
+            can_write: true,
+            has_custom_client_id: false,
+        }
+    }
+}
+
+/// Provider-neutral verified result for an imported OAuth refresh-token grant.
+pub(crate) struct VerifiedImportedToken {
+    pub(crate) registration: ProviderRegistration,
+    pub(crate) authorization: VerifiedAuthorization,
+    pub(crate) protocol: ResolvedOAuthMailProtocol,
+    pub(crate) can_write: bool,
+    pub(crate) can_send: bool,
+}
+
+/// Provider-neutral input for verifying an imported OAuth refresh-token grant.
+pub(crate) struct ImportedTokenVerifyInput<'a> {
+    pub(crate) provider_id: &'a str,
+    pub(crate) email_address: &'a str,
+    pub(crate) client_id: &'a str,
+    pub(crate) refresh_token: &'a SecretValue,
+    pub(crate) client_secret: Option<&'a SecretValue>,
+    pub(crate) protocol: OAuthTokenProtocolPreference,
+    pub(crate) tenant: Option<&'a str>,
+    pub(crate) preferred_authority: Option<&'a str>,
+    pub(crate) route: &'a NetRoute,
+    pub(crate) allow_provider_adaptation: bool,
+}
 
 /// Active reviewed entries used for new sign-ins. Entries are identified by
 /// `registration().id`, which must be unique even when several entries share
@@ -52,14 +102,115 @@ pub(crate) fn lookup_by_registration_id(
         .ok_or(OAuthError::UnsupportedProvider)
 }
 
-/// Whether `provider_id` uses a fixed reviewed provider policy parameterized by
-/// user-supplied Desktop OAuth client credentials (currently Gmail only).
+/// Whether `provider_id` uses a fixed reviewed browser-OAuth provider policy
+/// parameterized by user-supplied Desktop OAuth client credentials (Gmail only).
 pub(crate) fn is_custom_client_provider(provider_id: &str) -> bool {
     provider_id == gmail::PROVIDER_ID
 }
 
+/// Capability and reauthorization metadata for any persisted OAuth binding.
+pub(crate) fn grant_capabilities_for(
+    provider_id: &str,
+    registration_id: &str,
+) -> OAuthGrantCapabilities {
+    if provider_id == gmail::PROVIDER_ID {
+        return OAuthGrantCapabilities {
+            reauthorization: OAuthReauthorizationMode::Browser,
+            can_send: true,
+            can_write: true,
+            has_custom_client_id: true,
+        };
+    }
+    if let Some(caps) =
+        microsoft::token_import::grant_capabilities_for_token(provider_id, registration_id)
+    {
+        return caps;
+    }
+    OAuthGrantCapabilities::default()
+}
+
+/// Whether this specific OAuth registration requires a persisted `client_secret`.
+pub(crate) fn registration_requires_client_secret(
+    provider_id: &str,
+    registration_id: &str,
+    client_id: &str,
+) -> bool {
+    if let Ok(reg) = reconstruct_trusted_registration(provider_id, registration_id, client_id) {
+        return reg.requires_client_secret;
+    }
+    is_custom_client_provider(provider_id)
+}
+
+/// Whether `reauthorize_*` may rotate `client_id` / `client_registration_id`
+/// for this provider and registration pair.
+pub(crate) fn allows_client_rotation(
+    provider_id: &str,
+    old_registration_id: &str,
+    new_registration_id: &str,
+) -> bool {
+    if is_custom_client_provider(provider_id) {
+        return true;
+    }
+    microsoft::token_import::is_token_registration_id(provider_id, old_registration_id)
+        && microsoft::token_import::is_token_registration_id(provider_id, new_registration_id)
+}
+
+/// Provider hook for classifying protocol-level mail rejections (such as SMTP
+/// `535 5.7.139` administrator-disabled policy) for both built-in and
+/// token-imported registrations.
+pub(crate) fn rejection_provider_for(
+    provider_id: &str,
+    registration_id: &str,
+) -> Option<&'static dyn OAuthProvider> {
+    if let Ok(provider) = lookup_registration(provider_id, registration_id) {
+        return Some(provider);
+    }
+    if microsoft::token_import::is_imap_token_registration_id(provider_id, registration_id) {
+        return microsoft::legacy_rejection_provider(provider_id);
+    }
+    None
+}
+
+/// Verifies an imported OAuth refresh-token grant through the reviewed
+/// provider adapter.
+pub(crate) async fn verify_imported_token(
+    input: ImportedTokenVerifyInput<'_>,
+) -> Result<VerifiedImportedToken, AppError> {
+    if microsoft::token_import::is_microsoft_provider_id(input.provider_id) {
+        return microsoft::token_import::verify_imported_token(
+            microsoft::token_import::VerifyMicrosoftTokenParams {
+                provider_id: input.provider_id,
+                email_address: input.email_address,
+                client_id: input.client_id,
+                refresh_token: input.refresh_token,
+                client_secret: input.client_secret,
+                protocol: input.protocol,
+                tenant: input.tenant,
+                preferred_authority: input.preferred_authority,
+                route: input.route,
+                allow_provider_adaptation: input.allow_provider_adaptation,
+            },
+        )
+        .await;
+    }
+    Err(AppError::new(ErrorCode::Unsupported))
+}
+
+/// Extracts a custom non-generic authority (e.g., single-tenant GUID or domain)
+/// from an existing imported-token registration so renewal tries it automatically
+/// when the caller leaves `tenant` blank.
+pub(crate) fn saved_token_authority(provider_id: &str, registration_id: &str) -> Option<String> {
+    let parsed =
+        microsoft::token_import::parse_token_registration_id(provider_id, registration_id)?;
+    (!matches!(
+        parsed.authority.as_str(),
+        "common" | "consumers" | "organizations"
+    ))
+    .then_some(parsed.authority)
+}
+
 /// Reconstructs the reviewed policy registration for an existing OAuth binding
-/// (either a built-in active/legacy entry or a Gmail custom-client entry).
+/// (built-in active/legacy entry, Gmail BYO entry, or Microsoft imported-token entry).
 pub(crate) fn reconstruct_trusted_registration(
     provider_id: &str,
     registration_id: &str,
@@ -70,6 +221,13 @@ pub(crate) fn reconstruct_trusted_registration(
         return (reg.registration_id == registration_id)
             .then_some(reg)
             .ok_or(OAuthError::InvalidRegistration);
+    }
+    if microsoft::token_import::is_token_registration_id(provider_id, registration_id) {
+        return microsoft::token_import::reconstruct_token_registration(
+            provider_id,
+            registration_id,
+            client_id,
+        );
     }
     let reg = lookup_registration(provider_id, registration_id)?.registration();
     (reg.client_id == client_id)

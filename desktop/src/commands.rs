@@ -65,6 +65,9 @@ desktop_rpc_commands!(
     accounts_verify_draft_connection,
     accounts_cancel_draft_verification,
     accounts_discover_ews_settings,
+    accounts_oauth_token_verify,
+    accounts_oauth_token_create,
+    accounts_oauth_token_reauthorize,
     // folders
     folders_list,
     folders_create,
@@ -3085,6 +3088,18 @@ mod future_size_tests {
             (
                 "accounts_discover_ews_settings",
                 command_future_size(accounts_discover_ews_settings),
+            ),
+            (
+                "accounts_oauth_token_verify",
+                command_future_size(accounts_oauth_token_verify),
+            ),
+            (
+                "accounts_oauth_token_create",
+                command_future_size(accounts_oauth_token_create),
+            ),
+            (
+                "accounts_oauth_token_reauthorize",
+                command_future_size(accounts_oauth_token_reauthorize),
             ),
             (
                 "emails_verification_code_status",

@@ -379,6 +379,36 @@ impl Storage {
                 )?;
                 BackendCapabilities::for_pop3(has_smtp, false)
             }
+            MailBackend::ImapSmtp | MailBackend::Graph => {
+                let mut caps = backend.capabilities();
+                let oauth_json: Option<String> = conn
+                    .query_row(
+                        "SELECT oauth_binding_json FROM auth_profiles
+                         WHERE account_id = ?1 AND oauth_binding_json IS NOT NULL
+                         LIMIT 1",
+                        [account_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                if let Some(raw) = oauth_json
+                    && let Ok(binding) = decode::<crate::auth::GrantBinding>(&raw)
+                {
+                    let grant_caps = crate::providers::oauth::grant_capabilities_for(
+                        &binding.provider_id,
+                        &binding.client_registration_id,
+                    );
+                    if !grant_caps.can_send {
+                        caps.supports_send = false;
+                    }
+                    if !grant_caps.can_write {
+                        caps.supports_flag_writeback = false;
+                        caps.supports_server_move = false;
+                        caps.supports_server_delete = false;
+                    }
+                }
+                caps
+            }
             _ => backend.capabilities(),
         };
         Ok(AccountBackend {
@@ -798,18 +828,24 @@ impl Storage {
                     .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
                 let endpoint = TrustEndpoint::graph(&parsed_url, &basic.2);
                 let proto = profile.protocol_summary(&endpoint);
+                let grant_caps = crate::providers::oauth::grant_capabilities_for(
+                    &binding.provider_id,
+                    &binding.client_registration_id,
+                );
                 let authentication =
                     AccountAuthenticationSummary::OAuth2(OAuthAuthenticationSummary {
                         configuration: OAuth2Configuration {
                             provider_id: binding.provider_id.clone(),
                             issuer: binding.issuer.clone(),
                             client_registration_id: binding.client_registration_id.clone(),
-                            custom_client_id: crate::providers::oauth::is_custom_client_provider(
-                                &binding.provider_id,
-                            )
-                            .then(|| binding.client_id.clone()),
+                            custom_client_id: grant_caps
+                                .has_custom_client_id
+                                .then(|| binding.client_id.clone()),
                             authorization_subject: Some(binding.subject.clone()),
                             target_mailbox_resource: Some(binding.mailbox.clone()),
+                            reauthorization: grant_caps.reauthorization,
+                            can_send: grant_caps.can_send,
+                            can_write: grant_caps.can_write,
                         },
                         state: OAuthAuthenticationState::Connected,
                         imap: proto.clone(),

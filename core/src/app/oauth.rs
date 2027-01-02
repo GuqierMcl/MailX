@@ -19,6 +19,127 @@ pub struct OAuthClientCredentialsInput {
     pub client_secret: crate::secrets::SecretValue,
 }
 
+/// Desired mail protocol when verifying an imported OAuth refresh token.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum OAuthTokenProtocolPreference {
+    /// Automatically detect the best supported protocol (ranking by granted
+    /// capability and preferring Microsoft Graph on ties).
+    #[default]
+    Auto,
+    Graph,
+    ImapSmtp,
+}
+
+/// Resolved mail protocol chosen for an imported OAuth token account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ResolvedOAuthMailProtocol {
+    Graph,
+    ImapSmtp,
+}
+
+/// Explicit update policy for an optional OAuth client secret when renewing
+/// an imported-token account.
+#[derive(Clone, Debug, Default, Deserialize, TS)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+pub enum OAuthClientSecretUpdate {
+    /// Keep the stored client secret if the existing grant is confidential,
+    /// or stay public if the existing grant had no secret.
+    #[default]
+    Keep,
+    /// Explicitly switch to a public client without a client secret.
+    Clear,
+    /// Use this replacement client secret (switches to confidential client).
+    Replace {
+        #[ts(type = "string")]
+        value: crate::secrets::SecretValue,
+    },
+}
+
+/// Verifies an existing OAuth refresh token + client ID and holds the verified
+/// grant in a ready session for interactive Step 3 naming (`create_oauth_account`).
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VerifyOAuthTokenAccount {
+    pub provider_id: String,
+    pub email_address: String,
+    pub client_id: String,
+    #[ts(type = "string")]
+    pub refresh_token: crate::secrets::SecretValue,
+    #[serde(default)]
+    #[ts(optional, type = "string")]
+    pub client_secret: Option<crate::secrets::SecretValue>,
+    #[serde(default)]
+    pub protocol: OAuthTokenProtocolPreference,
+    #[serde(default)]
+    #[ts(optional)]
+    pub tenant: Option<String>,
+    pub route: RouteInput,
+}
+
+/// Sanitized result of verifying an imported OAuth refresh token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthTokenVerificationResult {
+    pub session_id: String,
+    pub email_address: String,
+    pub provider_id: String,
+    pub protocol: ResolvedOAuthMailProtocol,
+    pub can_write: bool,
+    pub can_send: bool,
+}
+
+/// Verifies and creates an imported OAuth token account in one idempotent call
+/// (used by batch import so it never collides with interactive session caps).
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateOAuthTokenAccountRequest {
+    pub request_id: String,
+    pub provider_id: String,
+    pub email_address: String,
+    pub client_id: String,
+    #[ts(type = "string")]
+    pub refresh_token: crate::secrets::SecretValue,
+    #[serde(default)]
+    #[ts(optional, type = "string")]
+    pub client_secret: Option<crate::secrets::SecretValue>,
+    #[serde(default)]
+    pub protocol: OAuthTokenProtocolPreference,
+    #[serde(default)]
+    #[ts(optional)]
+    pub tenant: Option<String>,
+    pub route: RouteInput,
+    pub profile: AccountProfileInput,
+}
+
+/// Result of creating or renewing an imported OAuth token account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedOAuthTokenAccount {
+    pub account: Account,
+    pub protocol: ResolvedOAuthMailProtocol,
+    pub can_write: bool,
+    pub can_send: bool,
+}
+
+/// Renews an existing imported-token OAuth account in place.
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReauthorizeOAuthTokenAccount {
+    pub account_id: String,
+    #[ts(type = "number")]
+    pub expected_revision: u32,
+    pub client_id: String,
+    #[ts(type = "string")]
+    pub refresh_token: crate::secrets::SecretValue,
+    #[serde(default)]
+    pub client_secret: OAuthClientSecretUpdate,
+    #[serde(default)]
+    #[ts(optional)]
+    pub tenant: Option<String>,
+}
+
 /// Starts browser sign-in for a new account. There is no address yet: it is
 /// learned from the sign-in and confirmed against the mail server. Servers and
 /// login names come from the reviewed provider entry, never from the caller.
@@ -686,7 +807,11 @@ impl MailxCore {
                         .set_account_offline_window(&account.id, account.offline_window);
                 }
                 self.sync.restart(&account.id);
-                self.outbox.start(&account.id);
+                if account.can_send() {
+                    self.outbox.start(&account.id);
+                } else {
+                    self.outbox.stop(&account.id);
+                }
                 self.bodies.notify_offline(&account.id);
                 self.notify_e2ee_dirty(
                     crate::e2ee_sync::model::record_kinds::ACCOUNT,
@@ -727,7 +852,11 @@ impl MailxCore {
         .await
         .map_err(|_| AppError::new(ErrorCode::Internal))??;
         self.sync.restart(&account.id);
-        self.outbox.start(&account.id);
+        if account.can_send() {
+            self.outbox.start(&account.id);
+        } else {
+            self.outbox.stop(&account.id);
+        }
         self.notify_e2ee_dirty(
             crate::e2ee_sync::model::record_kinds::ACCOUNT,
             &account.id,
@@ -735,6 +864,279 @@ impl MailxCore {
         );
         Ok(account)
     }
+    /// Verifies an existing OAuth refresh token + client ID and holds the
+    /// verified grant in a ready session for interactive Step 3 creation.
+    pub async fn verify_oauth_token_account(
+        &self,
+        input: VerifyOAuthTokenAccount,
+    ) -> Result<OAuthTokenVerificationResult, AppError> {
+        let result = async {
+            let default_route = if matches!(input.route, crate::RouteInput::Inherit) {
+                self.resolve_default_net_route(false)?
+            } else {
+                crate::net::NetRoute::default()
+            };
+            let route = crate::accounts::oauth::authorization_route(&input.route, default_route)?;
+            let verified = crate::providers::oauth::verify_imported_token(
+                crate::providers::oauth::ImportedTokenVerifyInput {
+                    provider_id: &input.provider_id,
+                    email_address: &input.email_address,
+                    client_id: &input.client_id,
+                    refresh_token: &input.refresh_token,
+                    client_secret: input.client_secret.as_ref(),
+                    protocol: input.protocol,
+                    tenant: input.tenant.as_deref(),
+                    preferred_authority: None,
+                    route: &route,
+                    allow_provider_adaptation: true,
+                },
+            )
+            .await?;
+            let email_address = verified.authorization.binding.mailbox.clone();
+            let provider_id = verified.registration.id.clone();
+            let session_id = self
+                .oauth_sessions
+                .insert_verified_ready(
+                    verified.registration,
+                    verified.authorization,
+                    route,
+                    input.route,
+                )
+                .map_err(error)?;
+            Ok(OAuthTokenVerificationResult {
+                session_id,
+                email_address,
+                provider_id,
+                protocol: verified.protocol,
+                can_write: verified.can_write,
+                can_send: verified.can_send,
+            })
+        }
+        .await;
+        self.record_oauth_result(
+            crate::diagnostics::OAuthDiagnosticStage::TokenVerify,
+            result,
+        )
+    }
+
+    /// Verifies and creates an imported OAuth token account in one idempotent
+    /// call (used by batch import).
+    pub async fn create_oauth_token_account(
+        &self,
+        input: CreateOAuthTokenAccountRequest,
+    ) -> Result<CreatedOAuthTokenAccount, AppError> {
+        let result = async {
+            // Check request_id replay/tombstone before touching the network.
+            {
+                let service = self.service.clone();
+                let req_id = input.request_id.clone();
+                let email = input.email_address.clone();
+                let replay = tokio::task::spawn_blocking(move || {
+                    crate::accounts::lock_service(&service)
+                        .check_imported_token_create_replay(&req_id, &email)
+                })
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))??;
+                if let Some(account) = replay {
+                    let protocol = if account.connection.is_graph() {
+                        ResolvedOAuthMailProtocol::Graph
+                    } else {
+                        ResolvedOAuthMailProtocol::ImapSmtp
+                    };
+                    let (can_write, can_send) = match &account.authentication {
+                        crate::AccountAuthenticationSummary::OAuth2(auth) => {
+                            (auth.configuration.can_write, auth.configuration.can_send)
+                        }
+                        _ => (true, account.can_send()),
+                    };
+                    return Ok(CreatedOAuthTokenAccount {
+                        account,
+                        protocol,
+                        can_write,
+                        can_send,
+                    });
+                }
+            }
+            let default_route = if matches!(input.route, crate::RouteInput::Inherit) {
+                self.resolve_default_net_route(false)?
+            } else {
+                crate::net::NetRoute::default()
+            };
+            let route = crate::accounts::oauth::authorization_route(&input.route, default_route)?;
+            let verified = crate::providers::oauth::verify_imported_token(
+                crate::providers::oauth::ImportedTokenVerifyInput {
+                    provider_id: &input.provider_id,
+                    email_address: &input.email_address,
+                    client_id: &input.client_id,
+                    refresh_token: &input.refresh_token,
+                    client_secret: input.client_secret.as_ref(),
+                    protocol: input.protocol,
+                    tenant: input.tenant.as_deref(),
+                    preferred_authority: None,
+                    route: &route,
+                    allow_provider_adaptation: true,
+                },
+            )
+            .await?;
+            let mailbox = verified.authorization.binding.mailbox.clone();
+            let request = crate::accounts::oauth::create_request(
+                &verified.registration,
+                &mailbox,
+                input.route,
+                input.request_id,
+                input.profile,
+            );
+            let service = self.service.clone();
+            let account = tokio::task::spawn_blocking(move || {
+                crate::accounts::lock_service(&service).create_oauth(
+                    request,
+                    verified.authorization,
+                    verified.registration,
+                )
+            })
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+            if account.offline_window.is_some() {
+                let _ = self
+                    .bodies
+                    .set_account_offline_window(&account.id, account.offline_window);
+            }
+            self.sync.restart(&account.id);
+            if account.can_send() {
+                self.outbox.start(&account.id);
+            } else {
+                self.outbox.stop(&account.id);
+            }
+            self.bodies.notify_offline(&account.id);
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::ACCOUNT,
+                &account.id,
+                false,
+            );
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::ACCOUNT_OFFLINE,
+                &account.id,
+                false,
+            );
+            Ok(CreatedOAuthTokenAccount {
+                account,
+                protocol: verified.protocol,
+                can_write: verified.can_write,
+                can_send: verified.can_send,
+            })
+        }
+        .await;
+        self.record_oauth_result(
+            crate::diagnostics::OAuthDiagnosticStage::TokenCreate,
+            result,
+        )
+    }
+
+    /// Renews an existing imported-token OAuth account in place, preserving
+    /// its local cache, folders, rules, and `mailbox_source_id`.
+    pub async fn reauthorize_oauth_token_account(
+        &self,
+        input: ReauthorizeOAuthTokenAccount,
+    ) -> Result<CreatedOAuthTokenAccount, AppError> {
+        let result = async {
+            let service = self.service.clone();
+            let account_id = input.account_id.clone();
+            let expected_revision = input.expected_revision;
+            let (request, route, old_binding, stored_client_secret) =
+                tokio::task::spawn_blocking(move || {
+                    crate::accounts::lock_service(&service)
+                        .prepare_oauth_reauthorization(&account_id, expected_revision)
+                })
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))??;
+            let old_caps = crate::providers::oauth::grant_capabilities_for(
+                &old_binding.provider_id,
+                &old_binding.client_registration_id,
+            );
+            if old_caps.reauthorization
+                != crate::accounts::types::OAuthReauthorizationMode::ImportedToken
+            {
+                return Err(AppError::new(ErrorCode::Unsupported));
+            }
+            let old_requires_secret = crate::providers::oauth::registration_requires_client_secret(
+                &old_binding.provider_id,
+                &old_binding.client_registration_id,
+                &old_binding.client_id,
+            );
+            let effective_secret = match input.client_secret {
+                OAuthClientSecretUpdate::Keep => {
+                    if old_requires_secret {
+                        let secret = stored_client_secret
+                            .ok_or_else(|| AppError::validation("clientSecret"))?;
+                        Some(secret)
+                    } else {
+                        None
+                    }
+                }
+                OAuthClientSecretUpdate::Clear => None,
+                OAuthClientSecretUpdate::Replace { value } => Some(value),
+            };
+            let locked_protocol = if request.config.connection.is_graph() {
+                OAuthTokenProtocolPreference::Graph
+            } else {
+                OAuthTokenProtocolPreference::ImapSmtp
+            };
+            let saved_authority = crate::providers::oauth::saved_token_authority(
+                &old_binding.provider_id,
+                &old_binding.client_registration_id,
+            );
+            let verified = crate::providers::oauth::verify_imported_token(
+                crate::providers::oauth::ImportedTokenVerifyInput {
+                    provider_id: &old_binding.provider_id,
+                    email_address: &request.config.email_address,
+                    client_id: &input.client_id,
+                    refresh_token: &input.refresh_token,
+                    client_secret: effective_secret.as_ref(),
+                    protocol: locked_protocol,
+                    tenant: input.tenant.as_deref(),
+                    preferred_authority: saved_authority.as_deref(),
+                    route: &route,
+                    allow_provider_adaptation: false,
+                },
+            )
+            .await?;
+            let service = self.service.clone();
+            let account_id = input.account_id.clone();
+            let account = tokio::task::spawn_blocking(move || {
+                crate::accounts::lock_service(&service).reauthorize_imported_token(
+                    &account_id,
+                    expected_revision,
+                    verified.authorization,
+                    verified.registration,
+                )
+            })
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+            self.sync.restart(&account.id);
+            if account.can_send() {
+                self.outbox.start(&account.id);
+            } else {
+                self.outbox.stop(&account.id);
+            }
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::ACCOUNT,
+                &account.id,
+                false,
+            );
+            Ok(CreatedOAuthTokenAccount {
+                account,
+                protocol: verified.protocol,
+                can_write: verified.can_write,
+                can_send: verified.can_send,
+            })
+        }
+        .await;
+        self.record_oauth_result(
+            crate::diagnostics::OAuthDiagnosticStage::TokenReauthorize,
+            result,
+        )
+    }
+
     /// Waits for the browser of a reauthorization and saves the renewed grant.
     pub async fn finish_oauth_reauthorization(
         &self,

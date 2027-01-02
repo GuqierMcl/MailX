@@ -47,18 +47,24 @@ pub(crate) fn summary_with_graph(
             ),
         ),
     };
+    let grant_caps = crate::providers::oauth::grant_capabilities_for(
+        &binding.provider_id,
+        &binding.client_registration_id,
+    );
     Ok(AccountAuthenticationSummary::OAuth2(
         OAuthAuthenticationSummary {
             configuration: OAuth2Configuration {
                 provider_id: binding.provider_id.clone(),
                 issuer: binding.issuer.clone(),
                 client_registration_id: binding.client_registration_id.clone(),
-                custom_client_id: crate::providers::oauth::is_custom_client_provider(
-                    &binding.provider_id,
-                )
-                .then(|| binding.client_id.clone()),
+                custom_client_id: grant_caps
+                    .has_custom_client_id
+                    .then(|| binding.client_id.clone()),
                 authorization_subject: Some(binding.subject.clone()),
                 target_mailbox_resource: Some(binding.mailbox.clone()),
+                reauthorization: grant_caps.reauthorization,
+                can_send: grant_caps.can_send,
+                can_write: grant_caps.can_write,
             },
             state: OAuthAuthenticationState::Connected,
             imap: imap_summary,
@@ -399,11 +405,10 @@ impl AccountService {
             .ok_or(sync_plan::PlanError::CredentialMissing)?;
         let tokens = TokenSet::decode_secret(&stored)
             .map_err(|_| AppError::new(ErrorCode::SecretMissing))?;
-        let provider = crate::providers::oauth::lookup_registration(
+        let provider = crate::providers::oauth::rejection_provider_for(
             &registration.id,
             &registration.registration_id,
-        )
-        .ok();
+        );
         let mut manager = TokenManager::new(
             registration,
             self.secrets.clone(),
@@ -430,12 +435,6 @@ impl AccountService {
         ) {
             return false;
         }
-        let needs_client_secret = match &snapshot.account.authentication {
-            AccountAuthenticationSummary::OAuth2(auth) => {
-                crate::providers::oauth::is_custom_client_provider(&auth.configuration.provider_id)
-            }
-            _ => return false,
-        };
         let oauth_profiles: Vec<_> = snapshot
             .profiles
             .iter()
@@ -445,6 +444,13 @@ impl AccountService {
             return false;
         }
         oauth_profiles.iter().all(|profile| {
+            let needs_client_secret = profile.oauth.as_ref().is_some_and(|binding| {
+                crate::providers::oauth::registration_requires_client_secret(
+                    &binding.provider_id,
+                    &binding.client_registration_id,
+                    &binding.client_id,
+                )
+            });
             let manager_usable = self.oauth_managers.lock().ok().and_then(|managers| {
                 managers
                     .get(&profile.secret_ref)
@@ -530,12 +536,74 @@ impl AccountService {
             stored_client_secret,
         ))
     }
+    /// Checks whether `request_id` was already consumed for an imported-token
+    /// account creation. Returns `Ok(Some(account))` if the existing account
+    /// matches `email_address`, `Err(IdempotencyConflict)` if removed or
+    /// mismatched, and `Ok(None)` if fresh.
+    pub(crate) fn check_imported_token_create_replay(
+        &self,
+        request_id: &str,
+        email_address: &str,
+    ) -> Result<Option<Account>, AppError> {
+        validate_uuid(request_id, "requestId")?;
+        if self.storage.create_request_was_removed(request_id)? {
+            return Err(AppError::new(ErrorCode::IdempotencyConflict));
+        }
+        if let Some((account_id, _)) = self.storage.create_request(request_id)? {
+            let account = self.get(&account_id)?;
+            if account
+                .email_address
+                .eq_ignore_ascii_case(email_address.trim())
+            {
+                return Ok(Some(account));
+            }
+            return Err(AppError::new(ErrorCode::IdempotencyConflict));
+        }
+        Ok(None)
+    }
+
     pub(crate) fn reauthorize_oauth(
         &mut self,
         account_id: &str,
         expected_revision: u32,
         authorization: VerifiedAuthorization,
         registration: ProviderRegistration,
+    ) -> Result<Account, AppError> {
+        self.reauthorize_oauth_inner(
+            account_id,
+            expected_revision,
+            authorization,
+            registration,
+            false,
+        )
+    }
+
+    /// Renews an imported-token OAuth account in place, allowing client and
+    /// scope-profile rotation within the same mail backend while strictly
+    /// enforcing deterministic subject and mailbox equality.
+    pub(crate) fn reauthorize_imported_token(
+        &mut self,
+        account_id: &str,
+        expected_revision: u32,
+        authorization: VerifiedAuthorization,
+        registration: ProviderRegistration,
+    ) -> Result<Account, AppError> {
+        self.reauthorize_oauth_inner(
+            account_id,
+            expected_revision,
+            authorization,
+            registration,
+            true,
+        )
+    }
+
+    fn reauthorize_oauth_inner(
+        &mut self,
+        account_id: &str,
+        expected_revision: u32,
+        authorization: VerifiedAuthorization,
+        registration: ProviderRegistration,
+        imported_token_mode: bool,
     ) -> Result<Account, AppError> {
         if self
             .oauth_shutdown
@@ -562,8 +630,26 @@ impl AccountService {
             .find_map(|profile| profile.oauth.as_ref())
             .ok_or_else(|| AppError::new(ErrorCode::Unsupported))?;
         let mut binding = authorization.binding;
-        let allow_client_rotation =
-            crate::providers::oauth::is_custom_client_provider(&binding.provider_id);
+        let allow_client_rotation = crate::providers::oauth::allows_client_rotation(
+            &old_binding.provider_id,
+            &old_binding.client_registration_id,
+            &registration.registration_id,
+        );
+        if imported_token_mode {
+            let old_caps = crate::providers::oauth::grant_capabilities_for(
+                &old_binding.provider_id,
+                &old_binding.client_registration_id,
+            );
+            let new_caps = crate::providers::oauth::grant_capabilities_for(
+                &registration.id,
+                &registration.registration_id,
+            );
+            if old_caps.reauthorization != OAuthReauthorizationMode::ImportedToken
+                || new_caps.reauthorization != OAuthReauthorizationMode::ImportedToken
+            {
+                return Err(AppError::new(ErrorCode::Unsupported));
+            }
+        }
         let registration_policy_ok = !allow_client_rotation
             || crate::providers::oauth::reconstruct_trusted_registration(
                 &registration.id,
@@ -580,13 +666,14 @@ impl AccountService {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .get(&registration.id)
                 .is_some_and(|policy| policy.matches(&registration));
+        let issuer_ok = imported_token_mode || binding.issuer == old_binding.issuer;
         if !binding_matches_registration(&binding, &registration)
             || !registration_policy_ok
             || (!allow_client_rotation
                 && (!binding_matches_registration(old_binding, &registration)
                     || binding.client_registration_id != old_binding.client_registration_id))
             || binding.subject != old_binding.subject
-            || binding.issuer != old_binding.issuer
+            || !issuer_ok
             || binding.provider_id != old_binding.provider_id
             || !binding
                 .mailbox
@@ -599,6 +686,25 @@ impl AccountService {
             .generation
             .checked_add(1)
             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        self.commit_reauthorized_grant(
+            account_id,
+            expected_revision,
+            old,
+            binding,
+            authorization.tokens,
+            registration,
+        )
+    }
+
+    fn commit_reauthorized_grant(
+        &mut self,
+        account_id: &str,
+        expected_revision: u32,
+        old: Snapshot,
+        binding: GrantBinding,
+        tokens: TokenSet,
+        registration: ProviderRegistration,
+    ) -> Result<Account, AppError> {
         let mut snapshot = old.clone();
         let mut writes = Vec::new();
         for profile in &mut snapshot.profiles {
@@ -608,8 +714,7 @@ impl AccountService {
                 profile.oauth = Some(binding.clone());
                 writes.push((
                     profile.secret_ref.clone(),
-                    authorization
-                        .tokens
+                    tokens
                         .encode_secret()
                         .map_err(|_| AppError::new(ErrorCode::Internal))?,
                 ));
@@ -850,17 +955,25 @@ pub(crate) fn create_request(
             provider_id: Some(registration.id.clone()),
             connection,
             authentication: AuthenticationInput::OAuth2 {
-                configuration: OAuth2Configuration {
-                    provider_id: registration.id.clone(),
-                    // Placeholder: the verified issuer replaces it on creation.
-                    issuer: String::new(),
-                    client_registration_id: registration.registration_id.clone(),
-                    custom_client_id: crate::providers::oauth::is_custom_client_provider(
+                configuration: {
+                    let grant_caps = crate::providers::oauth::grant_capabilities_for(
                         &registration.id,
-                    )
-                    .then(|| registration.client_id.clone()),
-                    authorization_subject: None,
-                    target_mailbox_resource: Some(mailbox.trim().to_owned()),
+                        &registration.registration_id,
+                    );
+                    OAuth2Configuration {
+                        provider_id: registration.id.clone(),
+                        // Placeholder: the verified issuer replaces it on creation.
+                        issuer: String::new(),
+                        client_registration_id: registration.registration_id.clone(),
+                        custom_client_id: grant_caps
+                            .has_custom_client_id
+                            .then(|| registration.client_id.clone()),
+                        authorization_subject: None,
+                        target_mailbox_resource: Some(mailbox.trim().to_owned()),
+                        reauthorization: grant_caps.reauthorization,
+                        can_send: grant_caps.can_send,
+                        can_write: grant_caps.can_write,
+                    }
                 },
             },
             route,

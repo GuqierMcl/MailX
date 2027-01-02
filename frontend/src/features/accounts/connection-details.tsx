@@ -5,7 +5,7 @@ import type { MailProtocol } from './connection-trust'
 import { t } from '@/i18n'
 import { formatAccountRouteSummary } from '@/features/settings/route-summary'
 import { SettingsDisclosure } from '@/features/settings/settings-layout'
-import { isGraphAccount, needsTrust } from './account-status'
+import { canSend, isGraphAccount, needsTrust } from './account-status'
 import { ProtocolOutcome } from './connection-verification'
 import type { VerificationState } from './use-connection-verification'
 
@@ -45,11 +45,15 @@ export function ConnectionDetails({ account, defaultNetworkRoute, verification, 
           <ProtocolOutcome state={verification} protocol="imap" host={account.imap.host}
             onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('imap', sha256))} />
         </DetailRow>
-        <DetailRow label={t('accounts:outgoingServer')} value={server('SMTP', account.smtp)}>
-          {account.smtp.tls === 'none' && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
-          <ProtocolOutcome state={verification} protocol="smtp" host={account.smtp.host}
-            onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('smtp', sha256))} />
-        </DetailRow>
+        {canSend(account) ? (
+          <DetailRow label={t('accounts:outgoingServer')} value={server('SMTP', account.smtp)}>
+            {account.smtp.tls === 'none' && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
+            <ProtocolOutcome state={verification} protocol="smtp" host={account.smtp.host}
+              onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('smtp', sha256))} />
+          </DetailRow>
+        ) : (
+          <DetailRow label={t('accounts:outgoingServer')} value={t('accounts:msTokenNoSendNoticeShort')} />
+        )}
         </> : isGraphAccount(account) ? (
           <DetailRow label={t('accounts:graphConnection')} value={`HTTPS · graph.microsoft.com · ${account.emailAddress}`}>
             <ProtocolOutcome state={verification} protocol="graph" host="graph.microsoft.com" />
@@ -61,6 +65,19 @@ export function ConnectionDetails({ account, defaultNetworkRoute, verification, 
           <DetailRow label={t('accounts:credentials')} value={credentials(account, needsTrust(account))} />
           {account.authentication.kind === 'oauth2' && account.authentication.configuration.customClientId && (
             <DetailRow label={t('accounts:oauthClientIdLabel')} value={account.authentication.configuration.customClientId} />
+          )}
+          {account.authentication.kind === 'oauth2'
+            && (account.authentication.configuration.canWrite === false || account.authentication.configuration.canSend === false) && (
+            <DetailRow
+              label={t('accounts:msTokenPermissionsLabel')}
+              value={t(
+                account.authentication.configuration.canWrite === false && account.authentication.configuration.canSend !== false
+                  ? 'accounts:msTokenReadSendNoticeShort'
+                  : account.authentication.configuration.canWrite === false
+                    ? 'accounts:msTokenReadOnlyNoticeShort'
+                    : 'accounts:msTokenNoSendNoticeShort',
+              )}
+            />
           )}
           <DetailRow label={t('accounts:networkRoute')} value={formatAccountRouteSummary(account.route, defaultNetworkRoute)} />
         </> : null}
@@ -94,7 +111,18 @@ function server(protocol: string, connection: import('@/generated/accounts').Con
 
 function credentials(account: Account, trustNeeded: boolean) {
   if (account.authentication.kind === 'local') return t('accounts:localContainerDetail')
-  if (account.authentication.kind === 'oauth2') return `${t('accounts:signedInThroughBrowser')} · ${t(account.authentication.state === 'connected' ? 'accounts:oauthConnected' : 'accounts:oauthNeedsReauthorization')}`
+  if (account.authentication.kind === 'oauth2') {
+    const isImportedToken = account.authentication.configuration.reauthorization === 'importedToken'
+    const label = t(isImportedToken ? 'accounts:msTokenSignedInLabel' : 'accounts:signedInThroughBrowser')
+    const state = t(
+      account.authentication.state === 'connected'
+        ? 'accounts:oauthConnected'
+        : isImportedToken
+          ? 'accounts:msTokenUpdateAction'
+          : 'accounts:oauthNeedsReauthorization',
+    )
+    return `${label} · ${state}`
+  }
   if (account.authentication.kind === 'ewsNtlm') return `${t('accounts:ewsPasswordLabel')} · ${trustNeeded ? t('accounts:needsConfirmation') : account.authentication.credential.passwordConfigured ? t('accounts:storedInCredentialStore') : t('accounts:missingPassword')}`
   if (account.authentication.kind === 'pop3') {
     const smtp = account.authentication.smtp

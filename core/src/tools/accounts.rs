@@ -191,9 +191,12 @@ fn accounts_list(
                 .filter(|identity| identity.account_id == account.id)
                 .collect();
             let backend = call.core.account_backend(&account.id).ok();
+            let capabilities = call.core.account_capabilities(&account.id).ok();
             let is_local = backend == Some(crate::accounts::backend::MailBackend::Local);
-            let can_create_folders =
-                backend.is_some_and(|kind| kind != crate::accounts::backend::MailBackend::Pop3);
+            let can_create_folders = backend.is_some_and(|kind| {
+                kind != crate::accounts::backend::MailBackend::Pop3
+                    && (is_local || capabilities.is_some_and(|c| c.supports_server_move))
+            });
             AccountInfo {
                 sender_addresses: own
                     .iter()
