@@ -1810,7 +1810,16 @@ allowTrash: boolean,
  * Lets connected MCP clients request sanitized HTML bodies via
  * `mailx_mail_read` (`includeHtml: true`). Off until explicitly confirmed.
  */
-readHtml: boolean, };
+readHtml: boolean,
+/**
+ * Maximum simultaneous authenticated local MCP sessions (4..=64, default 32).
+ */
+maxConnections: number,
+/**
+ * Account IDs excluded from MCP access. Newly added accounts not listed
+ * here remain accessible by default.
+ */
+excludedAccounts: Array<string>, };
 
 export type LanguagePreference = "system" | "zh-CN" | "en";
 
@@ -3974,3 +3983,5 @@ salvagedRows: number,
  * back to partial row salvage.
  */
 skippedCorruptTables: number, };
+
+export type McpActivityEntry = { timestamp: string, clientLabel: string | null, toolId: string, resourceCount: number, ok: boolean, errorCode?: string, };

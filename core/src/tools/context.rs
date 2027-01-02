@@ -193,8 +193,42 @@ impl Grant {
         Self::remote_mcp_for(false)
     }
 
+    pub fn with_accounts(mut self, accounts: AccountScope) -> Self {
+        self.accounts = accounts;
+        self
+    }
+
     pub fn allows(&self, action: Action) -> bool {
         self.actions.contains(&action)
+    }
+}
+
+/// Computes the effective MCP [`AccountScope`] given `excluded_accounts`.
+///
+/// When `excluded_accounts` is empty, returns [`AccountScope::All`]. Otherwise
+/// queries the read pool for current account identities and permits all
+/// accounts not listed in `excluded_accounts` (newly added accounts are
+/// accessible by default unless excluded). Fails closed (`AccountScope::Only`
+/// with an empty list) if reading accounts fails so a transient storage error
+/// can never widen access past configured exclusions.
+pub fn resolve_mcp_account_scope(
+    core: &crate::MailxCore,
+    excluded_accounts: &[String],
+) -> AccountScope {
+    if excluded_accounts.is_empty() {
+        return AccountScope::All;
+    }
+    let excluded: std::collections::HashSet<&str> =
+        excluded_accounts.iter().map(String::as_str).collect();
+    match core.account_identities() {
+        Ok(identities) => AccountScope::Only(
+            identities
+                .into_iter()
+                .map(|account| account.id)
+                .filter(|id| !excluded.contains(id.as_str()))
+                .collect(),
+        ),
+        Err(_) => AccountScope::Only(Vec::new()),
     }
 }
 

@@ -9,6 +9,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use mailx_core::tools::{McpActivityEntry, McpActivityLog, ToolAudit, ToolCallRecord};
 use mailx_core::{ApiResult, AppError};
 use mailx_mcp_server::{McpConfig, McpFailureCode, McpHandle, McpServer, McpStatus, StderrAudit};
 use serde::Deserialize;
@@ -94,6 +95,19 @@ pub(crate) fn shared_tools(
     }
 }
 
+struct CompositeMcpAudit {
+    stderr: StderrAudit,
+    activity: McpActivityLog,
+}
+
+impl ToolAudit for CompositeMcpAudit {
+    fn record(&self, record: &ToolCallRecord) {
+        self.stderr.record(record);
+        self.activity
+            .record_tool_call(record, mailx_mcp_server::TOOL_PREFIX);
+    }
+}
+
 #[derive(Default)]
 struct Slot {
     handle: Option<McpHandle>,
@@ -103,6 +117,7 @@ struct Slot {
 struct Inner {
     slot: tokio::sync::Mutex<Slot>,
     status: Mutex<McpStatus>,
+    activity: McpActivityLog,
 }
 
 #[derive(Clone)]
@@ -113,11 +128,16 @@ impl McpManager {
         Self(Arc::new(Inner {
             slot: tokio::sync::Mutex::new(Slot::default()),
             status: Mutex::new(McpStatus::Off),
+            activity: McpActivityLog::new(),
         }))
     }
 
     pub(crate) fn status(&self) -> McpStatus {
         self.0.status.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    pub(crate) fn activity(&self) -> Vec<McpActivityEntry> {
+        self.0.activity.snapshot()
     }
 
     fn publish(&self, app: &tauri::AppHandle, status: McpStatus) {
@@ -152,20 +172,32 @@ impl McpManager {
         let wanted = state.mcp_enabled();
         let allow_trash = wanted && state.mcp_allow_trash();
         let read_html = wanted && state.mcp_read_html();
+        let max_connections = state.mcp_max_connections() as usize;
+        let excluded_accounts = state.mcp_excluded_accounts();
         let core = state.core().ok();
         match plan(wanted, core.is_some(), slot.handle.is_some()) {
             Action::Keep => {
                 if let Some(handle) = slot.handle.as_ref() {
                     handle.set_allow_trash(allow_trash).await;
                     handle.set_read_html(read_html).await;
+                    handle.set_max_connections(max_connections).await;
+                    if let Ok(excluded_accounts) = excluded_accounts {
+                        handle.set_excluded_accounts(excluded_accounts).await;
+                    }
                 }
             }
             Action::Stop => self.stop_slot(app, &mut slot, true).await,
             Action::Start => {
-                let (Some(core), Ok(data_dir)) = (core, state.data_dir()) else {
+                let (Some(core), Ok(data_dir), Ok(excluded_accounts)) =
+                    (core, state.data_dir(), excluded_accounts)
+                else {
                     return;
                 };
                 let tools = shared_tools(app, &state, core)
+                    .with_audit(Arc::new(CompositeMcpAudit {
+                        stderr: StderrAudit,
+                        activity: self.0.activity.clone(),
+                    }))
                     .with_ui_opener({
                         let handle = app.clone();
                         move |account_id, email_id| {
@@ -226,6 +258,9 @@ impl McpManager {
                     tools: Arc::new(tools),
                     allow_trash,
                     read_html,
+                    max_connections,
+                    excluded_accounts,
+                    activity_log: Some(self.0.activity.clone()),
                 };
                 match McpServer::start(config).await {
                     Ok(handle) => {
@@ -262,6 +297,7 @@ impl McpManager {
                 self.publish(app, McpStatus::Off);
             }
         }
+        self.0.activity.clear();
     }
 
     /// Updates Trash permission on any running server handle.
@@ -277,6 +313,22 @@ impl McpManager {
         let slot = self.0.slot.lock().await;
         if let Some(handle) = slot.handle.as_ref() {
             handle.set_read_html(read_html).await;
+        }
+    }
+
+    /// Updates the concurrent session cap on any running server handle.
+    pub(crate) async fn set_max_connections_live(&self, max_connections: usize) {
+        let slot = self.0.slot.lock().await;
+        if let Some(handle) = slot.handle.as_ref() {
+            handle.set_max_connections(max_connections).await;
+        }
+    }
+
+    /// Updates the excluded account list on any running server handle.
+    pub(crate) async fn set_excluded_accounts_live(&self, excluded_accounts: Vec<String>) {
+        let slot = self.0.slot.lock().await;
+        if let Some(handle) = slot.handle.as_ref() {
+            handle.set_excluded_accounts(excluded_accounts).await;
         }
     }
 
@@ -325,6 +377,18 @@ struct SetAllowTrashArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SetReadHtmlArgs {
     read_html: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetMaxConnectionsArgs {
+    max_connections: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetExcludedAccountsArgs {
+    excluded_accounts: Vec<String>,
 }
 
 #[tauri::command]
@@ -386,6 +450,49 @@ pub(crate) async fn mcp_set_read_html(
     }))
 }
 
+#[tauri::command]
+pub(crate) async fn mcp_set_max_connections(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    manager: State<'_, McpManager>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<McpStatus>, ()> {
+    let args = authorize(&window, "mcp_set_max_connections")
+        .and_then(|_| parse::<SetMaxConnectionsArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => set_max_connections(&app, &state, &manager, args.max_connections).await,
+        Err(error) => Err(error),
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn mcp_set_excluded_accounts(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    manager: State<'_, McpManager>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<McpStatus>, ()> {
+    let args = authorize(&window, "mcp_set_excluded_accounts")
+        .and_then(|_| parse::<SetExcludedAccountsArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => set_excluded_accounts(&app, &state, &manager, args.excluded_accounts).await,
+        Err(error) => Err(error),
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn mcp_get_activity(
+    window: WebviewWindow,
+    manager: State<'_, McpManager>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Vec<McpActivityEntry>>, ()> {
+    let args =
+        authorize(&window, "mcp_get_activity").and_then(|_| parse::<EmptyArgs>(request.body()));
+    Ok(respond(args.map(|_| manager.activity())))
+}
+
 /// Command and arguments a client needs to start the bridge. Reads no secret:
 /// the discovery file's token is only ever read by the bridge itself.
 #[tauri::command]
@@ -440,6 +547,38 @@ async fn set_read_html(
         .await?;
     crate::commands::emit_settings_changed(app, &snapshot);
     manager.set_read_html_live(read_html).await;
+    Ok(manager.status())
+}
+
+async fn set_max_connections(
+    app: &tauri::AppHandle,
+    state: &DesktopState,
+    manager: &McpManager,
+    max_connections: u32,
+) -> Result<McpStatus, AppError> {
+    let snapshot = state
+        .settings(move |store| store.set_mcp_max_connections(max_connections))
+        .await?;
+    crate::commands::emit_settings_changed(app, &snapshot);
+    manager
+        .set_max_connections_live(snapshot.settings.mcp.max_connections as usize)
+        .await;
+    Ok(manager.status())
+}
+
+async fn set_excluded_accounts(
+    app: &tauri::AppHandle,
+    state: &DesktopState,
+    manager: &McpManager,
+    excluded_accounts: Vec<String>,
+) -> Result<McpStatus, AppError> {
+    let snapshot = state
+        .settings(move |store| store.set_mcp_excluded_accounts(excluded_accounts))
+        .await?;
+    crate::commands::emit_settings_changed(app, &snapshot);
+    manager
+        .set_excluded_accounts_live(snapshot.settings.mcp.excluded_accounts.clone())
+        .await;
     Ok(manager.status())
 }
 

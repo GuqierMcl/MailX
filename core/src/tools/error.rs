@@ -102,6 +102,16 @@ impl ToolError {
         }
     }
 
+    /// Fixed-message error; `message` must be a static safe string, never mail
+    /// or server text.
+    pub fn with_message(code: ToolErrorCode, message: &'static str) -> Self {
+        Self {
+            code,
+            message: message.to_owned(),
+            field: None,
+        }
+    }
+
     /// Invalid input; `detail` must be a fixed string, never mail or server text.
     pub fn invalid(field: &str, detail: &str) -> Self {
         Self {
@@ -125,9 +135,10 @@ impl From<AppError> for ToolError {
     /// carry text that is not meant for a model.
     fn from(error: AppError) -> Self {
         match error.code {
-            ErrorCode::Conflict | ErrorCode::FolderAlreadyExists => {
-                Self::new(ToolErrorCode::Conflict)
-            }
+            ErrorCode::Conflict
+            | ErrorCode::FolderAlreadyExists
+            | ErrorCode::AlreadyMoving
+            | ErrorCode::AlreadyDeleting => Self::new(ToolErrorCode::Conflict),
             ErrorCode::Unsupported | ErrorCode::FolderRejected => {
                 Self::new(ToolErrorCode::InvalidInput)
             }

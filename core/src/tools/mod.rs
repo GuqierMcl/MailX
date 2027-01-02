@@ -33,8 +33,10 @@ pub use attachments::{
     RemoveDraftAttachmentInput, RemoveDraftAttachmentOutput, SaveEmailAttachmentInput,
     SaveEmailAttachmentOutput,
 };
-pub use audit::{NoAudit, ToolAudit, ToolCallRecord};
-pub use context::{AccountScope, Action, Audience, Grant, Principal, RequestContext};
+pub use audit::{McpActivityEntry, McpActivityLog, NoAudit, ToolAudit, ToolCallRecord};
+pub use context::{
+    AccountScope, Action, Audience, Grant, Principal, RequestContext, resolve_mcp_account_scope,
+};
 pub use discovery::{ContactsInput, ContactsOutput, ConversationInput, ConversationOutput};
 pub use drafts::{
     CreateDraftInput, CreateDraftOutput, DeleteDraftInput, DeleteDraftOutput, DraftIdInput,
@@ -49,7 +51,7 @@ pub use mail::{
 pub use organize::{
     ArchiveEmailsInput, ArchiveEmailsOutput, CategorySummary, ListCategoriesInput,
     ListCategoriesOutput, ListTagsInput, ListTagsOutput, SetEmailFlagsInput, SetEmailFlagsOutput,
-    SetMailTagsInput, SetMailTagsOutput, TagSummary,
+    SetMailTagsInput, SetMailTagsOutput, TagSummary, UndoBatchKind, UndoMailInput, UndoMailOutput,
 };
 pub use reminders::{
     ActionItemTargetInput, DismissRemindersInput, DismissRemindersOutput, ListCalendarItemsInput,

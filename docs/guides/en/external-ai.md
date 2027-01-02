@@ -30,4 +30,5 @@ They **cannot delete mail by default (nor create or run incoming rules that move
 - **Keep MailX running**: external tools stay connected even when you close the main window and leave MailX in the background. Quitting MailX completely or turning MCP off disconnects them right away.
 - **Connection indicator**: while enabled, an MCP icon appears in the top-right title bar, with a green dot whenever a tool is connected.
 - **Turn off anytime**: toggle MCP off under **Settings → MCP** to stop access immediately. Any message already queued in the Outbox must be canceled there.
+- **Control account scope and connections**: under **Settings → MCP**, uncheck any account you want hidden from external tools (newly added accounts are accessible by default). On desktop you can also adjust the concurrent connection limit (default 32; idle tools release their slot after 3 minutes and reconnect transparently on the next request) and inspect privacy-safe in-memory recent tool activity (no mail content or arguments stored).
 - **Exported attachments**: files exported by an external tool stay on your computer until you remove them.

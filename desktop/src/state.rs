@@ -264,6 +264,22 @@ impl DesktopState {
             .is_ok_and(|snapshot| snapshot.settings.mcp.read_html)
     }
 
+    /// The persisted `mcp.max_connections` cap; falls back to the default when settings cannot be read.
+    pub(crate) fn mcp_max_connections(&self) -> u32 {
+        self.settings_store()
+            .and_then(|store| store.get())
+            .map(|snapshot| snapshot.settings.mcp.max_connections)
+            .unwrap_or(mailx_core::DEFAULT_MCP_MAX_CONNECTIONS)
+    }
+
+    /// The persisted `mcp.excluded_accounts` list. Returns `Err` if settings
+    /// cannot be read so callers fail closed rather than exposing excluded accounts.
+    pub(crate) fn mcp_excluded_accounts(&self) -> Result<Vec<String>, AppError> {
+        self.settings_store()
+            .and_then(|store| store.get())
+            .map(|snapshot| snapshot.settings.mcp.excluded_accounts)
+    }
+
     /// Called from the login-startup blocking worker, never on the UI thread.
     pub(crate) fn startup_background_prefs(&self) -> (bool, bool) {
         self.settings_store()

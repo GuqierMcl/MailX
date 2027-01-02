@@ -402,7 +402,9 @@ impl AuthStore {
         if mcp_changed {
             state.mcp_sessions.disconnect_all(self);
             if let Some(runtime) = state.ready_runtime() {
-                crate::mcp_http::emit_status(&runtime, false);
+                runtime.mcp_activity.clear();
+                runtime.tools.clear_mcp_undo_batches();
+                crate::mcp_http::emit_status(&runtime, &state.mcp_sessions, false);
             }
         }
         Ok(())
@@ -609,7 +611,15 @@ impl AuthStore {
         if mcp_changed {
             state.mcp_sessions.disconnect_all(self);
             if let Some(runtime) = state.ready_runtime() {
-                crate::mcp_http::emit_status(&runtime, current.values.remote_mcp.enabled());
+                if !current.values.remote_mcp.enabled() {
+                    runtime.mcp_activity.clear();
+                    runtime.tools.clear_mcp_undo_batches();
+                }
+                crate::mcp_http::emit_status(
+                    &runtime,
+                    &state.mcp_sessions,
+                    current.values.remote_mcp.enabled(),
+                );
             }
         }
         Ok(current)

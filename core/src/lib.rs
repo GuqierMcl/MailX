@@ -187,19 +187,19 @@ pub use settings::{
     ActionItemSettings, AiConsent, AppIcon, AppSettings, AppearanceSettings, AssistantMode,
     AssistantSendMode, AssistantSettings, AttachmentDisplay, AttachmentPosition, BadgeSettings,
     CloseBehavior, ComposeOpenMode, ComposeSettings, ConversationDeleteSentPolicy,
-    ConversationMode, DefaultNetworkRoute, GeneralSettings, INTERFACE_FONT_SIZE_DEFAULT,
-    INTERFACE_FONT_SIZE_MAX, INTERFACE_FONT_SIZE_MIN, InboxView, LayoutSettings,
-    LayoutSettingsPatch, ListDensity, MAIL_FONT_SIZE_DEFAULT, MAIL_FONT_SIZE_MAX,
-    MAIL_FONT_SIZE_MIN, MAX_MUTED_SENDERS, MailProfile, MailSettings, MailTheme, MailboxLabel,
-    McpSettings, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings, NotificationAction,
-    NotificationScope, NotificationSettings, NotificationSound, NowAmbientMode, NowArrangement,
-    NowSettings, OfflineWindow, PreviewLines, ProfilesSettings, ProfilesSettingsPatch,
-    QuoteFoldMode, ReadingMode, RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged,
-    SettingsPatch, SettingsSnapshot, SettingsStore, SidebarFolderStyle, SidebarMotion,
-    SidebarSettings, StartupView, SubjectChangeThreading, SwipeAction, SyncInterval, SyncWindow,
-    TagIndicatorStyle, ThemeMode, ThreadExpand, ThreadOrder, TranslationComparisonLayout,
-    TranslationComparisonStyle, TranslationProviderId, TranslationSettings, UpdateSource,
-    WeekStartsOn, mail_body_css,
+    ConversationMode, DEFAULT_MCP_MAX_CONNECTIONS, DefaultNetworkRoute, GeneralSettings,
+    INTERFACE_FONT_SIZE_DEFAULT, INTERFACE_FONT_SIZE_MAX, INTERFACE_FONT_SIZE_MIN, InboxView,
+    LayoutSettings, LayoutSettingsPatch, ListDensity, MAIL_FONT_SIZE_DEFAULT, MAIL_FONT_SIZE_MAX,
+    MAIL_FONT_SIZE_MIN, MAX_MCP_MAX_CONNECTIONS, MAX_MUTED_SENDERS, MIN_MCP_MAX_CONNECTIONS,
+    MailProfile, MailSettings, MailTheme, MailboxLabel, McpSettings, NETWORK_PROXY_PASSWORD_SECRET,
+    NetworkSettings, NotificationAction, NotificationScope, NotificationSettings,
+    NotificationSound, NowAmbientMode, NowArrangement, NowSettings, OfflineWindow, PreviewLines,
+    ProfilesSettings, ProfilesSettingsPatch, QuoteFoldMode, ReadingMode, RemoteImagePolicy,
+    SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch, SettingsSnapshot,
+    SettingsStore, SidebarFolderStyle, SidebarMotion, SidebarSettings, StartupView,
+    SubjectChangeThreading, SwipeAction, SyncInterval, SyncWindow, TagIndicatorStyle, ThemeMode,
+    ThreadExpand, ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle,
+    TranslationProviderId, TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };
 pub use startup::{StartupMigrationStatus, StartupStatus};
 pub use storage::verify_existing_schema;
@@ -215,6 +215,7 @@ pub use sync::manager::{
     AccountSyncState, FlagWriteBack, FolderSyncPhase, FolderSyncState, MessagesDeleted,
     MessagesMoved, SyncFailure, SyncFailureCode, SyncPhase,
 };
+pub use tools::McpActivityEntry;
 
 /// The core crate version, available without initializing storage or networking.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

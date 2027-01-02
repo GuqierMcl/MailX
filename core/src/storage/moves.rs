@@ -556,6 +556,18 @@ impl Storage {
     /// their source folder again. Returns the account touched. A batch already
     /// running is refused (`alreadyMoving`); one that is gone reads as missing.
     pub(crate) fn cancel_move(&mut self, batch_id: &str) -> Result<String, AppError> {
+        self.cancel_move_for_accounts(batch_id, |_| true)
+            .map(|(account_id, _)| account_id)
+    }
+
+    /// Like [`Self::cancel_move`], but also enforces an account-scope predicate
+    /// before inspecting `started` (so out-of-scope batches report `notFound`)
+    /// and returns the restored `message_id` list alongside the owning account.
+    pub(crate) fn cancel_move_for_accounts(
+        &mut self,
+        batch_id: &str,
+        allowed: impl Fn(&str) -> bool,
+    ) -> Result<(String, Vec<String>), AppError> {
         let tx = self.db.transaction()?;
         let rows: Vec<(String, String, bool)> = {
             let mut statement = tx.prepare(
@@ -570,15 +582,20 @@ impl Storage {
         let Some((_, account_id, _)) = rows.first().cloned() else {
             return Err(AppError::new(ErrorCode::NotFound));
         };
+        if rows.iter().any(|(_, acct, _)| !allowed(acct)) {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
         // All or nothing, as for deletions.
         if rows.iter().any(|(_, _, started)| *started) {
             return Err(AppError::new(ErrorCode::AlreadyMoving));
         }
+        let mut restored_ids = Vec::with_capacity(rows.len());
         for (message_id, _, _) in rows {
             give_back(&tx, &message_id)?;
+            restored_ids.push(message_id);
         }
         tx.commit()?;
-        Ok(account_id)
+        Ok((account_id, restored_ids))
     }
 
     /// Claims the account's moves that are due, so undo can no longer race

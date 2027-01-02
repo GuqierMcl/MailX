@@ -716,6 +716,11 @@ impl AuthStore {
         *self.consent_revision() = Uuid::new_v4().to_string();
     }
 
+    #[cfg(test)]
+    pub(crate) fn mcp_consent_revision_for_test(&self) -> String {
+        self.consent_revision().clone()
+    }
+
     pub(super) fn publish_mcp_revocation(&self, event: Revocation) {
         self.invalidate_mcp_consent();
         let _ = self.mcp_revocations.send(event);

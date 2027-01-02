@@ -32,18 +32,21 @@ pub(crate) enum HandshakeError {
     Malformed,
     BadToken,
     /// Token was right but the server is at its connection limit.
-    Busy,
+    Busy {
+        max_connections: usize,
+    },
     Io,
 }
 
 /// Reads and checks the hello line. With a valid token `admit` decides whether
-/// there is room for another session; its result is returned to the caller on
-/// success. Success replies `{"ok":true}`; every failure, including a full
-/// server, replies `{"ok":false}` (best effort) and returns the reason.
+/// there is room for another session; returning `Err(max_connections)` signals
+/// the server is full. Success replies `{"ok":true}`; `Busy` replies
+/// `{"ok":false,"reason":"busy","maxConnections":N}`; all other failures reply
+/// `{"ok":false}` (best effort) and return the reason.
 pub(crate) async fn server_handshake<S, G>(
     stream: &mut S,
     token: &str,
-    admit: impl FnOnce() -> Option<G>,
+    admit: impl FnOnce() -> Result<G, usize>,
 ) -> Result<G, HandshakeError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -51,7 +54,7 @@ where
     let outcome = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_hello(stream, token))
         .await
         .unwrap_or(Err(HandshakeError::Timeout))
-        .and_then(|()| admit().ok_or(HandshakeError::Busy));
+        .and_then(|()| admit().map_err(|max_connections| HandshakeError::Busy { max_connections }));
     match outcome {
         Ok(admitted) => stream
             .write_all(b"{\"ok\":true}\n")
@@ -59,14 +62,23 @@ where
             .map(|()| admitted)
             .map_err(|_| HandshakeError::Io),
         Err(error) => {
-            let _ = tokio::time::timeout(Duration::from_secs(1), reject(stream)).await;
+            let reply = match error {
+                HandshakeError::Busy { max_connections } => format!(
+                    "{{\"ok\":false,\"reason\":\"busy\",\"maxConnections\":{max_connections}}}\n"
+                ),
+                _ => "{\"ok\":false}\n".to_owned(),
+            };
+            let _ = tokio::time::timeout(Duration::from_secs(1), reject_with(stream, &reply)).await;
             Err(error)
         }
     }
 }
 
-pub(crate) async fn reject<S: AsyncWrite + Unpin>(stream: &mut S) -> io::Result<()> {
-    stream.write_all(b"{\"ok\":false}\n").await?;
+pub(crate) async fn reject_with<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    line: &str,
+) -> io::Result<()> {
+    stream.write_all(line.as_bytes()).await?;
     stream.shutdown().await
 }
 
@@ -103,7 +115,7 @@ mod tests {
     async fn run(input: &[u8]) -> (Result<(), HandshakeError>, Vec<u8>) {
         let (mut client, mut server) = duplex(4096);
         client.write_all(input).await.unwrap();
-        let result = server_handshake(&mut server, "secret", || Some(())).await;
+        let result = server_handshake(&mut server, "secret", || Ok(())).await;
         drop(server);
         let mut reply = Vec::new();
         let _ = client.read_to_end(&mut reply).await;
@@ -138,12 +150,15 @@ mod tests {
             .write_all(b"{\"bridge\":1,\"token\":\"secret\"}\n")
             .await
             .unwrap();
-        let result = server_handshake(&mut server, "secret", || None::<()>).await;
-        assert_eq!(result, Err(HandshakeError::Busy));
+        let result = server_handshake(&mut server, "secret", || Err::<(), usize>(8)).await;
+        assert_eq!(result, Err(HandshakeError::Busy { max_connections: 8 }));
         drop(server);
         let mut reply = Vec::new();
         client.read_to_end(&mut reply).await.unwrap();
-        assert_eq!(reply, b"{\"ok\":false}\n");
+        assert_eq!(
+            reply,
+            b"{\"ok\":false,\"reason\":\"busy\",\"maxConnections\":8}\n"
+        );
     }
 
     #[tokio::test]
@@ -162,7 +177,7 @@ mod tests {
             .write_all(b"{\"bridge\":1,\"token\":\"secret\"}\n{\"jsonrpc\"")
             .await
             .unwrap();
-        server_handshake(&mut server, "secret", || Some(()))
+        server_handshake(&mut server, "secret", || Ok(()))
             .await
             .unwrap();
         let mut rest = [0_u8; 10];
@@ -173,7 +188,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn silent_peer_times_out() {
         let (_client, mut server) = duplex(64);
-        let result = server_handshake(&mut server, "secret", || Some(())).await;
+        let result = server_handshake(&mut server, "secret", || Ok(())).await;
         assert_eq!(result, Err(HandshakeError::Timeout));
     }
 }

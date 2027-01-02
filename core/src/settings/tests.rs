@@ -873,7 +873,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "now": { "arrangement": "auto", "order": [], "hidden": [], "ambientMode": "full" },
                 "profiles": { "profiles": [], "activeProfileId": null, "shortcutSlots": [] },
                 "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "autoSaveContacts": false, "autoSaveContactsPromptDismissed": false, "collapseHeader": true, "signatureDivider": true },
-                "mcp": { "enabled": false, "allowTrash": false, "readHtml": false },
+                "mcp": { "enabled": false, "allowTrash": false, "readHtml": false, "maxConnections": 32, "excludedAccounts": [] },
                 "assistant": {
                     "enabled": true,
                     "model": null,
@@ -3849,6 +3849,98 @@ fn mcp_read_html_is_off_by_default_and_only_its_own_setter_changes_it() {
     let turned_off = stale_store.set_mcp_read_html(false).unwrap();
     assert!(!turned_off.settings.mcp.enabled);
     assert!(!turned_off.settings.mcp.read_html);
+}
+
+#[test]
+fn mcp_max_connections_and_excluded_accounts_validate_clamp_and_survive_toggles() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let initial = store.get().unwrap().settings.mcp;
+    assert_eq!(initial.max_connections, DEFAULT_MCP_MAX_CONNECTIONS);
+    assert!(initial.excluded_accounts.is_empty());
+
+    // Bounds validation on write.
+    assert!(
+        store
+            .set_mcp_max_connections(MIN_MCP_MAX_CONNECTIONS - 1)
+            .is_err()
+    );
+    assert!(
+        store
+            .set_mcp_max_connections(MAX_MCP_MAX_CONNECTIONS + 1)
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .set_mcp_max_connections(MIN_MCP_MAX_CONNECTIONS)
+            .unwrap()
+            .settings
+            .mcp
+            .max_connections,
+        MIN_MCP_MAX_CONNECTIONS
+    );
+    assert_eq!(
+        store
+            .set_mcp_max_connections(MAX_MCP_MAX_CONNECTIONS)
+            .unwrap()
+            .settings
+            .mcp
+            .max_connections,
+        MAX_MCP_MAX_CONNECTIONS
+    );
+
+    // Excluded accounts validation, trimming, and deduplication.
+    assert!(store.set_mcp_excluded_accounts(vec!["".into()]).is_err());
+    assert!(store.set_mcp_excluded_accounts(vec!["  ".into()]).is_err());
+    assert!(
+        store
+            .set_mcp_excluded_accounts(vec!["acc\n1".into()])
+            .is_err()
+    );
+    let excluded = store
+        .set_mcp_excluded_accounts(vec![" acc-1 ".into(), "acc-2".into(), "acc-1".into()])
+        .unwrap();
+    assert_eq!(
+        excluded.settings.mcp.excluded_accounts,
+        vec!["acc-1".to_owned(), "acc-2".to_owned()]
+    );
+
+    // Turning MCP on/off preserves maxConnections and excludedAccounts (unlike allowTrash/readHtml).
+    let _ = store.set_mcp_enabled(true).unwrap();
+    let _ = store.set_mcp_allow_trash(true).unwrap();
+    let off = store.set_mcp_enabled(false).unwrap();
+    assert!(!off.settings.mcp.allow_trash);
+    assert_eq!(off.settings.mcp.max_connections, MAX_MCP_MAX_CONNECTIONS);
+    assert_eq!(
+        off.settings.mcp.excluded_accounts,
+        vec!["acc-1".to_owned(), "acc-2".to_owned()]
+    );
+
+    // Generic settings update preserves mcp.max_connections and mcp.excluded_accounts.
+    let mut sent = off.settings.clone();
+    sent.mcp.max_connections = 8;
+    sent.mcp.excluded_accounts = vec!["other".into()];
+    let saved = store.update(sent).unwrap();
+    assert_eq!(saved.settings.mcp.max_connections, MAX_MCP_MAX_CONNECTIONS);
+    assert_eq!(
+        saved.settings.mcp.excluded_accounts,
+        vec!["acc-1".to_owned(), "acc-2".to_owned()]
+    );
+
+    // Load-time clamping for hand-edited settings files.
+    for (raw, expected) in [
+        (999_u32, MAX_MCP_MAX_CONNECTIONS),
+        (1_u32, MIN_MCP_MAX_CONNECTIONS),
+    ] {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join(SETTINGS_FILE_NAME),
+            format!(r#"{{"version":1,"settings":{{"mcp":{{"maxConnections":{raw}}}}}}}"#),
+        )
+        .unwrap();
+        let loaded = SettingsStore::open(dir.path()).unwrap().get().unwrap();
+        assert_eq!(loaded.settings.mcp.max_connections, expected);
+    }
 }
 
 fn translation(edit: impl FnOnce(&mut TranslationSettings)) -> TranslationSettings {

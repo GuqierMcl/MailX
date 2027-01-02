@@ -44,7 +44,7 @@
 2. **未完成副作用队列**：`outbox`（**严禁跨机同步，防止重复发信或破坏 `unknown` 状态**）、`flag_changes`、`message_deletions`、`message_moves`、`create_requests`、`account_removals`、`credential_journal`、`secret_gc`。
 3. **本机宿主与机器绑定状态**：
    - 窗口尺寸与分栏像素宽度（`layout.{nav_width, nav_collapsed, list_width, reader_collapsed, reading_mode, assistant_width, contacts_list_width, context_inspector_open}`、`sidebar.collapsed_sections`）、桌面生命周期偏好（`general.{auto_update, update_source, close_behavior, release_ui_in_background, linux_graphics_compatibility, show_menu_bar_icon, show_menu_bar_unread_count, hide_dock_in_background, silent_start}`）、宿主通知与角标投放方式（`notifications.{enabled, show_preview, when_focused, sound, tray_flash, actions, reminders_*}`、`badge.enabled`）、开机自启动；
-   - `settings.mcp`（MCP 总开关、`allowTrash`、`readHtml` 与发现路径——遵循本机显式授权边界）；
+   - `settings.mcp`（MCP 总开关、`allowTrash`、`readHtml`、`maxConnections`、`excludedAccounts` 与发现路径——遵循本机显式授权边界）；
    - 云同步后端自身配置、云端 Token/密码、同步口令/DEK、同步专用网络路由；
    - 本机文件路径（导出目录、附件保存目录等）与 AI 助手历史对话（`assistant_conversations`）。
 4. **邮件账号的明文连接生效态**：按[网络与安全](network-security.md#用户自定义服务器的危险选项)，IMAP / SMTP / POP3 / 自建 Exchange 的 `none` / `http://`（不加密明文传输）**不能通过同步或导入静默生效**；用户在任一设备亲手确认的加密连接单张证书指纹（`trustedCertificate`）则在端到端加密认证信封内按精确端点同步。详见第 2.3 节。

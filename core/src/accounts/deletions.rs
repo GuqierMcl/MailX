@@ -56,6 +56,14 @@ impl AccountService {
         self.storage.cancel_deletion(batch_id)
     }
 
+    pub(crate) fn cancel_deletion_for_accounts(
+        &mut self,
+        batch_id: &str,
+        allowed: impl Fn(&str) -> bool,
+    ) -> Result<(Vec<String>, Vec<String>), AppError> {
+        self.storage.cancel_deletion_for_accounts(batch_id, allowed)
+    }
+
     pub(crate) fn claim_due_deletions(
         &mut self,
         account_id: &str,
