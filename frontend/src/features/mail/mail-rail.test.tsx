@@ -62,6 +62,32 @@ describe('mail rail', () => {
     expect(rail.getByRole('button', { name: /^工作邮箱/ })).toHaveAttribute('data-active')
   })
 
+  it('respects custom per-account Archived placement inside the folded rail account menu', async () => {
+    const client = createMockClient()
+    const [work] = await client.listAccounts()
+    const workFolders = await client.listFolders(work.id)
+    const sent = workFolders.find((folder) => folder.role === 'sent')!
+    await client.updateSettings({
+      layout: {
+        sidebar: {
+          header: [],
+          main: [],
+          more: [],
+          hidden: [],
+          archivedPlacement: { [work.id]: sent.id },
+        },
+      },
+    })
+    const rail = await renderRail(client)
+    openMenu(rail.getByRole('button', { name: /^工作邮箱/ }))
+    const menu = await screen.findByRole('menu')
+    const labels = within(menu).getAllByRole('menuitem').map((item) => item.textContent?.trim() ?? '')
+    const sentIdx = labels.findIndex((text) => text.startsWith('已发送'))
+    const archivedIdx = labels.findIndex((text) => text.startsWith('已归档'))
+    expect(sentIdx).toBeGreaterThan(-1)
+    expect(archivedIdx).toBe(sentIdx + 1)
+  })
+
   it('ignores unread mail in trash, drafts, sent and junk for account dots and folder menu counts', async () => {
     const client = createMockClient()
     const baseListFolders = client.listFolders.bind(client)

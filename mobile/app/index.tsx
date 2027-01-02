@@ -3273,6 +3273,13 @@ export default function InboxScreen() {
                             : {}),
                           pinnedTagIds: nextPinnedTagIds,
                           pinnedOrder: nextOrder,
+                          ...(currentSidebar?.archivedPlacement &&
+                          Object.keys(currentSidebar.archivedPlacement).length > 0
+                            ? {
+                                archivedPlacement:
+                                  currentSidebar.archivedPlacement,
+                              }
+                            : {}),
                         },
                       },
                     }).catch((error: unknown) =>

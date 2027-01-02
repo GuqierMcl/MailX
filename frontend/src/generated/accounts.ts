@@ -1603,7 +1603,12 @@ pinnedTagIds?: Array<string>,
 /**
  * Interleaved order tokens (`folder:<id>` / `tag:<uuid>`) for the `Pinned` section.
  */
-pinnedOrder?: Array<string>, };
+pinnedOrder?: Array<string>,
+/**
+ * Per-account custom placement for the virtual `Archived` row in the account folder tree:
+ * maps account id -> `"__start__"` (before all root folders) or local root `folder_id`.
+ */
+archivedPlacement?: { [key in string]?: string }, };
 
 export type LayoutSettings = {
 /**

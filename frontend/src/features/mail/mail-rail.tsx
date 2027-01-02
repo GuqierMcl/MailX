@@ -45,7 +45,7 @@ import { cn } from '@/lib/utils'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
-import { buildFolderTree, countedUnread, folderPathLabel, type FolderNode } from './folder-tree'
+import { buildFolderTree, countedUnread, folderPathLabel, partitionFolderTree, resolveAccountRootEntries, type ArchivedPlacementMap, type FolderNode } from './folder-tree'
 import { folderLabel, mailboxAccountId, type Mailbox } from './mailbox'
 import { openIntent } from '@/features/outbox/use-compose'
 import { AccountContextMenu } from './account-context-menu'
@@ -630,16 +630,21 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
           </div>
         )}
         <div data-profile-swap={swapPhase ?? undefined} className={cn(hasScrollingTopIcons && 'mt-2', 'flex flex-col items-stretch gap-1')}>
-        {accounts.filter((account) => account.authentication.kind !== 'local').map((account) => {
+        {(() => {
+          const archivedPlacement: ArchivedPlacementMap = sidebar?.archivedPlacement ?? {}
+          return accounts.filter((account) => account.authentication.kind !== 'local').map((account) => {
           const own = folders.filter((folder) => folder.accountId === account.id)
           const tree = buildFolderTree(own)
+          const partitioned = partitionFolderTree(own)
+          const rootEntries = resolveAccountRootEntries(account.id, partitioned.visible, tree, archivedPlacement[account.id])
           const foldersById = new Map(own.map((folder) => [folder.id, folder]))
-          const unread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
-          const countsKnown = tree.every((node) => node.countsKnown)
+          const unread = partitioned.visible.reduce((total, node) => total + node.unreadWithChildren, 0)
+          const fullUnread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
+          const fullCountsKnown = tree.every((node) => node.countsKnown)
           const accountArchivedUnread = own
             .filter((folder) => folder.selectable && folder.role === 'inbox')
             .reduce((total, folder) => total + folder.archivedUnreadCount, 0)
-          const accountTotalUnread = unread + accountArchivedUnread
+          const accountTotalUnread = fullUnread + accountArchivedUnread
           const failure = Boolean(visibleSyncFailure(syncStates[account.id]))
           const active = mailboxAccountId(mailbox) === account.id
           const name = failure ? `${account.displayName} · ${t('mail:mailSyncFailed')}` : withUnread(account.displayName, unread)
@@ -656,12 +661,12 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
               mutedAccountIds={mutedAccountIds}
               onToggleAccountMute={onToggleAccountMute}
               markAllRead={onMarkScopeRead ? {
-                enabled: own.length > 0 && (!countsKnown || accountTotalUnread > 0),
+                enabled: own.length > 0 && (!fullCountsKnown || accountTotalUnread > 0),
                 onTrigger: () => onMarkScopeRead({
                   scope: { kind: 'account', accountId: account.id },
                   label: account.displayName,
                   unreadCount: accountTotalUnread,
-                  countsKnown,
+                  countsKnown: fullCountsKnown,
                   alwaysConfirm: true,
                 }),
               } : undefined}
@@ -686,66 +691,69 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
                   <DropdownMenuContent side="right" align="start" className="max-h-[min(28rem,var(--available-height))] w-56">
                     <DropdownMenuGroup>
                       <DropdownMenuLabel className="truncate" title={account.emailAddress}>{account.displayName}</DropdownMenuLabel>
-                      {tree.length === 0 && <div className="px-2 py-1.5 text-xs text-muted-foreground">{t('mail:noFolders')}</div>}
-                      {flatten(tree).flatMap(({ node, depth }) => {
-                        const { folder } = node
-                        const row = (
-                          <MenuRow
-                            key={folder.id}
-                            icon={ROLE_ICONS[folder.role]}
-                            label={folderLabel(folder)}
-                            title={folderPathLabel(folder, foldersById)}
-                            depth={depth}
-                            disabled={!folder.selectable}
-                            count={countedUnread(folder)}
-                            dot={folder.role === 'junk' && folder.selectable && folder.countsKnown && folder.unreadCount > 0}
-                            active={mailbox.kind === 'folder' && mailbox.folder.id === folder.id}
-                            onClick={choose({ kind: 'folder', folder })}
-                          />
-                        )
-                        if (folder.role !== 'inbox' || !folder.selectable) return [row]
-                        // Locally archived & snoozed inbox mail, right after the inbox as in the full sidebar.
-                        const items = [row]
-                        const acctRem = remindersByAccount.get(account.id)
-                        const acctRemTotal = Math.max(folder.snoozedCount ?? 0, (acctRem?.dueCount ?? 0) + (acctRem?.upcomingCount ?? 0))
-                        if (acctRemTotal > 0 || (mailbox.kind === 'snoozed' && mailbox.accountId === account.id)) {
-                          items.push(
+                      {rootEntries.length === 0 && <div className="px-2 py-1.5 text-xs text-muted-foreground">{t('mail:noFolders')}</div>}
+                      {rootEntries.flatMap((entry) => {
+                        if (entry.kind === 'archived') {
+                          return [(
                             <MenuRow
-                              key={`${folder.id}:snoozed`}
-                              icon={Clock01Icon}
-                              label={t('mail:snoozedFolder')}
-                              depth={depth}
-                              count={acctRemTotal}
-                              active={mailbox.kind === 'snoozed' && mailbox.accountId === account.id}
-                              onClick={choose({ kind: 'snoozed', accountId: account.id })}
-                            />,
-                          )
+                              key={`${entry.inbox.id}:archived`}
+                              icon={Archive03Icon}
+                              label={t('mail:archivedFolder')}
+                              depth={0}
+                              count={entry.inbox.archivedUnreadCount}
+                              active={mailbox.kind === 'archived' && mailbox.accountId === account.id}
+                              onClick={choose({ kind: 'archived', accountId: account.id })}
+                            />
+                          )]
                         }
-                        if ((folder.setAsideCount ?? 0) > 0 || (mailbox.kind === 'setAside' && mailbox.accountId === account.id)) {
-                          items.push(
+                        return flatten([entry.node]).flatMap(({ node, depth }) => {
+                          const { folder } = node
+                          const row = (
                             <MenuRow
-                              key={`${folder.id}:setAside`}
-                              icon={Bookmark02Icon}
-                              label={t('mail:setAsideFolder')}
+                              key={folder.id}
+                              icon={ROLE_ICONS[folder.role]}
+                              label={folderLabel(folder)}
+                              title={folderPathLabel(folder, foldersById)}
                               depth={depth}
-                              count={folder.setAsideCount ?? 0}
-                              active={mailbox.kind === 'setAside' && mailbox.accountId === account.id}
-                              onClick={choose({ kind: 'setAside', accountId: account.id })}
-                            />,
+                              disabled={!folder.selectable}
+                              count={countedUnread(folder)}
+                              dot={folder.role === 'junk' && folder.selectable && folder.countsKnown && folder.unreadCount > 0}
+                              active={mailbox.kind === 'folder' && mailbox.folder.id === folder.id}
+                              onClick={choose({ kind: 'folder', folder })}
+                            />
                           )
-                        }
-                        items.push(
-                          <MenuRow
-                            key={`${folder.id}:archived`}
-                            icon={Archive03Icon}
-                            label={t('mail:archivedFolder')}
-                            depth={depth}
-                            count={folder.archivedUnreadCount}
-                            active={mailbox.kind === 'archived' && mailbox.accountId === account.id}
-                            onClick={choose({ kind: 'archived', accountId: account.id })}
-                          />,
-                        )
-                        return items
+                          if (folder.role !== 'inbox' || !folder.selectable) return [row]
+                          const items = [row]
+                          const acctRem = remindersByAccount.get(account.id)
+                          const acctRemTotal = Math.max(folder.snoozedCount ?? 0, (acctRem?.dueCount ?? 0) + (acctRem?.upcomingCount ?? 0))
+                          if (acctRemTotal > 0 || (mailbox.kind === 'snoozed' && mailbox.accountId === account.id)) {
+                            items.push(
+                              <MenuRow
+                                key={`${folder.id}:snoozed`}
+                                icon={Clock01Icon}
+                                label={t('mail:snoozedFolder')}
+                                depth={depth}
+                                count={acctRemTotal}
+                                active={mailbox.kind === 'snoozed' && mailbox.accountId === account.id}
+                                onClick={choose({ kind: 'snoozed', accountId: account.id })}
+                              />,
+                            )
+                          }
+                          if ((folder.setAsideCount ?? 0) > 0 || (mailbox.kind === 'setAside' && mailbox.accountId === account.id)) {
+                            items.push(
+                              <MenuRow
+                                key={`${folder.id}:setAside`}
+                                icon={Bookmark02Icon}
+                                label={t('mail:setAsideFolder')}
+                                depth={depth}
+                                count={folder.setAsideCount ?? 0}
+                                active={mailbox.kind === 'setAside' && mailbox.accountId === account.id}
+                                onClick={choose({ kind: 'setAside', accountId: account.id })}
+                              />,
+                            )
+                          }
+                          return items
+                        })
                       })}
                     </DropdownMenuGroup>
                   </DropdownMenuContent>
@@ -753,7 +761,8 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
               </div>
             </AccountContextMenu>
           )
-        })}
+        })
+        })()}
         </div>
       </div>
       <div className="flex shrink-0 flex-col items-center gap-1 pt-1">

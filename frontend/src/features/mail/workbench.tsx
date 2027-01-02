@@ -19,7 +19,7 @@ import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, us
 import { DragDropProvider, DragOverlay } from '@dnd-kit/react'
 import { Accessibility } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { File01Icon, Mail01Icon, MailUpload01Icon } from '@hugeicons/core-free-icons'
+import { Archive03Icon, File01Icon, Mail01Icon, MailUpload01Icon } from '@hugeicons/core-free-icons'
 import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Account, AccountSyncState, ChatContext, ConversationPage, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailCategoryDef, MailProfile, MailTag, OutboxItem, ReminderViewFilter, SidebarSettings } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
@@ -56,7 +56,8 @@ import { QuickAiSetupDialog } from '@/features/settings/ai-provider-dialog'
 import { AccountsDialog, type AccountsTarget } from '@/features/accounts/accounts-dialog'
 import { MailProfileDialog } from '@/features/accounts/mail-profile-dialog'
 import { AddAccountDialog } from '@/features/accounts/add-account-dialog'
-import { sortAccountsForDisplay } from '@/features/accounts/account-order'
+import { AccountAvatar } from '@/features/accounts/account-avatar'
+import { mergeAccountOrder, sortAccountsForDisplay } from '@/features/accounts/account-order'
 import { canSend } from '@/features/accounts/account-status'
 import { useDebouncedLayoutSave, useSettings, useUpdateAppearance, useUpdateLayout, useUpdateMailSettings, useUpdateNotifications, useUpdateProfiles } from '@/features/settings/settings-queries'
 import { AvatarSourceProvider } from './sender-avatar'
@@ -129,6 +130,7 @@ import {
   MailDndContext,
   resolveMailDrop,
   resolveSidebarDrop,
+  type AccountDragData,
   type ActiveMailDrag,
   type MailDndContextValue,
   type MailDragData,
@@ -4635,6 +4637,20 @@ export function Workbench({ client }: { client: MailxClient }) {
     reminders: reminders.snapshot,
     showBlocked: senderRules.blockedCount > 0 || blockedView,
     onRefresh: (accountId: string) => client.refreshSync(accountId),
+    onReorderAccounts: settingsQuery.data
+      ? async (visibleAccountIds: string[]) => {
+          const nextOrder = mergeAccountOrder(
+            remoteAccounts.map((account) => account.id),
+            visibleAccountIds,
+          )
+          try {
+            await updateLayout.mutateAsync({ accountOrder: nextOrder })
+          } catch (cause) {
+            toast.error(t('accounts:accountOrderNotSaved'), { description: errorText(cause) })
+            throw cause
+          }
+        }
+      : undefined,
     onChangeAccountColor: changeAccountColor,
     notificationsEnabled: settingsQuery.data?.settings.notifications.enabled ?? false,
     mutedAccountIds: settingsQuery.data?.settings.notifications.mutedAccounts,
@@ -5929,7 +5945,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       </ShellLayout>
       <DragOverlay dropAnimation={null}>
         {(source) => {
-          const data = source?.data as MailDragData | PinnedDragData | SiblingDragData | undefined
+          const data = source?.data as MailDragData | PinnedDragData | SiblingDragData | AccountDragData | undefined
           if (data?.kind === 'mail-item') {
             return (
               <div className="pointer-events-none flex max-w-64 items-center gap-2 rounded-lg bg-popover px-3 py-1.5 text-xs font-medium text-popover-foreground shadow-lg ring-1 ring-border">
@@ -5950,6 +5966,31 @@ export function Workbench({ client }: { client: MailxClient }) {
                 <span className="min-w-0 truncate">
                   {data.kind === 'pinned-folder' ? pinnedFolderLabel(data.folder) : folderLabel(data.folder)}
                 </span>
+              </div>
+            )
+          }
+          if (data?.kind === 'sibling-archived') {
+            return (
+              <div className="pointer-events-none flex max-w-52 items-center gap-2 rounded-lg bg-popover px-2.5 py-1.5 text-xs font-medium text-popover-foreground shadow-lg ring-1 ring-border">
+                <HugeiconsIcon icon={Archive03Icon} className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 truncate">{t('mail:archivedFolder')}</span>
+              </div>
+            )
+          }
+          if (data?.kind === 'sidebar-account') {
+            return (
+              <div className="pointer-events-none flex max-w-52 items-center gap-2 rounded-lg bg-popover px-2.5 py-1.5 text-xs font-medium text-popover-foreground shadow-lg ring-1 ring-border">
+                <AccountAvatar
+                  accountId={data.account.id}
+                  displayName={data.account.displayName}
+                  color={data.account.color}
+                  providerId={data.account.providerId}
+                  useProviderIcon={data.account.useProviderIcon}
+                  icon={data.account.icon}
+                  showColorRing={false}
+                  className="size-4 text-[9px]"
+                />
+                <span className="min-w-0 truncate">{data.account.displayName}</span>
               </div>
             )
           }

@@ -10390,6 +10390,10 @@ mod integration_tests {
                         format!("tag:{}", tag_a.id),
                         format!("folder:{}", receipts_a.id),
                     ],
+                    archived_placement: std::collections::BTreeMap::from([(
+                        acct_a.id.clone(),
+                        receipts_a.id.clone(),
+                    )]),
                 }),
                 ..Default::default()
             }),
@@ -10538,6 +10542,90 @@ mod integration_tests {
                 format!("tag:{}", tag_a.id),
                 format!("folder:{}", receipts_b.id)
             ]
+        );
+        assert_eq!(
+            b_settings.layout.sidebar.archived_placement,
+            std::collections::BTreeMap::from([(acct_a.id.clone(), receipts_b.id.clone())])
+        );
+
+        // Switching archived_placement to "__start__" and then resetting to empty both sync across devices.
+        let start_patch = SettingsPatch {
+            layout: Some(LayoutSettingsPatch {
+                sidebar: Some(SidebarSettings {
+                    archived_placement: std::collections::BTreeMap::from([(
+                        acct_a.id.clone(),
+                        "__start__".to_owned(),
+                    )]),
+                    ..core_a
+                        .e2ee_sync()
+                        .settings_store()
+                        .get()
+                        .unwrap()
+                        .settings
+                        .layout
+                        .sidebar
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        core_a
+            .e2ee_sync()
+            .settings_store()
+            .patch(start_patch.clone())
+            .unwrap();
+        core_a.notify_settings_patch_dirty(&start_patch);
+        core_a.e2ee_sync().run_now().await.unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+        assert_eq!(
+            core_b
+                .e2ee_sync()
+                .settings_store()
+                .get()
+                .unwrap()
+                .settings
+                .layout
+                .sidebar
+                .archived_placement,
+            std::collections::BTreeMap::from([(acct_a.id.clone(), "__start__".to_owned())])
+        );
+
+        let reset_patch = SettingsPatch {
+            layout: Some(LayoutSettingsPatch {
+                sidebar: Some(SidebarSettings {
+                    archived_placement: std::collections::BTreeMap::new(),
+                    ..core_a
+                        .e2ee_sync()
+                        .settings_store()
+                        .get()
+                        .unwrap()
+                        .settings
+                        .layout
+                        .sidebar
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        core_a
+            .e2ee_sync()
+            .settings_store()
+            .patch(reset_patch.clone())
+            .unwrap();
+        core_a.notify_settings_patch_dirty(&reset_patch);
+        core_a.e2ee_sync().run_now().await.unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+        assert!(
+            core_b
+                .e2ee_sync()
+                .settings_store()
+                .get()
+                .unwrap()
+                .settings
+                .layout
+                .sidebar
+                .archived_placement
+                .is_empty()
         );
         assert_eq!(
             b_settings.notifications.muted_accounts,

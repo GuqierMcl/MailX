@@ -2466,7 +2466,7 @@ fn normalize_download_directory(value: Option<String>) -> Option<String> {
     Some(path)
 }
 
-fn valid_language(value: &str) -> bool {
+pub(crate) fn valid_language(value: &str) -> bool {
     matches!(value, "system" | "zh-CN" | "en" | "zh-TW" | "ja")
 }
 

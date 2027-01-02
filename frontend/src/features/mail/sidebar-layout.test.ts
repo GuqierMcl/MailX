@@ -15,6 +15,7 @@ import {
   resolveSidebarSections,
   setHideTagsSection,
   setPinnedOrder,
+  setSidebarArchivedPlacement,
   setSidebarSectionCollapsed,
   toSidebarSettings,
   togglePinnedTag,
@@ -164,5 +165,40 @@ describe('sidebar-layout', () => {
     settings = togglePinnedTag(settings, tagId)
     expect(settings.pinnedTagIds).toBeUndefined()
     expect(settings.pinnedOrder).toEqual(['folder:f1'])
+  })
+
+  it('normalizes, updates, preserves, and clears per-account archivedPlacement in SidebarSettings', () => {
+    const normalized = normalizeSidebarSettings({
+      archivedPlacement: {
+        ' acc-b ': ' f-sent ',
+        'acc-a': '__start__',
+        '': 'f-1',
+        'acc-empty': '   ',
+        'acc-ctrl': 'f\n1',
+      },
+    })
+    expect(normalized.archivedPlacement).toEqual({
+      'acc-a': '__start__',
+      'acc-b': 'f-sent',
+    })
+
+    // toSidebarSettings preserves archivedPlacement when editing top-level sidebar layout.
+    const preserved = toSidebarSettings(resolveSidebarLayout(normalized), normalized)
+    expect(preserved.archivedPlacement).toEqual({
+      'acc-a': '__start__',
+      'acc-b': 'f-sent',
+    })
+
+    const updated = setSidebarArchivedPlacement(preserved, 'acc-a', 'f-drafts')
+    expect(updated.archivedPlacement).toEqual({
+      'acc-a': 'f-drafts',
+      'acc-b': 'f-sent',
+    })
+
+    const clearedOne = setSidebarArchivedPlacement(updated, 'acc-b', undefined)
+    expect(clearedOne.archivedPlacement).toEqual({ 'acc-a': 'f-drafts' })
+
+    const clearedAll = setSidebarArchivedPlacement(clearedOne, 'acc-a', undefined)
+    expect(clearedAll.archivedPlacement).toBeUndefined()
   })
 })
