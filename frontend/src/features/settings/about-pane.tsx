@@ -4,6 +4,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowRight01Icon, ArrowUpRight01Icon, Bug01Icon, BulbIcon, GithubIcon, News01Icon, SunriseIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
 import { ErrorNotice } from '@/components/error-notice'
+import { MailxWordmark } from '@/components/mailx-wordmark'
 import { FieldGroup } from '@/components/ui/field'
 import { AutoUpdateRow, InstalledReleaseNotesButton, UpdateSourceRow, UpdateStatusRow } from '@/features/updater/about-updates'
 import { appLogoUrl, cachedAppearance } from '@/lib/appearance'
@@ -52,8 +53,10 @@ export function AboutPane({ client, onReplayOnboarding, onOpenDiagnostics }: {
       <div className={`${SETTINGS_CARD_CLASS} flex items-center gap-4 p-4`}>
         <img src={appLogoUrl(appIcon)} alt={t('aboutPage.logo')} width={64} height={64} className="size-16 shrink-0" />
         <div className="min-w-0 flex-1">
-          <h3 className="text-2xl font-semibold tracking-tight">MailX</h3>
-          <p className="mt-1 text-xs text-muted-foreground">{t('version')} <span className="select-text tabular-nums">{__APP_VERSION__}</span></p>
+          <h3 className="flex items-center text-foreground">
+            <MailxWordmark svgClassName="h-5" />
+          </h3>
+          <p className="mt-1.5 text-xs text-muted-foreground">{t('version')} <span className="select-text tabular-nums">{__APP_VERSION__}</span></p>
         </div>
         {inAppUpdate && <InstalledReleaseNotesButton />}
       </div>

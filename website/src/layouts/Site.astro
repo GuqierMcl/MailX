@@ -58,8 +58,8 @@ const nav = [
     <header class="site-header wrap">
       <div class="bar glass">
         <a class="logo" href={localePath(locale, '/')} aria-label="MailX">
-          <LogoBlack class="only-light" height={26} width={74} aria-hidden="true" />
-          <LogoWhite class="only-dark" height={26} width={74} aria-hidden="true" />
+          <LogoBlack class="only-light" height={26} width={76} aria-hidden="true" />
+          <LogoWhite class="only-dark" height={26} width={76} aria-hidden="true" />
         </a>
         <nav>
           {nav.map((item) => <a class:list={{ roomy: item.path === '/changelog/', home: item.path === '/' }} href={item.href} aria-current={item.path === path ? 'page' : undefined}>{item.label}</a>)}

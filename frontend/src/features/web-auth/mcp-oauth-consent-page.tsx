@@ -9,14 +9,13 @@ import type { MailxClient } from '@/lib/mailx-client'
 import {
   fetchMcpOAuthAuthorizeContext,
   getActiveCsrfToken,
-  resolveWebBrandName,
   submitMcpOAuthAuthorizeDecision,
   WebAuthApiError,
   type McpOAuthAuthorizeContext,
   type WebOwner,
 } from './auth-api'
 import { WebAuthControls } from './web-auth-controls'
-import { WebBrandMark } from './web-branding-chrome'
+import { WebBrandLabel, WebBrandMark } from './web-branding-chrome'
 import { WebInstanceSecurityContext } from './web-instance-security-context'
 
 interface ConsentProps {
@@ -41,7 +40,6 @@ function ConsentForm({ owner, client, csrfToken, search }: ConsentProps & {
 }) {
   const { t } = useTranslation(['settings', 'common', 'errors'])
   const branding = useContext(WebInstanceSecurityContext)?.branding
-  const brandName = resolveWebBrandName(branding)
   const [ctx, setCtx] = useState<McpOAuthAuthorizeContext | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [loadError, setLoadError] = useState<Error | null>(null)
@@ -124,9 +122,11 @@ function ConsentForm({ owner, client, csrfToken, search }: ConsentProps & {
               height={22}
               className="size-5.5 rounded-[5px] select-none"
             />
-            <span className="text-xs font-semibold tracking-tight text-muted-foreground">
-              {brandName}
-            </span>
+            <WebBrandLabel
+              branding={branding}
+              className="text-xs font-semibold tracking-tight text-muted-foreground"
+              wordmarkSvgClassName="h-3"
+            />
           </div>
           <h1 className="text-lg font-semibold tracking-tight">{t('webMcpOAuthTitle')}</h1>
           {ctx && (

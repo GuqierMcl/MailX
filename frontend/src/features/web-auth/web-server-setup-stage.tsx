@@ -33,7 +33,7 @@ import {
 import { RecoveryCodes, TotpEnrollment } from './totp-enrollment'
 import { authErrorKey, localPasswordError, type AuthErrorKey } from './auth-errors'
 import { WebAuthControls } from './web-auth-controls'
-import { WebBrandMark } from './web-branding-chrome'
+import { WebBrandLabel, WebBrandMark } from './web-branding-chrome'
 
 export function WebServerSetupStage({
   branding,
@@ -158,7 +158,11 @@ export function WebServerSetupStage({
               height={24}
               className="size-6 rounded-[6px]"
             />
-            <span className="text-sm font-semibold tracking-tight">{brandName}</span>
+            <WebBrandLabel
+              branding={branding}
+              className="text-sm font-semibold tracking-tight"
+              wordmarkSvgClassName="h-3.5"
+            />
           </div>
 
           <nav

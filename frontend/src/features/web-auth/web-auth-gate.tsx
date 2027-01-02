@@ -9,7 +9,6 @@ import { randomUuid } from '@/lib/uuid'
 import { HistoryAlertContext, type HistoryAlertTarget, WebInstanceSecurityContext, WebSessionContext } from './web-instance-security-context'
 import {
   loginLocalAccount,
-  resolveWebBrandName,
   type AuthSessionResponse,
   type WebOwner,
   WebAuthApiError,
@@ -17,7 +16,7 @@ import {
 import { authErrorKey, authRedirectErrorKey, type AuthErrorKey } from './auth-errors'
 import { useWebSession } from './use-web-session'
 import { WebAuthControls } from './web-auth-controls'
-import { WebBrandMark } from './web-branding-chrome'
+import { WebBrandLabel, WebBrandMark } from './web-branding-chrome'
 import { WebServerSetupStage } from './web-server-setup-stage'
 import { InsecureConnectionNotice } from './insecure-connection-notice'
 import { isAccessConfirmation, leaveAccessConfirmation } from './access-confirmation'
@@ -157,8 +156,10 @@ export function WebAuthGate({
             height={44}
             className="size-11 rounded-[10px] select-none drop-shadow-xs"
           />
-          <div className="flex flex-col gap-1">
-            <h1 className="text-xl font-semibold tracking-tight">{resolveWebBrandName(branding)}</h1>
+          <div className="flex flex-col items-center gap-1">
+            <h1 className="flex items-center justify-center text-xl font-semibold tracking-tight">
+              <WebBrandLabel branding={branding} wordmarkSvgClassName="h-[18px]" />
+            </h1>
             <p className="text-xs text-muted-foreground wrap-anywhere">
               {confirmLogin ? t('webServer.confirmLogin', { origin: window.location.origin }) : t('webSignInSubtitle')}
             </p>

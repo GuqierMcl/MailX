@@ -128,6 +128,7 @@ describe('Declarative Web instance branding', () => {
     const defaultBrand = document.querySelector('[data-slot="web-title-bar-brand"]')
     expect(defaultBrand).not.toBeNull()
     expect(defaultBrand?.textContent).toBe('MailX')
+    expect(defaultBrand?.querySelector('[data-slot="mailx-wordmark"] svg')).not.toBeNull()
     expect(defaultBrand?.querySelector('img[data-brand-icon="default"]')).not.toBeNull()
     defaultWebExpanded.unmount()
 
@@ -197,8 +198,12 @@ describe('Declarative Web instance branding', () => {
       </WebInstanceSecurityContext.Provider>,
     )
     expect(await screen.findByText('Cursor')).toBeInTheDocument()
-    expect(document.querySelector('[data-slot="web-title-bar-brand"]')?.textContent).toBe('Acme Mail')
-    expect(document.querySelector('[data-slot="mcp-oauth-brand"]')?.textContent).toContain('Acme Mail')
+    const customTitleBarBrand = document.querySelector('[data-slot="web-title-bar-brand"]')
+    expect(customTitleBarBrand?.textContent).toBe('Acme Mail')
+    expect(customTitleBarBrand?.querySelector('[data-slot="mailx-wordmark"]')).toBeNull()
+    const customConsentBrand = document.querySelector('[data-slot="mcp-oauth-brand"]')
+    expect(customConsentBrand?.textContent).toContain('Acme Mail')
+    expect(customConsentBrand?.querySelector('[data-slot="mailx-wordmark"]')).toBeNull()
     await vi.waitFor(() => expect(document.title).toBe('(4) Acme Mail Workspace'))
   })
 })

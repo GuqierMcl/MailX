@@ -21,6 +21,11 @@ export function resolveWebBrandName(branding?: WebBrandingMetadata | null): stri
   return branding?.brandName?.trim() || 'MailX'
 }
 
+export function hasCustomWebBrandName(branding?: WebBrandingMetadata | null): boolean {
+  const custom = branding?.brandName?.trim()
+  return Boolean(custom && custom !== 'MailX')
+}
+
 export function resolveWebAppTitle(branding?: WebBrandingMetadata | null): string {
   return branding?.appTitle?.trim() || branding?.brandName?.trim() || 'MailX'
 }

@@ -31,6 +31,8 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 
+import wordmarkBlack from "@mailx/branding-png/wordmark-black-512.png";
+import wordmarkWhite from "@mailx/branding-png/wordmark-white-512.png";
 import type { Account, Folder, FolderRole, MailTag } from "@mailx/generated/accounts";
 
 import {
@@ -2358,7 +2360,13 @@ export function FolderDrawer({
             ]}
           >
             <View style={styles.drawerHeader}>
-              <Text style={[styles.brand, { color: palette.text }]}>MailX</Text>
+              <Image
+                source={palette.isDark ? wordmarkWhite : wordmarkBlack}
+                resizeMode="contain"
+                accessibilityRole="header"
+                accessibilityLabel="MailX"
+                style={styles.brandWordmark}
+              />
               <GlassButton
                 compact
                 variant="nav"
@@ -2529,10 +2537,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     marginBottom: 8,
   },
-  brand: {
-    fontSize: 21,
-    fontWeight: "700",
-    letterSpacing: -0.4,
+  brandWordmark: {
+    width: 75,
+    height: 24,
+    marginLeft: -2,
   },
   scroll: {
     flex: 1,

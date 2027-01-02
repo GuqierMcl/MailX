@@ -1,6 +1,8 @@
+import wordmarkBlackSvg from '../../../../branding/variants/wordmark-black.svg?raw'
 import { createEvent, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MAILX_WORDMARK_PRIMARY_D, MAILX_WORDMARK_SECONDARY_D } from '@/components/mailx-wordmark'
 import { testClient } from '@/features/accounts/test-fixtures'
 import { UpdaterProvider } from '@/features/updater/updater-provider'
 import { DEFAULT_APPEARANCE } from '@/lib/appearance'
@@ -110,5 +112,17 @@ describe('About project links', () => {
     await waitFor(() => {
       expect(screen.getByAltText('MailX 标志')).toHaveAttribute('src', expect.stringMatching(/logo-light\.svg$/))
     })
+  })
+
+  it('renders the bespoke MailX SVG wordmark in sync with branding/variants/wordmark-black.svg', () => {
+    renderAbout()
+    const heading = screen.getByRole('heading', { name: 'MailX' })
+    const wordmark = heading.querySelector('[data-slot="mailx-wordmark"] svg')
+    expect(wordmark).not.toBeNull()
+    const paths = [...(wordmark?.querySelectorAll('path') ?? [])].map((node) => node.getAttribute('d'))
+    expect(paths).toEqual([MAILX_WORDMARK_SECONDARY_D, MAILX_WORDMARK_PRIMARY_D])
+
+    expect(wordmarkBlackSvg).toContain(MAILX_WORDMARK_SECONDARY_D)
+    expect(wordmarkBlackSvg).toContain(MAILX_WORDMARK_PRIMARY_D)
   })
 })

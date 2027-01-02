@@ -33,8 +33,7 @@ import { useAiState } from '@/features/settings/ai-queries'
 import type { SettingsTarget } from '@/features/settings/settings-dialog'
 import { useSettings, useUpdateGeneral } from '@/features/settings/settings-queries'
 import { Island } from '@/features/shell/island'
-import { resolveWebBrandName } from '@/features/web-auth/auth-api'
-import { WebBrandMark } from '@/features/web-auth/web-branding-chrome'
+import { WebBrandLabel, WebBrandMark } from '@/features/web-auth/web-branding-chrome'
 import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -95,7 +94,6 @@ export function OnboardingStage({
   const webSecurity = useContext(WebInstanceSecurityContext)
   const selfHosted = webSecurity !== null
   const webBranding = webSecurity?.branding
-  const brandName = resolveWebBrandName(webBranding)
   const queryClient = useQueryClient()
   const ambientContext = useAmbientContext()
   const { segment } = ambientContext
@@ -203,7 +201,11 @@ export function OnboardingStage({
             {act !== 'welcome' && (
               <div className="flex items-center gap-2 animate-in fade-in-0 duration-200 motion-reduce:animate-none">
                 <WebBrandMark branding={webBranding} width={22} height={22} className="size-[22px] rounded-[5px]" />
-                <span className="text-sm font-semibold tracking-tight">{brandName}</span>
+                <WebBrandLabel
+                  branding={webBranding}
+                  className="text-sm font-semibold tracking-tight"
+                  wordmarkSvgClassName="h-3.5"
+                />
               </div>
             )}
           </div>

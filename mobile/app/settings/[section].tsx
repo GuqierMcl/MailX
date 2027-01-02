@@ -21,6 +21,8 @@ import { useTranslation } from "react-i18next";
 
 import markBlack from "@mailx/branding-png/mark-black-512.png";
 import markWhite from "@mailx/branding-png/mark-white-512.png";
+import wordmarkBlack from "@mailx/branding-png/wordmark-black-512.png";
+import wordmarkWhite from "@mailx/branding-png/wordmark-white-512.png";
 import type {
   AccountSignatureMode,
   ConversationMode,
@@ -2457,14 +2459,35 @@ export default function SettingsSectionScreen() {
                   resizeMode="contain"
                 />
               </View>
-              <Text
-                selectable
-                style={[styles.aboutAppName, { color: palette.text }]}
-              >
-                {t("settings:mobile.aboutAppTitle", {
+              <View
+                style={styles.aboutBrandRow}
+                accessible
+                accessibilityRole="header"
+                accessibilityLabel={t("settings:mobile.aboutAppTitle", {
                   defaultValue: "MailX Mobile",
                 })}
-              </Text>
+              >
+                <Image
+                  source={palette.isDark ? wordmarkWhite : wordmarkBlack}
+                  style={styles.aboutWordmarkImage}
+                  resizeMode="contain"
+                />
+                <View
+                  style={[
+                    styles.aboutEditionBadge,
+                    { backgroundColor: palette.surfaceMuted },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.aboutEditionText,
+                      { color: palette.textMuted },
+                    ]}
+                  >
+                    Mobile
+                  </Text>
+                </View>
+              </View>
               <View
                 style={[
                   styles.versionPill,
@@ -3113,10 +3136,25 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
   },
-  aboutAppName: {
-    fontSize: 20,
-    fontWeight: "700",
-    letterSpacing: -0.3,
+  aboutBrandRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  aboutWordmarkImage: {
+    width: 72,
+    height: 23,
+  },
+  aboutEditionBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  aboutEditionText: {
+    fontSize: 12,
+    fontWeight: "600",
+    letterSpacing: 0.1,
   },
   versionPill: {
     paddingHorizontal: 10,

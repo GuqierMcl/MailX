@@ -141,7 +141,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   wordmark: {
-    width: 74,
+    width: 78,
     height: 25,
   },
 });
