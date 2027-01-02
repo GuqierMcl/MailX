@@ -143,6 +143,44 @@ describe('Web notice coordination', () => {
     expect(fetch).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['status failed', 'worker blocked'])('keeps page notifications for unsubscribed mailboxes: %s', async scenario => {
+    setActiveCsrfToken('token')
+    let receive: (mail: NewMail) => void = vi.fn()
+    vi.spyOn(http, 'subscribeWebNewMail').mockImplementation((_, listener) => { receive = listener; return vi.fn() })
+    const show = vi.fn()
+    vi.stubGlobal('Notification', class {
+      static permission = 'granted'
+      static requestPermission = vi.fn()
+      constructor(title: string) { show(title) }
+    })
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    if (scenario === 'worker blocked') {
+      vi.stubGlobal('navigator', { userAgent: 'test', serviceWorker: Object.assign(new EventTarget(), {
+        getRegistration: async () => { throw new DOMException('blocked', 'SecurityError') },
+      }) })
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      if (scenario === 'status failed') throw new TypeError('offline')
+      return success({ available: true, current: null, others: [] })
+    }))
+    const cache = createQueryClient()
+    render(<QueryClientProvider client={cache}>
+      <WebSessionContext.Provider value={session}>
+        <WebInstanceSecurityContext.Provider value={{ csrfToken: 'token' }}>
+          <WebNotificationsSync client={testClient()} />
+        </WebInstanceSecurityContext.Provider>
+      </WebSessionContext.Provider>
+    </QueryClientProvider>)
+    const mail = { accountId: 'outside', accountName: 'Outside', count: 1, messages: [] }
+    // The stored preferences are unknown until their first read succeeds.
+    receive(mail)
+    expect(show).not.toHaveBeenCalled()
+    await waitFor(() => expect(cache.isFetching()).toBe(0))
+    await act(async () => {})
+    receive(mail)
+    expect(show).toHaveBeenCalledExactlyOnceWith('Outside')
+  })
+
   it('keeps both notice paths live during a settings poll and discards a poll overtaken by a state change', async () => {
     setActiveCsrfToken('token')
     vi.stubGlobal('isSecureContext', true)
@@ -195,8 +233,12 @@ describe('Web notice coordination', () => {
       await act(async () => { void cache.invalidateQueries({ queryKey: key }) })
       await waitFor(() => expect(replies).toHaveLength(3))
       await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 0)) })
-      receive(outside)
-      expect(show).toHaveBeenCalledTimes(2)
+      // A pending read suspends only the count fallback, never the page path.
+      await act(async () => {
+        receive(outside)
+        notices.mock.calls[0][1]({ ...countOnly, displayId: '9ae75605-add1-4207-b60d-627b98de0421' })
+      })
+      expect(show.mock.calls).toEqual([['Outside'], ['MailX'], ['Outside']])
       await act(async () => { replies[2](success(latest)) })
       await waitFor(() => expect(cache.getQueryData(key)).toMatchObject(latest))
       await act(async () => { replies[1](success(first)) })

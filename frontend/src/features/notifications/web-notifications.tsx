@@ -65,9 +65,15 @@ export function WebNotificationsSync({ client }: { client: MailxClient }) {
   const checked = settingsSnapshot && !settingsFailed && !push.isError && !push.isFetching &&
     push.data?.available && !push.data.browser.failed ? push.data : null
   const pushRef = useRef(checked)
+  // The last known binding. Unlike `checked` it survives a failed or pending read.
+  const bindingRef = useRef(push.data?.current)
+  const settingsReady = !!settingsSnapshot
+  const settingsReadyRef = useRef(settingsReady)
   useEffect(() => {
     pushRef.current = checked
-  }, [checked])
+    bindingRef.current = push.data?.current
+    settingsReadyRef.current = settingsReady
+  }, [checked, push.data, settingsReady])
   const { data: tree } = useQuery({
     queryKey: mailKeys.tree(),
     queryFn: () => loadMailTree(client),
@@ -119,11 +125,12 @@ export function WebNotificationsSync({ client }: { client: MailxClient }) {
   useEffect(() => {
     let active = true
     const stopNewMail = subscribeWebNewMail(client, async mail => {
-      const status = pushRef.current
-      if (!status) return
-      if (status.current?.sources.some(source => source.accountId === mail.accountId)) {
-        // The server selected the page path. A different device or a 410 may
-        // have revoked the cached binding while this tab stayed open.
+      // The server selected the page path for this session, so a push status that
+      // cannot be read must not hide the notice. Never guess the preview choice.
+      if (!settingsReadyRef.current) return
+      if (bindingRef.current?.sources.some(source => source.accountId === mail.accountId)) {
+        // A different device or a 410 may have revoked the cached binding while
+        // this tab stayed open.
         const latest = await refetch({ cancelRefetch: false })
         if (!active || latest.isError || !latest.data?.available || latest.data.browser.failed ||
             latest.data.current?.sources.some(source => source.accountId === mail.accountId)) return
