@@ -108,6 +108,20 @@ fn magpie_and_xai_built_ins_have_the_expected_defaults() {
 }
 
 #[test]
+fn aiapi_network_built_in_has_the_expected_defaults() {
+    let providers = super::providers(None);
+    let aiapi = providers
+        .iter()
+        .find(|provider| provider.id == "aiapi-network")
+        .unwrap();
+    assert_eq!(aiapi.name, "AI API (aiapi.network)");
+    assert_eq!(aiapi.protocol, AiProtocol::OpenaiCompatible);
+    assert_eq!(aiapi.base_url, "https://api.aiapi.network/v1");
+    assert_eq!(aiapi.local, None);
+    assert!(aiapi.built_in);
+}
+
+#[test]
 fn trimming_reduces_models_to_the_fields_mailx_uses() {
     let providers = trimmed();
     let openai = find(&providers, "openai").unwrap();

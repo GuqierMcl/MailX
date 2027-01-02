@@ -149,6 +149,13 @@ pub(crate) const BUILT_INS: &[BuiltIn] = &[
         false,
     ),
     built_in(
+        "aiapi-network",
+        "AI API (aiapi.network)",
+        AiProtocol::OpenaiCompatible,
+        "https://api.aiapi.network/v1",
+        false,
+    ),
+    built_in(
         "ollama",
         "Ollama",
         AiProtocol::OpenaiCompatible,
