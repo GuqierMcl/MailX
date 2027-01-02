@@ -80,6 +80,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   // Now
   { id: 'now.ambient', section: 'now', labelKey: 'nowAmbient', descriptionKey: 'nowAmbientDescription', keywords: 'ambient background motion 此刻 动态 背景' },
   { id: 'now.ambientScene', section: 'now', labelKey: 'nowAmbientScene', descriptionKey: 'nowAmbientSceneDescription', keywords: 'ambient scene 场景 背景' },
+  { id: 'now.ceremony', section: 'now', labelKey: 'nowCeremony', descriptionKey: 'nowCeremonyDescription', keywords: 'ceremony new year spring festival fireworks 跨年 新年 春节 除夕 烟花 祝福 序幕' },
   { id: 'now.arrangement', section: 'now', labelKey: 'nowArrangement', descriptionKey: 'nowArrangementDescription', keywords: 'arrangement order 此刻 排列 顺序' },
   { id: 'now.modules', section: 'now', labelKey: 'nowModules', descriptionKey: 'nowModuleOrderHint', keywords: 'modules show hide reorder 模块 显隐 排序' },
 

@@ -22,6 +22,16 @@
       "b": "Start with the items below. The rest can wait.",
       "c": "Something is waiting for you below."
     },
+    "newYearEve": {
+      "a": "The last day of {{year}} — anything non-urgent can wait until next year.",
+      "b": "Wrapping up {{year}}. Wishing you a quiet, warm New Year's Eve.",
+      "c": "Almost a new year. Take your time with the inbox tonight."
+    },
+    "springFestivalEve": {
+      "a": "It's Lunar New Year's Eve. Non-urgent mail can wait.",
+      "b": "Wishing you a warm and restful Lunar New Year's Eve.",
+      "c": "Closing the lunar year — take it easy tonight."
+    },
     "holiday": {
       "a": "It's {{holiday}}. Your mail can wait a little.",
       "b": "Happy {{holiday}}.",
@@ -279,5 +289,32 @@
   "suggestActions": "Review upcoming events and tasks from my mail",
   "suggestSenderUnread": "Summarize unread mail from {{sender}}",
   "suggestAttachmentFile": "Summarize key points from \"{{fileName}}\"",
-  "suggestCleanupSender": "Help me clean up unread mail from {{sender}}"
+  "suggestCleanupSender": "Help me clean up unread mail from {{sender}}",
+  "ceremony": {
+    "enterPrompt": "Click anywhere to enter MailX",
+    "newYear": {
+      "eyebrow": "{{prevYear}} → {{year}} · A Fresh Year",
+      "title": "Welcome to {{year}}",
+      "line1": "Last year's threads are safely kept.",
+      "line2": "Here's to calm days and good news ahead.",
+      "replayChip": "{{year}} · Replay greeting"
+    },
+    "springFestivalEve": {
+      "watermark": "EVE",
+      "eyebrow": "{{stemBranch}} · Lunar New Year's Eve",
+      "title": "A Warm Lunar Eve",
+      "line1": "Set non-urgent threads aside for tonight.",
+      "line2": "Gather close and welcome the new year.",
+      "replayChip": "Lunar Eve · Replay greeting"
+    },
+    "springFestival": {
+      "watermark": "SPRING",
+      "eyebrowDay1": "{{stemBranch}} · Lunar New Year",
+      "eyebrowWindow": "{{stemBranch}} · New Lunar Year",
+      "title": "Happy Lunar New Year",
+      "line1": "A new lunar year begins.",
+      "line2": "Wishing you warmth, renewal, and good tidings ahead.",
+      "replayChip": "Lunar New Year · Replay"
+    }
+  }
 }

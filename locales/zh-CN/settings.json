@@ -1364,6 +1364,8 @@
   "nowAmbientGroup": "背景",
   "nowAmbient": "氛围场景",
   "nowAmbientDescription": "按时段、节气和所在时区的节日展示动态场景；系统开启减少动态效果时自动保持静止。",
+  "nowCeremony": "节庆问候序幕",
+  "nowCeremonyDescription": "在公历跨年、农历除夕与春节首次打开 MailX 时呈现一次全屏节庆问候，并在节日当天于「此刻」提供重温入口。",
   "nowAmbientFull": "开启",
   "nowAmbientStatic": "仅静态",
   "nowAmbientOff": "关闭",

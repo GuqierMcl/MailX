@@ -167,6 +167,10 @@ import { subscribeWebComposerOpen, subscribeWebInitialOpen } from '@/lib/http-cl
 import { clearRemovedAccount } from './account-removal'
 import { useDesktopActions } from '@/features/lifecycle/use-desktop-actions'
 import { invokeAppMenuCommand, menuModalSelector, useAppMenuCommands } from '@/features/app-menu/commands'
+import { CeremonyStage } from '@/features/ceremony/ceremony-stage'
+import { useFestiveCeremonyEnabled } from '@/features/ceremony/preference'
+import { useCeremonyController } from '@/features/ceremony/use-ceremony'
+import { useNowAmbientMode } from '@/features/now/ambient/preference'
 import { NowPage } from '@/features/now/now-page'
 import { ContactsWorkspace, INITIAL_CONTACTS_SESSION, type ContactsSessionState } from '@/features/contacts/contacts-workspace'
 import type { ContextAnchor } from './context-inspector'
@@ -285,7 +289,7 @@ type OpenedState = OpenedEmail & { source: string | null; swipeAction?: SwipeRea
 type ContactView = NavigationContact
 
 export function Workbench({ client }: { client: MailxClient }) {
-  useTranslation()
+  const { i18n } = useTranslation()
   const queryClient = useQueryClient()
   // Shares the cache with `ContactDirectoryProvider`; used here to widen the
   // contact view to every address saved for the person (contacts.md §5).
@@ -2633,10 +2637,13 @@ export function Workbench({ client }: { client: MailxClient }) {
     })
     return true
   }, [exitAnySelection, leaveInlineFor, openOutsideProfile, readerCollapsed, selectOutboxItem, settingsQuery.isPending, showMailbox, singleReading])
+  const suppressCeremonyRef = useRef<() => void>(() => undefined)
+  const ceremonyOpenRef = useRef(false)
   useEffect(() => {
     let active = true
     const ready = () => { if (active) setNotificationListenerReady(true) }
     const stop = client.onNotificationOpen((request) => {
+      suppressCeremonyRef.current()
       if (openNotification(request)) pendingNotificationRef.current = null
       else pendingNotificationRef.current = request
     }, ready)
@@ -2690,6 +2697,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const openSettings = useSettingsRequests(setSettings)
   useDesktopActions((action) => {
     if (typeof action === 'object' && 'mailto' in action) {
+      suppressCeremonyRef.current()
       if (pendingExternalMailtoRef.current.length < 8) {
         pendingExternalMailtoRef.current.push(action.mailto)
       }
@@ -2698,10 +2706,16 @@ export function Workbench({ client }: { client: MailxClient }) {
       if (document.querySelector(menuModalSelector) || !invokeAppMenuCommand(action.menuCommand)) {
         toast.info(t('appMenu:unavailable'))
       }
-    } else if (action === 'settings') openSettings()
-    else if (action === 'compose') void composeNew()
+    } else if (action === 'settings') {
+      suppressCeremonyRef.current()
+      openSettings()
+    } else if (action === 'compose') {
+      suppressCeremonyRef.current()
+      void composeNew()
+    }
   }, notificationListenerReady)
   const onComposeKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (ceremonyOpenRef.current) return
     // Keyboard opens follow the setting; only a Shift-click flips it.
     if (event.key.toLowerCase() === 'n' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
       event.preventDefault()
@@ -2955,7 +2969,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const onAssistantKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.code !== 'KeyJ' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey ||
       event.defaultPrevented || event.isComposing) return
-    if (onboarding || accounts.length === 0 || contactsViewShown) return
+    if (ceremonyOpenRef.current || onboarding || accounts.length === 0 || contactsViewShown) return
     event.preventDefault()
     if (!assistantUsable) {
       if (!aiSetupOpen && !settings && !accountsTarget && !addingAccount && !paletteOpen) setAiSetupOpen(true)
@@ -3586,9 +3600,33 @@ export function Workbench({ client }: { client: MailxClient }) {
         return true
     }
   }
-  useMailShortcuts(singleKeys && activeMailbox.kind !== 'contacts' && !draftSelecting && !outboxSelecting, runShortcut)
-  const menuBlocked = Boolean(profileEditor || senderChoice || settings || accountsTarget || addingAccount || aiSetupOpen || onboarding || paletteOpen || helpOpen || snoozeDialog || watchReplyDialog || tagPickerIds ||
+  const activeOnboarding = onboarding ?? (!treeLoading && !tree.isError && accounts.length === 0
+    ? (() => {
+        const mode: OnboardingMode = hadAccounts || isOnboardingCompleted(webInstanceId) ? 'readd' : 'firstRun'
+        const skipWelcome = mode === 'firstRun' && hasPendingWebPostSetupOnboarding(webInstanceId)
+        return { mode, initialAct: (mode === 'firstRun' && !skipWelcome ? 'welcome' : 'account') as OnboardingAct }
+      })()
+    : null)
+  const modalBlocked = Boolean(profileEditor || senderChoice || settings || accountsTarget || addingAccount || aiSetupOpen || onboarding || paletteOpen || helpOpen || snoozeDialog || watchReplyDialog || tagPickerIds ||
     deleteEmail.confirmation.open || removeLocalChoice || moveEmail.picker.request)
+  const [ambientMode] = useNowAmbientMode()
+  const [festiveCeremonyEnabled] = useFestiveCeremonyEnabled()
+  const ceremony = useCeremonyController({
+    ready: !treeLoading && !settingsQuery.isPending,
+    onboardingActive: Boolean(activeOnboarding),
+    enabled: festiveCeremonyEnabled,
+    deferred: modalBlocked || inlineShown || floatingShown,
+    now,
+    language: settingsQuery.data?.effectiveLocale ?? i18n.language,
+    webInstanceId,
+    reducedMotion,
+  })
+  useLayoutEffect(() => {
+    suppressCeremonyRef.current = ceremony.suppressAuto
+    ceremonyOpenRef.current = ceremony.open
+  }, [ceremony.open, ceremony.suppressAuto])
+  useMailShortcuts(singleKeys && !ceremony.open && activeMailbox.kind !== 'contacts' && !draftSelecting && !outboxSelecting, runShortcut)
+  const menuBlocked = modalBlocked || ceremony.open
   const currentPrintTargets = useMemo(() => {
     if (!mailView || selecting || readerHidden || inlineShown) return []
     if (isReaderThreadView) {
@@ -4228,13 +4266,6 @@ export function Workbench({ client }: { client: MailxClient }) {
       />
     </>
   )
-  const activeOnboarding = onboarding ?? (!treeLoading && !tree.isError && accounts.length === 0
-    ? (() => {
-        const mode: OnboardingMode = hadAccounts || isOnboardingCompleted(webInstanceId) ? 'readd' : 'firstRun'
-        const skipWelcome = mode === 'firstRun' && hasPendingWebPostSetupOnboarding(webInstanceId)
-        return { mode, initialAct: (mode === 'firstRun' && !skipWelcome ? 'welcome' : 'account') as OnboardingAct }
-      })()
-    : null)
   if (activeOnboarding) {
     return (
       <>
@@ -4831,12 +4862,14 @@ export function Workbench({ client }: { client: MailxClient }) {
             .catch(() => undefined)
         }}
       >
+      <div inert={ceremony.open ? true : undefined} className="h-full min-h-0">
       <ShellLayout
         navLabel={t('mail:mailboxNavigation')}
         navWidth={navWidth}
         navCollapsed={navCollapsed}
         menuBlocked={menuBlocked}
         animateNavEntrance={navEntrance}
+        hideTitleBarActions={ceremony.open}
         leadingBrand={({ folded }) => <WebWorkbenchTitleBarBrand folded={folded} />}
         navActions={<>
           {switcher}
@@ -4884,80 +4917,84 @@ export function Workbench({ client }: { client: MailxClient }) {
           </FailureBoundary>
         ) : undefined}
       >
-        <TitleBarActions side="center">
-          <MailSearch
-            value={mailView ? effectiveSearch : EMPTY_SEARCH}
-            scope={inactiveSearchScope}
-            allScope={allMailSearchScope}
-            categoriesById={mailCategories.categoriesById}
-            tagsById={mailTags.tagsById}
-            onOpen={() => openPalette('default')}
-            onOpenAdvanced={() => openPalette(navAccounts.length > 0 ? 'advanced' : 'default')}
-            onClear={() => setSearch(EMPTY_SEARCH)}
-          />
-        </TitleBarActions>
-        <FailureBoundary area="app" onFailure={reportFailureTo(client)}>
-          <RemindersTitleButton
-            items={reminders.due}
-            open={remindersPopoverOpen}
-            onOpenChange={setRemindersPopoverOpen}
-            weekStartsOn={weekStartsOn}
-            busy={reminders.busy}
-            onOpenItem={(item) => {
-              openNotification({ accountId: item.accountId, emailId: item.emailId })
-            }}
-            onFollowUp={(item) => {
-              openNotification({ accountId: item.accountId, emailId: item.emailId })
-              void compose.respond(item.emailId, 'reply')
-            }}
-            onSnooze={(item, until) => {
-              void reminders.snooze(item.id, until)
-            }}
-            onDismiss={(items) => {
-              void reminders.dismiss({ reminderIds: items.map((entry) => entry.id) })
-            }}
-            onOpenAllRemindersView={() => {
-              setReminderFilter('all')
-              selectMailbox({ kind: 'snoozed', accountId: null })
-            }}
-          />
-        </FailureBoundary>
-        {(settingsQuery.data?.settings.notifications.remindersInAppBanner ?? true) && !remindersPopoverOpen && reminders.unseenDue.length > 0 && (
-          <FailureBoundary area="app" onFailure={reportFailureTo(client)}>
-            <ReminderTopBanner
-              items={reminders.unseenDue}
-              weekStartsOn={weekStartsOn}
-              busy={reminders.busy}
-              onOpen={(item) => {
-                openNotification({ accountId: item.accountId, emailId: item.emailId })
-              }}
-              onFollowUp={(item) => {
-                openNotification({ accountId: item.accountId, emailId: item.emailId })
-                void compose.respond(item.emailId, 'reply')
-              }}
-              onSnooze={(item, until) => {
-                void reminders.snooze(item.id, until)
-              }}
-              onDismiss={(items) => {
-                void reminders.dismiss({ reminderIds: items.map((entry) => entry.id) })
-              }}
-              onCollapse={reminders.collapseBanner}
-              onViewAll={() => setRemindersPopoverOpen(true)}
+        {!ceremony.open && (
+          <>
+            <TitleBarActions side="center">
+              <MailSearch
+                value={mailView ? effectiveSearch : EMPTY_SEARCH}
+                scope={inactiveSearchScope}
+                allScope={allMailSearchScope}
+                categoriesById={mailCategories.categoriesById}
+                tagsById={mailTags.tagsById}
+                onOpen={() => openPalette('default')}
+                onOpenAdvanced={() => openPalette(navAccounts.length > 0 ? 'advanced' : 'default')}
+                onClear={() => setSearch(EMPTY_SEARCH)}
+              />
+            </TitleBarActions>
+            <FailureBoundary area="app" onFailure={reportFailureTo(client)}>
+              <RemindersTitleButton
+                items={reminders.due}
+                open={remindersPopoverOpen}
+                onOpenChange={setRemindersPopoverOpen}
+                weekStartsOn={weekStartsOn}
+                busy={reminders.busy}
+                onOpenItem={(item) => {
+                  openNotification({ accountId: item.accountId, emailId: item.emailId })
+                }}
+                onFollowUp={(item) => {
+                  openNotification({ accountId: item.accountId, emailId: item.emailId })
+                  void compose.respond(item.emailId, 'reply')
+                }}
+                onSnooze={(item, until) => {
+                  void reminders.snooze(item.id, until)
+                }}
+                onDismiss={(items) => {
+                  void reminders.dismiss({ reminderIds: items.map((entry) => entry.id) })
+                }}
+                onOpenAllRemindersView={() => {
+                  setReminderFilter('all')
+                  selectMailbox({ kind: 'snoozed', accountId: null })
+                }}
+              />
+            </FailureBoundary>
+            {(settingsQuery.data?.settings.notifications.remindersInAppBanner ?? true) && !remindersPopoverOpen && reminders.unseenDue.length > 0 && (
+              <FailureBoundary area="app" onFailure={reportFailureTo(client)}>
+                <ReminderTopBanner
+                  items={reminders.unseenDue}
+                  weekStartsOn={weekStartsOn}
+                  busy={reminders.busy}
+                  onOpen={(item) => {
+                    openNotification({ accountId: item.accountId, emailId: item.emailId })
+                  }}
+                  onFollowUp={(item) => {
+                    openNotification({ accountId: item.accountId, emailId: item.emailId })
+                    void compose.respond(item.emailId, 'reply')
+                  }}
+                  onSnooze={(item, until) => {
+                    void reminders.snooze(item.id, until)
+                  }}
+                  onDismiss={(items) => {
+                    void reminders.dismiss({ reminderIds: items.map((entry) => entry.id) })
+                  }}
+                  onCollapse={reminders.collapseBanner}
+                  onViewAll={() => setRemindersPopoverOpen(true)}
+                />
+              </FailureBoundary>
+            )}
+            <FailureBoundary area="e2eeSync" onFailure={reportFailureTo(client)}>
+              <E2eeSyncTitleIcon client={client} />
+            </FailureBoundary>
+            <SyncTasksButton
+              client={client}
+              accounts={accounts}
+              folders={folders}
+              tasks={backfillTasks}
+              offlineStatuses={offlineStatuses}
+              onTasksChange={setBackfillTasks}
+              onOpenOfflineStorage={() => setSettings({ section: 'offlineStorage' })}
             />
-          </FailureBoundary>
+          </>
         )}
-        <FailureBoundary area="e2eeSync" onFailure={reportFailureTo(client)}>
-          <E2eeSyncTitleIcon client={client} />
-        </FailureBoundary>
-        <SyncTasksButton
-          client={client}
-          accounts={accounts}
-          folders={folders}
-          tasks={backfillTasks}
-          offlineStatuses={offlineStatuses}
-          onTasksChange={setBackfillTasks}
-          onOpenOfflineStorage={() => setSettings({ section: 'offlineStorage' })}
-        />
         <ReaderAddons slots={addons}>{({ translation }) => (
         <CommandPalette
           client={client}
@@ -5110,6 +5147,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             onOpenSettings={setSettings}
             onMailto={handleMailto}
             onConnectAi={() => setAiSetupOpen(true)}
+            onReplayCeremony={ceremony.replay}
             focusInputToken={askToken}
             openConversation={nowHandoff}
             verification={verification ?? NO_VERIFICATION_CODES}
@@ -5924,9 +5962,21 @@ export function Workbench({ client }: { client: MailxClient }) {
         </ResizablePanelGroup>
         )}
         {/* The Now page has no reader to fold. */}
-        {accounts.length > 0 && !nowPage && activeMailbox.kind !== 'contacts' && !singlePane && <ReaderToggle collapsed={readerCollapsed} onToggle={toggleReader} />}
+        {!ceremony.open && accounts.length > 0 && !nowPage && activeMailbox.kind !== 'contacts' && !singlePane && <ReaderToggle collapsed={readerCollapsed} onToggle={toggleReader} />}
         {capsuleShown && <AssistantCapsule view={assistantView} onOpen={openAssistant} facts={capsuleFacts} onAsk={askAssistant} />}
       </ShellLayout>
+      </div>
+      {ceremony.active && (
+        <FailureBoundary area="app" onFailure={reportFailureTo(client)} resetKey={ceremony.active.key}>
+          <CeremonyStage
+            key={ceremony.active.key}
+            payload={ceremony.active}
+            leaving={ceremony.leaving}
+            animate={ambientMode === 'full' && !reducedMotion}
+            onFinish={ceremony.dismiss}
+          />
+        </FailureBoundary>
+      )}
       <DragOverlay dropAnimation={null}>
         {(source) => {
           const data = source?.data as MailDragData | PinnedDragData | SiblingDragData | undefined

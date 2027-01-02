@@ -22,6 +22,16 @@
       "b": "先处理下面几项，其余的不急。",
       "c": "有事项在等你处理，就在下面。"
     },
+    "newYearEve": {
+      "a": "{{year}} 的最后一天，把这一年的往来轻轻收好。",
+      "b": "{{year}} 岁末了，不急的信留到明年再回也无妨。",
+      "c": "今晚就要跨年了，提前祝你新年顺遂。"
+    },
+    "springFestivalEve": {
+      "a": "今日除夕，不急的信留到新春再回也无妨。",
+      "b": "除夕安康，愿灯火可亲、阖家团圆。",
+      "c": "岁末守岁，邮件可以慢慢看。"
+    },
     "holiday": {
       "a": "今天是{{holiday}}，邮件可以慢慢看。",
       "b": "{{holiday}}快乐。",
@@ -246,5 +256,32 @@
   "suggestActions": "梳理近期邮件里的日程与待办",
   "suggestSenderUnread": "总结 {{sender}} 发来的未读重点",
   "suggestAttachmentFile": "总结附件「{{fileName}}」的要点",
-  "suggestCleanupSender": "帮我清理 {{sender}} 的未读来信"
+  "suggestCleanupSender": "帮我清理 {{sender}} 的未读来信",
+  "ceremony": {
+    "enterPrompt": "轻点任意处进入 MailX",
+    "newYear": {
+      "eyebrow": "{{prevYear}} → {{year}} · 新年伊始",
+      "title": "你好，{{year}}",
+      "line1": "旧岁往来皆已妥帖收藏",
+      "line2": "愿新的一年，收件箱和生活里多是好消息",
+      "replayChip": "{{year}} · 重温新年序幕"
+    },
+    "springFestivalEve": {
+      "watermark": "除夕",
+      "eyebrow": "{{stemBranch}}除夕 · 辞旧迎新",
+      "title": "除夕安康",
+      "line1": "岁末灯火可亲，这一年的往来暂且合上",
+      "line2": "不急的信，留到新春再回也无妨",
+      "replayChip": "除夕 · 重温岁末序幕"
+    },
+    "springFestival": {
+      "watermark": "新春",
+      "eyebrowDay1": "{{stemBranch}}年 · 农历正月初一",
+      "eyebrowWindow": "{{stemBranch}}年 · 新春伊始",
+      "title": "新春快乐",
+      "line1": "新岁启封，万事顺遂",
+      "line2": "愿春风与佳音一同抵达你的案头",
+      "replayChip": "新春 · 重温贺岁序幕"
+    }
+  }
 }

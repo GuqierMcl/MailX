@@ -32,6 +32,8 @@ type ShellLayoutProps = {
   asideRoom?: { aside: number; content: number }
   /** Plays a one-shot entrance slide on the navigation rail when leaving onboarding. */
   animateNavEntrance?: boolean
+  /** Hides portaled leading title-bar actions while a full-window overlay (e.g. CeremonyStage) is open. */
+  hideTitleBarActions?: boolean
   children: ReactNode
 }
 
@@ -65,7 +67,7 @@ function useWindowWidth() {
  * user's choice is saved; a narrow window shows the rail on its own, and opening
  * the sidebar there lasts only until the window widens, leaving the choice as it was.
  */
-export function ShellLayout({ navLabel, nav, rail, navWidth, navCollapsed, menuBlocked, leadingBrand, navActions, onNavChange, aside, asideRoom, animateNavEntrance = false, children }: ShellLayoutProps) {
+export function ShellLayout({ navLabel, nav, rail, navWidth, navCollapsed, menuBlocked, leadingBrand, navActions, onNavChange, aside, asideRoom, animateNavEntrance = false, hideTitleBarActions = false, children }: ShellLayoutProps) {
   const narrow = useNarrowWindow()
   const windowWidth = useWindowWidth()
   const [narrowOpen, setNarrowOpen] = useState(false)
@@ -132,11 +134,13 @@ export function ShellLayout({ navLabel, nav, rail, navWidth, navCollapsed, menuB
 
   return (
     <div data-slot="shell-layout" className="relative flex h-full min-h-0 pr-2 pb-2">
-      <TitleBarActions side="leading">
-        {leadingBrand?.({ folded })}
-        <NavRailTrigger open={!folded} onToggle={toggleNav} />
-        {navActions}
-      </TitleBarActions>
+      {!hideTitleBarActions && (
+        <TitleBarActions side="leading">
+          {leadingBrand?.({ folded })}
+          <NavRailTrigger open={!folded} onToggle={toggleNav} />
+          {navActions}
+        </TitleBarActions>
+      )}
       <NavRail
         folded={folded}
         label={navLabel}

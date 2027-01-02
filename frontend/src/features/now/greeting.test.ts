@@ -24,6 +24,11 @@ describe('summary line', () => {
   it('picks the context by priority', () => {
     const thursday = at(9)
     expect(lineContext(thursday, 'zh-CN', { ...quiet, attention: true, newMail: 3 }).kind).toBe('attention')
+    expect(lineContext(new Date(2026, 11, 31, 10), 'zh-CN', quiet)).toEqual({ kind: 'newYearEve', year: 2026 })
+    expect(lineContext(new Date(2026, 11, 31, 10), 'en', quiet)).toEqual({ kind: 'newYearEve', year: 2026 })
+    expect(lineContext(new Date(2028, 0, 25, 18), 'zh-CN', quiet)).toEqual({ kind: 'springFestivalEve' })
+    expect(lineContext(new Date(2028, 0, 25, 18), 'zh-TW', quiet)).toEqual({ kind: 'springFestivalEve' })
+    expect(lineContext(new Date(2028, 0, 25, 18), 'en', quiet).kind).toBe('clear')
     expect(lineContext(new Date(2026, 1, 17, 9), 'zh-CN', { ...quiet, newMail: 3 })).toEqual({ kind: 'holiday', holiday: 'springFestival' })
     expect(lineContext(new Date(2026, 10, 7, 9), 'zh-CN', { ...quiet, newMail: 3 })).toEqual({ kind: 'solarTerm', term: 'lidong' })
     // Solar terms speak Chinese only.

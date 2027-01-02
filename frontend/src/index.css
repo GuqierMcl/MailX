@@ -947,6 +947,28 @@ html[data-translucent]:not([data-opaque-canvas]).dark .app-canvas {
   animation: onboarding-prompt-breathe 2400ms ease-in-out infinite alternate;}
 .onboarding-nav-enter {
   animation: onboarding-nav-enter 360ms var(--ease-grace) both;}
+.ceremony-stage-enter {
+  animation: ceremony-stage-enter 520ms var(--ease-grace) both;}
+.ceremony-watermark-enter {
+  animation: ceremony-watermark-enter 1400ms var(--ease-grace) 80ms both;}
+.ceremony-arc-reveal {
+  clip-path: inset(0 100% 0 0);
+  animation: ceremony-arc-reveal 1750ms var(--ease-grace) 160ms forwards;}
+.ceremony-arc-reveal-secondary {
+  clip-path: inset(0 100% 0 0);
+  animation: ceremony-arc-reveal 2050ms var(--ease-grace) 320ms forwards;}
+.ceremony-glow-drift {
+  animation: ceremony-glow-drift 12s ease-in-out infinite alternate;}
+.ceremony-glow-drift-reverse {
+  animation: ceremony-glow-drift 14s ease-in-out infinite alternate-reverse;}
+.ceremony-halo-breathe {
+  animation: ceremony-halo-breathe 4.4s ease-in-out infinite alternate;}
+[data-slot="ceremony-stage"][data-paused="true"] .ceremony-glow-drift,
+[data-slot="ceremony-stage"][data-paused="true"] .ceremony-glow-drift-reverse,
+[data-slot="ceremony-stage"][data-paused="true"] .ceremony-halo-breathe,
+[data-slot="ceremony-stage"][data-paused="true"] .startup-logo-breathe,
+[data-slot="ceremony-stage"][data-paused="true"] .onboarding-prompt-breathe {
+  animation-play-state: paused;}
 @keyframes onboarding-ambient-enter {
   from {
     opacity: 0;
@@ -1015,6 +1037,37 @@ html[data-translucent]:not([data-opaque-canvas]).dark .app-canvas {
   to {
     opacity: 1;
     transform: translate3d(0, 0, 0);}}
+@keyframes ceremony-stage-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.992);}
+  to {
+    opacity: 1;
+    transform: scale(1);}}
+@keyframes ceremony-watermark-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.96);}
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);}}
+@keyframes ceremony-arc-reveal {
+  from {
+    clip-path: inset(0 100% 0 0);}
+  to {
+    clip-path: inset(0 0% 0 0);}}
+@keyframes ceremony-glow-drift {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);}
+  to {
+    transform: translate3d(-18px, 14px, 0) scale(1.05);}}
+@keyframes ceremony-halo-breathe {
+  from {
+    opacity: 0.68;
+    transform: scale(0.95);}
+  to {
+    opacity: 1;
+    transform: scale(1.06);}}
 @media (prefers-reduced-motion: reduce) {
   .onboarding-ambient-enter,
   .onboarding-logo-enter,
@@ -1025,8 +1078,18 @@ html[data-translucent]:not([data-opaque-canvas]).dark .app-canvas {
   .onboarding-stage-leave,
   .onboarding-ai-halo,
   .onboarding-prompt-breathe,
-  .onboarding-nav-enter {
-    animation: none;}}
+  .onboarding-nav-enter,
+  .ceremony-stage-enter,
+  .ceremony-watermark-enter,
+  .ceremony-arc-reveal,
+  .ceremony-arc-reveal-secondary,
+  .ceremony-glow-drift,
+  .ceremony-glow-drift-reverse,
+  .ceremony-halo-breathe {
+    animation: none;}
+  .ceremony-arc-reveal,
+  .ceremony-arc-reveal-secondary {
+    clip-path: none;}}
 
 @keyframes profile-scope-in-a {
   from {

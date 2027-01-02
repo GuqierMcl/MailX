@@ -23,6 +23,7 @@ import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { HIDEABLE_MODULES, moduleById } from '@/features/now/modules/registry'
 import type { NowModuleId } from '@/features/now/modules/types'
 import { useAmbientContext } from '@/features/now/ambient/context'
+import { useFestiveCeremonyEnabled } from '@/features/ceremony/preference'
 import { useNowAmbientMode, useNowAmbientScene } from '@/features/now/ambient/preference'
 import { AMBIENT_GROUPS, scenesInGroup } from '@/features/now/ambient/registry'
 import type { AmbientMode } from '@/features/now/ambient/types'
@@ -54,6 +55,7 @@ function AmbientGroup({ client }: { client: MailxClient }) {
   const context = useAmbientContext()
   const [mode, setMode] = useNowAmbientMode()
   const [scene, setScene] = useNowAmbientScene()
+  const [ceremonyEnabled, setCeremonyEnabled] = useFestiveCeremonyEnabled()
   const updateNow = useUpdateNow(client)
   const sceneLabelId = useId()
   const options: { value: AmbientMode; label: string }[] = [
@@ -131,6 +133,13 @@ function AmbientGroup({ client }: { client: MailxClient }) {
           </RadioGroup>
         </div>
       )}
+      <SettingsRow label={t('settings:nowCeremony')} description={t('settings:nowCeremonyDescription')} anchor="now.ceremony">
+        <Switch
+          aria-label={t('settings:nowCeremony')}
+          checked={ceremonyEnabled}
+          onCheckedChange={setCeremonyEnabled}
+        />
+      </SettingsRow>
     </SettingsGroup>
   )
 }
