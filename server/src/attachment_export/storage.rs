@@ -37,6 +37,14 @@ pub(super) struct Writing {
     writing: String,
     identity: String,
 }
+impl Pending {
+    pub(super) fn writing(&self) -> Writing {
+        Writing {
+            writing: self.temp.clone(),
+            identity: self.stamp.identity.clone(),
+        }
+    }
+}
 fn identity(file: &File) -> Result<String> {
     let m = file.metadata()?;
     if !m.is_file() {

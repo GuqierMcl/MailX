@@ -325,30 +325,39 @@ async fn sync_folder(
     let guard = target.clone();
     let account_id_for_window = token.account_id.clone();
     let today = now.date_naive();
-    let (cursor, role, graph_cursor, scheduled) = with_store(shared, token, move |service| {
-        let Some(cursor) = service.ensure_generation(&guard, &initial_since)? else {
-            return Ok((None, None, None, false));
-        };
-        let role = service.folder_role(
-            &guard.account_id,
-            &guard.mailbox_source_id,
-            &guard.folder_id,
-        )?;
-        let mut scheduled = false;
-        if cursor.created {
-            let effective = service
-                .get(&account_id_for_window)?
-                .sync_window
-                .unwrap_or(global_window);
-            if effective != crate::settings::SyncWindow::Days30 {
-                scheduled =
-                    service.schedule_account_backfill(&account_id_for_window, effective, today)?;
+    let (cursor, role, graph_cursor, scheduled, observation) =
+        with_store(shared, token, move |service| {
+            let Some(cursor) = service.ensure_generation(&guard, &initial_since)? else {
+                return Ok((None, None, None, false, Default::default()));
+            };
+            let role = service.folder_role(
+                &guard.account_id,
+                &guard.mailbox_source_id,
+                &guard.folder_id,
+            )?;
+            let mut scheduled = false;
+            if cursor.created {
+                let effective = service
+                    .get(&account_id_for_window)?
+                    .sync_window
+                    .unwrap_or(global_window);
+                if effective != crate::settings::SyncWindow::Days30 {
+                    scheduled = service.schedule_account_backfill(
+                        &account_id_for_window,
+                        effective,
+                        today,
+                    )?;
+                }
             }
-        }
-        let graph_cursor = service.graph_folder_cursor(&guard)?;
-        Ok((Some(cursor), role, graph_cursor, scheduled))
-    })
-    .await?;
+            let graph_cursor = service.graph_folder_cursor(&guard)?;
+            let observation = crate::storage::backup::cleanup::evidence::Observation::begin(
+                service.storage(),
+                &guard,
+                now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            )?;
+            Ok((Some(cursor), role, graph_cursor, scheduled, observation))
+        })
+        .await?;
     let (Some(cursor), Some(role)) = (cursor, role) else {
         return Err(SyncError::Stale);
     };
@@ -485,6 +494,10 @@ async fn sync_folder(
     let full_window_reconcile = (resume_link.is_none() || reset_performed)
         && delta.delta_link.is_some()
         && delta.next_link.is_none();
+    let current_lists = !reset_performed
+        && saved_cursor.next_link.is_none()
+        && delta.next_link.is_none()
+        && delta.delta_link.is_some();
     let next_cursor = GraphFolderCursor {
         delta_link: delta.delta_link.clone().or(if reset_performed {
             None
@@ -498,7 +511,7 @@ async fn sync_folder(
     };
     let guard = target.clone();
     let (stored, waiting_unread) = with_store(shared, token, move |service| {
-        store_delta(
+        let result = store_delta(
             service,
             &guard,
             &cursor,
@@ -508,7 +521,28 @@ async fn sync_folder(
             full_window_reconcile,
             effective_counts,
             now,
-        )
+        )?;
+        // Only complete, fresh current-list responses can confirm an item.
+        // Never accept a delta event or a cursor rebuild as an enumeration.
+        if current_lists {
+            let unread = supplement
+                .unseen_items
+                .iter()
+                .filter(|_| supplement.unseen_complete);
+            let flagged = supplement
+                .flagged_items
+                .iter()
+                .filter(|_| supplement.flagged_complete);
+            observation.finish_list(
+                service.storage(),
+                &guard,
+                unread
+                    .chain(flagged)
+                    .filter(|item| !delta.removed_ids.contains(&item.id))
+                    .filter_map(|item| Some((item.id.as_str(), item.change_key.as_deref()?))),
+            )?;
+        }
+        Ok(result)
     })
     .await?;
     round.changed = stored.changed;
@@ -869,6 +903,8 @@ pub(super) fn observation(
         &item.id,
         &item.change_key,
         crate::storage::exchange::Observation {
+            received_at: item.received_at,
+            sent_at: item.sent_at,
             subject: (!item.subject.is_empty()).then_some(item.subject.as_str()),
             header: item.internet_message_id.as_deref().and_then(identifier),
             preview: (!item.body_preview.is_empty()).then_some(item.body_preview.as_str()),
@@ -912,6 +948,7 @@ pub(super) fn message_record(uid: u32, item: &GraphMessage, now: DateTime<Utc>) 
         message_id_header: item.internet_message_id.as_deref().and_then(identifier),
         original_message_id: None,
         provider_identity: None,
+        server_received_at: item.received_at.is_some(),
         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
         in_reply_to,
         references_header,
@@ -1657,8 +1694,7 @@ mod tests {
             "pending unread writeback must not poison FolderMemory with pre-writeback counts"
         );
     }
-    #[test]
-    fn graph_changed_metadata_without_a_change_key_retires_old_bytes() {
+    fn cached_graph_fixture() -> (tempfile::TempDir, AccountService, SyncTarget) {
         let dir = tempfile::TempDir::new().unwrap();
         let mut s = AccountService::open(dir.path(), Arc::new(MemorySecrets::default())).unwrap();
         let acc = create_test_graph_account(
@@ -1681,47 +1717,84 @@ mod tests {
             folder_id: s.mail_folders(&acc.id).unwrap()[0].id.clone(),
             uid_validity: 1,
         };
-        let now = Utc::now();
-        let store = |s: &mut AccountService, changed: bool| {
-            let m = GraphMessage {
-                id: "same".into(),
-                change_key: None,
-                subject: if changed { "new".into() } else { "old".into() },
-                body_preview: String::new(),
-                from: None,
-                to: vec![],
-                cc: vec![],
-                received_at: Some(now),
-                sent_at: Some(now),
-                is_read: Some(false),
-                is_flagged: Some(false),
-                is_draft: Some(false),
-                has_attachments: Some(changed),
-                internet_message_id: Some("<same@example.test>".into()),
-                in_reply_to: None,
-                references: vec![],
-                list_unsubscribe: None,
-                list_unsubscribe_post: None,
-            };
-            let cursor = s.ensure_generation(&t, "2026-10-17").unwrap().unwrap();
-            store_delta(
-                s,
-                &t,
-                &cursor,
-                &DeltaOutcome {
-                    upserted: vec![m],
-                    ..Default::default()
-                },
-                &Supplement::default(),
-                &GraphFolderCursor::default(),
-                false,
-                None,
-                now,
-            )
-            .unwrap()
-            .0
-            .changed
+        (dir, s, t)
+    }
+
+    fn store_cached_delta(
+        s: &mut AccountService,
+        t: &SyncTarget,
+        now: chrono::DateTime<Utc>,
+        changed: bool,
+        received_at: Option<chrono::DateTime<Utc>>,
+    ) -> bool {
+        let m = GraphMessage {
+            id: "same".into(),
+            change_key: None,
+            subject: if changed { "new".into() } else { "old".into() },
+            body_preview: String::new(),
+            from: None,
+            to: vec![],
+            cc: vec![],
+            received_at,
+            sent_at: None,
+            is_read: Some(false),
+            is_flagged: Some(false),
+            is_draft: Some(false),
+            has_attachments: Some(changed),
+            internet_message_id: Some("<same@example.test>".into()),
+            in_reply_to: None,
+            references: vec![],
+            list_unsubscribe: None,
+            list_unsubscribe_post: None,
         };
+        let cursor = s.ensure_generation(t, "2026-10-17").unwrap().unwrap();
+        store_delta(
+            s,
+            t,
+            &cursor,
+            &DeltaOutcome {
+                upserted: vec![m],
+                ..Default::default()
+            },
+            &Supplement::default(),
+            &GraphFolderCursor::default(),
+            false,
+            None,
+            now,
+        )
+        .unwrap()
+        .0
+        .changed
+    }
+
+    #[test]
+    fn graph_cached_item_can_supply_a_missing_date_without_changing_list_order() {
+        let (_dir, mut s, t) = cached_graph_fixture();
+        let now = Utc::now();
+        s.storage_mut().managed_mail_storage = true;
+        store_cached_delta(&mut s, &t, now, false, None);
+        let read = |s: &AccountService| {
+            s.storage().db.query_row("SELECT m.received_at,d.original_at FROM messages m LEFT JOIN message_original_dates d ON d.message_id=m.id",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?))).unwrap()
+        };
+        let original = read(&s);
+        assert!(original.1.is_none());
+        store_cached_delta(
+            &mut s,
+            &t,
+            now,
+            false,
+            Some(now - chrono::Duration::days(3)),
+        );
+        let expected =
+            (now - chrono::Duration::days(3)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        assert_eq!(read(&s), (original.0, Some(expected)));
+    }
+    #[test]
+    fn graph_changed_metadata_without_a_change_key_retires_old_bytes() {
+        let (_dir, mut s, t) = cached_graph_fixture();
+        let now = Utc::now();
+        let store =
+            |s: &mut AccountService, changed| store_cached_delta(s, &t, now, changed, Some(now));
         store(&mut s, false);
         let id = s
             .list_emails(&EmailListQuery::default())

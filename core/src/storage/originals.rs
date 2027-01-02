@@ -25,6 +25,12 @@ pub(crate) struct Original {
     pub raw: StoredBlob,
 }
 
+impl ContentKey {
+    pub(super) fn same_delivery(&self) -> bool {
+        matches!(self.value, ProviderIdentity::Gmail(_))
+    }
+}
+
 pub(crate) struct Plan {
     pub key: Option<ContentKey>,
     pub local: Option<Original>,
@@ -172,20 +178,40 @@ impl Storage {
         if !super::bodies::current(&tx, identity)? {
             return Err(AppError::new(ErrorCode::NotFound));
         }
-        let grouped: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM grouped_label_positions WHERE id=?1)",
-            [&identity.message_id],
-            |row| row.get(0),
+        isolate_in(
+            &tx,
+            &identity.message_id,
+            &identity.account_id,
+            &identity.mailbox_source_id,
         )?;
-        let changed = tx.execute(
-            "UPDATE message_provider_identities SET conflicted=1 WHERE message_id=?1 AND conflicted=0",
-            [&identity.message_id],
-        )?;
-        if changed > 0 && grouped {
-            tx.execute("INSERT INTO label_group_versions(account_id,mailbox_source_id,version) VALUES(?1,?2,1)
-                ON CONFLICT(account_id,mailbox_source_id) DO UPDATE SET version=version+1",params![identity.account_id,identity.mailbox_source_id])?;
-        }
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Call only after the caller has checked this position's ownership.
+pub(super) fn isolate_in(
+    db: &Connection,
+    message: &str,
+    account: &str,
+    source: &str,
+) -> Result<(), AppError> {
+    let grouped: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM grouped_label_positions WHERE id=?1)",
+        [message],
+        |row| row.get(0),
+    )?;
+    let changed = db.execute(
+        "UPDATE message_provider_identities SET conflicted=1 WHERE message_id=?1 AND conflicted=0
+         AND account_id=?2 AND mailbox_source_id=?3",
+        [message, account, source],
+    )?;
+    if changed > 0 && grouped {
+        db.execute(
+            "INSERT INTO label_group_versions(account_id,mailbox_source_id,version) VALUES(?1,?2,1)
+                ON CONFLICT(account_id,mailbox_source_id) DO UPDATE SET version=version+1",
+            params![account, source],
+        )?;
+    }
+    Ok(())
 }

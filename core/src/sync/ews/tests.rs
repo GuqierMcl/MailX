@@ -982,3 +982,28 @@ fn omitted_attachment_evidence_does_not_revoke_a_verified_original() {
     let after_removal = store(&mut f, std::slice::from_ref(&removed), false).changed;
     assert!(!changed && after_omission && can_export && fresh.has_attachment && after_removal);
 }
+
+#[test]
+fn ews_cached_date_prefers_receipt_over_a_sent_fallback() {
+    let mut f = fixture_with_ews(Some("http://127.0.0.1:51718/EWS/Exchange.asmx"));
+    f.service.storage_mut().managed_mail_storage = true;
+    let mut m = item("cached", f.now);
+    m.received_at = None;
+    store(&mut f, std::slice::from_ref(&m), false);
+    let date = |f: &Fixture| {
+        f.service.storage().db.query_row("SELECT m.received_at,d.original_at,d.basis FROM messages m JOIN message_original_dates d ON d.message_id=m.id",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).unwrap()
+    };
+    let original = date(&f);
+    assert_eq!(original.2, "sent");
+    let earlier = f.now - chrono::Duration::days(3);
+    m.received_at = Some(earlier);
+    store_with(&mut f, &[m], false, HashSet::from(["cached".into()]));
+    assert_eq!(
+        date(&f),
+        (
+            original.0,
+            earlier.to_rfc3339_opts(SecondsFormat::Millis, true),
+            "received".into()
+        )
+    );
+}

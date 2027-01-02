@@ -128,27 +128,35 @@ impl Lifecycle {
             let result = tokio::task::spawn_blocking(move || opener.open(&auth))
                 .await
                 .unwrap_or_else(|_| Err(AppError::new(ErrorCode::Internal)));
-            let mut state = lifecycle.state();
-            if matches!(state.phase, Phase::Stopping(_)) {
-                // The core opened with sending paused. Hand it directly to
-                // the drain, without ever publishing it to callers.
-                return result.ok();
-            }
-            state.phase = match result {
-                Ok(runtime) => {
-                    // Publication and shutdown share this lock. An opening that lost
-                    // the race above must never claim a queued SMTP delivery.
-                    runtime.core.cancel_shutdown();
-                    Phase::Ready(runtime)
-                }
-                Err(error) => {
-                    eprintln!("[mailx-server] mailbox startup failed: {:?}", error.code);
-                    Phase::Failed(error)
-                }
-            };
-            state.revision += 1;
-            None
+            lifecycle.publish(result)
         }));
+    }
+
+    fn publish(
+        &self,
+        result: Result<Arc<InstanceRuntime>, AppError>,
+    ) -> Option<Arc<InstanceRuntime>> {
+        let mut state = self.state();
+        if matches!(state.phase, Phase::Stopping(_)) {
+            // The core opened with sending paused. Hand it directly to
+            // the drain, without ever publishing it to callers.
+            return result.ok();
+        }
+        state.phase = match result {
+            Ok(runtime) => {
+                // Publication and shutdown share this lock. An opening that lost
+                // the race above must never claim a queued SMTP delivery.
+                runtime.core.cancel_shutdown();
+                runtime.start_backups();
+                Phase::Ready(runtime)
+            }
+            Err(error) => {
+                eprintln!("[mailx-server] mailbox startup failed: {:?}", error.code);
+                Phase::Failed(error)
+            }
+        };
+        state.revision += 1;
+        None
     }
 
     pub(crate) fn begin_shutdown(&self) {
@@ -159,6 +167,7 @@ impl Lifecycle {
         if let Phase::Ready(runtime) = &state.phase {
             // Publish the pause before clients can observe shutdown, even when
             // every blocking thread is occupied by earlier storage work.
+            runtime.stop_backups();
             runtime.core.begin_shutdown();
             runtime.close_clients();
         }
@@ -211,6 +220,50 @@ mod tests {
     use crate::{config::ServerConfig, state::AppState};
     use std::sync::mpsc;
     use std::thread;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mail_backup_executor_only_runs_once_after_successful_publication() {
+        for shutdown_first in [true, false] {
+            let data = crate::test_support::instance_dir();
+            let config = ServerConfig::from_lookup(|name| {
+                (name == "MAILX_DATA_DIR").then(|| data.path().to_string_lossy().into_owned())
+            })
+            .unwrap();
+            let state = AppState::new(config).unwrap();
+            let lifecycle = &state.lifecycle;
+            assert!(
+                lifecycle
+                    .publish(Err(AppError::new(ErrorCode::StorageUnavailable)))
+                    .is_none()
+            );
+            assert!(lifecycle.ready().is_none());
+            let opening = lifecycle.clone();
+            let instance = state
+                .run_auth(move |auth| {
+                    auth.test_owner();
+                    Ok(opening.open(auth))
+                })
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(instance.backup_task().is_none());
+            if shutdown_first {
+                lifecycle.begin_shutdown();
+                let late = lifecycle.publish(Ok(instance)).unwrap();
+                assert!(late.backup_task().is_none());
+                assert!(lifecycle.ready().is_none());
+                assert!(Lifecycle::drain(Phase::Ready(late)).await);
+            } else {
+                assert!(lifecycle.publish(Ok(instance.clone())).is_none());
+                let task = instance.backup_task().unwrap();
+                instance.start_backups();
+                assert_eq!(instance.backup_task(), Some(task));
+                lifecycle.begin_shutdown();
+                drop(instance);
+            }
+            assert!(state.shutdown().await);
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn shutdown_releases_the_runtime_off_the_only_async_worker() {

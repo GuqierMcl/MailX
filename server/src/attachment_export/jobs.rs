@@ -12,6 +12,8 @@ pub(super) struct Submit {
     request_id: String,
     revision: i64,
     email_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backup: Option<mailx_core::BackupCopyRef>,
     attachment_ids: Vec<String>,
     folders: Option<Vec<String>>,
 }
@@ -117,6 +119,7 @@ pub(super) async fn submit(
     let id = req.request_id.clone();
     let revision = req.revision;
     let email = req.email_id.clone();
+    let backup = req.backup.clone();
     let follow = req.folders.is_none();
     let prepared = access
         .mount(move |service, _| {
@@ -148,39 +151,70 @@ pub(super) async fn submit(
     let Some((key, independent, dirs, attachments)) = prepared else {
         return Ok(api_ok(json!({"id":id})));
     };
-    // A concurrent read may temporarily withdraw obsolete attachment indexes.
-    // Join the core's cache-only rebuild outside the mount's blocking worker.
-    let detail = runtime
-        .core
-        .get_email_async(email.clone())
-        .await
-        .map_err(|_| Failure::Missing)?;
-    let account = detail.summary.account_id;
     let mut items = Vec::with_capacity(attachments.len() * dirs.len());
-    for attachment in attachments {
-        let part = detail
-            .attachments
-            .iter()
-            .find(|part| part.id == attachment && !part.is_inline)
-            .ok_or(Failure::Invalid)?;
-        let original = (!part.filename.is_empty()).then(|| part.filename.clone());
-        let info = runtime
-            .core
-            .attachment_info(email.clone(), attachment.clone())
+    if let Some(copy) = backup.clone() {
+        if copy.copy_id != email {
+            return Err(Failure::Invalid);
+        }
+        let account = format!("backup:{}", copy.source_id);
+        let parts = runtime
+            .run_blocking(move |core| Ok(core.prepare_backup_body(copy, false)?.0.attachments))
             .await
             .map_err(|_| Failure::Missing)?;
-        for dir in &dirs {
-            items.push(Input {
-                account: account.clone(),
-                email: email.clone(),
-                attachment: attachment.clone(),
-                base: info.file_name.clone(),
-                original: original.clone(),
-                folder: dir.id.clone(),
-                follow,
-                independent,
-                source: None,
-            });
+        for attachment in attachments {
+            let part = parts
+                .iter()
+                .find(|p| format!("backup:{}", p.index) == attachment)
+                .ok_or(Failure::Invalid)?;
+            for dir in &dirs {
+                items.push(Input {
+                    account: account.clone(),
+                    email: email.clone(),
+                    attachment: attachment.clone(),
+                    base: part.file_name.clone(),
+                    original: Some(part.file_name.clone()),
+                    folder: dir.id.clone(),
+                    follow,
+                    independent,
+                    source: None,
+                });
+            }
+        }
+    } else {
+        // A concurrent read may temporarily withdraw obsolete attachment indexes.
+        // Join the core's cache-only rebuild outside the mount's blocking worker.
+        let detail = runtime
+            .core
+            .get_email_async(email.clone())
+            .await
+            .map_err(|_| Failure::Missing)?;
+        let account = detail.summary.account_id;
+
+        for attachment in attachments {
+            let part = detail
+                .attachments
+                .iter()
+                .find(|part| part.id == attachment && !part.is_inline)
+                .ok_or(Failure::Invalid)?;
+            let original = (!part.filename.is_empty()).then(|| part.filename.clone());
+            let info = runtime
+                .core
+                .attachment_info(email.clone(), attachment.clone())
+                .await
+                .map_err(|_| Failure::Missing)?;
+            for dir in &dirs {
+                items.push(Input {
+                    account: account.clone(),
+                    email: email.clone(),
+                    attachment: attachment.clone(),
+                    base: info.file_name.clone(),
+                    original: original.clone(),
+                    folder: dir.id.clone(),
+                    follow,
+                    independent,
+                    source: None,
+                });
+            }
         }
     }
     access
@@ -195,7 +229,17 @@ pub(super) async fn submit(
                 for dir in dirs {
                     dir.register(db)?;
                 }
-                enqueue(db, &id, &key, &items, false)
+                enqueue(db, &id, &key, &items, false)?;
+                if let Some(copy) = backup {
+                    db.execute(
+                        "INSERT INTO attachment_export_backups(job,copy_ref) VALUES(?1,?2)",
+                        params![
+                            id,
+                            serde_json::to_string(&copy).map_err(|_| Failure::Invalid)?
+                        ],
+                    )?;
+                }
+                Ok(())
             })?;
             service.worker.wake.notify_one();
             runtime.emit_sse("attachment-export", json!({}));

@@ -378,3 +378,94 @@ fn record_tag_survives_disambiguation_and_restart() {
             .contains(&label)
     );
 }
+
+#[test]
+fn manual_backup_follows_both_frozen_positions_before_absorbing_a_target() {
+    use crate::storage::backup::runs;
+    for registered in [false, true] {
+        let mut f = gmail();
+        let first = id(&f, &f.inbox, 1);
+        let target = f.work.folder_id.clone();
+        schedule(&mut f, std::slice::from_ref(&first), &target);
+        arrival(&mut f);
+        let other = id(&f, &f.work, 51);
+        let row = confirmed_row(&mut f, 51);
+        f.db.execute_batch("INSERT INTO mail_backup_collections VALUES('c','now');
+            INSERT INTO mail_backup_sources(id,collection_id,account_id,mailbox_source_id,backend,display_name,address,attached_at)
+            SELECT 's','c',id,mailbox_source_id,'imapSmtp',display_name,email_address,'now' FROM accounts;
+            INSERT INTO mail_backup_runs(id,source_id,binding_version,request_id,request_hash,created_at,state)
+            VALUES('run','s',1,'request','hash','now','registering');
+            INSERT INTO mail_backup_run_folders(run_id,folder_id,folder_path)
+            SELECT 'run',id,remote_name FROM folders WHERE remote_name IN ('INBOX','Work');").unwrap();
+        if registered {
+            while runs::register(&mut f.service.storage_mut().db).unwrap() {}
+            f.db.execute("UPDATE mail_backup_items SET state='working',lease=1", [])
+                .unwrap();
+        }
+        assert!(matches!(
+            f.service
+                .storage_mut()
+                .settle_move(&row, Decision::Land(51))
+                .unwrap(),
+            Outcome::Confirmed(_)
+        ));
+        let db = &mut f.service.storage_mut().db;
+        while runs::register(db).unwrap() {}
+        let total: i64 = db
+            .query_row("SELECT count(*) FROM mail_backup_items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 5);
+        let both:i64=db.query_row("SELECT count(*) FROM mail_backup_items i JOIN message_versions v ON v.message_id=i.current_id
+            WHERE i.original_id IN (?1,?2) AND i.current_id=?1 AND i.current_position=v.position_version
+            AND i.state='queued' AND i.lease>?3 AND i.uid IN (1,51)",params![first,other,i64::from(registered)],|r|r.get(0)).unwrap();
+        assert_eq!(both, 2);
+    }
+}
+#[test]
+fn automatic_backup_rechecks_both_selected_paths_on_confirmed_landing() {
+    use crate::storage::backup::runs;
+    for include_target in [true, false] {
+        let mut f = gmail();
+        let first = id(&f, &f.inbox, 1);
+        let target = f.work.folder_id.clone();
+        schedule(&mut f, std::slice::from_ref(&first), &target);
+        arrival(&mut f);
+        let row = confirmed_row(&mut f, 51);
+        f.db.execute_batch("INSERT INTO mail_backup_collections VALUES('c','now');
+            INSERT INTO mail_backup_sources(id,collection_id,account_id,mailbox_source_id,backend,display_name,address,attached_at)
+            SELECT 's','c',id,mailbox_source_id,'imapSmtp',display_name,email_address,'now' FROM accounts;
+            INSERT INTO mail_backup_policies(source_id,version,epoch,state,changed_at) VALUES('s',1,1,'enabled','now');
+            INSERT INTO mail_backup_policy_folders SELECT id,'s' FROM folders WHERE remote_name='INBOX';
+            INSERT INTO mail_backup_runs(id,source_id,binding_version,request_id,request_hash,created_at,state,policy_epoch)
+            VALUES('run','s',1,'request','hash','now','registering',1);
+            INSERT INTO mail_backup_run_folders(run_id,folder_id,folder_path)
+            SELECT 'run',id,remote_name FROM folders WHERE remote_name='INBOX';").unwrap();
+        if include_target {
+            f.db.execute(
+                "INSERT INTO mail_backup_policy_folders VALUES(?1,'s')",
+                [&target],
+            )
+            .unwrap();
+        }
+        while runs::register(&mut f.service.storage_mut().db).unwrap() {}
+        assert!(matches!(
+            f.service
+                .storage_mut()
+                .settle_move(&row, Decision::Land(51))
+                .unwrap(),
+            Outcome::Confirmed(_)
+        ));
+        let (live, destination): (i64, i64) =
+            f.db.query_row(
+                "SELECT count(*),count(*) FILTER(WHERE folder_id=?2 AND uid=51)
+            FROM mail_backup_items WHERE current_id=?1 AND state='queued'",
+                params![first, target],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (live, destination),
+            if include_target { (2, 1) } else { (0, 0) }
+        );
+    }
+}

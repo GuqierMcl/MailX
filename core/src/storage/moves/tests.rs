@@ -54,6 +54,7 @@ fn record(uid: u32, is_read: bool) -> MessageRecord {
         message_id_header: Some(format!("message-{uid}@example.test")),
         original_message_id: None,
         provider_identity: None,
+        server_received_at: false,
         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
         in_reply_to: None,
         references_header: None,
@@ -4272,4 +4273,43 @@ fn reminder_confirmations_and_calendar_batches_ignore_held_mail() {
             .set_action_items_status_with_restores(&targets[..1], ActionItemStatus::Dismissed)
             .is_ok()
     );
+}
+#[test]
+fn pop3_backup_stops_outside_inbox_and_records_the_restored_position() {
+    let mut f = pop3_fixture(Some(
+        b"Subject: Saved
+
+content",
+    ));
+    f.db.execute_batch("INSERT INTO mail_backup_collections VALUES('c','now');
+        INSERT INTO mail_backup_sources(id,collection_id,account_id,mailbox_source_id,backend,display_name,address,attached_at)
+        SELECT 's','c',id,mailbox_source_id,'pop3',display_name,email_address,'now' FROM accounts WHERE protocol_kind='pop3' OR mail_backend='pop3';
+        INSERT INTO mail_backup_policies(source_id,version,epoch,state,changed_at) VALUES('s',1,1,'paused','now');
+        INSERT INTO mail_backup_policy_folders SELECT id,'s' FROM folders WHERE role='inbox';
+        INSERT INTO mail_backup_runs(id,source_id,binding_version,request_id,request_hash,created_at,state,policy_epoch)
+            VALUES('run','s',1,'request','hash','now','registering',1);
+        INSERT INTO mail_backup_run_folders(run_id,folder_id,folder_path)
+            SELECT 'run',id,remote_name FROM folders WHERE role='inbox';").unwrap();
+    while crate::storage::backup::runs::register(&mut f.service.storage_mut().db).unwrap() {}
+    let pending = || {
+        f.db.query_row(
+            "SELECT count(*) FROM mail_backup_items WHERE current_id=?1 AND state='queued'",
+            [&f.first],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(pending(), 1);
+    for (folder, n) in [(&f.trash, 0), (&f.inbox, 1)] {
+        f.service
+            .schedule_move(
+                std::slice::from_ref(&f.first),
+                folder,
+                super::MoveMode::All,
+                now(),
+                Duration::zero(),
+            )
+            .unwrap();
+        assert_eq!(pending(), n);
+    }
 }

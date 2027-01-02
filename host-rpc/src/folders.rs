@@ -104,6 +104,17 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
     command: &str,
     payload: Value,
 ) -> Option<Result<Value, AppError>> {
+    if ctx.independent_mail_backups()
+        && matches!(
+            command,
+            "folders_offline_status"
+                | "folders_offline_estimate"
+                | "folders_offline_download"
+                | "folders_offline_retry"
+        )
+    {
+        return Some(Err(AppError::new(mailx_core::ErrorCode::Unsupported)));
+    }
     match command {
         "folders_list" => Some(
             async {
@@ -183,6 +194,10 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
         ),
         "folders_preferences_set" => Some(
             async {
+                // Check field presence, including null and mixed preference patches.
+                if ctx.independent_mail_backups() && payload.get("keepOffline").is_some() {
+                    return Err(AppError::new(mailx_core::ErrorCode::Unsupported));
+                }
                 let args: FolderPreferencePatch = parse_args(payload)?;
                 let updated = ctx
                     .run_core(move |core| core.set_folder_preferences(&args))
@@ -296,6 +311,9 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             async {
                 let args: FolderTransferArgs = parse_args(payload)?;
                 let core = ctx.core()?;
+                if ctx.independent_mail_backups() {
+                    return Err(AppError::new(mailx_core::ErrorCode::Unsupported));
+                }
                 let outcome = core
                     .backup_folder_to_local(&args.folder_id, args.job_id.as_deref())
                     .await?;

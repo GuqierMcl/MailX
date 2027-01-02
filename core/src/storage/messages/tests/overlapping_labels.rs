@@ -2157,6 +2157,72 @@ fn adding_an_empty_remote_folder_keeps_the_page_cursor() {
 }
 
 #[test]
+fn late_numbers_merge_backup_paths_only_for_matching_bytes_and_deliveries() {
+    for conflict in [false, true] {
+        let (mut g, ids) = four_positions("imap.gmail.com", true);
+        let db = &g.f.db;
+        db.execute_batch("DELETE FROM message_provider_identities;
+            INSERT INTO mail_backup_collections VALUES ('c','t');
+            INSERT INTO mail_backup_sources(id,collection_id,account_id,mailbox_source_id,backend,display_name,address,attached_at)
+            SELECT 's','c',id,mailbox_source_id,'imapSmtp',display_name,email_address,'t' FROM accounts;").unwrap();
+        for (i, id) in ids.iter().enumerate() {
+            let hash = if i == 1 && conflict { "a" } else { "b" }.repeat(64);
+            db.execute("INSERT INTO mail_backup_copies(id,source_id,original_id,content_version,raw_sha256,raw_size,header_json,received_at,time_basis,saved_at)
+                VALUES(?1,'s',?1,0,?2,123,'{}','t','unknown','t')",params![id,hash]).unwrap();
+            db.execute("INSERT INTO mail_backup_memberships SELECT m.id,'s',m.id,m.folder_id,f.remote_name,m.uid_validity,m.uid,0,0
+                FROM messages m JOIN folders f ON f.id=m.folder_id WHERE m.id=?1",[id]).unwrap();
+            db.execute("INSERT INTO mail_backup_links VALUES(?1,'s',?1,0,0)", [id])
+                .unwrap();
+        }
+        db.execute_batch("INSERT INTO mail_backup_runs(id,source_id,binding_version,request_id,request_hash,created_at,state)
+            VALUES('run','s',1,'request','hash','t','complete');
+            INSERT INTO mail_backup_items(id,run_id,original_id,folder_id,generation,uid,position_version,content_version,current_id,state,copy_id)
+            SELECT original_id,'run',original_id,folder_id,generation,uid,position_version,content_version,original_id,'saved',copy_id
+            FROM mail_backup_memberships;
+            INSERT INTO mail_backup_receipts SELECT run_id,copy_id,1 FROM mail_backup_items;").unwrap();
+        fill_numbers(&mut g);
+        let db = &g.f.db;
+        let results: u32 = db
+            .query_row(
+                "SELECT count(DISTINCT copy_id) FROM mail_backup_items WHERE run_id='run'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(results, if conflict { 4 } else { 2 });
+        let count = |table: &str| {
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+                r.get::<_, u32>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(count("mail_backup_copies"), if conflict { 4 } else { 2 });
+        assert_eq!(count("mail_backup_receipts WHERE added=1"), results);
+        assert_eq!(count("mail_backup_memberships"), 4);
+        assert_eq!(count("mail_backup_deliveries"), 4);
+        if conflict {
+            assert_eq!(
+                count("mail_backup_copies WHERE conflict_key='gmail:900001'"),
+                3
+            );
+        } else {
+            assert_eq!(count("mail_backup_links"), 4);
+            assert_eq!(
+                count("mail_backup_copies WHERE object_key='gmail:900001'"),
+                1
+            );
+            db.execute(
+                "UPDATE message_provider_identities SET conflicted=1 WHERE message_id=?1",
+                [&ids[0]],
+            )
+            .unwrap();
+            assert_eq!(count("mail_backup_links"), 1);
+        }
+        assert_eq!(count("pragma_foreign_key_check"), 0);
+    }
+}
+
+#[test]
 fn legacy_tag_stays_on_its_position_after_undo_and_late_number() {
     use crate::mail::compatibility::{IdentityCapability, ProviderIdentity};
     let mut g = setup_gmail("imap.gmail.com");

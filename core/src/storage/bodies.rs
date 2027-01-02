@@ -5,7 +5,7 @@
 //! short database transactions. Task-generation checks belong to BodyManager,
 //! which must hold its generation guard across each guarded database mutation.
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::BTreeSet,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -13,7 +13,11 @@ use std::{
     time::SystemTime,
 };
 
+#[cfg(test)]
+use std::collections::HashSet;
+pub(super) mod reclamation;
 use chrono::{SecondsFormat, TimeDelta, Utc};
+pub(super) use reclamation::Recovery;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -372,6 +376,14 @@ impl BlobStore {
     /// Publication and retirement both hold the service writer. Only recheck
     /// liveness here. Hashing and syncing belong to the preparation step.
     pub(super) fn require_live(&self, blob: &StoredBlob) -> Result<(), AppError> {
+        self.live_file(blob).map(drop)
+    }
+    pub(super) fn live_modified(&self, blob: &StoredBlob) -> Result<SystemTime, AppError> {
+        self.live_file(blob)?
+            .modified()
+            .map_err(|_| storage_error())
+    }
+    fn live_file(&self, blob: &StoredBlob) -> Result<fs::Metadata, AppError> {
         if !valid_hash(&blob.sha256) || blob.size > MAX_MESSAGE_BYTES as u64 {
             return Err(storage_error());
         }
@@ -382,15 +394,19 @@ impl BlobStore {
         if !file.is_file() || file.len() != blob.size {
             return Err(storage_error());
         }
-        Ok(())
+        Ok(file)
     }
 
     /// A cache hit about to become authoritative needs the same durability
     /// as a new file. Validate and flush before taking the writer lock.
     pub(super) fn verify_durable(&self, reference: &StoredBlob) -> Result<(), AppError> {
+        self.read_durable(reference).map(drop)
+    }
+
+    /// Hand the same verified bytes to the MIME parser without a second read.
+    pub(super) fn read_durable(&self, reference: &StoredBlob) -> Result<Vec<u8>, AppError> {
         let _files = self.files.lock().map_err(|_| storage_error())?;
-        self.read_and_verify(reference, MAX_MESSAGE_BYTES, true)?;
-        Ok(())
+        self.read_and_verify(reference, MAX_MESSAGE_BYTES, true)
     }
 
     /// Reuse the bytes from the integrity check so GC cannot intervene between
@@ -494,8 +510,7 @@ impl BlobStore {
         &self,
         hashes: &[String],
         cutoff: SystemTime,
-    ) -> Result<(Vec<String>, u64), AppError> {
-        let mut freed = 0u64;
+    ) -> Result<Vec<(String, Option<u64>)>, AppError> {
         let _files = self.files.lock().map_err(|_| storage_error())?;
         check_directory(&self.root)?;
         let mut dirty_shards = BTreeSet::new();
@@ -510,7 +525,7 @@ impl BlobStore {
             match fs::symlink_metadata(&shard) {
                 Ok(meta) if meta.is_dir() => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    removed.push(hash.clone());
+                    removed.push((hash.clone(), None));
                     continue;
                 }
                 _ => {
@@ -530,7 +545,7 @@ impl BlobStore {
                     meta.len()
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    removed.push(hash.clone());
+                    removed.push((hash.clone(), None));
                     continue;
                 }
                 _ => {
@@ -540,12 +555,11 @@ impl BlobStore {
             };
             match fs::remove_file(&path) {
                 Ok(()) => {
-                    freed = freed.saturating_add(size);
                     dirty_shards.insert(shard);
-                    removed.push(hash.clone());
+                    removed.push((hash.clone(), Some(size)));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    removed.push(hash.clone());
+                    removed.push((hash.clone(), None));
                 }
                 Err(_) => {
                     batch_err = Some(storage_error());
@@ -559,199 +573,7 @@ impl BlobStore {
         if let Some(error) = batch_err {
             return Err(error);
         }
-        Ok((removed, freed))
-    }
-
-    /// Startup only, while Storage owns the data-directory instance lock and
-    /// before workers exist. Unknown names and all symlinks are left untouched.
-    #[cfg(test)]
-    pub(crate) fn cleanup(&self, referenced: &HashSet<String>) -> Result<usize, AppError> {
-        let report = self.recover(
-            referenced,
-            &HashSet::new(),
-            chrono::Utc::now().date_naive(),
-            true,
-        )?;
-        Ok(report.removed_temporaries + report.removed_retired + report.quarantined_orphans)
-    }
-
-    /// Startup recovery with quarantine (`blobs/orphans/<YYYYMMDD>/`) + retirement
-    /// log consumption:
-    /// - Temporary `.mailx-blob-*.tmp` files are deleted immediately.
-    /// - Unreferenced hashes listed in `retired` are unlinked (tolerating `NotFound`).
-    /// - Unreferenced hashes NOT in `retired` are atomically moved into
-    ///   `blobs/orphans/<YYYYMMDD>/<sha256>` instead of unlinked.
-    /// - Quarantine date directories at least [`ORPHAN_QUARANTINE_RETENTION_DAYS`]
-    ///   days old are pruned when `prune_quarantine` is true.
-    pub(crate) fn recover(
-        &self,
-        referenced: &HashSet<String>,
-        retired: &HashSet<String>,
-        today: chrono::NaiveDate,
-        prune_quarantine: bool,
-    ) -> Result<BlobRecoveryReport, AppError> {
-        let _files = self.files.lock().map_err(|_| storage_error())?;
-        check_directory(&self.root)?;
-        let mut report = BlobRecoveryReport::default();
-        let mut root_changed = false;
-        let day_folder = today.format("%Y%m%d").to_string();
-
-        for entry in fs::read_dir(&*self.root).map_err(|_| storage_error())? {
-            let entry = entry.map_err(|_| storage_error())?;
-            let kind = entry.file_type().map_err(|_| storage_error())?;
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if kind.is_file() && owned_temporary(&name) {
-                fs::remove_file(entry.path()).map_err(|_| storage_error())?;
-                report.removed_temporaries += 1;
-                root_changed = true;
-                continue;
-            }
-            if !kind.is_dir() || kind.is_symlink() || !valid_shard(&name) {
-                continue;
-            }
-            let shard = entry.path();
-            let mut changed = false;
-            for candidate in fs::read_dir(&shard).map_err(|_| storage_error())? {
-                let candidate = candidate.map_err(|_| storage_error())?;
-                let kind = candidate.file_type().map_err(|_| storage_error())?;
-                if !kind.is_file() || kind.is_symlink() {
-                    continue;
-                }
-                let Some(filename) = candidate.file_name().to_str().map(str::to_owned) else {
-                    continue;
-                };
-                if owned_temporary(&filename) {
-                    fs::remove_file(candidate.path()).map_err(|_| storage_error())?;
-                    report.removed_temporaries += 1;
-                    changed = true;
-                    continue;
-                }
-                let orphan = valid_hash(&filename)
-                    && filename.starts_with(&name)
-                    && !referenced.contains(&filename);
-                if !orphan {
-                    continue;
-                }
-                if retired.contains(&filename) {
-                    match fs::remove_file(candidate.path()) {
-                        Ok(()) => {}
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(_) => return Err(storage_error()),
-                    }
-                    report.removed_retired += 1;
-                    changed = true;
-                } else {
-                    let orphans_root = self.root.join("orphans");
-                    create_directory(&orphans_root)?;
-                    let day_dir = orphans_root.join(&day_folder);
-                    create_directory(&day_dir)?;
-                    let destination = day_dir.join(&filename);
-                    match fs::symlink_metadata(&destination) {
-                        Ok(meta) if meta.file_type().is_symlink() || meta.is_dir() => {
-                            return Err(storage_error());
-                        }
-                        Ok(_) => {}
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(_) => return Err(storage_error()),
-                    }
-                    fs::rename(candidate.path(), &destination).map_err(|_| storage_error())?;
-                    sync_directory(&day_dir)?;
-                    report.quarantined_orphans += 1;
-                    changed = true;
-                    root_changed = true;
-                }
-            }
-            if changed {
-                sync_directory(&shard)?;
-            }
-        }
-
-        let orphans_root = self.root.join("orphans");
-        if prune_quarantine
-            && let Ok(meta) = fs::symlink_metadata(&orphans_root)
-            && meta.is_dir()
-            && !meta.file_type().is_symlink()
-        {
-            let mut orphans_changed = false;
-            for entry in fs::read_dir(&orphans_root).map_err(|_| storage_error())? {
-                let entry = entry.map_err(|_| storage_error())?;
-                let kind = entry.file_type().map_err(|_| storage_error())?;
-                if !kind.is_dir() || kind.is_symlink() {
-                    continue;
-                }
-                let Some(dir_name) = entry.file_name().to_str().map(str::to_owned) else {
-                    continue;
-                };
-                let Some(dir_date) = parse_quarantine_date(&dir_name) else {
-                    continue;
-                };
-                if today.signed_duration_since(dir_date).num_days()
-                    < ORPHAN_QUARANTINE_RETENTION_DAYS
-                {
-                    continue;
-                }
-                let day_path = entry.path();
-                for item in fs::read_dir(&day_path).map_err(|_| storage_error())? {
-                    let item = item.map_err(|_| storage_error())?;
-                    let item_kind = item.file_type().map_err(|_| storage_error())?;
-                    if !item_kind.is_file() || item_kind.is_symlink() {
-                        continue;
-                    }
-                    let Some(fname) = item.file_name().to_str().map(str::to_owned) else {
-                        continue;
-                    };
-                    if valid_hash(&fname) {
-                        match fs::remove_file(item.path()) {
-                            Ok(()) => report.pruned_quarantine_files += 1,
-                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                            Err(_) => return Err(storage_error()),
-                        }
-                    }
-                }
-                if fs::remove_dir(&day_path).is_ok() {
-                    orphans_changed = true;
-                }
-            }
-            if orphans_changed {
-                sync_directory(&orphans_root)?;
-            }
-        }
-
-        if root_changed {
-            sync_directory(&self.root)?;
-        }
-        Ok(report)
-    }
-
-    pub(crate) fn has_any_shard_blob(&self) -> Result<bool, AppError> {
-        let _files = self.files.lock().map_err(|_| storage_error())?;
-        check_directory(&self.root)?;
-        for entry in fs::read_dir(&*self.root).map_err(|_| storage_error())? {
-            let entry = entry.map_err(|_| storage_error())?;
-            let kind = entry.file_type().map_err(|_| storage_error())?;
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if !kind.is_dir() || kind.is_symlink() || !valid_shard(&name) {
-                continue;
-            }
-            for candidate in fs::read_dir(entry.path()).map_err(|_| storage_error())? {
-                let candidate = candidate.map_err(|_| storage_error())?;
-                let kind = candidate.file_type().map_err(|_| storage_error())?;
-                if !kind.is_file() || kind.is_symlink() {
-                    continue;
-                }
-                if let Some(filename) = candidate.file_name().to_str()
-                    && valid_hash(filename)
-                    && filename.starts_with(&name)
-                {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
+        Ok(removed)
     }
 }
 
@@ -1469,6 +1291,9 @@ impl Storage {
         if !current(&self.db, identity)? {
             return Err(AppError::new(ErrorCode::NotFound));
         }
+        if self.reading_copy(&identity.message_id)?.is_some() {
+            return Ok(false);
+        }
         body_is_partial_in(&self.db, identity)
     }
 
@@ -1488,6 +1313,9 @@ impl Storage {
                 authoritative: true,
                 is_partial: false,
             }));
+        }
+        if let Some(body) = self.linked_body(&identity.message_id)? {
+            return Ok(Some(body));
         }
         let result = self
             .db
@@ -1601,6 +1429,9 @@ impl Storage {
                 None,
             )));
         }
+        if let Some(copy) = self.reading_copy(&identity.message_id)? {
+            return Ok(Some((copy.blob, SANITIZER_VERSION, None)));
+        }
         let raw = self
             .db
             .query_row(
@@ -1660,6 +1491,17 @@ impl Storage {
                 .find(|part| part.part_index == part_index)
                 .map(|part| (raw, part)));
         }
+        if let Some(body) = self.linked_body(&identity.message_id)? {
+            if !current(&self.db, identity)? {
+                return Err(AppError::new(ErrorCode::NotFound));
+            }
+            return Ok(body
+                .rendered
+                .parts
+                .into_iter()
+                .find(|part| part.part_index == part_index)
+                .map(|part| (body.raw, part)));
+        }
         let Some(raw) = self.body_raw(identity)? else {
             return Ok(None);
         };
@@ -1703,6 +1545,21 @@ impl Storage {
                         .is_some_and(|cid| cid.eq_ignore_ascii_case(content_id))
                 })
                 .map(|part| (raw, part)));
+        }
+        if let Some(body) = self.linked_body(&identity.message_id)? {
+            if !current(&self.db, identity)? {
+                return Err(AppError::new(ErrorCode::NotFound));
+            }
+            return Ok(body
+                .rendered
+                .parts
+                .into_iter()
+                .find(|part| {
+                    part.content_id
+                        .as_deref()
+                        .is_some_and(|cid| cid.eq_ignore_ascii_case(content_id))
+                })
+                .map(|part| (body.raw, part)));
         }
         let Some(raw) = self.body_raw(identity)? else {
             return Ok(None);
@@ -1749,6 +1606,9 @@ impl Storage {
         }
         if identity.message_id.starts_with(LOCAL_SENT_PREFIX) {
             return Ok(Some(self.local_rendered(identity)?.1.links));
+        }
+        if let Some(body) = self.linked_body(&identity.message_id)? {
+            return Ok(Some(body.rendered.links));
         }
         let links = self
             .db
@@ -1917,8 +1777,8 @@ impl Storage {
                 has_attachment = ?3, list_unsubscribe = COALESCE(?4, NULLIF(list_unsubscribe, ''), ''),
                 body_retention = CASE
                     WHEN body_retention = 'authoritative' THEN 'authoritative'
-                    WHEN ?6 AND NOT ?5 THEN 'pinned'
-                    WHEN NOT ?5 AND EXISTS (
+                    WHEN NOT ?7 AND ?6 AND NOT ?5 THEN 'pinned'
+                    WHEN NOT ?7 AND NOT ?5 AND EXISTS (
                         SELECT 1 FROM folder_preferences fp
                         WHERE fp.folder_id = messages.folder_id AND fp.keep_offline = 1
                     ) THEN 'pinned'
@@ -1932,10 +1792,29 @@ impl Storage {
                 rendered.list_unsubscribe,
                 is_partial,
                 pin_offline,
+                self.managed_mail_storage,
             ],
         )?;
         tx.prepare_cached("DELETE FROM body_inflight WHERE message_id = ?1")?
             .execute([&identity.message_id])?;
+        if self.managed_mail_storage && !is_partial {
+            // A forced refresh can reveal changed bytes at the same remote
+            // position. Retain the historical copy without lending its bytes.
+            tx.execute("DELETE FROM mail_backup_links WHERE message_id=?1 AND copy_id IN
+                    (SELECT id FROM mail_backup_copies WHERE id=mail_backup_links.copy_id AND (raw_sha256<>?2 OR raw_size<>?3))",
+                    params![identity.message_id,blob.sha256,blob.size as i64])?;
+            // The original can outlive a move to trash. Once its bytes
+            // disagree, neither a later UID hit nor a cache eviction may
+            // revive that historical association or its expiry receipt.
+            tx.execute(
+                "DELETE FROM mail_backup_trash_links WHERE message_id=?1 AND EXISTS (
+                    SELECT 1 FROM mail_backup_copies c WHERE c.id=mail_backup_trash_links.copy_id
+                    AND (c.raw_sha256<>?2 OR c.raw_size<>?3))",
+                params![identity.message_id, blob.sha256, blob.size as i64],
+            )?;
+            super::backup::identity::invalidate_other_labels(&tx, &identity.message_id)?;
+            super::backup::reading::restore_verified(&tx, blob, &now)?;
+        }
         super::search_index::refresh_message(&tx, &identity.message_id)?;
         tx.commit()?;
         Ok(true)
@@ -1950,57 +1829,6 @@ impl Storage {
     ) -> Result<usize, AppError> {
         self.prune_retired_blob_stats(min_age_secs, limit)
             .map(|(count, _)| count)
-    }
-
-    /// Missing files settle retirement records but release no bytes.
-    pub(crate) fn prune_retired_blob_stats(
-        &mut self,
-        min_age_secs: i64,
-        limit: usize,
-    ) -> Result<(usize, u64), AppError> {
-        let Some(cutoff) = TimeDelta::try_seconds(min_age_secs.max(0))
-            .and_then(|age| Utc::now().checked_sub_signed(age))
-        else {
-            return Ok((0, 0));
-        };
-        let cutoff_rfc3339 = cutoff.to_rfc3339_opts(SecondsFormat::Millis, true);
-        let hashes: Vec<String> = {
-            let mut candidates = self.db.prepare_cached(
-                "SELECT DISTINCT r.raw_sha256
-                 FROM blob_retirements r INDEXED BY blob_retirements_by_time
-                 WHERE r.retired_at <= ?1
-                   AND length(r.raw_sha256) = 64 AND r.raw_sha256 NOT GLOB '*[^0-9a-f]*'
-                   AND NOT EXISTS (SELECT 1 FROM blob_retirements newer
-                       WHERE newer.raw_sha256 = r.raw_sha256 AND newer.retired_at > ?1)
-                   AND NOT EXISTS (SELECT 1 FROM message_bodies b WHERE b.raw_sha256 = r.raw_sha256)
-                   AND NOT EXISTS (SELECT 1 FROM draft_attachments a WHERE a.blob_hash = r.raw_sha256)
-                   AND NOT EXISTS (SELECT 1 FROM signature_images i WHERE i.blob_hash = r.raw_sha256)
-                   AND NOT EXISTS (SELECT 1 FROM template_files t WHERE t.blob_hash = r.raw_sha256)
-                   AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.snapshot_hash = r.raw_sha256)
-                   AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.icon_blob_hash = r.raw_sha256)
-                 LIMIT ?2",
-            )?;
-            candidates
-                .query_map(
-                    params![cutoff_rfc3339, i64::try_from(limit).unwrap_or(i64::MAX)],
-                    |row| row.get::<_, String>(0),
-                )?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        let (removed, freed) = self.blobs.remove_retired_batch(&hashes, cutoff.into())?;
-        if !removed.is_empty() {
-            let tx = self.db.transaction()?;
-            {
-                let mut delete = tx.prepare_cached(
-                    "DELETE FROM blob_retirements WHERE raw_sha256 = ?1 AND retired_at <= ?2",
-                )?;
-                for hash in &removed {
-                    delete.execute(params![hash, cutoff_rfc3339])?;
-                }
-            }
-            tx.commit()?;
-        }
-        Ok((removed.len(), freed))
     }
 
     /// O(1) startup recovery of interrupted in-flight body downloads tracked in
@@ -2132,65 +1960,6 @@ impl Storage {
         let sweep = self.legacy_body_sweep()?;
         self.finish_legacy_body_sweep(sweep.verify()?)?;
         self.recover_blobs_at(now)
-    }
-
-    pub(crate) fn recover_blobs_at(
-        &mut self,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<BlobRecoveryReport, AppError> {
-        // Message bodies, draft attachments and the unreleased send snapshots.
-        let referenced = {
-            let mut statement = self.db.prepare(
-                "SELECT raw_sha256 FROM message_bodies
-                 UNION SELECT blob_hash FROM draft_attachments
-                 UNION SELECT blob_hash FROM signature_images
-                 UNION SELECT blob_hash FROM template_files
-                 UNION SELECT snapshot_hash FROM outbox WHERE snapshot_hash IS NOT NULL
-                 UNION SELECT icon_blob_hash FROM accounts WHERE icon_blob_hash IS NOT NULL",
-            )?;
-            statement
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<Result<HashSet<_>, _>>()?
-        };
-        let retired: HashSet<String> = {
-            let mut statement = self
-                .db
-                .prepare("SELECT DISTINCT raw_sha256 FROM blob_retirements")?;
-            statement
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<Result<HashSet<_>, _>>()?
-        };
-        let body_rows: i64 =
-            self.db
-                .query_row("SELECT COUNT(*) FROM message_bodies", [], |row| row.get(0))?;
-        let prune_quarantine = !(body_rows == 0
-            && referenced.is_empty()
-            && retired.is_empty()
-            && !self.blobs.has_any_shard_blob()?);
-        let report =
-            self.blobs
-                .recover(&referenced, &retired, now.date_naive(), prune_quarantine)?;
-        if !retired.is_empty() {
-            let tx = self.db.transaction()?;
-            {
-                let mut del = tx.prepare("DELETE FROM blob_retirements WHERE raw_sha256 = ?1")?;
-                for sha256 in &retired {
-                    del.execute([sha256])?;
-                }
-            }
-            tx.commit()?;
-        }
-        if report.quarantined_orphans > 0 {
-            let event = crate::diagnostics::DiagnosticEvent::OrphanBlobsQuarantined {
-                count: report.quarantined_orphans,
-            };
-            if let Some(sink) = self.diagnostics.get() {
-                sink(event);
-            } else {
-                self.startup_diagnostics.push(event);
-            }
-        }
-        Ok(report)
     }
 }
 

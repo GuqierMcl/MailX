@@ -25,7 +25,7 @@ pub(super) const CACHE_BYTES: &str = "SELECT coalesce(sum(bytes),0) FROM (
     CROSS JOIN messages m ON m.id=b.message_id
     CROSS JOIN folders f ON f.id=m.folder_id
     CROSS JOIN accounts a ON a.id=f.account_id AND a.mailbox_source_id=f.mailbox_source_id
-    WHERE f.origin='remote' AND f.selectable=1 AND m.body_state='ready'
+    WHERE f.origin='remote' AND f.selectable=1 AND m.body_state='ready' AND (?1 IS NULL OR a.id IN (SELECT value FROM json_each(?1)))
       AND m.body_retention IN ('pinned','cache') GROUP BY b.raw_sha256
  )";
 
@@ -72,8 +72,9 @@ impl OfflineFolderSpec {
 }
 
 /// Aggregated local state of one folder's messages for offline download.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct OfflineFolderMetrics {
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineFolderMetrics {
     pub done: u32,
     pub total: u32,
     pub failed: u32,
@@ -188,8 +189,10 @@ impl OfflineFolderMetrics {
 const SCOPED_MESSAGES_CTE: &str = "
     WITH scoped AS (
       SELECT m.id,
-             m.body_state = 'ready' AND m.id NOT IN (SELECT message_id FROM message_content_pending) AND COALESCE(b.is_partial, 1) = 0 AS is_done,
+             (m.body_state = 'ready' AND m.id NOT IN (SELECT message_id FROM message_content_pending) AND COALESCE(b.is_partial, 1) = 0)
+             OR CASE WHEN mailx_managed_storage() THEN EXISTS(SELECT 1 FROM mail_backup_readable WHERE message_id=m.id) ELSE 0 END AS is_done,
              CASE
+               WHEN mailx_managed_storage() AND EXISTS(SELECT 1 FROM mail_backup_readable WHERE message_id=m.id) THEN NULL
                WHEN m.body_state = 'failed'
                     AND m.body_failure IN ('tooLarge', 'corrupt', 'stale', 'parse')
                  THEN m.body_failure
@@ -401,7 +404,7 @@ impl Storage {
              LEFT JOIN folder_preferences fp ON fp.folder_id = f.id
              WHERE f.origin = 'remote' AND f.selectable = 1
                AND COALESCE(fp.sync_paused, 0) = 0
-               AND f.role NOT IN ('junk', 'trash')
+               AND f.role NOT IN ('junk', 'trash') AND f.move_retention=0
                AND (?1 IS NULL OR f.account_id = ?1)
              ORDER BY f.account_id, (f.role = 'inbox') DESC, (f.role = 'sent') DESC, f.name, f.id",
         )?;
@@ -548,7 +551,7 @@ impl Storage {
              WHERE f.origin = 'remote' AND f.selectable = 1
                AND (?1 IS NULL OR f.account_id = ?1)
                AND (
-                 COALESCE(fp.keep_offline, 0) = 1
+                 (NOT mailx_managed_storage() AND COALESCE(fp.keep_offline, 0) = 1)
                  OR EXISTS (
                    SELECT 1 FROM messages m
                    JOIN message_bodies b ON b.message_id = m.id
@@ -573,7 +576,7 @@ impl Storage {
         let mut folders = Vec::new();
         for (folder_id, account_id, keep_offline, sync_paused, attributes, raw_role) in rows {
             let supported = is_offline_folder(&self.db, &account_id, &attributes)?;
-            if keep_offline && !supported {
+            if (keep_offline || self.managed_mail_storage) && !supported {
                 continue;
             }
             let role = parse_folder_role(&raw_role);
@@ -646,6 +649,15 @@ impl Storage {
         let pin_flag = i32::from(require_pinned);
         let cutoff = cutoff_after.unwrap_or("");
         let mut out: Vec<String> = Vec::new();
+        // Keep the desktop statement independent of the backup views. Even
+        // an unreachable SQL CASE has to open their cursors on every run.
+        let backup_filter = if self.managed_mail_storage {
+            "AND NOT EXISTS(SELECT 1 FROM mail_backup_items w WHERE w.current_id=m.id
+                AND w.state='waiting' AND w.due_at>strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+             AND NOT EXISTS(SELECT 1 FROM mail_backup_readable WHERE message_id=m.id)"
+        } else {
+            ""
+        };
         // Split non-failed before failed so both queries walk `messages_by_folder`
         // directly in `(received_at DESC, id DESC)` order with zero temp B-tree sort.
         for state_clause in ["m.body_state <> 'failed'", "m.body_state = 'failed'"] {
@@ -660,6 +672,7 @@ impl Storage {
                    AND m.sync_link_state = 'linked'
                    AND m.received_at >= ?2
                    AND {state_clause}
+                   {backup_filter}
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                    AND NOT (
                      m.body_state = 'ready' AND m.id NOT IN (SELECT message_id FROM message_content_pending) AND COALESCE(b.is_partial, 1) = 0
@@ -757,11 +770,31 @@ impl Storage {
         })
     }
 
+    // Bind the small set of eligible accounts once per summary or clear.
+    // Keep backend resolution in the canonical persistence adapter.
+    fn cache_accounts(&self) -> Result<Option<String>, AppError> {
+        if !self.managed_mail_storage {
+            return Ok(None);
+        }
+        let mut accounts = Vec::new();
+        for id in self.account_ids()? {
+            if self
+                .account_backend(&id)?
+                .capabilities
+                .supports_on_demand_body
+            {
+                accounts.push(id);
+            }
+        }
+        Ok(Some(super::encode(&accounts)?))
+    }
+
     /// Offline cache usage across remote folders (all ready `'pinned'` and
     /// `'cache'` bodies, including partial caches; excludes `authoritative`).
     pub(crate) fn offline_storage_summary(&self) -> Result<OfflineStorageSummary, AppError> {
+        let eligible = self.cache_accounts()?;
         let mut stmt = self.db.prepare(
-            "SELECT f.id, f.account_id, f.name, a.display_name, COALESCE(fp.keep_offline, 0),
+            "SELECT f.id, f.account_id, f.name, a.display_name, NOT mailx_managed_storage() AND COALESCE(fp.keep_offline, 0),
                     COALESCE((SELECT SUM(COALESCE(b.raw_size, 0))
                       FROM messages m
                       JOIN message_bodies b ON b.message_id = m.id
@@ -776,8 +809,9 @@ impl Storage {
              JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
              LEFT JOIN folder_preferences fp ON fp.folder_id = f.id
              WHERE f.origin = 'remote' AND f.selectable = 1
+               AND (?1 IS NULL OR a.id IN (SELECT value FROM json_each(?1)))
                AND (
-                 COALESCE(fp.keep_offline, 0) = 1
+                 (NOT mailx_managed_storage() AND COALESCE(fp.keep_offline, 0) = 1)
                  OR EXISTS (
                    SELECT 1 FROM messages m
                    JOIN message_bodies b ON b.message_id = m.id
@@ -788,7 +822,7 @@ impl Storage {
              ORDER BY 6 DESC, f.name, f.id",
         )?;
         let rows: Vec<(String, String, String, String, bool, i64, i64)> = stmt
-            .query_map([], |row| {
+            .query_map([&eligible], |row| {
                 Ok((
                     row.get(0)?,
                     row.get(1)?,
@@ -802,7 +836,10 @@ impl Storage {
             .collect::<Result<_, _>>()?;
         // Per-folder numbers count retained references. Across folders a
         // shared blob occupies space only once, even for unrelated deliveries.
-        let total_bytes = non_negative(self.db.query_row(CACHE_BYTES, [], |row| row.get(0))?);
+        let total_bytes = non_negative(
+            self.db
+                .query_row(CACHE_BYTES, [&eligible], |row| row.get(0))?,
+        );
         let mut total_messages = 0u32;
         let mut folders = Vec::with_capacity(rows.len());
         for (folder_id, account_id, folder_name, account_name, keep_offline, bytes, count) in rows {
@@ -858,6 +895,9 @@ impl Storage {
                    AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                    AND m.sync_link_state = 'linked'
                    AND (?3 IS NULL OR m.received_at >= ?3)
+                   AND CASE WHEN mailx_managed_storage() THEN NOT EXISTS(SELECT 1 FROM mail_backup_items w
+                        WHERE w.current_id=m.id AND w.state='waiting' AND w.due_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')) ELSE 1 END
+                   AND CASE WHEN mailx_managed_storage() THEN NOT EXISTS(SELECT 1 FROM mail_backup_readable WHERE message_id=m.id) ELSE 1 END
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                    AND NOT (
                      m.body_state = 'ready' AND m.id NOT IN (SELECT message_id FROM message_content_pending) AND COALESCE(b.is_partial, 1) = 0
@@ -881,6 +921,9 @@ impl Storage {
         &self,
         message_id: &str,
     ) -> Result<bool, AppError> {
+        if self.linked_copy(message_id)?.is_some() {
+            return Ok(true);
+        }
         let complete: bool = self.db.query_row(
             "SELECT EXISTS (
                    SELECT 1 FROM messages m
@@ -972,6 +1015,9 @@ impl Storage {
         timestamp: &str,
         reset_folder_preferences: Option<&str>,
     ) -> Result<u32, AppError> {
+        let eligible = self.cache_accounts()?;
+        let mut bindings = scope_params.to_vec();
+        bindings.push(&eligible);
         let tx = self.db.transaction()?;
         // Restrict to rows that actually hold a cached body or offline skip
         // marker on remote folders so header-only `missing` rows and
@@ -980,13 +1026,14 @@ impl Storage {
             "SELECT m.id, b.raw_sha256
              FROM messages m
              LEFT JOIN message_bodies b ON b.message_id = m.id
-             WHERE {select_scope_sql}
+             WHERE {select_scope_sql} AND (NOT mailx_managed_storage() OR
+               (m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND m.account_id IN (SELECT value FROM json_each(?))))
                AND (m.body_retention = 'cache' OR (m.body_retention = 'pinned' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)))
                AND (b.message_id IS NOT NULL OR m.body_state = 'ready' OR m.offline_failure IS NOT NULL)"
         );
         let rows: Vec<(String, Option<String>)> = {
             let mut stmt = tx.prepare(&query)?;
-            stmt.query_map(scope_params, |row| Ok((row.get(0)?, row.get(1)?)))?
+            stmt.query_map(bindings.as_slice(), |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect::<Result<_, _>>()?
         };
         let mut hashes: Vec<String> = Vec::new();
@@ -1020,11 +1067,17 @@ impl Storage {
         tx.execute(
             &format!(
                 "UPDATE messages SET offline_failure = NULL
-                 WHERE {update_scope_sql} AND offline_failure IS NOT NULL
+                 WHERE {update_scope_sql} AND (NOT mailx_managed_storage() OR (account_id IN (SELECT value FROM json_each(?)) AND id NOT IN (SELECT message_id FROM message_move_resolutions))) AND offline_failure IS NOT NULL
                    AND (id NOT IN (SELECT message_id FROM message_move_resolutions) OR body_retention = 'cache')"
             ),
-            scope_params,
+            bindings.as_slice(),
         )?;
+        if self.managed_mail_storage {
+            // Legacy folder preferences no longer grant a retention request.
+            // Keep the stored value untouched when clearing a reading cache.
+            tx.commit()?;
+            return Ok(u32::try_from(rows.len()).unwrap_or(u32::MAX));
+        }
         if let Some(folder_id) = reset_folder_preferences {
             tx.execute(
                 "UPDATE folder_preferences SET keep_offline = 0, updated_at = ?2
@@ -1075,6 +1128,11 @@ impl Storage {
             return Err(AppError::new(ErrorCode::NotFound));
         };
         let backend_row = self.account_backend(&account_id)?;
+        if self.managed_mail_storage
+            && (origin != "remote" || !backend_row.capabilities.supports_on_demand_body)
+        {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
         let backend = backend_row.backend;
         let imap_host = if backend == crate::accounts::backend::MailBackend::ImapSmtp {
             super::folders::imap_host_for_account(&self.db, &account_id)?

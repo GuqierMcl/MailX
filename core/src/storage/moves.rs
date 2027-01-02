@@ -319,6 +319,7 @@ fn restore_into_pop3_inbox(
         on_server,
         stamp
     ])?;
+    super::backup::increment::receive(tx, target_folder_id, PROXY_GENERATION.get(), &[uid])?;
     // Back in the inbox, so it must show there and not as archived or snoozed.
     clear_archive(tx, message_id)?;
     Ok(!on_server)
@@ -651,6 +652,9 @@ impl Storage {
             super::sequenced::recount_folder(&tx, folder_id, &stamp)?;
         }
         tx.commit()?;
+        if pop3_restore || local_target {
+            self.backup_notify.notify_one();
+        }
         Ok(ScheduledMove {
             batch_id,
             due_at: if local_target || pop3_restore {

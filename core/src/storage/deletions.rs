@@ -603,6 +603,12 @@ impl Storage {
             } else {
                 Vec::new()
             };
+            if self.managed_mail_storage {
+                super::backup::movement::freeze(&tx, id, None)?;
+                for sibling in &labels {
+                    super::backup::movement::freeze(&tx, sibling, None)?;
+                }
+            }
             tx.prepare_cached(
                 "INSERT INTO message_deletions (
                     message_id, batch_id, account_id, mailbox_source_id, folder_id,

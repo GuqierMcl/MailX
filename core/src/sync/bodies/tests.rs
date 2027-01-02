@@ -114,6 +114,7 @@ fn seed_messages(
             message_id_header: Some(format!("fixture-{index}@example.test")),
             original_message_id: None,
             provider_identity: None,
+            server_received_at: false,
             sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
             in_reply_to: None,
             references_header: None,
@@ -2201,6 +2202,13 @@ async fn refetch_can_recover_linked_message_previously_marked_stale() {
 async fn reusable_session(
     events: mpsc::UnboundedSender<String>,
 ) -> (imap::Session, JoinHandle<()>) {
+    reusable_session_with_raw(events, RAW).await
+}
+
+async fn reusable_session_with_raw(
+    events: mpsc::UnboundedSender<String>,
+    raw: &'static [u8],
+) -> (imap::Session, JoinHandle<()>) {
     let (client, server) = tokio::io::duplex(16 * 1024);
     let server = tokio::spawn(async move {
         let mut server = BufReader::new(server);
@@ -2250,8 +2258,8 @@ async fn reusable_session(
                     .unwrap();
                 events.send(format!("FETCH {uid}")).unwrap();
                 let mut reply =
-                    format!("* 1 FETCH (UID {uid} BODY[] {{{}}}\r\n", RAW.len()).into_bytes();
-                reply.extend_from_slice(RAW);
+                    format!("* 1 FETCH (UID {uid} BODY[] {{{}}}\r\n", raw.len()).into_bytes();
+                reply.extend_from_slice(raw);
                 reply.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
                 server.get_mut().write_all(&reply).await.unwrap();
             } else {

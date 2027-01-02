@@ -6,6 +6,8 @@ use sha2::{Digest, Sha256};
 
 #[derive(Default)]
 pub(crate) struct Observation<'a> {
+    pub received_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub sent_at: Option<chrono::DateTime<chrono::Utc>>,
     pub subject: Option<&'a str>,
     pub header: Option<String>,
     pub preview: Option<&'a str>,
@@ -39,6 +41,63 @@ fn contradicts<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
 }
 
 impl Observation<'_> {
+    // Cached items skip header insertion. Only add stronger date evidence
+    // for this exact delivery. Never replace the list's sort timestamp.
+    pub(super) fn remember_date(
+        &self,
+        tx: &Transaction<'_>,
+        target: &SyncTarget,
+        uid: u32,
+    ) -> Result<bool, AppError> {
+        if self.received_at.is_none() && self.sent_at.is_none() {
+            return Ok(false);
+        }
+        let format = |d: chrono::DateTime<chrono::Utc>| {
+            d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        };
+        let mut statement = tx.prepare_cached(
+            "INSERT INTO message_original_dates(message_id,original_at,basis)
+             SELECT m.id, CASE WHEN f.role='sent' THEN coalesce(?5,?4) ELSE coalesce(?4,?5) END,
+                    CASE WHEN ?4 IS NULL OR (f.role='sent' AND ?5 IS NOT NULL) THEN 'sent' ELSE 'received' END
+             FROM messages m JOIN folders f ON f.id=m.folder_id
+             WHERE m.folder_id=?1 AND m.uid_validity=?2 AND m.uid=?3 AND m.account_id=?6
+                AND m.mailbox_source_id=?7 AND m.remote_state='present'
+                AND NOT EXISTS(SELECT 1 FROM message_moves WHERE message_id=m.id)
+                AND NOT EXISTS(SELECT 1 FROM message_move_resolutions WHERE message_id=m.id)
+                AND NOT EXISTS(SELECT 1 FROM message_versions v WHERE v.message_id=m.id AND v.position_version>0
+                    AND EXISTS(SELECT 1 FROM message_original_dates d WHERE d.message_id=m.id))
+             ON CONFLICT(message_id) DO UPDATE SET original_at=excluded.original_at,basis=excluded.basis
+             WHERE basis='header' OR (basis<>excluded.basis AND excluded.basis=CASE WHEN
+                (SELECT role FROM folders WHERE id=?1)='sent' THEN 'sent' ELSE 'received' END)
+             RETURNING message_id,original_at,basis")?;
+        let changed = statement
+            .query_row(
+                params![
+                    target.folder_id,
+                    target.uid_validity,
+                    uid,
+                    self.received_at.map(format),
+                    self.sent_at.map(format),
+                    target.account_id,
+                    target.mailbox_source_id
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((id, date, basis)) = changed {
+            super::backup::revise_date(tx, &id, &date, &basis)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
     pub(super) fn save(
         &self,
         tx: &Transaction<'_>,

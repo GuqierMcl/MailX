@@ -2026,6 +2026,7 @@ mod tests {
             message_id_header: Some(format!("msg-{uid}@example.test")),
             original_message_id: None,
             provider_identity: None,
+            server_received_at: false,
             sent_identity_policy: "default:v2",
             in_reply_to: None,
             references_header: None,

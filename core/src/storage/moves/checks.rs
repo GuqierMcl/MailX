@@ -239,6 +239,12 @@ impl Storage {
                 "DELETE FROM message_move_resolutions WHERE message_id=?1",
                 [&row.message_id],
             )?;
+            crate::storage::backup::movement::resolved(
+                &tx,
+                &row.message_id,
+                row.progress.position,
+                check.position,
+            )?;
             // The header pass may have finished while this row was isolated.
             // Both outcomes below refresh search before publishing the row.
             crate::storage::category_backfill::repair_names(&tx, &row.message_id)?;
@@ -288,6 +294,9 @@ impl Storage {
             return Err(AppError::new(ErrorCode::Conflict));
         }
         tx.commit()?;
+        if matches!(outcome, Outcome::Confirmed(_)) {
+            self.backup_notify.notify_one()
+        }
         Ok(outcome)
     }
 }

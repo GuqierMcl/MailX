@@ -76,6 +76,7 @@ pub use app::{
     VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp, attachment_part_index,
     unix_now,
 };
+pub use app::{BackupAttachment, BackupBodyBinding, BackupDetail};
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{
     ActionItemStatusRestore, AiMailRuleCurrentForm, AiMailRuleDraftRequest, AiMailRuleDraftResult,
@@ -203,6 +204,22 @@ pub use settings::{
     TranslationProviderId, TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };
 pub use startup::{StartupMigrationStatus, StartupStatus};
+pub use storage::backup::cleanup::{
+    BackupBatch, BackupRetention, CleanupAction, CleanupDecision, CleanupPreview, CleanupScope,
+    CleanupSelection, PolicyImpact, RestoreBatch, RetentionChoice, RetentionConfirmation,
+    RetentionImpact, RetentionPreview,
+};
+pub use storage::backup::history::{BackupChoice, Destinations};
+pub use storage::backup::library::{
+    BackupCopyRef, BackupCursor, BackupPage, BackupPath, BackupQuery, BackupSearch, BackupSource,
+    BackupSummary,
+};
+pub use storage::backup::policy::{BackupPolicy, BackupPolicyAction, BackupPolicyUpdate};
+pub use storage::backup::runs::{
+    BackupFailure, BackupPreview, BackupRun, BackupRunSummary, BackupSelection,
+};
+pub use storage::backup::{BackupBinding, BackupChange, BackupFolder, BackupImpact, BackupScope};
+pub use storage::offline::OfflineFolderMetrics;
 pub use storage::verify_existing_schema;
 pub use storage::{
     DataDirLock, DatabaseRepairReport, MigrationProgress, available_disk_space,

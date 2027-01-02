@@ -159,6 +159,12 @@ pub fn to_json<T: Serialize>(value: T) -> Result<Value, AppError> {
 
 /// Host bridge supplied to `mailx_host_rpc::dispatch`.
 pub trait HostRpcContext: Send + Sync {
+    /// Server owns an independent history. Native hosts keep their local
+    /// folder-copy commands and do not require a Server risk preview.
+    fn independent_mail_backups(&self) -> bool {
+        false
+    }
+
     /// Returns a ready `MailxCore` clone for direct/async operations.
     fn core(&self) -> Result<MailxCore, AppError>;
 

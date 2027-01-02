@@ -66,6 +66,7 @@ impl Storage {
             folder_seq::read_highest(&tx, &target.folder_id, crate::mail::PROXY_GENERATION)?;
         let mut highest = stored;
         let mut assigned = Vec::with_capacity(items.len());
+        let mut changed = Vec::new();
         {
             // Primary-key lookups keep each round proportional to the listed
             // page rather than to every mapping the folder ever retained.
@@ -113,8 +114,15 @@ impl Storage {
                     ])?;
                     highest
                 };
+                let mut date_changed = false;
                 if let Some(content) = observation {
                     version_changed |= content.save(&tx, target, uid, existing, version_changed)?;
+                    if existing && self.managed_mail_storage {
+                        date_changed = content.remember_date(&tx, target, uid)?;
+                    }
+                }
+                if date_changed || version_changed {
+                    changed.push(uid);
                 }
                 if version_changed {
                     super::search_index::refresh_by_uid(
@@ -140,7 +148,16 @@ impl Storage {
                 highest,
             )?;
         }
+        let registered = super::backup::increment::receive(
+            &tx,
+            &target.folder_id,
+            target.uid_validity,
+            &changed,
+        )?;
         tx.commit()?;
+        if registered {
+            self.backup_notify.notify_one();
+        }
         Ok(Some(assigned))
     }
 

@@ -421,6 +421,7 @@ impl CategoryQueryPlan {
 /// queries skip correlated EXISTS subqueries on empty tables.
 #[derive(Clone, Debug)]
 pub(super) struct QueryTablePresence {
+    has_backup_links: bool,
     pub(super) has_deletions: bool,
     pub(super) has_pending_flag_changes: bool,
     pub(super) has_moves: bool,
@@ -442,8 +443,8 @@ impl QueryTablePresence {
             has_active_snoozes,
             has_set_aside,
             has_priority_senders,
-            has_blocked_senders,
-        ): (bool, bool, bool, bool, bool, bool, bool, bool) = conn
+            has_blocked_senders,has_backup_links,
+        ): (bool, bool, bool, bool, bool, bool, bool, bool,bool) = conn
             .prepare_cached(
                 "SELECT
                    EXISTS(SELECT 1 FROM message_deletions),
@@ -453,7 +454,8 @@ impl QueryTablePresence {
                    EXISTS(SELECT 1 FROM message_snoozes WHERE snoozed_until IS NOT NULL),
                    EXISTS(SELECT 1 FROM message_set_aside),
                    EXISTS(SELECT 1 FROM sender_rules WHERE is_priority = 1),
-                   EXISTS(SELECT 1 FROM sender_rules WHERE is_blocked = 1)",
+                   EXISTS(SELECT 1 FROM sender_rules WHERE is_blocked = 1),
+                   CASE WHEN mailx_managed_storage() THEN EXISTS(SELECT 1 FROM mail_backup_links) ELSE 0 END",
             )?
             .query_row([], |row| {
                 Ok((
@@ -464,7 +466,7 @@ impl QueryTablePresence {
                     row.get(4)?,
                     row.get(5)?,
                     row.get(6)?,
-                    row.get(7)?,
+                    row.get(7)?,row.get(8)?,
                 ))
             })?;
         let cat = CategoryQueryPlan::load(conn)?;
@@ -477,6 +479,7 @@ impl QueryTablePresence {
             has_set_aside,
             has_priority_senders,
             has_blocked_senders,
+            has_backup_links,
             cat,
         })
     }
@@ -1141,6 +1144,12 @@ impl Storage {
             "SELECT EXISTS(SELECT 1 FROM message_move_resolutions WHERE target_folder_id=?1 AND target_uid_validity=?2)",
             params![target.folder_id,target.uid_validity],|r|r.get(0),
         )?;
+        let sent_folder = !update_cursor_highest
+            && tx.query_row(
+                "SELECT role='sent' FROM folders WHERE id=?1",
+                [&target.folder_id],
+                |r| r.get::<_, bool>(0),
+            )?;
         let overlapping = update_cursor_highest
             && super::folders::account_uses_overlapping_label_folders(&tx, &target.account_id)?;
         let grouping = label_groups::Snapshot::capture(
@@ -1240,6 +1249,14 @@ impl Storage {
                 )?.execute(params![target.folder_id, target.uid_validity, record.uid, timestamp])?;
                 continue;
             };
+            super::backup::remember_date(
+                &tx,
+                &stored_id,
+                record,
+                !update_cursor_highest,
+                sent_folder,
+                self.managed_mail_storage && stored_id != proposed_id,
+            )?;
             if update_cursor_highest
                 && let Some(value) = &record.provider_identity
                 && (overlapping
@@ -1340,11 +1357,16 @@ impl Storage {
                 params![timestamp, target.folder_id],
             )?;
         }
-        tx.commit()?;
         let uids: Vec<u32> = stored_rows
             .iter()
             .map(|(_, _, _, idx)| records[*idx].uid)
             .collect();
+        let registered =
+            super::backup::increment::receive(&tx, &target.folder_id, target.uid_validity, &uids)?;
+        tx.commit()?;
+        if registered {
+            self.backup_notify.notify_one();
+        }
         self.thread_stored(&target.folder_id, target.uid_validity, &uids);
         Ok(Some(stored_rows.len()))
     }
@@ -2336,6 +2358,7 @@ impl Storage {
         self.attach_snoozes(&mut items)?;
         self.attach_reply_watches(&mut items)?;
         self.attach_tags(&mut items)?;
+        self.attach_backup_availability(&mut items)?;
         if !aggregated.is_empty() {
             let meta_by_key: std::collections::HashMap<(&str, &str), &AggregatedRuleMeta> =
                 aggregated
@@ -2480,6 +2503,7 @@ impl Storage {
         self.attach_snoozes(&mut items)?;
         self.attach_reply_watches(&mut items)?;
         self.attach_tags(&mut items)?;
+        self.attach_backup_availability(&mut items)?;
         let searches_body = plan.as_ref().is_some_and(|p| p.searches_body());
         if let Some(plan) = &plan {
             let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
@@ -2608,6 +2632,7 @@ impl Storage {
         self.attach_snoozes(&mut items)?;
         self.attach_reply_watches(&mut items)?;
         self.attach_tags(&mut items)?;
+        self.attach_backup_availability(&mut items)?;
         let searches_body = plan.as_ref().is_some_and(|p| p.searches_body());
         if let Some(plan) = &plan {
             let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
@@ -2754,6 +2779,7 @@ impl Storage {
             let mut summaries: Vec<EmailSummary> =
                 collected.iter().map(|(_, _, item)| item.clone()).collect();
             self.attach_tags(&mut summaries)?;
+            self.attach_backup_availability(&mut summaries)?;
             let mut keep = std::collections::HashSet::new();
             for item in summaries {
                 if req_tags
@@ -3937,9 +3963,24 @@ impl Storage {
         let history_reached_end = total > 0 && total == reached_end_count;
         let indexed_bodies: i64 = if include_indexed_bodies && !scoped.is_empty() {
             let (sql, values) = indexed_bodies_query(query)?;
-            self.db
+            let count: i64 = self
+                .db
                 .prepare_cached(&sql)?
-                .query_row(params_from_iter(values), |row| row.get(0))?
+                .query_row(params_from_iter(values), |row| row.get(0))?;
+            if self.managed_mail_storage {
+                let filter = ScopeFilter::new(query)?;
+                let sql=format!("SELECT count(*) FROM mail_backup_readable link JOIN mail_backup_search_docs bd ON bd.copy_id=link.copy_id
+                    JOIN messages m ON m.id=link.message_id JOIN folders f ON f.id=m.folder_id JOIN accounts a ON a.id=m.account_id
+                    WHERE bd.version={} AND NOT EXISTS(SELECT 1 FROM search_docs d WHERE d.email_id=m.id AND d.has_body=1) AND {}",
+                    super::search_index::INDEX_VERSION,filter.sql());
+                count
+                    + self
+                        .db
+                        .prepare_cached(&sql)?
+                        .query_row(params_from_iter(filter.values), |r| r.get::<_, i64>(0))?
+            } else {
+                count
+            }
         } else {
             0
         };
@@ -4005,6 +4046,7 @@ impl Storage {
             self.attach_snoozes(std::slice::from_mut(&mut own))?;
             self.attach_reply_watches(std::slice::from_mut(&mut own))?;
             self.attach_tags(std::slice::from_mut(&mut own))?;
+            self.attach_backup_availability(std::slice::from_mut(&mut own))?;
             return Ok(ConversationPage {
                 messages: vec![own],
                 possibly_incomplete: false,
@@ -4094,6 +4136,7 @@ impl Storage {
         let mut messages = collapse_copies(rows, email_id);
         self.attach_snoozes(&mut messages)?;
         self.attach_tags(&mut messages)?;
+        self.attach_backup_availability(&mut messages)?;
         // A backend that never backfills has no remote history to miss:
         // cursorless folders there are complete by definition.
         let possibly_incomplete = if !self
@@ -4249,6 +4292,7 @@ impl Storage {
         }
         self.attach_snoozes(&mut messages)?;
         self.attach_tags(&mut messages)?;
+        self.attach_backup_availability(&mut messages)?;
         let possibly_incomplete = if !self
             .account_capabilities(&own.account_id)?
             .supports_backfill
@@ -4301,6 +4345,30 @@ impl Storage {
         self.attach_reply_watches(std::slice::from_mut(&mut item))?;
         self.attach_tags(std::slice::from_mut(&mut item))?;
         Ok(item)
+    }
+
+    // Project availability for one visible page, without opening MIME files
+    // or materializing another copy in the ordinary message cache.
+    fn attach_backup_availability(&self, items: &mut [EmailSummary]) -> Result<(), AppError> {
+        if !self.managed_mail_storage || items.is_empty() {
+            return Ok(());
+        }
+        let ids = items.iter().map(|item| &item.id).collect::<Vec<_>>();
+        let json = encode(&ids)?;
+        let mut stmt=self.db.prepare_cached("SELECT j.key,json_extract(c.header_json,'$.preview') FROM json_each(?1) j
+            CROSS JOIN mail_backup_readable l ON l.message_id=j.value CROSS JOIN mail_backup_copies c ON c.id=l.copy_id")?;
+        let mut rows = stmt.query([json])?;
+        while let Some(row) = rows.next()? {
+            let index = row.get::<_, u32>(0)? as usize;
+            let item = &mut items[index];
+            item.body_state = BodyState::Ready;
+            item.offline_state = OfflineState::OfflineReady;
+            if item.preview.is_empty() {
+                item.preview = row.get(1)?;
+                item.preview_state = PreviewState::Ready;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn get_email(&self, id: &str) -> Result<EmailDetail, AppError> {
@@ -4358,7 +4426,15 @@ impl Storage {
             .map(|failure| serde_json::from_value(serde_json::Value::String(failure)))
             .transpose()
             .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
-        let (body, attachments) = if summary.body_state == BodyState::Ready {
+        let (body, attachments) = if let Some(linked) = self.linked_body(id)? {
+            let (body, attachments, unsubscribe) = super::backup::reading::detail(id, linked);
+            list_unsubscribe = unsubscribe.or(list_unsubscribe);
+            summary.body_state = BodyState::Ready;
+            summary.offline_state = OfflineState::OfflineReady;
+            summary.has_attachment = attachments.iter().any(|part| !part.is_inline);
+            body_failure = None;
+            (Some(body), attachments)
+        } else if summary.body_state == BodyState::Ready {
             // Do not select HTML even internally on the ordinary IPC read path.
             let stored = self.db.query_row(
                 "SELECT plain_text, sanitized_html IS NOT NULL, truncated, remote_images_blocked,
@@ -6139,7 +6215,12 @@ fn content_filters_aliased_with_skips(
         }
     }
     if let Some(plan) = &plan {
-        plan.apply_to_messages(m, &mut filter.clauses, &mut filter.values);
+        plan.apply_to_messages(
+            presence.has_backup_links,
+            m,
+            &mut filter.clauses,
+            &mut filter.values,
+        );
         plan.apply_to_local(o, &mut local.clauses, &mut local.values);
     }
     if let Some(after) = &query.received_after {

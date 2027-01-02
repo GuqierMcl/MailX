@@ -34,6 +34,9 @@ pub(super) fn observe(
            AND conflicted=0 AND ((kind=excluded.kind AND value<>excluded.value)
              OR (kind='imap_emailid' AND excluded.kind='gmail_message_id'))"
     )?.execute(params![id,target.account_id,target.mailbox_source_id,kind,text])?;
+    if changed != 0 && matches!(value, ProviderIdentity::EmailId(_)) {
+        crate::storage::backup::identity::invalidate_other_labels(db, id)?;
+    }
     if changed != 0 && matches!(value, ProviderIdentity::Gmail(_)) {
         if existing {
             crate::storage::organization::keep_local(
@@ -43,6 +46,7 @@ pub(super) fn observe(
                 id,
             )?;
         }
+        crate::storage::backup::identity::observe(db, target, id)?;
         // A label can arrive after the first inconclusive check without
         // a COPYUID. Only a new matching observation re-arms verification.
         db.prepare_cached("UPDATE message_move_resolutions SET evidence_version=evidence_version+1
@@ -164,7 +168,17 @@ impl Storage {
                 &chrono::Utc::now().to_rfc3339(),
             )?;
         }
+        let registered = changed
+            && crate::storage::backup::increment::receive(
+                &tx,
+                &target.folder_id,
+                target.uid_validity,
+                &values.iter().map(|(uid, _)| *uid).collect::<Vec<_>>(),
+            )?;
         tx.commit()?;
+        if registered {
+            self.backup_notify.notify_one();
+        }
         Ok(changed)
     }
 }

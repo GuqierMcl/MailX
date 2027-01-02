@@ -246,7 +246,10 @@ async fn graph_rate_limit_releases_the_gate_and_blocks_only_this_source() {
         .unwrap();
         assert_eq!(
             result,
-            FullBodyFetchOutcome::TransientFailure(BodyFailureCode::Network)
+            FullBodyFetchOutcome::TransientFailure(
+                BodyFailureCode::Network,
+                f.inner.account.revision
+            )
         );
     }
     assert_eq!(f.connections().len(), 1);

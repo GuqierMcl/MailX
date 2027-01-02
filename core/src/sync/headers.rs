@@ -28,6 +28,8 @@ pub(crate) struct MessageRecord {
     pub to_addresses: Vec<MailAddress>,
     pub cc_addresses: Vec<MailAddress>,
     pub reply_to_addresses: Vec<MailAddress>,
+    /// False for a header fallback or a locally synthesized display time.
+    pub server_received_at: bool,
     pub received_at: String,
     pub sent_at: Option<String>,
     pub size: Option<u32>,
@@ -104,6 +106,7 @@ pub(crate) fn parse_header(
             .as_ref()
             .and_then(|message| compatibility.original_message_id(message)),
         provider_identity: remote.provider_identity.clone(),
+        server_received_at: remote.internal_date.is_some(),
         sent_identity_policy: compatibility.policy_key(),
         in_reply_to,
         references_header: parsed

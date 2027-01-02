@@ -130,6 +130,9 @@ impl Storage {
             }
         };
         tx.commit()?;
+        if matches!(outcome, Outcome::Confirmed(_)) {
+            self.backup_notify.notify_one()
+        }
         Ok(outcome)
     }
 }
@@ -242,6 +245,7 @@ pub(super) fn land(
         )?;
         change.absorbed = Some((other, version));
     }
+    let backup = crate::storage::backup::movement::before_landing(tx, &change)?;
     let stamp = timestamp(Utc::now());
     if let Some((other, version)) = &change.absorbed {
         transfer::absorb(tx, &change, other, *version)?;
@@ -270,6 +274,9 @@ pub(super) fn land(
         [&m.message_id],
         |r| r.get(0),
     )?;
+    if let Some(backup) = backup {
+        backup.follow(tx, &change, p.remote_id.is_some())?;
+    }
     Ok(Some(change))
 }
 

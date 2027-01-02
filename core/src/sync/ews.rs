@@ -320,9 +320,9 @@ async fn sync_folder(
     let guard = target.clone();
     let account_id_for_window = token.account_id.clone();
     let today = now.date_naive();
-    let (cursor, role, scheduled) = with_store(shared, token, move |service| {
+    let (cursor, role, scheduled, observation) = with_store(shared, token, move |service| {
         let Some(cursor) = service.ensure_generation(&guard, &initial_since)? else {
-            return Ok((None, None, false));
+            return Ok((None, None, false, Default::default()));
         };
         let role = service.folder_role(
             &guard.account_id,
@@ -340,7 +340,12 @@ async fn sync_folder(
                     service.schedule_account_backfill(&account_id_for_window, effective, today)?;
             }
         }
-        Ok((Some(cursor), role, scheduled))
+        let observation = crate::storage::backup::cleanup::evidence::Observation::begin(
+            service.storage(),
+            &guard,
+            now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        )?;
+        Ok((Some(cursor), role, scheduled, observation))
     })
     .await?;
     let (Some(cursor), Some(role)) = (cursor, role) else {
@@ -493,7 +498,19 @@ async fn sync_folder(
             capped,
             without_recipients: cached,
         };
-        store_snapshot(service, &guard, &cursor, &snapshot, effective_counts, now)
+        let result = store_snapshot(service, &guard, &cursor, &snapshot, effective_counts, now)?;
+        if !snapshot.capped {
+            observation.finish_list(
+                service.storage(),
+                &guard,
+                snapshot
+                    .items
+                    .iter()
+                    .filter(|item| snapshot.hot_ids.contains(&item.id))
+                    .filter_map(|item| Some((item.id.as_str(), item.change_key.as_deref()?))),
+            )?;
+        }
+        Ok(result)
     })
     .await?;
     round.changed = stored.changed;
@@ -870,6 +887,8 @@ pub(super) fn observation(
         &item.id,
         &item.change_key,
         crate::storage::exchange::Observation {
+            received_at: item.received_at,
+            sent_at: item.sent_at,
             subject: (!item.subject.is_empty()).then_some(item.subject.as_str()),
             header: item.internet_message_id.as_deref().and_then(identifier),
             preview: item.preview.as_deref().filter(|v| !v.is_empty()),
@@ -900,6 +919,7 @@ pub(super) fn message_record(uid: u32, item: &EwsItem, now: DateTime<Utc>) -> Me
         message_id_header: item.internet_message_id.as_deref().and_then(identifier),
         original_message_id: None,
         provider_identity: None,
+        server_received_at: item.received_at.is_some(),
         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
         in_reply_to,
         references_header: item

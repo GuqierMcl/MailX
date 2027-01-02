@@ -278,6 +278,14 @@ impl Storage {
                 uid
             }
         };
+        super::backup::remember_date(
+            tx,
+            &message.message_id,
+            &message.header,
+            false,
+            false,
+            false,
+        )?;
         if let Some(body) = &message.body {
             Self::store_sequenced_body(tx, &message.message_id, body, timestamp)?;
         }
@@ -546,6 +554,7 @@ mod tests {
             message_id_header: Some(format!("<{subject}@example.com>")),
             original_message_id: None,
             provider_identity: None,
+            server_received_at: false,
             sent_identity_policy: "",
             in_reply_to: None,
             references_header: None,

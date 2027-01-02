@@ -26,11 +26,17 @@ use crate::instance_runtime::InstanceRuntime;
 use crate::mcp_http::ToolSetting;
 use crate::state::RequestError;
 
+mod backup;
+
 struct ServerRpcContext<'a> {
     runtime: &'a Arc<InstanceRuntime>,
 }
 
 impl HostRpcContext for ServerRpcContext<'_> {
+    fn independent_mail_backups(&self) -> bool {
+        true
+    }
+
     fn core(&self) -> Result<MailxCore, AppError> {
         Ok(self.runtime.core.clone())
     }
@@ -247,6 +253,14 @@ pub(crate) async fn dispatch(
             .map_err(Into::into);
     }
 
+    if command.starts_with("mail_backup_") {
+        return backup::dispatch(runtime, body_session, command, payload).await;
+    }
+    if let Some(token) = payload.get("documentToken").and_then(Value::as_str) {
+        runtime
+            .body_store
+            .check_backup_session(body_session.hash, token)?;
+    }
     let state = body_session.state;
     match command {
         // --- Provider Help & Device OAuth ---

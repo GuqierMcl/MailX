@@ -63,6 +63,7 @@ fn message_record(uid: u32, subject: &str) -> MessageRecord {
         message_id_header: Some(format!("{subject}@example.test")),
         original_message_id: None,
         provider_identity: None,
+        server_received_at: false,
         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
         in_reply_to: None,
         references_header: None,

@@ -42,6 +42,7 @@ impl Storage {
              FROM json_each(?1) j
              JOIN messages m ON m.id = j.value
              WHERE m.body_state <> 'ready'
+               AND CASE WHEN mailx_managed_storage() THEN NOT EXISTS(SELECT 1 FROM mail_backup_readable WHERE message_id=m.id) ELSE 1 END
                AND (m.preview_state = 'missing' OR (m.preview_version = 0 AND m.preview_state = 'ready'))
              ORDER BY j.key",
         )?;

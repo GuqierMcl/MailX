@@ -86,7 +86,11 @@ pub(crate) fn resolve_message_identity(a: &Position, b: &Position) -> Relation {
 pub(super) const POSITIONS:&str="SELECT m.id,m.folder_id,m.uid_validity,m.uid,coalesce(mv.position_version,0),coalesce(mv.content_version,0),m.id IN (SELECT message_id FROM message_content_pending),
         m.sync_link_state='linked' AND f.origin='remote' AND m.remote_state='present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
         AND c.uid_validity IS m.uid_validity AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id=m.id),
-        p.kind,p.value,p.conflicted, g.item_id,g.change_key,e.item_id,e.change_key
+        p.kind,p.value,CASE WHEN p.message_id IS NOT NULL AND EXISTS(
+            SELECT 1 FROM mail_backup_move_conflicts x JOIN mail_backup_sources s ON s.id=x.source_id
+            WHERE x.message_id=p.message_id AND x.content_version=coalesce(mv.content_version,0)
+              AND s.account_id=?2 AND s.mailbox_source_id=?3 AND s.detached_at IS NULL)
+            THEN 1 ELSE p.conflicted END, g.item_id,g.change_key,e.item_id,e.change_key
     FROM json_each(?1) ids CROSS JOIN messages m ON m.id=ids.value LEFT JOIN message_versions mv ON mv.message_id=m.id
     JOIN accounts a ON a.id=m.account_id AND a.mailbox_source_id=m.mailbox_source_id
     JOIN folders f ON f.id=m.folder_id AND f.selectable=1

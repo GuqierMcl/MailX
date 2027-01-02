@@ -495,7 +495,7 @@ impl MailxCore {
                         );
                         continue;
                     }
-                    Ok(Some(FullBodyFetchOutcome::TransientFailure(code))) => {
+                    Ok(Some(FullBodyFetchOutcome::TransientFailure(code, _))) => {
                         emitter.emit_now(
                             FolderTransferPhase::Failed,
                             exported,
@@ -721,7 +721,7 @@ impl MailxCore {
                             0,
                         );
                     }
-                    Ok(Some(FullBodyFetchOutcome::TransientFailure(code))) => {
+                    Ok(Some(FullBodyFetchOutcome::TransientFailure(code, _))) => {
                         if let Some(target) = target_folder.as_ref() {
                             self.sync.notify_folders_changed(&target.account_id, false);
                             self.emit_folder_backup_mail_state(&target.account_id);

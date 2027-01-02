@@ -1,6 +1,7 @@
 //! Main HTTP API router (`/api/v1/*`), SSE event stream (`/api/v1/events`),
 //! Remote MCP mount (`/mcp`), and SPA static asset serving.
 
+pub(crate) mod backup_download;
 mod instance;
 mod oidc;
 pub mod rpc;
@@ -142,6 +143,11 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(drafts_inline_image_preview),
         )
         // Emails, Body sandbox token issuance & Attachment streaming download
+        .route(
+            "/api/v1/mail-backups/download",
+            post(backup_download::download),
+        )
+        .route("/api/v1/mail-backups/mbox/{id}", get(backup_download::mbox))
         .route("/api/v1/emails", get(emails_list))
         .route("/api/v1/emails/query", post(emails_query))
         .route("/api/v1/emails/{id}", get(emails_get))

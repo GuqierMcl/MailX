@@ -20,6 +20,7 @@ pub struct OpenPgpBodyBinding {
     email_id: String,
     identity: BodyIdentity,
     raw: StoredBlob,
+    linked: Option<std::sync::Arc<crate::storage::backup::reading::LinkedCopy>>,
     /// The stored key that decrypted the message.
     fingerprint: String,
     html: Arc<String>,
@@ -35,6 +36,7 @@ pub struct OpenPgpBodyBinding {
 pub struct OpenPgpLiveGuard {
     identity: BodyIdentity,
     raw: StoredBlob,
+    linked: Option<std::sync::Arc<crate::storage::backup::reading::LinkedCopy>>,
     fingerprint: String,
 }
 
@@ -75,6 +77,11 @@ fn check_stamp_and_key(
 }
 
 fn check(service: &AccountService, binding: &OpenPgpBodyBinding) -> Result<(), AppError> {
+    if let Some(link) = &binding.linked
+        && service.storage().reading_copy(&binding.email_id)?.as_ref() != Some(link.as_ref())
+    {
+        return Err(missing());
+    }
     check_stamp_and_key(
         service,
         &binding.identity,
@@ -97,8 +104,7 @@ impl MailxCore {
                 encrypted,
                 decrypted,
                 fingerprint,
-                identity,
-                raw,
+                origin: (identity, raw),
                 ..
             } = core.openpgp_open(&email_id)?
             else {
@@ -113,6 +119,11 @@ impl MailxCore {
                     .ok_or_else(missing)?;
             let html = rendered.sanitized_html.ok_or_else(missing)?;
             let binding = OpenPgpBodyBinding {
+                linked: core
+                    .read_accounts()?
+                    .storage()
+                    .reading_copy(&email_id)?
+                    .map(std::sync::Arc::new),
                 email_id,
                 identity,
                 raw,
@@ -204,6 +215,10 @@ impl MailxCore {
             let (raw, _) = service.body_stamp(&identity)?.ok_or_else(missing)?;
             check_stamp_and_key(&service, &identity, &raw, &fingerprint)?;
             Ok(OpenPgpLiveGuard {
+                linked: service
+                    .storage()
+                    .reading_copy(&email_id)?
+                    .map(std::sync::Arc::new),
                 identity,
                 raw,
                 fingerprint,
@@ -219,6 +234,15 @@ impl MailxCore {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
             let service = core.read_accounts()?;
+            if let Some(link) = &guard.linked
+                && service
+                    .storage()
+                    .reading_copy(&guard.identity.message_id)?
+                    .as_ref()
+                    != Some(link.as_ref())
+            {
+                return Err(missing());
+            }
             check_stamp_and_key(&service, &guard.identity, &guard.raw, &guard.fingerprint)
         })
         .await

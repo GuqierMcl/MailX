@@ -42,14 +42,14 @@ pub(crate) fn fold_width(text: &str) -> String {
         .collect()
 }
 
-fn index_text(text: &str) -> String {
+pub(super) fn index_text(text: &str) -> String {
     fold_width(text)
         .chars()
         .filter(|c| *c != MARK_START && *c != MARK_END)
         .collect()
 }
 
-fn truncate_utf8(text: &str, max: usize) -> &str {
+pub(super) fn truncate_utf8(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }
@@ -73,7 +73,6 @@ pub(crate) struct SearchTerms {
 
 /// Splits on whitespace, treating double-quoted segments as one term.
 /// `Ok(None)` means the text is blank and behaves as no text filter.
-#[cfg(test)]
 pub(crate) fn parse_query(text: &str) -> Result<Option<SearchTerms>, AppError> {
     parse_field_query(text, "text")
 }
@@ -133,7 +132,6 @@ fn fts_quote(term: &str) -> String {
     format!("\"{}\"", term.replace('"', "\"\""))
 }
 
-#[cfg(test)]
 fn match_expression(long: &[String]) -> String {
     long.iter()
         .map(|term| fts_quote(term))
@@ -182,16 +180,31 @@ impl SearchTerms {
     /// each short term post-filters through LIKE over all five columns.
     #[cfg(test)]
     pub(crate) fn email_ids_subquery(&self) -> (String, Vec<Value>) {
+        self.ids_subquery("search_fts", "search_docs", "email_id")
+    }
+    pub(super) fn backup_ids_subquery(&self) -> (String, Vec<Value>) {
+        self.ids_subquery(
+            "mail_backup_search_fts",
+            "mail_backup_search_docs",
+            "copy_id",
+        )
+    }
+    fn ids_subquery(
+        &self,
+        fts: &'static str,
+        docs: &'static str,
+        id: &'static str,
+    ) -> (String, Vec<Value>) {
         let mut conditions = Vec::new();
         let mut values = Vec::new();
         if !self.long.is_empty() {
-            conditions.push("search_fts MATCH ?".to_owned());
+            conditions.push(format!("{fts} MATCH ?"));
             values.push(Value::from(match_expression(&self.long)));
         }
         for term in &self.short {
             let any = LIKE_COLUMNS
                 .iter()
-                .map(|column| format!("search_fts.{column} LIKE ? ESCAPE '\\'"))
+                .map(|column| format!("{fts}.{column} LIKE ? ESCAPE '\\'"))
                 .collect::<Vec<_>>()
                 .join(" OR ");
             conditions.push(format!("({any})"));
@@ -201,7 +214,7 @@ impl SearchTerms {
         }
         (
             format!(
-                "SELECT d.email_id FROM search_fts JOIN search_docs d ON d.rowid = search_fts.rowid WHERE {}",
+                "SELECT d.{id} FROM {fts} JOIN {docs} d ON d.rowid = {fts}.rowid WHERE {}",
                 conditions.join(" AND ")
             ),
             values,
@@ -343,10 +356,12 @@ impl SearchPlan {
     /// terms exist so SQLite drives from the outer scoped `messages` index.
     pub(crate) fn apply_to_messages(
         &self,
+        include_backups: bool,
         m_alias: &str,
         clauses: &mut Vec<String>,
         values: &mut Vec<Value>,
     ) {
+        let start = clauses.len();
         let (long_atoms, short_clauses, short_values) = self.collect_fts_clauses(true);
         if !long_atoms.is_empty() {
             let mut conds = Vec::with_capacity(1 + short_clauses.len());
@@ -372,6 +387,35 @@ impl SearchPlan {
             }
         }
 
+        if include_backups
+            && clauses.len() > start
+            && (self.searches_body() || self.attachment.is_some())
+        {
+            let (long, short, args) = self.collect_fts_clauses(true);
+            let mut conditions = Vec::new();
+            if !long.is_empty() {
+                conditions.push("mail_backup_search_fts MATCH ?".to_owned());
+                values.push(Value::from(long.join(" AND ")));
+            }
+            conditions.extend(
+                short
+                    .into_iter()
+                    .map(|clause| clause.replace("search_fts.", "mail_backup_search_fts.")),
+            );
+            values.extend(args);
+            let original = &clauses[start];
+            let conditions = conditions.join(" AND ");
+            let backup = if long.is_empty() {
+                format!("EXISTS(SELECT 1 FROM mail_backup_readable link JOIN mail_backup_search_docs bd ON bd.copy_id=link.copy_id
+                    JOIN mail_backup_search_fts ON mail_backup_search_fts.rowid=bd.rowid
+                    WHERE link.message_id={m_alias}.id AND bd.version={INDEX_VERSION} AND {conditions})")
+            } else {
+                format!("{m_alias}.id IN (SELECT link.message_id FROM mail_backup_search_fts JOIN mail_backup_search_docs bd
+                    ON bd.rowid=mail_backup_search_fts.rowid JOIN mail_backup_readable link ON link.copy_id=bd.copy_id
+                    WHERE bd.version={INDEX_VERSION} AND {conditions})")
+            };
+            clauses[start] = format!("({original} OR {backup})");
+        }
         if let Some(from) = &self.from {
             for t in from.all_terms() {
                 let needle = fold_for_match(t);
@@ -466,7 +510,13 @@ impl SearchPlan {
                 })
                 .unwrap_or(false)
         } else {
-            self.apply_to_messages("m", &mut clauses, &mut values);
+            self.apply_to_messages(
+                db.query_row("SELECT mailx_managed_storage()", [], |r| r.get(0))
+                    .unwrap_or(false),
+                "m",
+                &mut clauses,
+                &mut values,
+            );
             let where_sql = if clauses.is_empty() {
                 String::new()
             } else {
@@ -592,7 +642,17 @@ fn outbox_recipients_match_folded(
 
 /// Registers deterministic text and address-JSON matching helpers on a SQLite
 /// connection for sender/recipient field disambiguation.
+pub(crate) fn managed_search(db: &Connection, enabled: bool) -> rusqlite::Result<()> {
+    db.create_scalar_function(
+        "mailx_managed_storage",
+        0,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        move |_| Ok(enabled),
+    )
+}
+
 pub(crate) fn register_functions(db: &Connection) -> rusqlite::Result<()> {
+    managed_search(db, false)?;
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     db.create_scalar_function("mailx_match_text", 2, flags, |ctx| {
         let haystack: Option<String> = ctx.get(0)?;

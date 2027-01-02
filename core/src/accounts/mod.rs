@@ -468,7 +468,15 @@ impl AccountService {
     /// restart sync so no connection made under the old settings survives.
     pub fn update_connection(
         &mut self,
+        request: UpdateConnectionRequest,
+    ) -> Result<Account, AppError> {
+        self.update_connection_checked(request, None)
+    }
+
+    pub(crate) fn update_connection_checked(
+        &mut self,
         mut request: UpdateConnectionRequest,
+        backup_confirmation: Option<String>,
     ) -> Result<Account, AppError> {
         validate_uuid(&request.account_id, "accountId")?;
         if !matches!(
@@ -517,6 +525,13 @@ impl AccountService {
                 request.local_folder_source_policy,
                 request.confirm_authoritative_destroy,
             )?;
+            crate::storage::backup::check_change(
+                &self.storage.db,
+                &old.account.id,
+                request.local_folder_source_policy.into(),
+                backup_confirmation.as_deref(),
+            )?;
+            snapshot.backup_confirmation = backup_confirmation;
         }
         let current_refs = snapshot.refs();
         let journal = Journal {
@@ -546,6 +561,15 @@ impl AccountService {
         // Finish any interrupted connection commit first so it cannot later
         // replace this account row.
         self.recover()?;
+        // Managed hosts edit the prefetch override separately. A profile
+        // left open in another session must not restore its stale value.
+        if self.storage.managed_mail_storage {
+            request.profile.offline_window = self
+                .storage
+                .load(&request.account_id)?
+                .account
+                .offline_window;
+        }
         self.storage
             .update_profile(&request.account_id, &request.profile, &now())?;
         self.get(&request.account_id)
@@ -640,6 +664,7 @@ impl AccountService {
             profiles: old.profiles.clone(),
             proxy_secret,
             graph_base_url: old.graph_base_url.clone(),
+            backup_confirmation: None,
             local_folder_source_policy: LocalFolderSourcePolicy::default(),
             confirm_authoritative_destroy: false,
         };
@@ -721,18 +746,28 @@ impl AccountService {
                 }
             }
             if complete && current_revision == journal.expected_revision {
-                self.storage.apply(&journal)?;
-                self.invalidate_oauth_refs(&journal.retired_refs);
-                journal.applied = true;
-                self.cleanup(&journal).ok();
-            } else {
-                for key in &journal.new_refs {
-                    if !self.storage.is_referenced(key)? {
-                        self.secrets.delete(key)?;
+                match self.storage.apply(&journal) {
+                    Ok(()) => {
+                        self.invalidate_oauth_refs(&journal.retired_refs);
+                        journal.applied = true;
+                        self.cleanup(&journal).ok();
+                        continue;
                     }
+                    // Applying a pending connection change rechecks consent in
+                    // the transaction, including for old journals without it.
+                    // On a stale preview only the uncommitted keys can retire.
+                    Err(e)
+                        if e.code == ErrorCode::Conflict
+                            && matches!(journal.snapshot, CredentialSnapshot::Account(_)) => {}
+                    Err(e) => return Err(e),
                 }
-                self.storage.remove_journal(&journal.id)?;
             }
+            for key in &journal.new_refs {
+                if !self.storage.is_referenced(key)? {
+                    self.secrets.delete(key)?;
+                }
+            }
+            self.storage.remove_journal(&journal.id)?;
         }
         Ok(())
     }
@@ -944,6 +979,7 @@ impl AccountService {
                 profiles,
                 proxy_secret,
                 graph_base_url: None,
+                backup_confirmation: None,
                 local_folder_source_policy: LocalFolderSourcePolicy::default(),
                 confirm_authoritative_destroy: false,
             },
@@ -1667,34 +1703,6 @@ fn canonical_config(
         canonical["offlineWindow"] = serde_json::json!(offline_window);
     }
     encode(&canonical)
-}
-
-/// Periodically reclaims retired, unreferenced MIME/attachment blobs in small
-/// non-blocking batches so long-running desktop and self-hosted runtimes do not
-/// wait for a process restart to free disk space.
-pub(crate) fn spawn_retired_blob_pruner(
-    service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
-    runtime: &tokio::runtime::Handle,
-) -> tokio::task::AbortHandle {
-    const INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
-    const MIN_AGE_SECS: i64 = 300;
-    const BATCH_LIMIT: usize = 100;
-    let weak = std::sync::Arc::downgrade(service);
-    let task = runtime.spawn(async move {
-        loop {
-            tokio::time::sleep(INTERVAL).await;
-            let Some(service) = weak.upgrade() else {
-                return;
-            };
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Ok(mut service) = service.try_lock() {
-                    let _ = service.prune_retired_blobs(MIN_AGE_SECS, BATCH_LIMIT);
-                }
-            })
-            .await;
-        }
-    });
-    task.abort_handle()
 }
 
 #[cfg(test)]

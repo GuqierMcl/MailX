@@ -232,7 +232,7 @@ async fn three_positions_share_failure_budget_and_can_each_cancel() {
     }
     for reader in readers {
         tokio::select! {
-            result=wait_for_body(reader)=>assert!(matches!(result,FlightOutcome::RecordedFailure(BodyFailureCode::Network))),
+            result=wait_for_body(reader)=>assert!(matches!(result,FlightOutcome::RecordedFailure(BodyFailureCode::Network, _))),
             _=f.connections.recv()=>panic!("a second waiter restarted the shared retry budget"),
         }
     }
@@ -680,4 +680,43 @@ async fn isolation_releases_a_stalled_reader_without_waiting_for_the_server() {
     release.send(()).unwrap();
     assert!(matches!(wait_for_body(second).await, FlightOutcome::Ready));
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn joined_backup_observes_the_readers_actual_connection_revision() {
+    let mut f = fixture(&[None]);
+    let id = f.messages[0].clone();
+    let m = f.manager.clone();
+    let (reader, _) = m
+        .register(id.clone(), ReadMode::Full, Instant::now())
+        .await
+        .unwrap()
+        .unwrap();
+    let request = connection(&mut f).await;
+    let backup = tokio::spawn(async move { m.backup_original(id).await });
+    wait_until(|| {
+        f.manager
+            .shared
+            .flights
+            .lock()
+            .unwrap()
+            .messages
+            .get(&f.messages[0])
+            .is_some_and(|f| f.result.receiver_count() == 2)
+    })
+    .await;
+    assert!(
+        request
+            .send(Err(ImapError::Authentication("fixture".into())))
+            .is_ok()
+    );
+    let revision = f.account.revision;
+    assert!(
+        matches!(wait_for_body(reader).await,FlightOutcome::RecordedFailure(BodyFailureCode::Authentication, rev) if rev == revision)
+    );
+    assert_eq!(
+        backup.await.unwrap().unwrap(),
+        FullBodyFetchOutcome::TransientFailure(BodyFailureCode::Authentication, revision)
+    );
+    assert!(f.connections.try_recv().is_err());
 }

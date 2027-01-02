@@ -136,10 +136,14 @@ fn setup() -> Fixture {
 }
 
 fn eqp(db: &Connection, sql: &str) -> Vec<String> {
+    eqp_with_params(db, sql, [])
+}
+
+fn eqp_with_params(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Vec<String> {
     let mut stmt = db
         .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
         .unwrap_or_else(|err| panic!("EXPLAIN failed for:\n{sql}\nerror: {err}"));
-    stmt.query_map([], |row| row.get::<_, String>(3))
+    stmt.query_map(args, |row| row.get::<_, String>(3))
         .expect("query_map eqp")
         .collect::<Result<Vec<_>, _>>()
         .expect("collect eqp")
@@ -151,6 +155,7 @@ fn make_record(uid: u32, from: &str, subject: &str, received_at: &str) -> Messag
         message_id_header: Some(format!("msg-{uid}@example.test")),
         original_message_id: None,
         provider_identity: None,
+        server_received_at: false,
         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
         in_reply_to: None,
         references_header: None,
@@ -372,16 +377,126 @@ fn explain_query_plans_pin_expected_indexes_without_analyze() {
     // 9. prune_retired_blobs -> blob_retirements_by_time.
     let prune_plan = eqp(
         &storage.db,
-        "SELECT DISTINCT r.raw_sha256
-         FROM blob_retirements r INDEXED BY blob_retirements_by_time
-         WHERE r.retired_at <= '2026-01-01T00:00:00.000Z' LIMIT 100",
+        &super::bodies::reclamation::TICKETS
+            .replace("?1", "''")
+            .replace("?2", "''")
+            .replace("?3", "''")
+            .replace("?4", "'2026-01-01T00:00:00.000Z'")
+            .replace("?5", "128"),
     );
     assert!(
         prune_plan
             .iter()
-            .any(|l| l.contains("blob_retirements_by_time")),
-        "prune_retired_blobs plan: {prune_plan:?}"
+            .any(|l| l.contains("blob_retirements_by_time"))
+            && prune_plan
+                .iter()
+                .all(|l| !l.contains("TEMP B-TREE") && !l.contains("SCAN ")),
+        "retired blobs plan: {prune_plan:?}"
     );
+    let batch_plan = eqp_with_params(
+        &storage.db,
+        super::backup::cleanup::BATCH_TOTALS,
+        params!["batch"],
+    );
+    assert!(
+        batch_plan
+            .iter()
+            .any(|l| l.contains("SEARCH mail_backup_batch_stats USING PRIMARY KEY"))
+            && batch_plan
+                .iter()
+                .all(|l| !l.contains("TEMP B-TREE") && !l.contains("SCAN ")),
+        "batch totals: {batch_plan:?}"
+    );
+    let owner_plan = eqp(
+        &storage.db,
+        &super::bodies::reclamation::OWNERS
+            .replace("?1", "'[]'")
+            .replace("?2", "''"),
+    );
+    assert!(
+        owner_plan
+            .iter()
+            .all(|l| !l.contains("TEMP B-TREE")
+                && (!l.contains("SCAN ") || l.contains("VIRTUAL TABLE")))
+            && [
+                "mail_backup_by_digest",
+                "mail_backup_holds_by_digest",
+                "accounts_by_icon_blob"
+            ]
+            .iter()
+            .all(|name| owner_plan.iter().any(|l| l.contains(name))),
+        "blob owner plan: {owner_plan:?}"
+    );
+
+    let owners = eqp_with_params(
+        &storage.db,
+        super::backup::save::PARSE_OWNERS,
+        params!["id", "a", "s", 1, 1],
+    );
+    assert!(
+        owners
+            .iter()
+            .any(|l| l.contains("SEARCH i ") && l.contains("current_id="))
+            && !owners.iter().any(|l| l.contains("TEMP B-TREE")),
+        "{owners:?}"
+    );
+
+    let retry = eqp_with_params(
+        &storage.db,
+        &format!(
+            "SELECT count(*) FROM mail_backup_items i WHERE run_id=?1 AND {}",
+            super::backup::scheduler::RETRYABLE
+        ),
+        params!["r", "now"],
+    );
+    assert!(
+        retry
+            .iter()
+            .any(|l| l.contains("SEARCH i ") && l.contains("run_id="))
+            && !retry.iter().any(|l| l.contains("TEMP B-TREE")
+                || l.starts_with("SCAN i ")
+                || l.starts_with("SCAN m ")),
+        "{retry:?}"
+    );
+    let demands = eqp_with_params(&storage.db, super::backup::policy::DEMANDS, params!["s"]);
+    assert!(
+        demands
+            .iter()
+            .any(|l| l.contains("mail_backup_item_current"))
+            && !demands
+                .iter()
+                .any(|l| l.contains("TEMP B-TREE") || l.starts_with("SCAN i ")),
+        "{demands:?}"
+    );
+
+    // Expiry is polled even on an empty instance. The same keyset lookups
+    // must work without statistics while receipts and trash accumulate.
+    for (plan, index) in [
+        (
+            eqp_with_params(
+                &storage.db,
+                super::backup::cleanup::EVIDENCE_PAGE,
+                params!["now", 4],
+            ),
+            "mail_backup_proof_order",
+        ),
+        (
+            eqp_with_params(
+                &storage.db,
+                super::backup::cleanup::LOCAL_PAGE,
+                params!["then", "id", "now", 4],
+            ),
+            "mail_backup_by_trash",
+        ),
+    ] {
+        assert!(
+            plan.iter().any(|step| step.contains(index))
+                && plan
+                    .iter()
+                    .all(|step| !step.contains("TEMP B-TREE") && !step.contains("SCAN ")),
+            "backup expiration plan: {plan:?}"
+        );
+    }
 
     // 10. reconcile_sent_copies -> outbox_unreconciled_sent.
     let outbox_plan = eqp(
@@ -2309,14 +2424,16 @@ fn cache_usage_groups_by_blob_index_without_scanning_headers() {
         )
         .unwrap();
         let sql = super::offline::CACHE_BYTES;
-        let plan = eqp(db, sql).join("\n");
+        let plan = eqp_with_params(db, sql, [Option::<String>::None]).join("\n");
         assert!(
             plan.contains("message_bodies_raw_sha256")
                 && plan.contains("SEARCH m ")
                 && !plan.contains("TEMP B-TREE"),
             "{plan}"
         );
-        let bytes: i64 = db.query_row(sql, [], |r| r.get(0)).unwrap();
+        let bytes: i64 = db
+            .query_row(sql, [Option::<String>::None], |r| r.get(0))
+            .unwrap();
         assert_eq!(bytes, if filled == 0 { 0 } else { 42 });
     }
 }
@@ -2434,4 +2551,29 @@ fn label_representative_visits_only_linked_positions_without_analyze() {
             "{table}: {plan:?}"
         );
     }
+}
+
+#[test]
+fn backup_failure_page_including_waiting_reads_in_cursor_order_without_analyze() {
+    let dir = TempDir::new().unwrap();
+    let storage = Storage::open(dir.path()).unwrap();
+    let mut stmt = storage
+        .db
+        .prepare(&format!(
+            "EXPLAIN QUERY PLAN {}",
+            super::backup::runs::FAILURES_PAGE
+        ))
+        .unwrap();
+    let plan: Vec<String> = stmt
+        .query_map(["run", "cursor"], |row| row.get(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(plan.iter().any(|line| line.contains("mail_backup_failures") && line.contains("run_id=? AND id>?")), "{plan:?}");
+    assert!(
+        !plan
+            .iter()
+            .any(|line| line.contains("TEMP B-TREE") || line.starts_with("SCAN ")),
+        "{plan:?}"
+    );
 }

@@ -1599,6 +1599,33 @@ mod tests {
     }
 
     #[test]
+    fn tier2_preserves_backup_collections_on_rebuild() {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("mailx.sqlite3");
+        let staged = dir.path().join("rebuilt.sqlite3");
+        let version = migrations::MIGRATIONS.last().unwrap().version;
+        let mut db = Connection::open(&source).unwrap();
+        migrations::apply(&mut db, migrations::MIGRATIONS).unwrap();
+        db.execute("INSERT INTO mail_backup_collections VALUES('kept','t')", [])
+            .unwrap();
+        drop(db);
+        run_tier2_clean_rebuild(&source, &staged, version).unwrap();
+        let db = Connection::open(staged).unwrap();
+        migrations::verify_existing_schema(&db).unwrap();
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+                .unwrap(),
+            version
+        );
+        assert_eq!(
+            db.query_row("SELECT id FROM mail_backup_collections", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "kept"
+        );
+    }
+
+    #[test]
     fn tier2_upgrades_older_schema_without_dropping_migrated_rows() {
         let dir = TempDir::new().unwrap();
         let db_path = dir.path().join("mailx.sqlite3");

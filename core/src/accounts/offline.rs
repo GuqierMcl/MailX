@@ -9,6 +9,39 @@ use crate::{
 use super::AccountService;
 
 impl AccountService {
+    pub(crate) fn update_reading_window(
+        &mut self,
+        account: &str,
+        source: &str,
+        expected: Option<crate::OfflineWindow>,
+        window: Option<crate::OfflineWindow>,
+    ) -> Result<(), AppError> {
+        use crate::{ErrorCode, MailBackend, OfflineWindow};
+        if [expected, window].contains(&Some(OfflineWindow::Invalid)) {
+            return Err(AppError::validation("offlineWindow"));
+        }
+        self.recover()?;
+        let before = self.get(account)?;
+        if !self.storage.managed_mail_storage
+            || matches!(
+                before.connection.backend(),
+                MailBackend::Local | MailBackend::Pop3
+            )
+        {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        if before.mailbox_source_id != source || before.offline_window != expected {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        if !self
+            .storage
+            .set_account_offline_window(account, window, &super::now())?
+        {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        Ok(())
+    }
+
     pub(crate) fn offline_folder_spec(
         &self,
         folder_id: &str,

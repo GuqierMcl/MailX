@@ -223,6 +223,54 @@ pub(crate) fn spawn_category_backfill_with(
 const RETHREAD_BATCH: usize = 64;
 const STEP_BUDGET: std::time::Duration = std::time::Duration::from_millis(15);
 
+/// Share the maintenance task and its shutdown handle. Run at most one blob
+/// page between backfill slices, even when the mailbox never becomes idle.
+struct BlobMaintenance {
+    due: tokio::time::Instant,
+    pause: std::time::Duration,
+    periodic: bool,
+}
+
+impl BlobMaintenance {
+    fn new(pause: std::time::Duration) -> Self {
+        Self {
+            due: tokio::time::Instant::now() + pause,
+            pause,
+            periodic: false,
+        }
+    }
+
+    async fn step_if_due(&mut self, weak: &std::sync::Weak<std::sync::Mutex<AccountService>>) {
+        if tokio::time::Instant::now() < self.due {
+            return;
+        }
+        let Some(service) = weak.upgrade() else {
+            self.due = tokio::time::Instant::now() + self.pause;
+            return;
+        };
+        let periodic = self.periodic;
+        let step = tokio::task::spawn_blocking(move || {
+            service
+                .try_lock()
+                .ok()
+                .map(|mut service| service.storage_mut().maintain_blobs(periodic))
+        })
+        .await;
+        let delay = match step {
+            Ok(None) => self.pause,
+            Ok(Some(Ok(true))) => {
+                self.periodic = false;
+                self.pause
+            }
+            _ => {
+                self.periodic = true;
+                std::time::Duration::from_secs(600)
+            }
+        };
+        self.due = tokio::time::Instant::now() + delay;
+    }
+}
+
 /// Runs deferred post-startup maintenance and incremental backfills strictly
 /// sequentially through a single background task, yielding between short
 /// `<= 15 ms` writer-lock slices so interactive mutations and sync never face
@@ -246,6 +294,7 @@ pub(crate) fn spawn_background_maintenance(
 
     let weak = std::sync::Arc::downgrade(service);
     let task = runtime.spawn(async move {
+        let mut blobs = BlobMaintenance::new(PAUSE);
         // Stage 1: organization and category backfill (resumes from cursor across restarts).
         {
             let mut failures = 0u32;
@@ -270,6 +319,7 @@ pub(crate) fn spawn_background_maintenance(
                 *announced = std::time::Instant::now();
             };
             loop {
+                blobs.step_if_due(&weak).await;
                 let Some(service) = weak.upgrade() else {
                     return;
                 };
@@ -355,6 +405,7 @@ pub(crate) fn spawn_background_maintenance(
             // Stage 3: populate `message_thread_refs` before running rethread so
             // threading lookups can use the indexed reference table.
             loop {
+                blobs.step_if_due(&weak).await;
                 let Some(service) = weak.upgrade() else {
                     return;
                 };
@@ -376,6 +427,7 @@ pub(crate) fn spawn_background_maintenance(
             // Stage 4: incremental re-threading.
             let mut rebuild_finished = false;
             loop {
+                blobs.step_if_due(&weak).await;
                 let Some(service) = weak.upgrade() else {
                     return;
                 };
@@ -414,6 +466,7 @@ pub(crate) fn spawn_background_maintenance(
             // final owner of a now-invalid source. Announce only committed exits.
             let mut cursor = String::new();
             loop {
+                blobs.step_if_due(&weak).await;
                 let Some(service) = weak.upgrade() else {
                     return;
                 };
@@ -438,6 +491,7 @@ pub(crate) fn spawn_background_maintenance(
             // Expire only inactive batches after their notice was consumed.
             let mut after = String::new();
             loop {
+                blobs.step_if_due(&weak).await;
                 let Some(service) = weak.upgrade() else {
                     return;
                 };
@@ -462,6 +516,7 @@ pub(crate) fn spawn_background_maintenance(
 
             // Stage 5: local FTS5 search index backfill (time-budgeted).
             loop {
+                blobs.step_if_due(&weak).await;
                 let Some(service) = weak.upgrade() else {
                     return;
                 };
@@ -497,7 +552,12 @@ pub(crate) fn spawn_background_maintenance(
                     _ = tokio::time::sleep(backoff) => {}
                 }
             } else {
-                rethread_notify.notified().await;
+                loop {
+                    tokio::select! {
+                        _ = rethread_notify.notified() => break,
+                        _ = tokio::time::sleep_until(blobs.due) => blobs.step_if_due(&weak).await,
+                    }
+                }
                 consecutive_failures = 0;
             }
         }

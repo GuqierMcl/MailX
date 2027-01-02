@@ -179,3 +179,93 @@ fn messages_that_are_not_pgp_mime_have_no_isolated_body() {
         .unwrap();
     assert_eq!(error.code, ErrorCode::NotFound);
 }
+
+#[test]
+fn backup_reader_rechecks_private_key_after_original_disappears() {
+    let mail = String::from_utf8(html_message()).unwrap().replace("--rel--", "--rel\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=notes.txt\r\nContent-Transfer-Encoding: base64\r\n\r\nZGF0YQ==\r\n--rel--");
+    let (fx, fingerprint) = fixture_of(mail.as_bytes());
+    let core = &fx.core;
+    let m = core.accounts().unwrap().body_identity(&fx.ids[0]).unwrap();
+    let run = core
+        .start_mail_backup(
+            &uuid::Uuid::new_v4().to_string(),
+            crate::BackupSelection {
+                account_id: m.account_id,
+                mailbox_source_id: m.mailbox_source_id,
+                binding: None,
+                folder_ids: vec![m.folder_id],
+                since: None,
+                time_zone: None,
+            },
+        )
+        .unwrap();
+    let (_sender, stop) = tokio::sync::watch::channel(false);
+    fx._runtime.block_on(async {
+        for _ in 0..10 {
+            if !core.step_mail_backups(stop.clone()).await.unwrap() {
+                break;
+            }
+        }
+    });
+    assert_eq!(core.mail_backup_run(&run).unwrap().saved, 1);
+    core.accounts()
+        .unwrap()
+        .storage()
+        .db
+        .execute("DELETE FROM messages WHERE id=?1", [&fx.ids[0]])
+        .unwrap();
+    let source = core.mail_backup_sources().unwrap().remove(0);
+    let mut query = crate::BackupQuery {
+        collection_id: source.collection_id,
+        source_id: source.source_id,
+        source_version: source.source_version,
+        ..Default::default()
+    };
+    let key = core
+        .mail_backup_library(query.clone())
+        .unwrap()
+        .items
+        .remove(0)
+        .copy;
+    let raw = core.mail_backup_eml(&key).unwrap();
+    assert!(!String::from_utf8_lossy(&raw).contains("Secret"));
+    let (detail, binding) = core.prepare_backup_body(key.clone(), true).unwrap();
+    assert!(detail.has_html && detail.decrypted && detail.text.contains("Secret plan"));
+    let attachment = detail
+        .attachments
+        .iter()
+        .find(|a| a.file_name == "notes.txt")
+        .unwrap()
+        .index;
+    let (file, access) = core.backup_attachment(&key, attachment, true).unwrap();
+    assert_eq!(file.bytes, b"data");
+    fx._runtime.block_on(async {
+        assert!(
+            binding
+                .document(core)
+                .await
+                .unwrap()
+                .contains("<b>plan</b>")
+        );
+        assert!(binding.part(core, "chart@x".into()).await.is_ok());
+        assert_eq!(
+            binding.links(core).await.unwrap(),
+            ["https://example.org/plan"]
+        );
+    });
+    query.text = Some("Secret".into());
+    assert!(core.mail_backup_library(query).unwrap().items.is_empty());
+    core.openpgp_delete_key(DeleteOpenPgpKeyRequest {
+        fingerprint,
+        confirm_secret: true,
+    })
+    .unwrap();
+    assert!(access.check(core).is_err());
+    assert!(core.backup_attachment(&key, attachment, true).is_err());
+    fx._runtime.block_on(async {
+        assert!(binding.document(core).await.is_err());
+        assert!(binding.part(core, "chart@x".into()).await.is_err());
+        assert!(binding.links(core).await.is_err());
+    });
+    assert_eq!(core.mail_backup_eml(&key).unwrap(), raw);
+}

@@ -60,10 +60,13 @@ mod body_fixture;
 mod draft_bodies;
 mod ews_discovery;
 pub use ews_discovery::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
+mod backup_body;
 mod flags;
 mod folder_transfer;
 mod folders;
 mod local_files;
+mod mail_backup;
+pub use backup_body::{BackupAttachment, BackupBodyBinding, BackupDetail};
 mod move_body;
 pub use move_body::MoveBodyBinding;
 mod move_recovery;
@@ -174,6 +177,9 @@ pub struct MailxCore {
     folder_transfers: Arc<folder_transfer::FolderTransferRegistry>,
     mark_read_on_archive_or_delete: Arc<std::sync::atomic::AtomicBool>,
     unread_counts_main_list_only: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) backup_notify: Arc<tokio::sync::Notify>,
+    pub(crate) backup_cleanup: Arc<Mutex<()>>,
+    pub(crate) backup_index_done: Arc<Mutex<bool>>,
     rethread_notify: Arc<tokio::sync::Notify>,
 }
 
@@ -187,7 +193,6 @@ struct Closing {
     readers: std::sync::Weak<crate::accounts::ReadServicePool>,
     service: std::sync::Weak<Mutex<AccountService>>,
     background_maintenance: tokio::task::AbortHandle,
-    retired_blob_pruner: tokio::task::AbortHandle,
     sync: Arc<SyncManager>,
     pop3: Arc<crate::sync::pop3::Pop3Manager>,
     outbox: Arc<OutboxManager>,
@@ -218,12 +223,8 @@ impl Closing {
 
 impl Drop for Closing {
     fn drop(&mut self) {
-        let mut stopped = vec![
-            self.background_maintenance.clone(),
-            self.retired_blob_pruner.clone(),
-        ];
+        let mut stopped = vec![self.background_maintenance.clone()];
         self.background_maintenance.abort();
-        self.retired_blob_pruner.abort();
         stopped.extend(self.sync.shutdown());
         stopped.extend(self.pop3.shutdown());
         stopped.extend(self.outbox.shutdown());
@@ -266,6 +267,8 @@ pub struct CoreOpenOptions {
     pub retain_blank_drafts_since: Option<chrono::DateTime<chrono::Utc>>,
     /// Hold queued mail until the host commits startup and calls [`MailxCore::cancel_shutdown`].
     pub pause_sending: bool,
+    /// A dedicated host worker owns background reads instead of the legacy offline loop.
+    pub managed_mail_storage: bool,
 }
 
 impl MailxCore {
@@ -395,6 +398,11 @@ impl MailxCore {
             .and_then(|s| s.get().ok())
             .map(|snap| snap.settings)
             .unwrap_or_default();
+        service.storage_mut().managed_mail_storage = options.managed_mail_storage;
+        crate::storage::search_index::managed_search(
+            &service.storage().db,
+            options.managed_mail_storage,
+        )?;
         service.set_default_route(initial_settings.network.route.clone());
         let _ =
             service.set_subject_change_threading(initial_settings.mail.subject_change_threading);
@@ -416,6 +424,7 @@ impl MailxCore {
         let accounts = service.list().inspect_err(|err| {
             report_stage(crate::diagnostics::StartupFailureStage::LoadAccounts, err)
         })?;
+        let backup_notify = service.storage().backup_notify.clone();
         let service = Arc::new(Mutex::new(service));
         let rethread_notify = Arc::new(tokio::sync::Notify::new());
         let background_maintenance = crate::accounts::messages::spawn_background_maintenance(
@@ -424,9 +433,9 @@ impl MailxCore {
             rethread_notify.clone(),
             &runtime,
         );
-        let retired_blob_pruner = crate::accounts::spawn_retired_blob_pruner(&service, &runtime);
         let bodies = Arc::new(
             BodyManager::new(&service, runtime.clone(), diagnostics)
+                .with_managed_storage(options.managed_mail_storage, backup_notify.clone())
                 .with_readers(&readers)
                 .with_events(events.clone()),
         );
@@ -449,7 +458,9 @@ impl MailxCore {
         );
         {
             let weak_bodies = Arc::downgrade(&bodies);
+            let backup_wake = backup_notify.clone();
             sync.set_offline_notifier(Arc::new(move |account_id| {
+                backup_wake.notify_one();
                 if let Some(bodies) = weak_bodies.upgrade() {
                     bodies.wake_offline(account_id);
                 }
@@ -671,7 +682,6 @@ impl MailxCore {
                 service: Arc::downgrade(&service),
                 readers: Arc::downgrade(&readers),
                 background_maintenance,
-                retired_blob_pruner,
                 sync: sync.clone(),
                 pop3: pop3.clone(),
                 outbox: outbox.clone(),
@@ -708,6 +718,9 @@ impl MailxCore {
             folder_transfers: Arc::default(),
             mark_read_on_archive_or_delete,
             unread_counts_main_list_only,
+            backup_notify,
+            backup_cleanup: Default::default(),
+            backup_index_done: Default::default(),
             rethread_notify,
         })
     }
@@ -1579,9 +1592,17 @@ impl MailxCore {
         &self,
         request: RemoveAccountRequest,
     ) -> Result<AccountRemoval, AppError> {
+        self.remove_account_checked(request, None)
+    }
+
+    pub fn remove_account_checked(
+        &self,
+        request: RemoveAccountRequest,
+        confirmation: Option<String>,
+    ) -> Result<AccountRemoval, AppError> {
         let removed = {
             let mut service = self.accounts()?;
-            let removed = service.remove(request)?;
+            let removed = service.remove_checked(request, confirmation.as_deref())?;
             // All body work takes these locks in service -> flights order.
             // The deletion has committed: retiring work must not report a
             // cleanup failure as though the account were still present.
@@ -1633,9 +1654,17 @@ impl MailxCore {
         &self,
         request: UpdateConnectionRequest,
     ) -> Result<Account, AppError> {
+        self.update_account_connection_checked(request, None)
+    }
+
+    pub fn update_account_connection_checked(
+        &self,
+        request: UpdateConnectionRequest,
+        confirmation: Option<String>,
+    ) -> Result<Account, AppError> {
         let (account, body_restart) = {
             let mut service = self.accounts()?;
-            let account = service.update_connection(request)?;
+            let account = service.update_connection_checked(request, confirmation)?;
             let body_restart = self.bodies.restart(&account.id, &mut service);
             self.previews.restart(&account.id);
             (account, body_restart)
@@ -2426,7 +2455,30 @@ impl MailxCore {
     pub fn get_email(&self, email_id: &str) -> Result<EmailDetail, AppError> {
         let snapshot_read = {
             let service = self.read_accounts()?;
-            service.prepare_email_read_snapshot(email_id)?
+            match service.prepare_email_read_snapshot(email_id) {
+                Err(e)
+                    if matches!(
+                        e.code,
+                        ErrorCode::StorageCorrupt | ErrorCode::StorageUnavailable
+                    ) =>
+                {
+                    let Some(copy) = service.storage().reading_copy(email_id)? else {
+                        return Err(e);
+                    };
+                    drop(service);
+                    copy.withdraw(
+                        &self.accounts()?.storage().db,
+                        if e.code == ErrorCode::StorageCorrupt {
+                            "corrupt"
+                        } else {
+                            "unavailable"
+                        },
+                    )?;
+                    self.read_accounts()?
+                        .prepare_email_read_snapshot(email_id)?
+                }
+                other => other?,
+            }
         };
         let read = match snapshot_read {
             Some(read) => read,
@@ -4313,6 +4365,7 @@ impl MailxCore {
         self.sync.notify_network_online();
         self.pop3.notify_network_online();
         self.bodies.retry_network_paused_offline();
+        self.backup_notify.notify_one();
     }
 
     /// Updates the global default sync window used by accounts without a

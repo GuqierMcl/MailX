@@ -674,6 +674,61 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         ],
         sql: include_str!("migrations/0094_mail_identity_and_content.sql"),
     },
+    Migration {
+        version: 95,
+        description: "Mail backup library, scheduling, original retention and reversible cleanup",
+        required_tables: &[
+            "mail_backup_collections",
+            "mail_backup_sources",
+            "mail_backup_copies",
+            "mail_backup_memberships",
+            "mail_backup_deliveries",
+            "mail_backup_links",
+            "mail_backup_parts",
+            "mail_backup_search_fts",
+            "mail_backup_search_docs",
+            "mail_backup_blob_holds",
+            "blob_retirement_cursor",
+            "message_original_dates",
+            "pop3_skipped_deliveries",
+            "mail_backup_runs",
+            "mail_backup_run_folders",
+            "mail_backup_items",
+            "mail_backup_scan_changes",
+            "mail_backup_receipts",
+            "mail_backup_index_cursor",
+            "mail_backup_policies",
+            "mail_backup_policy_folders",
+            "mail_backup_policy_requests",
+            "mail_backup_gaps",
+            "mail_backup_skips",
+            "mail_backup_scheduler",
+            "mail_backup_limits",
+            "mail_backup_summaries",
+            "mail_backup_review_cursor",
+            "mail_backup_search_epoch",
+            "mail_backup_damaged_caches",
+            "mail_backup_choices",
+            "mail_backup_cleanups",
+            "mail_backup_cleanup_items",
+            "mail_backup_cleanup_order",
+            "mail_backup_fences",
+            "mail_backup_trash_links",
+            "mail_backup_restore_requests",
+            "mail_backup_retention",
+            "mail_backup_retention_previews",
+            "mail_backup_reclaims",
+            "mail_backup_expiry_evidence",
+            "mail_backup_move_conflicts",
+            "mail_backup_restore_moves",
+            "mail_backup_move_originals",
+            "mail_backup_held_positions",
+            "mail_backup_held_moves",
+            "mail_backup_batch_stats",
+            "mail_backup_batch_blobs",
+        ],
+        sql: include_str!("migrations/0095_mail_backup.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -1796,7 +1851,7 @@ pub(super) mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -2712,7 +2767,7 @@ pub(super) mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            94
+            95
         );
     }
 
@@ -2939,7 +2994,7 @@ pub(super) mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -3139,7 +3194,7 @@ pub(super) mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(66)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         db.execute(
             "INSERT INTO openpgp_keys(fingerprint, public_key, imported_at, updated_at)
@@ -3184,7 +3239,7 @@ pub(super) mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(60)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         db.execute(
             "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
              VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
@@ -3253,7 +3308,7 @@ pub(super) mod tests {
         insert("m4", 4, "auth@service.example", "Your login code is 123456");
 
         apply(&mut db, &manifest_up_to(62)).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
 
         let fetch = |id: &str| -> (String, i64) {
             db.query_row(
@@ -3296,7 +3351,7 @@ pub(super) mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(62)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         db.execute(
             "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
              VALUES ('11111111-1111-4111-8111-111111111111', 'To reply', '#d97706', 0, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
@@ -3320,7 +3375,7 @@ pub(super) mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(63)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         let has_column: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'list_unsubscribe')",
@@ -3337,7 +3392,7 @@ pub(super) mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(64)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         for table in [
             "e2ee_sync_state",
             "e2ee_sync_records",
@@ -3423,7 +3478,7 @@ pub(super) mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         let preserved: (String, String, Option<String>, Option<String>, String) = db
             .query_row(
                 "SELECT address, sender_name_key, sender_name, custom_name, created_at
@@ -3510,7 +3565,7 @@ pub(super) mod tests {
         .unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
 
         let direct_route: (u32, String) = db
             .query_row(
@@ -3613,7 +3668,7 @@ pub(super) mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(69)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         let (not_null, default): (bool, String) = db
             .query_row(
                 "SELECT [notnull], dflt_value FROM pragma_table_info('message_bodies')
@@ -3720,7 +3775,7 @@ pub(super) mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         db.execute(
             "INSERT INTO folder_preferences(folder_id, pinned_position, pinned_alias, hidden, sync_paused, sort_order, updated_at)
              VALUES ('f-72', 0, 'Tech', 1, 1, 2, '2026-12-16T00:00:00.000Z')",
@@ -3842,7 +3897,7 @@ pub(super) mod tests {
         db.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
 
         // keep_offline defaults to 0, accepts 1, and rejects other values.
         db.execute(
@@ -3924,7 +3979,7 @@ pub(super) mod tests {
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
 
         // Default local address book is seeded.
         let book_kind: String = db
@@ -4034,7 +4089,7 @@ pub(super) mod tests {
     fn mail_identity_upgrade_does_not_alter_strict_messages() {
         // SQLite checks every existing row with pragma_quick_check even for
         // ADD COLUMN ... DEFAULT 0 on a STRICT table. EQP misses this DDL.
-        for migration in MIGRATIONS.iter().filter(|m| m.version == 94) {
+        for migration in MIGRATIONS.iter().filter(|m| (94..=95).contains(&m.version)) {
             for sql in split_sql_statements(migration.sql) {
                 let tokens = tokenize_sql(sql);
                 let head: Vec<_> = tokens
@@ -4287,6 +4342,162 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn backup_is_one_migration_from_the_last_mailbox_schema() {
+        let (_root, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(94)).unwrap();
+        let steps = std::cell::RefCell::new(Vec::new());
+        let track = |m: MigrationProgress| {
+            steps
+                .borrow_mut()
+                .push((m.from_version, m.to_version, m.current_version))
+        };
+        for _ in 0..2 {
+            apply_with(&mut db, &manifest_up_to(95), None, Some(&track)).unwrap();
+            verify_existing_schema(&db).unwrap();
+        }
+        assert_eq!(steps.into_inner(), [(94, 95, 95)]);
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM schema_migrations WHERE version>94",
+                [],
+                |r| r.get::<_, u32>(0)
+            )
+            .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn backup_upgrade_rejects_incompatible_history_and_missing_tables() {
+        let (_root, mut db) = open_db();
+        apply(&mut db, MIGRATIONS).unwrap();
+        for change in [
+            "PRAGMA user_version=111",
+            "PRAGMA user_version=131",
+            "UPDATE schema_migrations SET checksum='unknown' WHERE version=94",
+            "UPDATE schema_migrations SET checksum='unknown' WHERE version=95",
+            "DELETE FROM schema_migrations WHERE version=94",
+            "DROP TABLE mail_backup_held_moves",
+        ] {
+            db.execute_batch("SAVEPOINT test_change").unwrap();
+            db.execute_batch(change).unwrap();
+            assert_eq!(
+                verify_existing_schema(&db).unwrap_err().code,
+                ErrorCode::StorageIncompatible
+            );
+            assert_eq!(
+                apply(&mut db, MIGRATIONS).unwrap_err().code,
+                ErrorCode::StorageIncompatible
+            );
+            db.execute_batch("ROLLBACK TO test_change; RELEASE test_change")
+                .unwrap();
+        }
+        apply(&mut db, MIGRATIONS).unwrap();
+        verify_existing_schema(&db).unwrap();
+    }
+    #[test]
+    fn legacy_mailbox_keeps_ownership_across_direct_and_staged_upgrades() {
+        use crate::storage::bodies::BlobStore;
+        let (snapshot, old) = upstream_mailbox();
+        let raw = b"Subject: Saved\r\n\r\nSynthetic content\r\n";
+        let blob = BlobStore::open(snapshot.path()).unwrap().put(raw).unwrap();
+        old.execute_batch(
+            "INSERT INTO message_moves(message_id, batch_id, account_id, mailbox_source_id, folder_id,
+               uid_validity, uid, target_folder_id, due_at, started, created_at)
+             SELECT id, 'b', 'a', 'src', 'f', 7, uid, 'g', 'later', uid=1, 't' FROM messages WHERE uid<3;
+             UPDATE accounts SET offline_window='days7' WHERE id='a';
+             INSERT INTO folder_preferences(folder_id,keep_offline,updated_at) VALUES('f',1,'t');
+             INSERT INTO message_set_aside VALUES('a','src','i:m3','t');
+             UPDATE messages SET body_state='ready',body_retention='pinned' WHERE id='m3';
+             INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at,protocol_kind)
+             VALUES('local',1,'Local','local@example.invalid','disk','t','t','local');
+             INSERT INTO folders(id,account_id,mailbox_source_id,remote_name,name,role,selectable,
+                 attributes,unread_count,total_count,synced_at,origin)
+             VALUES('saved','local','disk','local:saved','Inbox','other',1,'[]',0,1,'t','local');
+             INSERT INTO messages(id,account_id,mailbox_source_id,folder_id,uid_validity,uid,
+                 subject,from_address,to_addresses,cc_addresses,reply_to_addresses,
+                 received_at,is_read,is_flagged,flags,has_attachment,remote_state,updated_at,
+                 sync_link_state,body_retention,body_state)
+             SELECT 'copy','local','disk','saved',1,1,subject,from_address,to_addresses,cc_addresses,
+                 reply_to_addresses,received_at,is_read,is_flagged,flags,has_attachment,remote_state,
+                 updated_at,'local_only','authoritative','ready' FROM messages WHERE id='m3';",
+        ).unwrap();
+        old.execute(
+            "INSERT INTO message_bodies(message_id,raw_sha256,raw_size,sanitizer_version,
+            links,remote_images_blocked,truncated,fetched_at)
+            SELECT id,?1,?2,1,'[]',0,0,'t' FROM messages WHERE id IN ('m3','copy')",
+            rusqlite::params![blob.sha256, i64::try_from(blob.size).unwrap()],
+        )
+        .unwrap();
+        drop(old);
+        for staged in [false, true] {
+            let root = TempDir::new().unwrap();
+            let path = root.path().join("mailx.sqlite3");
+            std::fs::copy(snapshot.path().join("mailx.sqlite3"), &path).unwrap();
+            let files = BlobStore::open(root.path()).unwrap();
+            files.put(raw).unwrap();
+            let mut db = Connection::open(&path).unwrap();
+            db.pragma_update(None, "foreign_keys", true).unwrap();
+            let baseline = if staged {
+                apply(&mut db, &manifest_up_to(94)).unwrap();
+                94
+            } else {
+                93
+            };
+            let mut broken = MIGRATIONS.to_vec();
+            broken.push(Migration {
+                version: MIGRATIONS.last().unwrap().version + 1,
+                description: "fail at end of upgrade",
+                required_tables: &[],
+                sql: "CREATE TABLE unfinished(id INTEGER); INVALID;",
+            });
+            assert!(apply(&mut db, &broken).is_err());
+            assert!(db.prepare("SELECT * FROM unfinished").is_err());
+            assert_eq!(
+                db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
+                    .unwrap(),
+                baseline
+            );
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM schema_migrations", [], |r| r
+                    .get::<_, i32>(0))
+                    .unwrap(),
+                baseline
+            );
+            assert_eq!(files.read(&blob).unwrap(), raw);
+            drop(db);
+            for _ in 0..2 {
+                let mut db = Connection::open(&path).unwrap();
+                db.pragma_update(None, "foreign_keys", true).unwrap();
+                apply(&mut db, MIGRATIONS).unwrap();
+                verify_existing_schema(&db).unwrap();
+                // Reopening an upgraded volume with either previous binary
+                // must fail before touching the migration log or any files.
+                assert_eq!(
+                    apply(&mut db, &manifest_up_to(baseline as u32))
+                        .unwrap_err()
+                        .code,
+                    ErrorCode::StorageIncompatible
+                );
+                assert!(db.query_row("SELECT
+                    (SELECT count(*) FROM message_moves)=2
+                    AND EXISTS(SELECT 1 FROM message_moves WHERE message_id='m1' AND step='unknown')
+                    AND EXISTS(SELECT 1 FROM message_moves WHERE message_id='m2' AND step='unsent')
+                    AND EXISTS(SELECT 1 FROM message_set_aside WHERE archive_key='i:m3')
+                    AND EXISTS(SELECT 1 FROM folder_preferences WHERE folder_id='f' AND keep_offline)
+                    AND EXISTS(SELECT 1 FROM accounts WHERE id='a' AND offline_window='days7')
+                    AND (SELECT count(*) FROM messages m JOIN message_bodies b ON b.message_id=m.id
+                         WHERE b.raw_sha256=?1 AND b.raw_size=?2 AND m.body_state='ready'
+                         AND ((m.id='copy' AND m.body_retention='authoritative' AND m.folder_id='saved')
+                         OR (m.id='m3' AND m.body_retention='pinned' AND m.folder_id='f')))=2
+                    AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+                    rusqlite::params![blob.sha256, i64::try_from(blob.size).unwrap()], |r| r.get::<_,bool>(0)).unwrap());
+                assert_eq!(files.read(&blob).unwrap(), raw);
+            }
+        }
+    }
+
+    #[test]
     fn move_receipt_upgrade_preserves_claims_and_counts_only_surviving_work() {
         let (dir, mut db) = upstream_mailbox();
         db.execute_batch(
@@ -4478,7 +4689,7 @@ pub(super) mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         let (trash_copy, attempts): (i64, i64) = db
             .query_row(
                 "SELECT trash_copy, attempts FROM message_deletions WHERE message_id = 'm-73'",
@@ -4513,7 +4724,7 @@ pub(super) mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         db.execute(
             "INSERT INTO message_reply_dismissals(account_id, mailbox_source_id, archive_key, dismissed_at)
              VALUES ('acct-77', 'src-77', 'm:abc@example.test', '2026-12-20T01:00:00.000Z')",
@@ -4570,7 +4781,7 @@ pub(super) mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         let (to, cc, bcc): (String, String, String) = db
             .query_row(
                 "SELECT to_addresses, cc_addresses, bcc_addresses FROM templates WHERE id = ?1",
@@ -4787,7 +4998,7 @@ pub(super) mod tests {
         .unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
 
         let flags_of = |id: &str| -> (bool, bool) {
             db.query_row(
@@ -6013,7 +6224,7 @@ pub(super) mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 94);
+        assert_eq!(version, 95);
         let preview_version: i64 = db
             .query_row(
                 "SELECT preview_version FROM messages WHERE id = 'm1'",
@@ -6079,7 +6290,7 @@ pub(super) mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 94);
+        assert_eq!(version, 95);
         let interval: Option<String> = db
             .query_row(
                 "SELECT sync_interval FROM accounts WHERE id = 'a1'",
@@ -6120,7 +6331,7 @@ pub(super) mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 94);
+        assert_eq!(version, 95);
         let (state_version, done, cursor): (i64, i64, String) = db
             .query_row(
                 "SELECT version, done, cursor FROM category_backfill_state WHERE id = 1",
@@ -6160,7 +6371,7 @@ pub(super) mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 94);
+        assert_eq!(version, 95);
 
         db.execute(
             "INSERT INTO signature_reply_default(id,mode,signature_id) VALUES (1,'specific','s2')",
@@ -6208,7 +6419,7 @@ pub(super) mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 94);
+        assert_eq!(version, 95);
 
         let cols: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('accounts')")
@@ -6249,7 +6460,7 @@ pub(super) mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 94);
+        assert_eq!(version, 95);
 
         let active_notified: Option<String> = db
             .query_row(
@@ -6300,7 +6511,7 @@ pub(super) mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 94);
+        assert_eq!(version, 95);
 
         let has_index: Option<i64> = db
             .query_row(
@@ -6358,7 +6569,7 @@ pub(super) mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 94);
+        assert_eq!(version, 95);
 
         // Built-in categories seeded with expected defaults.
         let seeded: Vec<(String, i64, i64, i64)> = {
@@ -6466,7 +6677,7 @@ pub(super) mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 94);
+        assert_eq!(version, 95);
 
         let (custom_name, group_by_subject, exempt): (Option<String>, i64, i64) = db
             .query_row(
@@ -6510,7 +6721,7 @@ pub(super) mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 94);
+        assert_eq!(version, 95);
 
         let initial: Option<String> = db
             .query_row(

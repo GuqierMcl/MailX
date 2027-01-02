@@ -174,6 +174,7 @@ struct Item {
     job: String,
     input: Input,
     pending: Option<Journal>,
+    backup: Option<mailx_core::BackupCopyRef>,
     cancelling: bool,
 }
 enum Outcome {
@@ -210,6 +211,7 @@ impl Item {
                             source: r.get(9)?,
                         },
                         pending: None,
+                        backup: None,
                         cancelling: r.get(11)?,
                     },
                     r.get::<_, Option<String>>(10)?,
@@ -221,6 +223,16 @@ impl Item {
         };
         item.pending = raw
             .map(|s| serde_json::from_str(&s))
+            .transpose()
+            .map_err(|_| Failure::Storage)?;
+        item.backup = db
+            .query_row(
+                "SELECT copy_ref FROM attachment_export_backups WHERE job=?1",
+                [&item.job],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|raw| serde_json::from_str(&raw))
             .transpose()
             .map_err(|_| Failure::Storage)?;
         Ok(Some(item))
@@ -312,6 +324,30 @@ impl Item {
             check: &mut || interrupt.check(self.id),
         };
         let input = &self.input;
+        if let Some(copy) = &self.backup {
+            let index = input
+                .attachment
+                .strip_prefix("backup:")
+                .and_then(|s| s.parse::<usize>().ok())
+                .ok_or(Failure::Changed)?;
+            let (part, _) = runtime
+                .core
+                .backup_attachment(copy, index, false)
+                .map_err(|_| self.check_backup(runtime).err().unwrap_or(Failure::Source))?;
+            if part.info.file_name != input.base {
+                return Err(Failure::Changed);
+            }
+            for chunk in part.bytes.chunks(64 * 1024) {
+                tokio::runtime::Handle::current()
+                    .block_on(sink.on_chunk(chunk))
+                    .map_err(|_| sink.error.unwrap_or(Failure::Source))?;
+            }
+            runtime
+                .core
+                .check_mail_backup_access(copy)
+                .map_err(|_| Failure::Changed)?;
+            return Ok(());
+        }
         let info = tokio::runtime::Handle::current()
             .block_on(runtime.core.attachment_content_streaming(
                 input.email.clone(),
@@ -321,6 +357,20 @@ impl Item {
             .map_err(|_| sink.error.unwrap_or(Failure::Source))?;
         if info.file_name != input.base {
             return Err(Failure::Changed);
+        }
+        Ok(())
+    }
+    fn check_backup(&self, runtime: &InstanceRuntime) -> Result<()> {
+        if let Some(copy) = &self.backup {
+            if self.input.account != format!("backup:{}", copy.source_id)
+                || self.input.email != copy.copy_id
+            {
+                return Err(Failure::Changed);
+            }
+            runtime
+                .core
+                .check_mail_backup_access(copy)
+                .map_err(|_| Failure::Changed)?;
         }
         Ok(())
     }
@@ -337,31 +387,53 @@ impl Item {
                 .discard_partial(record)
                 .map_err(|_| Failure::Unverified)?;
         }
+        // Both fresh and resumed writes enter this callback only after the
+        // temporary file was verified, once per attempted destination name.
+        let mut expired = false;
+        let mut reserve = |p: &Pending| {
+            if let Err(error) = self.check_backup(runtime) {
+                expired = true;
+                return Err(error);
+            }
+            self.try_reserve(service, p)
+        };
         if let Some(Journal::Publish(pending)) = &self.pending {
             if target.identity()? != pending.parent {
                 return Err(Failure::Unverified);
             }
-            return target
-                .resume(&input.base, pending, |p| self.try_reserve(service, p))
-                .map(Outcome::New)
-                .map_err(|_| Failure::Unverified);
+            let resumed = target.resume(&input.base, pending, &mut reserve);
+            if expired {
+                // Retire the publication journal before allowing identity-checked
+                // cleanup. Missing temp + verified final never enters reserve.
+                self.record(service, &pending.writing())
+                    .map_err(|_| Failure::Unverified)?;
+                return Err(Failure::Changed);
+            }
+            return resumed.map(Outcome::New).map_err(|_| Failure::Unverified);
         }
         let source = self.source(service)?;
         let mut fresh = None;
         let digest = match &source {
             Some((l, _)) => l.stamp.digest.clone(),
             None => {
-                let detail = runtime
-                    .core
-                    .get_email(&input.email)
-                    .map_err(|_| Failure::Missing)?;
-                if detail.summary.account_id != input.account
-                    || !detail
-                        .attachments
-                        .iter()
-                        .any(|a| !a.is_inline && a.id == input.attachment)
-                {
-                    return Err(Failure::Changed);
+                if self.backup.is_some() {
+                    self.check_backup(runtime)?;
+                } else {
+                    if input.account.starts_with("backup:") {
+                        return Err(Failure::Changed);
+                    }
+                    let detail = runtime
+                        .core
+                        .get_email(&input.email)
+                        .map_err(|_| Failure::Missing)?;
+                    if detail.summary.account_id != input.account
+                        || !detail
+                            .attachments
+                            .iter()
+                            .any(|a| !a.is_inline && a.id == input.attachment)
+                    {
+                        return Err(Failure::Changed);
+                    }
                 }
                 if service.db(|db| Location::has_reusable(db, input))? {
                     // Hash the current Core payload without allocating another full NAS
@@ -407,11 +479,7 @@ impl Item {
         };
         interrupt.check(self.id)?;
         stage
-            .publish(
-                &input.base,
-                |pending| self.try_reserve(service, pending),
-                |w| self.record(service, w),
-            )
+            .publish(&input.base, reserve, |w| self.record(service, w))
             .map(Outcome::New)
     }
 }

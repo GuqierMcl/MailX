@@ -169,7 +169,14 @@ fn build_tools(
     }))
 }
 
+struct BackupExecutor {
+    stop: tokio::sync::watch::Sender<bool>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
 pub struct InstanceRuntime {
+    backup: Mutex<Option<BackupExecutor>>,
+    pub(crate) backup_exports: crate::api::backup_download::Exports,
     pub core: MailxCore,
     pub settings: Arc<SettingsStore>,
     pub ai: Arc<AiService>,
@@ -237,6 +244,7 @@ impl InstanceRuntime {
                 database_binding: Some(instance_id),
                 retain_blank_drafts_since: Some(oldest_editor),
                 pause_sending: true,
+                managed_mail_storage: true,
             },
         )?;
         core.attach_settings_store(settings.clone());
@@ -257,6 +265,8 @@ impl InstanceRuntime {
         ));
 
         Ok(Arc::new(Self {
+            backup: Mutex::new(None),
+            backup_exports: Default::default(),
             core,
             settings,
             ai,
@@ -281,10 +291,19 @@ impl InstanceRuntime {
     }
 
     pub fn emit_sse(&self, event_name: &str, data: Value) {
-        if let Ok(slot) = self.sse_tx.lock()
+        Self::broadcast(&self.sse_tx, &self.sse_seq, event_name, data);
+    }
+
+    fn broadcast(
+        tx: &Mutex<Option<broadcast::Sender<SsePayload>>>,
+        sequence: &AtomicU64,
+        event_name: &str,
+        data: Value,
+    ) {
+        if let Ok(slot) = tx.lock()
             && let Some(sender) = slot.as_ref()
         {
-            let seq = self.sse_seq.fetch_add(1, Ordering::Relaxed) + 1;
+            let seq = sequence.fetch_add(1, Ordering::Relaxed) + 1;
             let _ = sender.send(SsePayload {
                 id: seq,
                 event: event_name.to_owned(),
@@ -391,7 +410,118 @@ impl InstanceRuntime {
         }
     }
 
+    pub(crate) fn start_backups(self: &Arc<Self>) {
+        let mut slot = self.backup.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return;
+        }
+        let (stop, mut rx) = tokio::sync::watch::channel(false);
+        let core = self.core.clone();
+        // Never retain a runtime reference across shutdown. Closing clients
+        // removes the sender even when a backup step is still in flight.
+        let sender = Arc::clone(&self.sse_tx);
+        let sequence = Arc::clone(&self.sse_seq);
+        let handle = tokio::spawn(async move {
+            let mut changed = false;
+            let mut notified = Instant::now();
+            let mut jobs = tokio::task::JoinSet::new();
+            let mut recovered = false;
+            let mut next = tokio::time::Instant::now();
+            let mut ready = 0;
+            // One owner, two dispatch slots. Claiming a slot also excludes
+            // every other run for that source until settlement. A slow fetch
+            // never has to finish before the other slot can make progress.
+            while !*rx.borrow() {
+                if !recovered && jobs.is_empty() {
+                    let core = core.clone();
+                    recovered = matches!(
+                        tokio::task::spawn_blocking(move || core.recover_mail_backups()).await,
+                        Ok(Ok(()))
+                    );
+                    if !recovered {
+                        tokio::select! {_=tokio::time::sleep(Duration::from_secs(5))=>continue,_=rx.changed()=>break}
+                    }
+                    ready = 2;
+                    next = tokio::time::Instant::now() + Duration::from_secs(900);
+                }
+                while recovered && ready > 0 && jobs.len() < 2 && !*rx.borrow() {
+                    let core = core.clone();
+                    let stop = rx.clone();
+                    jobs.spawn(async move { core.step_mail_backups(stop).await });
+                    ready -= 1;
+                }
+                tokio::select! {
+                    biased;
+                    _=rx.changed()=>break,
+                    step=jobs.join_next(), if !jobs.is_empty()=>{
+                        match step {
+                            Some(Ok(Ok(true)))=>{
+                                ready=(ready+1).min(2);
+                                changed=true;
+                                tokio::task::yield_now().await;
+                            }
+                            Some(Ok(Ok(false)))=>{
+                                let delay=core.mail_backup_delay().await.unwrap_or(Duration::from_secs(5));
+                                next=tokio::time::Instant::now()+delay;
+                            }
+                            _=>{
+                                // Drain the other slot before reclaiming a failed lease.
+                                recovered=false;
+                                eprintln!("[mailx-server] mail backup step did not finish");
+                                tokio::select!{_=tokio::time::sleep(Duration::from_secs(5))=>{},_=rx.changed()=>break}
+                            }
+                        }
+                    }
+                    _=core.mail_backup_notified(), if recovered=>{ready=2;changed=true;}
+                    _=tokio::time::sleep_until(next), if recovered=>{
+                        ready=2;
+                        next=tokio::time::Instant::now()+Duration::from_secs(900);
+                    }
+                }
+                if changed
+                    && ((ready == 0 && jobs.is_empty())
+                        || notified.elapsed() >= Duration::from_secs(2))
+                {
+                    Self::broadcast(&sender, &sequence, "mail-backup", serde_json::json!({}));
+                    changed = false;
+                    notified = Instant::now();
+                }
+            }
+            // Stop is already visible to in-flight A3 waiters and writers.
+            while jobs.join_next().await.is_some() {}
+        });
+        *slot = Some(BackupExecutor { stop, handle });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn backup_task(&self) -> Option<tokio::task::Id> {
+        self.backup
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|task| task.handle.id())
+    }
+
+    pub(crate) fn stop_backups(&self) {
+        if let Some(task) = self
+            .backup
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            task.stop.send_replace(true);
+        }
+    }
+
     pub(crate) async fn finish_shutdown(&self) -> bool {
+        let backup = self.backup.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(task) = backup {
+            task.stop.send_replace(true);
+            if task.handle.await.is_err() {
+                eprintln!("[mailx-server] backup worker stopped unexpectedly");
+                return false;
+            }
+        }
         let deadline = Instant::now() + Duration::from_secs(5);
         while !self.core.shutdown_idle() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -432,7 +562,7 @@ fn serialize_core_event(event: &CoreEvent) -> Option<(&'static str, Value)> {
         CoreEvent::SnoozeDue(due) => serde_json::to_value(due).ok()?,
         CoreEvent::RemindersDue(due) => serde_json::to_value(due).ok()?,
         CoreEvent::E2eeSync(changed) => serde_json::to_value(changed).ok()?,
-        CoreEvent::OfflineDownload(progress) => serde_json::to_value(progress).ok()?,
+        CoreEvent::OfflineDownload(_) => return None,
         CoreEvent::FolderTransfer(progress) => serde_json::to_value(progress).ok()?,
     };
     Some((event.wire_name(), payload))
