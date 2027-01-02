@@ -232,6 +232,42 @@ fn labels_for(locale: SupportedLocale) -> PrintLabels {
             translation_heading: "Translation",
             print_window_prefix: "Print",
         },
+        SupportedLocale::ZhTw => PrintLabels {
+            print_action: "列印 / 另存為 PDF",
+            close_action: "關閉",
+            no_subject: "（無主旨）",
+            to: "收件者",
+            cc: "副本",
+            reply_to: "回覆至",
+            subject: "主旨",
+            attachments: "附件",
+            messages_count_prefix: "共 ",
+            messages_count_suffix: " 封郵件",
+            empty_body: "（無內文）",
+            undecrypted_notice: "此加密郵件需先解密後才能列印。",
+            openpgp_decrypted: "OpenPGP 已解密",
+            openpgp_decrypted_verified: "OpenPGP 已解密 · 簽章已驗證",
+            translation_heading: "譯文",
+            print_window_prefix: "列印",
+        },
+        SupportedLocale::Ja => PrintLabels {
+            print_action: "印刷・PDF として保存",
+            close_action: "閉じる",
+            no_subject: "（件名なし）",
+            to: "宛先",
+            cc: "Cc",
+            reply_to: "返信先",
+            subject: "件名",
+            attachments: "添付ファイル",
+            messages_count_prefix: "全 ",
+            messages_count_suffix: " 件",
+            empty_body: "（本文なし）",
+            undecrypted_notice: "この暗号化されたメッセージは復号するまで印刷できません。",
+            openpgp_decrypted: "OpenPGP 復号済み",
+            openpgp_decrypted_verified: "OpenPGP 復号済み · 署名検証済み",
+            translation_heading: "翻訳",
+            print_window_prefix: "印刷",
+        },
     }
 }
 
@@ -900,8 +936,9 @@ fn format_timestamp(raw: &str, locale: SupportedLocale) -> String {
     };
     let local = parsed.with_timezone(&Local);
     match locale {
-        SupportedLocale::ZhCn => local.format("%Y-%m-%d %H:%M").to_string(),
+        SupportedLocale::ZhCn | SupportedLocale::ZhTw => local.format("%Y-%m-%d %H:%M").to_string(),
         SupportedLocale::En => local.format("%b %d, %Y, %H:%M").to_string(),
+        SupportedLocale::Ja => local.format("%Y/%m/%d %H:%M").to_string(),
     }
 }
 

@@ -14,6 +14,10 @@ pub enum SupportedLocale {
     #[default]
     #[serde(rename = "en")]
     En,
+    #[serde(rename = "zh-TW")]
+    ZhTw,
+    #[serde(rename = "ja")]
+    Ja,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -25,27 +29,52 @@ pub enum LanguagePreference {
     ZhCn,
     #[serde(rename = "en")]
     En,
+    #[serde(rename = "zh-TW")]
+    ZhTw,
+    #[serde(rename = "ja")]
+    Ja,
 }
 
 impl SupportedLocale {
-    pub const ALL: [Self; 2] = [Self::ZhCn, Self::En];
+    // Canonical UI language order: zh-CN, en, zh-TW, ja (future: ko).
+    pub const ALL: [Self; 4] = [Self::ZhCn, Self::En, Self::ZhTw, Self::Ja];
 
     pub fn as_tag(self) -> &'static str {
         match self {
             Self::ZhCn => "zh-CN",
             Self::En => "en",
+            Self::ZhTw => "zh-TW",
+            Self::Ja => "ja",
         }
     }
 
     /// Map a system language tag. Other languages and failures use English.
     pub fn from_system_tag(tag: Option<&str>) -> Self {
-        let language = tag
+        let cleaned = tag
             .unwrap_or_default()
-            .split(['-', '_', '.', '@'])
+            .trim()
+            .split(['.', '@'])
             .next()
             .unwrap_or_default();
+        let mut subtags = cleaned.split(['-', '_']);
+        let language = subtags.next().unwrap_or_default();
         if language.eq_ignore_ascii_case("zh") {
-            Self::ZhCn
+            let rest: Vec<&str> = subtags.collect();
+            if rest.iter().any(|part| part.eq_ignore_ascii_case("hant")) {
+                Self::ZhTw
+            } else if rest.iter().any(|part| part.eq_ignore_ascii_case("hans")) {
+                Self::ZhCn
+            } else if rest.iter().any(|part| {
+                part.eq_ignore_ascii_case("tw")
+                    || part.eq_ignore_ascii_case("hk")
+                    || part.eq_ignore_ascii_case("mo")
+            }) {
+                Self::ZhTw
+            } else {
+                Self::ZhCn
+            }
+        } else if language.eq_ignore_ascii_case("ja") {
+            Self::Ja
         } else {
             Self::En
         }
@@ -55,6 +84,8 @@ impl SupportedLocale {
         match preference {
             "zh-CN" => Self::ZhCn,
             "en" => Self::En,
+            "zh-TW" => Self::ZhTw,
+            "ja" => Self::Ja,
             _ => system,
         }
     }
@@ -62,7 +93,11 @@ impl SupportedLocale {
     fn text(self, templates: bool, key: &str, values: &[(&str, &str)]) -> String {
         let catalog = catalogs(self);
         let resources = if templates { &catalog.1 } else { &catalog.0 };
-        let fallback = catalogs(Self::ZhCn);
+        let fallback = catalogs(match self {
+            Self::ZhTw => Self::ZhCn,
+            Self::Ja | Self::ZhCn => Self::En,
+            Self::En => Self::ZhCn,
+        });
         let fallback = if templates { &fallback.1 } else { &fallback.0 };
         let template = resources
             .get(key)
@@ -77,6 +112,8 @@ impl SupportedLocale {
         match self {
             Self::ZhCn => "显示引用内容",
             Self::En => "Show quoted text",
+            Self::ZhTw => "顯示引用內容",
+            Self::Ja => "引用文を表示",
         }
     }
 
@@ -87,6 +124,14 @@ impl SupportedLocale {
             (Self::ZhCn, OversizedReason::FileSize) => "图片文件过大，无法直接预览",
             (Self::En, OversizedReason::Resolution) => "Image resolution is too high to preview",
             (Self::En, OversizedReason::FileSize) => "Image file is too large to preview",
+            (Self::ZhTw, OversizedReason::Resolution) => "圖片解析度過高，無法直接預覽",
+            (Self::ZhTw, OversizedReason::FileSize) => "圖片檔案過大，無法直接預覽",
+            (Self::Ja, OversizedReason::Resolution) => {
+                "画像の解像度が高すぎるためプレビューできません"
+            }
+            (Self::Ja, OversizedReason::FileSize) => {
+                "画像ファイルが大きすぎるためプレビューできません"
+            }
         }
     }
 
@@ -95,6 +140,8 @@ impl SupportedLocale {
         match self {
             Self::ZhCn => "保存原图",
             Self::En => "Save original",
+            Self::ZhTw => "儲存原圖",
+            Self::Ja => "元の画像を保存",
         }
     }
 
@@ -297,11 +344,13 @@ impl SupportedLocale {
 }
 
 fn catalogs(locale: SupportedLocale) -> &'static (Value, Value) {
-    static ZH: OnceLock<(Value, Value)> = OnceLock::new();
+    static ZH_CN: OnceLock<(Value, Value)> = OnceLock::new();
     static EN: OnceLock<(Value, Value)> = OnceLock::new();
+    static ZH_TW: OnceLock<(Value, Value)> = OnceLock::new();
+    static JA: OnceLock<(Value, Value)> = OnceLock::new();
     let (cell, notifications, templates) = match locale {
         SupportedLocale::ZhCn => (
-            &ZH,
+            &ZH_CN,
             include_str!("../../locales/zh-CN/notifications.json"),
             include_str!("../../locales/zh-CN/composeTemplates.json"),
         ),
@@ -309,6 +358,16 @@ fn catalogs(locale: SupportedLocale) -> &'static (Value, Value) {
             &EN,
             include_str!("../../locales/en/notifications.json"),
             include_str!("../../locales/en/composeTemplates.json"),
+        ),
+        SupportedLocale::ZhTw => (
+            &ZH_TW,
+            include_str!("../../locales/zh-TW/notifications.json"),
+            include_str!("../../locales/zh-TW/composeTemplates.json"),
+        ),
+        SupportedLocale::Ja => (
+            &JA,
+            include_str!("../../locales/ja/notifications.json"),
+            include_str!("../../locales/ja/composeTemplates.json"),
         ),
     };
     cell.get_or_init(|| {
@@ -346,18 +405,63 @@ mod tests {
 
     #[test]
     fn maps_system_language_and_respects_explicit_preference() {
-        for tag in ["zh", "zh-CN", "zh-Hant-TW", "ZH_hk.UTF-8"] {
+        for tag in [
+            "zh",
+            "zh-CN",
+            " zh-CN ",
+            "zh-SG",
+            "zh-Hans",
+            "zh-Hans-CN",
+            "zh-Hans-HK",
+            "zh-Hans-TW",
+            "zh-Hans-MO",
+            "ZH_cn.UTF-8",
+        ] {
             assert_eq!(
                 SupportedLocale::from_system_tag(Some(tag)),
-                SupportedLocale::ZhCn
+                SupportedLocale::ZhCn,
+                "{tag}"
             );
         }
-        for tag in [None, Some("fr-FR"), Some("en-GB")] {
+        for tag in [
+            "zh-TW",
+            " zh-TW ",
+            "zh-HK",
+            "zh-MO",
+            "zh-Hant",
+            "zh-Hant-CN",
+            "zh-Hant-TW",
+            "zh-Hant-HK",
+            "ZH_hk.UTF-8",
+            "zh_TW.UTF-8",
+        ] {
+            assert_eq!(
+                SupportedLocale::from_system_tag(Some(tag)),
+                SupportedLocale::ZhTw,
+                "{tag}"
+            );
+        }
+        for tag in ["ja", "ja-JP", "JA_jp.UTF-8"] {
+            assert_eq!(
+                SupportedLocale::from_system_tag(Some(tag)),
+                SupportedLocale::Ja,
+                "{tag}"
+            );
+        }
+        for tag in [None, Some(""), Some("fr-FR"), Some("en-GB"), Some("ko-KR")] {
             assert_eq!(SupportedLocale::from_system_tag(tag), SupportedLocale::En);
         }
         assert_eq!(
             SupportedLocale::resolve("en", SupportedLocale::ZhCn),
             SupportedLocale::En
+        );
+        assert_eq!(
+            SupportedLocale::resolve("zh-TW", SupportedLocale::En),
+            SupportedLocale::ZhTw
+        );
+        assert_eq!(
+            SupportedLocale::resolve("ja", SupportedLocale::En),
+            SupportedLocale::Ja
         );
     }
 
@@ -366,11 +470,13 @@ mod tests {
         assert_eq!(SupportedLocale::En.new_mail(1), "1 new message");
         assert_eq!(SupportedLocale::En.new_mail(2), "2 new messages");
         assert_eq!(SupportedLocale::ZhCn.new_mail(1), "1 封新邮件");
+        assert_eq!(SupportedLocale::ZhTw.new_mail(1), "1 封新郵件");
+        assert_eq!(SupportedLocale::Ja.new_mail(1), "新着メッセージ 1 件");
         assert_eq!(
             SupportedLocale::En.reply_intro("2026-10-25 14:00", "{{date}}"),
             "\nOn 2026-10-25 14:00, {{date}} wrote:"
         );
-        for locale in [SupportedLocale::ZhCn, SupportedLocale::En] {
+        for locale in SupportedLocale::ALL {
             assert!(!locale.new_mail_from(2, "A、B", false).contains("{{"));
             assert!(
                 !locale

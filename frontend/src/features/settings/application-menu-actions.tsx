@@ -28,7 +28,7 @@ export function ApplicationMenuActions({ client }: { client: MailxClient }) {
     },
     guide: {
       run: () => {
-        const path = i18n.language === 'zh-CN' ? 'zh-CN/README.md' : 'README.md'
+        const path = i18n.language.startsWith('zh') ? 'zh-CN/README.md' : 'README.md'
         return client.openExternalLink(`https://github.com/GuqierMcl/MailX/blob/main/docs/guides/${path}`)
       },
     },

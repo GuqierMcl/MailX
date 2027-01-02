@@ -74,6 +74,14 @@ describe('first-frame anti-flash boot and CSP invariants', () => {
     runBoot({ __TAURI_INTERNALS__: {}, matchMedia: window.matchMedia }, document, localStorage, sessionStorage)
     expect(document.documentElement.classList.contains('dark')).toBe(false)
     expect(document.documentElement.lang).toBe('zh-CN')
+
+    localStorage.setItem('mailx.language', JSON.stringify({ language: 'zh-TW', effectiveLocale: 'zh-TW' }))
+    runBoot({ __TAURI_INTERNALS__: {}, matchMedia: window.matchMedia }, document, localStorage, sessionStorage)
+    expect(document.documentElement.lang).toBe('zh-TW')
+
+    localStorage.setItem('mailx.language', JSON.stringify({ language: 'ja', effectiveLocale: 'ja' }))
+    runBoot({ __TAURI_INTERNALS__: {}, matchMedia: window.matchMedia }, document, localStorage, sessionStorage)
+    expect(document.documentElement.lang).toBe('ja')
   })
 
   it('falls back to general preferences when the instance cache is broken or storage is restricted', () => {

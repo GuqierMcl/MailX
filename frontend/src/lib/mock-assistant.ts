@@ -52,7 +52,14 @@ export function createMockAssistant(deps: MockAssistantDeps) {
   let consent: AiConsent | null = null
   /** Summaries kept per email, newest last, like the core's local cache. */
   const summaries = new Map<string, CachedEmailSummary[]>()
-  const zh = () => deps.locale() === 'zh-CN'
+  const zh = () => deps.locale() === 'zh-CN' || deps.locale() === 'zh-TW'
+  const uiLanguage = () => {
+    const locale = deps.locale()
+    if (locale === 'zh-CN') return 'zh-Hans'
+    if (locale === 'zh-TW') return 'zh-Hant'
+    if (locale === 'ja') return 'ja'
+    return 'en'
+  }
   const sleep = () => new Promise<void>((resolve) => setTimeout(resolve, deps.stepMs))
 
   function emit(run: Run, kind: AssistantEventKind): boolean {
@@ -306,9 +313,9 @@ export function createMockAssistant(deps: MockAssistantDeps) {
         return structuredClone(run.snap)
       }
       if (kind.type === 'emailSummary') {
-        const defaults = deps.summaryDefaults?.() ?? { style: 'brief' as const, language: zh() ? 'zh-Hans' : 'en' }
+        const defaults = deps.summaryDefaults?.() ?? { style: 'brief' as const, language: uiLanguage() }
         const style = kind.style ?? defaults.style
-        const language = kind.language ? (kind.language.mode === 'fixed' ? kind.language.code : kind.language.mode === 'original' ? 'original' : zh() ? 'zh-Hans' : 'en') : defaults.language
+        const language = kind.language ? (kind.language.mode === 'fixed' ? kind.language.code : kind.language.mode === 'original' ? 'original' : uiLanguage()) : defaults.language
         const cached = kind.fresh ? undefined : summaries.get(kind.emailId)?.find((item) => item.style === style && item.language === language)
         if (cached) {
           const run = create(tag, 'running', null)

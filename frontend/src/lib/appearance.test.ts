@@ -14,6 +14,7 @@ import {
   fontFamilyCss,
   installCrossTabAppearanceSync,
   parseFontFamilies,
+  refreshInterfaceFont,
 } from './appearance'
 
 const root = () => document.documentElement
@@ -22,6 +23,7 @@ afterEach(() => {
   localStorage.clear()
   root().className = ''
   root().removeAttribute('style')
+  root().removeAttribute('lang')
   delete root().dataset.translucent
   delete root().dataset.opaqueCanvas
   delete root().dataset.appIcon
@@ -36,7 +38,28 @@ describe('font families', () => {
   it('uses the platform default stack only when the user list is empty', () => {
     expect(fontFamilyCss('', defaultInterfaceFonts('macos'))).toMatch(/^"Inter Variable", "PingFang SC", .*system-ui, sans-serif$/)
     expect(fontFamilyCss('', defaultInterfaceFonts('windows'))).toMatch(/^"Inter Variable", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", .*system-ui, sans-serif$/)
+    expect(fontFamilyCss('', defaultInterfaceFonts('macos', 'zh-TW'))).toMatch(/^"Inter Variable", "PingFang TC", .*system-ui, sans-serif$/)
+    expect(fontFamilyCss('', defaultInterfaceFonts('windows', 'zh-TW'))).toMatch(/^"Inter Variable", "Microsoft JhengHei UI", "Microsoft JhengHei", .*system-ui, sans-serif$/)
+    expect(fontFamilyCss('', defaultInterfaceFonts('macos', 'ja'))).toMatch(/^"Inter Variable", "Hiragino Sans", .*system-ui, sans-serif$/)
+    expect(fontFamilyCss('', defaultInterfaceFonts('windows', 'ja'))).toMatch(/^"Inter Variable", "Yu Gothic UI", "Yu Gothic", .*system-ui, sans-serif$/)
     expect(fontFamilyCss(' ,, ')).toBe(fontFamilyCss(''))
+  })
+
+  it('refreshes the active CJK fallback stack when document language changes', () => {
+    root().lang = 'zh-CN'
+    applyAppearance({ ...DEFAULT_APPEARANCE, interfaceFont: 'Georgia' })
+    expect(root().style.getPropertyValue('--app-font-sans')).toContain('"Georgia"')
+    expect(root().style.getPropertyValue('--app-font-sans')).toMatch(/PingFang SC|Microsoft YaHei UI/)
+
+    root().lang = 'ja'
+    refreshInterfaceFont()
+    expect(root().style.getPropertyValue('--app-font-sans')).toContain('"Georgia"')
+    expect(root().style.getPropertyValue('--app-font-sans')).toMatch(/Hiragino Sans|Yu Gothic UI/)
+
+    root().lang = 'zh-TW'
+    refreshInterfaceFont()
+    expect(root().style.getPropertyValue('--app-font-sans')).toContain('"Georgia"')
+    expect(root().style.getPropertyValue('--app-font-sans')).toMatch(/PingFang TC|Microsoft JhengHei UI/)
   })
 
   it('keeps an explicit generic fallback chain as written', () => {

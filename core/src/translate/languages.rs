@@ -27,10 +27,15 @@ pub fn same_language(a: &str, b: &str) -> bool {
     !a.is_empty() && a == canonical(b)
 }
 
-/// Default target for a UI language: Simplified Chinese for `zh-CN`, else English.
+/// Default target for a UI language: Simplified Chinese for `zh-CN`,
+/// Traditional Chinese for `zh-TW`, Japanese for `ja`, else English.
 pub fn for_ui_language(ui: &str) -> &'static str {
     if ui.eq_ignore_ascii_case("zh-CN") {
         "zh-Hans"
+    } else if ui.eq_ignore_ascii_case("zh-TW") {
+        "zh-Hant"
+    } else if ui.eq_ignore_ascii_case("ja") {
+        "ja"
     } else {
         "en"
     }

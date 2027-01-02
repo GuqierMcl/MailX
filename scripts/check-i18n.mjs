@@ -3,7 +3,8 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
 const directory = fileURLToPath(new URL('../locales/', import.meta.url))
-const languages = ['zh-CN', 'en']
+// Canonical UI language order: zh-CN, en, zh-TW, ja (future: ko).
+const languages = ['zh-CN', 'en', 'zh-TW', 'ja']
 const errors = []
 
 function flatten(value, prefix = '', output = {}) {
@@ -41,16 +42,24 @@ function messages(catalog, language) {
 }
 
 const names = await Promise.all(languages.map(async (language) => (await readdir(path.join(directory, language))).filter((name) => name.endsWith('.json')).sort()))
-if (JSON.stringify(names[0]) !== JSON.stringify(names[1])) errors.push('Languages have different namespaces')
+if (names.some((list) => JSON.stringify(list) !== JSON.stringify(names[0]))) errors.push('Languages have different namespaces')
 let total = 0
 for (const name of names[0]) {
   const catalogs = await Promise.all(languages.map(async (language) => JSON.parse(await readFile(path.join(directory, language, name), 'utf8'))))
   const sets = catalogs.map((catalog, i) => messages(catalog, languages[i]))
-  for (const key of new Set([...sets[0].keys(), ...sets[1].keys()])) {
-    const [zh, en] = sets.map((set) => set.get(key))
-    if (!zh || !en) errors.push(`${name}:${key}: missing translation`)
-    else if (JSON.stringify([...zh.parameters].sort()) !== JSON.stringify([...en.parameters].sort())) errors.push(`${name}:${key}: different parameters`)
-    else if (Boolean(zh.branches.size) !== Boolean(en.branches.size)) errors.push(`${name}:${key}: inconsistent plural message`)
+  const keys = new Set(sets.flatMap((set) => [...set.keys()]))
+  for (const key of keys) {
+    const entries = sets.map((set, i) => [languages[i], set.get(key)])
+    const missing = entries.filter(([, entry]) => !entry)
+    if (missing.length) {
+      for (const [language] of missing) errors.push(`${language}:${name}:${key}: missing translation`)
+      continue
+    }
+    const [, base] = entries[0]
+    for (const [language, entry] of entries.slice(1)) {
+      if (JSON.stringify([...base.parameters].sort()) !== JSON.stringify([...entry.parameters].sort())) errors.push(`${language}:${name}:${key}: different parameters`)
+      else if (Boolean(base.branches.size) !== Boolean(entry.branches.size)) errors.push(`${language}:${name}:${key}: inconsistent plural message`)
+    }
     total += 1
   }
   // The Rust adapter supports this explicit, bounded subset of resource syntax.
@@ -61,6 +70,17 @@ for (const name of names[0]) {
     for (const [key, parameters] of Object.entries(required)) for (let i = 0; i < sets.length; i++) {
       const entry = sets[i].get(key)
       if (!entry || JSON.stringify([...entry.parameters].sort()) !== JSON.stringify([...parameters].sort())) errors.push(`${languages[i]}:${name}:${key}: Rust resource contract mismatch`)
+    }
+  } else if (name === 'desktop.json') {
+    for (let i = 0; i < catalogs.length; i++) {
+      const catalog = catalogs[i]
+      for (const key of ['open', 'compose', 'sync', 'settings', 'quit']) {
+        const entry = sets[i].get(key)
+        if (!entry || entry.parameters.size > 0) errors.push(`${languages[i]}:${name}:${key}: Rust desktop contract mismatch`)
+      }
+      if (typeof catalog.unread !== 'string' || !catalog.unread.includes('{count}')) {
+        errors.push(`${languages[i]}:${name}:unread: missing {count} placeholder`)
+      }
     }
   }
 }

@@ -27,13 +27,12 @@ fn load() -> Vec<SystemFont> {
     #[cfg(target_os = "macos")]
     database.load_fonts_dir("/System/Library/Fonts/Supplemental");
 
-    let prefer_chinese = crate::locale::system_locale() == SupportedLocale::ZhCn;
-    collect(&database, prefer_chinese)
+    collect(&database, crate::locale::system_locale())
 }
 
 /// Turns the font database into one entry per family. Split from [`load`] so the
 /// name selection and filtering can be tested without the machine's own fonts.
-fn collect(database: &fontdb::Database, prefer_chinese: bool) -> Vec<SystemFont> {
+fn collect(database: &fontdb::Database, locale: SupportedLocale) -> Vec<SystemFont> {
     let mut families: BTreeMap<String, SystemFont> = BTreeMap::new();
     for face in database.faces() {
         // fontdb guarantees the first family name is US English when the font
@@ -45,10 +44,10 @@ fn collect(database: &fontdb::Database, prefer_chinese: bool) -> Vec<SystemFont>
         if family.is_empty() || family.starts_with('.') {
             continue;
         }
-        let label = if prefer_chinese {
+        let label = if locale != SupportedLocale::En {
             face.families
                 .iter()
-                .find(|(_, language)| is_simplified_chinese(*language))
+                .find(|(_, language)| matches_locale(*language, locale))
                 .map(|(name, _)| name.trim())
                 .filter(|name| !name.is_empty())
         } else {
@@ -67,11 +66,21 @@ fn collect(database: &fontdb::Database, prefer_chinese: bool) -> Vec<SystemFont>
     fonts
 }
 
-fn is_simplified_chinese(language: fontdb::Language) -> bool {
-    matches!(
-        language,
-        fontdb::Language::Chinese_PeoplesRepublicOfChina | fontdb::Language::Chinese_Singapore
-    )
+fn matches_locale(language: fontdb::Language, locale: SupportedLocale) -> bool {
+    match locale {
+        SupportedLocale::ZhCn => matches!(
+            language,
+            fontdb::Language::Chinese_PeoplesRepublicOfChina | fontdb::Language::Chinese_Singapore
+        ),
+        SupportedLocale::ZhTw => matches!(
+            language,
+            fontdb::Language::Chinese_Taiwan
+                | fontdb::Language::Chinese_HongKongSAR
+                | fontdb::Language::Chinese_MacaoSAR
+        ),
+        SupportedLocale::Ja => matches!(language, fontdb::Language::Japanese_Japan),
+        SupportedLocale::En => false,
+    }
 }
 
 #[cfg(test)]
@@ -118,7 +127,7 @@ mod tests {
                 ("苹方-简", Language::Chinese_PeoplesRepublicOfChina),
             ]),
         ]);
-        let fonts = collect(&database, false);
+        let fonts = collect(&database, SupportedLocale::En);
         assert_eq!(
             fonts,
             vec![
@@ -148,7 +157,7 @@ mod tests {
             ]),
             face(&[("Helvetica", Language::English_UnitedStates)]),
         ]);
-        let fonts = collect(&database, true);
+        let fonts = collect(&database, SupportedLocale::ZhCn);
         assert_eq!(
             fonts,
             vec![
@@ -169,6 +178,43 @@ mod tests {
     }
 
     #[test]
+    fn prefers_localized_labels_for_traditional_chinese_and_japanese() {
+        let database = database(vec![
+            face(&[
+                ("PingFang SC", Language::English_UnitedStates),
+                ("苹方-简", Language::Chinese_PeoplesRepublicOfChina),
+            ]),
+            face(&[
+                ("PingFang TC", Language::English_UnitedStates),
+                ("蘋方-繁", Language::Chinese_Taiwan),
+            ]),
+            face(&[
+                ("Hiragino Sans", Language::English_UnitedStates),
+                ("ヒラギノ角ゴシック", Language::Japanese_Japan),
+            ]),
+        ]);
+        let zh_tw = collect(&database, SupportedLocale::ZhTw);
+        assert!(zh_tw.contains(&SystemFont {
+            family: "PingFang TC".into(),
+            label: "蘋方-繁".into(),
+        }));
+        assert!(zh_tw.contains(&SystemFont {
+            family: "PingFang SC".into(),
+            label: "PingFang SC".into(),
+        }));
+
+        let ja = collect(&database, SupportedLocale::Ja);
+        assert!(ja.contains(&SystemFont {
+            family: "Hiragino Sans".into(),
+            label: "ヒラギノ角ゴシック".into(),
+        }));
+        assert!(ja.contains(&SystemFont {
+            family: "PingFang TC".into(),
+            label: "PingFang TC".into(),
+        }));
+    }
+
+    #[test]
     fn skips_private_and_unnamed_families() {
         let database = database(vec![
             face(&[(".SF NS", Language::English_UnitedStates)]),
@@ -177,7 +223,7 @@ mod tests {
             face(&[("Menlo", Language::English_UnitedStates)]),
         ]);
         assert_eq!(
-            collect(&database, false),
+            collect(&database, SupportedLocale::En),
             vec![SystemFont {
                 family: "Menlo".into(),
                 label: "Menlo".into()
@@ -198,7 +244,7 @@ mod tests {
                 ("苹方-简", Language::Chinese_PeoplesRepublicOfChina),
             ]),
         ]);
-        let labels: Vec<String> = collect(&database, true)
+        let labels: Vec<String> = collect(&database, SupportedLocale::ZhCn)
             .into_iter()
             .map(|font| font.label)
             .collect();

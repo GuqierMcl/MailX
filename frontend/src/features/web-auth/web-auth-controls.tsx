@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { t } from '@/i18n'
-import { applyLanguage, type SupportedLocale } from '@/i18n/locale'
+import { applyLanguage, isSupportedLocale, LOCALE_LABELS, LOCALE_SHORT_LABELS, SUPPORTED_LOCALES, type SupportedLocale } from '@/i18n/locale'
 import { appearanceCacheKey, applyAppearance, cacheAppearance, cachedAppearance } from '@/lib/appearance'
 import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
@@ -128,10 +128,10 @@ export function WebAuthControls({
             }
           >
             <HugeiconsIcon icon={LanguagesIcon} strokeWidth={1.9} className="size-3.5" aria-hidden="true" />
-            <span>{i18n.language.startsWith('zh') ? '中文' : 'EN'}</span>
+            <span>{isSupportedLocale(i18n.language) ? LOCALE_SHORT_LABELS[i18n.language] : 'EN'}</span>
           </PopoverTrigger>
           <PopoverContent align="end" className="w-36 p-1" data-web-auth-languages>
-            {(['zh-CN', 'en'] as const).map((code) => {
+            {SUPPORTED_LOCALES.map((code) => {
               const active = i18n.language === code
               return (
                 <button
@@ -143,7 +143,7 @@ export function WebAuthControls({
                     active && 'font-medium text-foreground',
                   )}
                 >
-                  <span>{code === 'zh-CN' ? '简体中文' : 'English'}</span>
+                  <span>{LOCALE_LABELS[code]}</span>
                   {active && <HugeiconsIcon icon={Tick02Icon} className="size-3.5" aria-hidden="true" />}
                 </button>
               )

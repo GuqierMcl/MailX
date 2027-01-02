@@ -1,5 +1,5 @@
 import type { ThemeMode } from '@/generated/accounts'
-import type { SupportedLocale } from '@/i18n/locale'
+import { isSupportedLocale, type SupportedLocale } from '@/i18n/locale'
 
 const PREAUTH_LANGUAGE_KEY = 'mailx.preauth.language'
 const PREAUTH_THEME_KEY = 'mailx.preauth.theme'
@@ -16,7 +16,7 @@ export function consumePreauthLanguage(): SupportedLocale | null {
   try {
     const value = sessionStorage.getItem(PREAUTH_LANGUAGE_KEY)
     sessionStorage.removeItem(PREAUTH_LANGUAGE_KEY)
-    return value === 'zh-CN' || value === 'en' ? value : null
+    return isSupportedLocale(value) ? value : null
   } catch {
     return null
   }

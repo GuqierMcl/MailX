@@ -32,8 +32,8 @@
       return JSON.parse(localStorage.getItem(key) || "null");
     }
     function validLocale(value) {
-      return (value.language === "system" || value.language === "zh-CN" || value.language === "en") &&
-        (value.effectiveLocale === "zh-CN" || value.effectiveLocale === "en");
+      return (value.language === "system" || value.language === "zh-CN" || value.language === "en" || value.language === "zh-TW" || value.language === "ja") &&
+        (value.effectiveLocale === "zh-CN" || value.effectiveLocale === "en" || value.effectiveLocale === "zh-TW" || value.effectiveLocale === "ja");
     }
     function validTheme(value) {
       return value.theme === "light" || value.theme === "dark" || value.theme === "system";
@@ -54,8 +54,23 @@
           : nav && nav.language
             ? [nav.language]
             : [];
-      var first = String(list[0] || "").trim().replace(/_/g, "-").toLowerCase();
-      bootLocale = first === "zh" || first.indexOf("zh-") === 0 ? "zh-CN" : "en";
+      var first = String(list[0] || "").trim().split(/[.@]/)[0].replace(/_/g, "-").toLowerCase();
+      var parts = first.split("-");
+      if (parts[0] === "zh") {
+        var rest = parts.slice(1);
+        if (rest.indexOf("hant") >= 0) {
+          bootLocale = "zh-TW";
+        } else if (rest.indexOf("hans") >= 0) {
+          bootLocale = "zh-CN";
+        } else {
+          var traditional = rest.indexOf("tw") >= 0 || rest.indexOf("hk") >= 0 || rest.indexOf("mo") >= 0;
+          bootLocale = traditional ? "zh-TW" : "zh-CN";
+        }
+      } else if (parts[0] === "ja") {
+        bootLocale = "ja";
+      } else {
+        bootLocale = "en";
+      }
     }
     docEl.lang = bootLocale;
 

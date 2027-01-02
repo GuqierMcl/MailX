@@ -117,7 +117,7 @@ function endpointPreview(raw: string, protocol: AiProtocol): { url: string; bare
 }
 
 function sortFeaturedCloud(providers: AiCatalogProvider[], language: string): AiCatalogProvider[] {
-  const order: readonly string[] = language.startsWith('zh') ? CLOUD_ORDER_ZH : CLOUD_ORDER_EN
+  const order: readonly string[] = language === 'zh-CN' ? CLOUD_ORDER_ZH : CLOUD_ORDER_EN
   const rank = (id: string) => {
     const index = order.indexOf(id)
     return index === -1 ? order.length : index

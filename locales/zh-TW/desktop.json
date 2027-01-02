@@ -1,0 +1,8 @@
+{
+  "open": "開啟 MailX",
+  "compose": "撰寫郵件",
+  "sync": "立即同步",
+  "settings": "設定…",
+  "quit": "結束 MailX",
+  "unread": "MailX · {count} 封未讀"
+}

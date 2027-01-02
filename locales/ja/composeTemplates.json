@@ -1,0 +1,6 @@
+{
+  "newMailTitle": "新規メッセージ",
+  "imageAlt": "[画像：{{alt}}]",
+  "replyIntro": "\n{{date}} に {{sender}} が書きました：",
+  "forwardHeader": "\n---------- 転送されたメッセージ ----------\n送信者：{{sender}}\n日付：{{date}}\n件名：{{subject}}\n宛先：{{recipients}}"
+}

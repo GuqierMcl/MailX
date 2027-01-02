@@ -26,8 +26,8 @@ export function detectSystemLocale(): MobileLocale {
 export function resolveLocalePreference(
   preference: string | undefined | null,
 ): MobileLocale {
-  if (preference === "zh-CN" || preference === "zh") return "zh-CN";
-  if (preference === "en") return "en";
+  if (preference === "zh-CN" || preference === "zh-TW" || preference === "zh") return "zh-CN";
+  if (preference === "en" || preference === "ja" || preference === "ko") return "en";
   return detectSystemLocale();
 }
 

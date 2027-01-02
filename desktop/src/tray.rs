@@ -58,6 +58,8 @@ fn labels(locale: SupportedLocale) -> Labels {
     serde_json::from_str(match locale {
         SupportedLocale::ZhCn => include_str!("../../locales/zh-CN/desktop.json"),
         SupportedLocale::En => include_str!("../../locales/en/desktop.json"),
+        SupportedLocale::ZhTw => include_str!("../../locales/zh-TW/desktop.json"),
+        SupportedLocale::Ja => include_str!("../../locales/ja/desktop.json"),
     })
     .expect("embedded desktop menu resources")
 }
@@ -1109,7 +1111,7 @@ mod tests {
 
     #[test]
     fn both_native_menus_have_all_recovery_and_quit_actions() {
-        for locale in [SupportedLocale::ZhCn, SupportedLocale::En] {
+        for locale in SupportedLocale::ALL {
             let labels = labels(locale);
             for text in [
                 labels.open,
@@ -1120,6 +1122,10 @@ mod tests {
             ] {
                 assert!(!text.trim().is_empty());
             }
+            assert!(
+                labels.unread.contains("{count}"),
+                "{locale:?}: unread label missing {{count}}"
+            );
         }
     }
 
