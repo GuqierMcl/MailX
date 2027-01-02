@@ -1,6 +1,6 @@
-# 中英文文本适配
+# 界面多语言文本适配
 
-状态：**Implemented：首版中英文文本适配；区域格式化 Planned；三平台桌面验收待补** · 2026-10-25。当前代码已覆盖语言设置、主窗口与写信窗口同步、界面与错误文本，以及 Rust 生成的通知和回复 / 转发模板。资源、设置竞态与文本行为已有自动检查；打包后的 Windows / macOS / Linux 多窗口、原生通知和布局证据仍需分别补齐，不能据此宣称完整平台验收。
+状态：**Implemented：中英基准语言 + 繁中/日语扩展语言与按需懒加载底座；区域格式化 Planned；三平台桌面验收待补**。当前代码已覆盖四语（`zh-CN`、`en`、`zh-TW`、`ja`）语言设置、主窗口与写信窗口同步、界面与错误文本，以及 Rust 生成的通知、桌面托盘与回复 / 转发模板。资源、设置竞态与文本行为已有自动检查；打包后的 Windows / macOS / Linux 多窗口、原生通知和布局证据仍需分别补齐，不能据此宣称完整平台验收。
 
 ## 1. 目标与实施边界
 
@@ -61,7 +61,9 @@ desktop/src/locale.rs       # 系统语言读取与宿主注入
 scripts/check-i18n.mjs      # 资源结构、参数与共享子集检查
 ```
 
-资源放在仓库公共位置，core 不引用 `frontend/`。前端通过 Vite 的静态 glob 导入全部 JSON；Rust 用 `include_str!` 嵌入通知与模板资源。两端共享同一份词条，避免维护重复译文。
+资源放在仓库公共位置，core 不引用 `frontend/`。前端通过 Vite 仅首屏同步打包 `zh-CN` 与 `en` 两套基础与回退语言，其余扩展语言（`zh-TW`、`ja` 等）按需懒加载；Rust 在 `core/src/localization.rs` 与 `desktop/src/tray.rs` 用 `include_str!` 嵌入共享子集，并对扩展语言提供字段级缺省回退（`zh-TW → zh-CN`、`ja → en`）。两端共享同一份词条，避免维护重复译文。
+
+`scripts/check-i18n.mjs` 采用两层校验：日常 CI（`bun run i18n:check`）强制 `zh-CN` 与 `en` 保持 100% 命名空间、key、复数与占位符对齐；对 `zh-TW`、`ja` 等扩展语言允许日常 PR 缺省回退，但持续拦截 JSON 语法错误、非 JSON 杂项文件、废弃孤儿 key 以及已翻译词条的插值/契约不一致；发版前可通过 `bun run i18n:check --report` 或 `--strict` 集中核对并补齐缺口。
 
 规则：
 

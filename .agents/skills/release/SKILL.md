@@ -18,6 +18,14 @@ gh run list -R GuqierMcl/MailX --branch main --workflow ci.yml --limit 3
 
 确认最新 `main` 的 `CI result` 已通过（若仍在运行，可先继续准备草稿，但合并发版 PR 前需等待它变绿，以确保合并后只跑轻量检查）。
 
+同时在切发版分支前检查一次扩展语言词条缺口：
+
+```sh
+bun run i18n:check --report
+```
+
+日常 PR 仅强制校验 `zh-CN` / `en`，若 `zh-TW`、`ja` 等扩展语言自上次发版以来积累了未翻译词条（回退条目），应**先开一个独立的 `chore(i18n)` PR 补齐并合入 `main`**，再切 `release/vX.Y.Z` 分支（切勿把 `locales/` 改动塞进发版 PR，否则会破坏轻量 `Release PR checks`）。
+
 ### 2. 收集上一个版本标签以来的改动
 
 运行收集脚本，获取 `<上一个 v* tag>..HEAD` 的提交、PR 标题、正文摘要与改动区域：
