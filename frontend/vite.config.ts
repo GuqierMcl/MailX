@@ -11,7 +11,15 @@ const appVersion = JSON.parse(readFileSync(resolve(configDirectory, "../package.
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), {
+    name: 'mailx-web-push',
+    apply: 'build',
+    buildStart() {
+      if (process.env.TAURI_ENV_PLATFORM) return
+      const fileName = 'mailx-push.js'
+      this.emitFile({ type: 'asset', fileName, source: readFileSync(resolve(configDirectory, fileName)) })
+    },
+  }],
   define: { __APP_VERSION__: JSON.stringify(appVersion) },
   server: {
     // Prepare this lazy module on dev-server startup, before the first composer

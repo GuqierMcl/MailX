@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setActiveCsrfToken, subscribeWebSessionExpired } from '@/features/web-auth/auth-api'
 import { HOST_EVENTS } from './mailx-client'
-import { createHttpClient, SseHub, subscribeWebInitialOpen, type SseHubOptions } from './http-client'
+import { createHttpClient, SseHub, subscribeWebInitialOpen, subscribeWebNewMail, subscribeWebNotice, type SseHubOptions } from './http-client'
 
 class FakeEventSource {
   static CONNECTING = 0
@@ -477,6 +477,30 @@ describe('SseHub', () => {
     FakeEventSource.instances[1].emit('open')
     expect(resyncs).toHaveLength(1)
     stopResync()
+  })
+
+  it('isolates managed notices from the legacy new-mail subscription', () => {
+    const client = createHttpClient()
+    const received = vi.fn()
+    const stop = subscribeWebNewMail(client, received)
+    const notice = vi.fn()
+    const stopNotices = subscribeWebNotice(client, notice)
+    const source = FakeEventSource.instances[0]
+    source.emit('mailx-notice', messageEvent('{'))
+    for (const decision of ['push', 'countOnly', 'silent']) {
+      source.emit('mailx-notice', messageEvent(JSON.stringify({ version: 1, decision })))
+    }
+    source.emit('resync')
+    expect(received).not.toHaveBeenCalled()
+
+    // Extra envelope fields cannot suppress a preview in older pages.
+    const payload = { accountId: 'a', accountName: 'Test', count: 1, messages: [] }
+    const frame = { event: 'mailx://new-mail', payload, decision: 'silent' }
+    source.emit('mailx-state', messageEvent(JSON.stringify(frame)))
+    expect(received).toHaveBeenCalledExactlyOnceWith(payload)
+    expect(notice.mock.calls).toEqual(['push', 'countOnly', 'silent'].map(decision => [{ version: 1, decision }]))
+    stopNotices?.()
+    stop()
   })
 
   it('still forwards state frames and drops a pending reconnect when everyone unsubscribes', () => {

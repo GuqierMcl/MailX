@@ -193,8 +193,8 @@ export function SettingsSegmentedControl<T extends string>({
   onChange,
 }: {
   ariaLabel: string
-  value: T
-  options: readonly { value: T; label: string }[]
+  value: T | null
+  options: readonly { value: T; label: string; disabled?: boolean }[]
   disabled?: boolean
   onChange: (value: T) => void
 }) {
@@ -210,7 +210,8 @@ export function SettingsSegmentedControl<T extends string>({
         <Radio.Root
           key={option.value}
           value={option.value}
-          className="inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-background data-checked:text-foreground data-checked:shadow-xs"
+          disabled={option.disabled}
+          className={`inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-background data-checked:text-foreground data-checked:shadow-xs${option.disabled && !disabled ? ' opacity-50' : ''}`}
         >
           {option.label}
         </Radio.Root>

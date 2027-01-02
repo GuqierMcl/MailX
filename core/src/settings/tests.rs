@@ -36,9 +36,107 @@ fn missing_file_yields_defaults_without_creating_anything() {
 
     let snapshot = store.get().unwrap();
     assert_eq!(snapshot.settings, AppSettings::default());
+    assert_eq!(
+        store.notification_recovery(),
+        NotificationRecovery::Delivery
+    );
     assert!(!snapshot.stored);
     assert!(!snapshot.recovered);
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn notification_recovery_distinguishes_expanded_delivery_from_preview_and_cosmetic_repairs() {
+    use NotificationRecovery::*;
+    use serde_json::json;
+
+    let directory = TempDir::new().unwrap();
+    let open = |section: serde_json::Value| {
+        let raw = json!({"version":1,"settings":{"notifications":section}});
+        fs::write(directory.path().join(SETTINGS_FILE_NAME), raw.to_string()).unwrap();
+        SettingsStore::open(directory.path()).unwrap()
+    };
+    let valid = serde_json::to_value(NotificationSettings::default()).unwrap();
+    assert_eq!(open(valid.clone()).notification_recovery(), Intact);
+    assert_eq!(open(json!(null)).notification_recovery(), Delivery);
+    for (key, invalid, expected) in [
+        ("enabled", json!(1), Delivery),
+        ("scope", json!("unknown"), Delivery),
+        ("mutedSenders", json!([123]), Delivery),
+        ("mutedSenders", json!(["bad"]), Delivery),
+        ("mutedAccounts", json!([""]), Delivery),
+        ("mutedAccounts", json!(false), Delivery),
+        ("showPreview", json!("false"), Preview),
+        ("sound", json!(42), Intact),
+        ("trayFlash", json!(42), Intact),
+    ] {
+        let mut section = valid.clone();
+        section[key] = invalid;
+        let store = open(section.clone());
+        assert!(!store.get().unwrap().recovered);
+        assert_eq!(store.notification_recovery(), expected, "invalid {key}");
+        section.as_object_mut().unwrap().remove(key);
+        assert_eq!(
+            open(section).notification_recovery(),
+            expected,
+            "missing {key}"
+        );
+    }
+    let mut legacy = valid;
+    legacy["priorityOnly"] = json!(true);
+    legacy.as_object_mut().unwrap().remove("scope");
+    let store = open(legacy);
+    assert_eq!(store.notification_recovery(), Intact);
+    assert_eq!(
+        store
+            .get()
+            .unwrap()
+            .settings
+            .notifications
+            .effective_scope(),
+        NotificationScope::PriorityOnly
+    );
+}
+
+#[test]
+fn notification_snapshot_tracks_only_committed_rule_changes_without_waiting_for_writes() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let initial = store.notification_settings();
+    {
+        let _writer = store.state.lock().unwrap();
+        assert_eq!(store.notification_settings(), initial);
+    }
+    store
+        .patch(SettingsPatch {
+            notifications: Some(NotificationSettings {
+                show_preview: false,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let hidden = store.notification_settings();
+    assert_eq!(hidden.0, initial.0 + 1);
+    assert!(!hidden.1.show_preview);
+    let before = store.get().unwrap().revision;
+    store.update_assistant(|_| Ok(())).unwrap();
+    assert_eq!(store.get().unwrap().revision, before + 1);
+    assert_eq!(store.notification_settings(), hidden);
+    store
+        .apply_synced_settings(false, None, |s| {
+            s.notifications.muted_accounts = vec!["a".into()];
+            s.notifications.show_preview = true;
+        })
+        .unwrap();
+    let (revision, prefs) = store.notification_settings();
+    assert_eq!(revision, hidden.0 + 1);
+    assert_eq!(prefs.muted_accounts, ["a"]);
+    assert!(!prefs.show_preview);
+    store
+        .apply_synced_settings(false, None, |s| s.notifications.muted_accounts.clear())
+        .unwrap();
+    assert_eq!(store.notification_settings(), (revision + 1, hidden.1));
 }
 
 #[test]

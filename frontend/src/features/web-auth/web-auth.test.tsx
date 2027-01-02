@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useEffect } from 'react'
 import userEvent from '@testing-library/user-event'
-import { render, screen, waitFor } from '@/test/render'
+import { fireEvent, render, screen, waitFor } from '@/test/render'
+import { watchPushClicks } from '@/features/notifications/web-push-notices'
 import { createHttpClient } from '@/lib/http-client'
 import { errorText } from '@/i18n/errors'
 import {
@@ -16,6 +18,13 @@ import { WebAuthGate } from './web-auth-gate'
 
 const instanceId = '11223344-5566-4788-9900-aabbccddeeff'
 const owner = { email: 'alice@example.com', displayName: 'Alice', totpEnabled: false }
+const displayId = '8ae75605-add1-4207-b60d-627b98de0420'
+
+function PushClicks() {
+  useEffect(() => watchPushClicks(createHttpClient(), 'token'), [])
+  return <div>workbench</div>
+}
+
 describe('HttpMailxClient and WebAuthGate', () => {
   afterEach(() => {
     applySessionMetadata(null)
@@ -281,6 +290,69 @@ describe('HttpMailxClient and WebAuthGate', () => {
     expect(assignMock).toHaveBeenCalledWith(
       '/api/v1/auth/oidc/login?return_to=%2Foauth%2Fauthorize%3Fclient_id%3Ddemo-client%26redirect_uri%3Dhttps%253A%252F%252Fapp.example%252Fcb',
     )
+  })
+
+  it.each([displayId, 'inbox', 'copy.' + displayId])('carries only a one-shot inbox intent across OIDC for %s', async target => {
+    const assign = vi.fn()
+    history.replaceState(null, '', '/#mailx-push=' + target)
+    vi.stubGlobal('location', { ...location, assign })
+    const anonymous = { authenticated: false, oidcEnabled: true, setupRequired: false, csrfToken: null }
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true, data: anonymous })))
+    const gate = <WebAuthGate>{() => <PushClicks />}</WebAuthGate>
+    const login = render(gate)
+    const signIn = await screen.findByRole('button', { name: /OIDC/ })
+    const writes = vi.spyOn(Storage.prototype, 'setItem')
+    fireEvent.click(signIn)
+    expect(assign).toHaveBeenCalledExactlyOnceWith('/api/v1/auth/oidc/login')
+    expect(writes.mock.calls).toEqual([['mailx.web-push.pending-inbox', '1']])
+    expect(writes.mock.contexts[0]).toBe(sessionStorage)
+    login.unmount()
+    vi.unstubAllGlobals()
+    expect(location.hash).toBe('')
+
+    const signedIn = { ...anonymous, authenticated: true, loginMethod: 'oidc', owner, instanceId, csrfToken: 'token' }
+    const fetch = vi.fn(async () => Response.json({ ok: true, data: signedIn }))
+    vi.stubGlobal('fetch', fetch)
+    const open = vi.fn()
+    const off = createHttpClient().onNotificationOpen(open)
+    try {
+      const first = render(gate)
+      await waitFor(() => expect(open).toHaveBeenCalledExactlyOnceWith({ accountId: '', emailId: null }))
+      first.unmount()
+      render(gate)
+      await screen.findByText('workbench')
+      expect(open).toHaveBeenCalledOnce()
+      expect(fetch).toHaveBeenCalledTimes(2)
+    } finally {
+      off()
+    }
+  })
+
+  it('keeps the display ID through local sign-in and resolves it only in the authenticated workbench', async () => {
+    history.replaceState(null, '', '/#mailx-push=' + displayId)
+    const fetch = vi.fn<typeof window.fetch>()
+      .mockResolvedValueOnce(Response.json({ ok: true, data: { authenticated: false, oidcEnabled: true } }))
+      .mockResolvedValueOnce(Response.json({ ok: true, data: {
+        authenticated: true, loginMethod: 'local', owner, instanceId, csrfToken: 'token',
+      } }))
+      .mockResolvedValueOnce(Response.json({ ok: true, data: { accountId: 'account', emailId: 'mail' } }))
+    vi.stubGlobal('fetch', fetch)
+    const open = vi.fn()
+    const off = createHttpClient().onNotificationOpen(open)
+    try {
+      render(<WebAuthGate>{() => <PushClicks />}</WebAuthGate>)
+      fireEvent.change(await screen.findByPlaceholderText(/邮箱|Email/i), { target: { value: owner.email } })
+      fireEvent.change(screen.getByPlaceholderText(/密码|Password/i), { target: { value: 'test password' } })
+      expect(location.hash).toBe('#mailx-push=' + displayId)
+      expect(open).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: /使用本地账号登录|Sign in locally/i }))
+      await waitFor(() => expect(open).toHaveBeenCalledExactlyOnceWith({ accountId: 'account', emailId: 'mail' }))
+      expect(location.hash).toBe('')
+      expect(fetch).toHaveBeenLastCalledWith('/api/v1/rpc/instance_resolve_web_push_click',
+        expect.objectContaining({ body: JSON.stringify({ displayId }) }))
+    } finally {
+      off()
+    }
   })
 
   it('creates, displays one-time secret for, lists, and revokes self-service MCP OAuth clients', async () => {

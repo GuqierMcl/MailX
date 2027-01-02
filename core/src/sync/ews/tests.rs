@@ -647,6 +647,84 @@ async fn enumerate_filtered_skips_non_mail_items_and_degrades_on_server_rejectio
 }
 
 #[tokio::test]
+async fn ews_announces_only_the_verified_incremental_message() {
+    let f = fixture_with_ews(Some("https://synthetic.invalid/EWS/Exchange.asmx"));
+    let account = f.service.get(&f.target.account_id).unwrap();
+    let service = Arc::new(std::sync::Mutex::new(f.service));
+    let arrivals = Arc::new(manager::ArrivalCapture::default());
+    let shared = Shared::test_shared(&service, arrivals.clone());
+    shared.test_init_account(&account.id, &account.mailbox_source_id);
+    let token = WorkerToken::test_token(
+        account.id,
+        account.mailbox_source_id,
+        crate::accounts::backend::MailBackend::Ews,
+        account.revision,
+    );
+    let (stream, peer) = tokio::io::duplex(16 * 1024);
+    let server = tokio::spawn(async move {
+        let mut peer = tokio::io::BufReader::new(peer);
+        let now = Utc::now().to_rfc3339();
+        let mut window = String::new();
+        for id in [Some("history"), Some("increment"), None] {
+            assert!(soap_request(&mut peer).await.contains("FindItem"));
+            if let Some(id) = id {
+                window.push_str(&format!(
+                    r#"<t:Message><t:ItemId Id="{id}" ChangeKey="k1"/><t:Subject>{id}</t:Subject><t:DateTimeReceived>{now}</t:DateTimeReceived><t:IsRead>false</t:IsRead></t:Message>"#
+                ));
+            }
+            soap_reply(
+                &mut peer,
+                "FindItem",
+                &format!(r#"<m:RootFolder IncludesLastItemInRange="true"><t:Items>{window}</t:Items></m:RootFolder>"#),
+            ).await;
+            if let Some(id) = id {
+                assert!(soap_request(&mut peer).await.contains("GetItem"));
+                soap_reply(
+                    &mut peer,
+                    "GetItem",
+                    &format!(r#"<m:Items><t:Message><t:ItemId Id="{id}"/><t:ToRecipients><t:Mailbox><t:EmailAddress>owner@example.test</t:EmailAddress></t:Mailbox></t:ToRecipients></t:Message></m:Items>"#),
+                ).await;
+            }
+        }
+    });
+    let mut client = EwsClient::test_stream(Box::new(stream)).await;
+    let mut memory = FolderMemory::new();
+    for expected in [0, 1, 1] {
+        let mut round = FolderRound::default();
+        sync_folder(
+            &shared,
+            &token,
+            &mut client,
+            &f.target.folder_id,
+            "remote-inbox",
+            None,
+            &mut memory,
+            Reconcile::default(),
+            &mut round,
+        )
+        .await
+        .unwrap();
+        shared
+            .announce(
+                &token,
+                &f.target.folder_id,
+                round.stored,
+                round.arrivals,
+                round.rule_effects.notifications,
+            )
+            .await;
+        assert_eq!(arrivals.batches.lock().unwrap().len(), expected);
+    }
+    server.await.unwrap();
+    let batches = arrivals.batches.lock().unwrap();
+    let (mail, source, verified) = &batches[0];
+    assert_eq!(source, &token.source);
+    assert!(*verified);
+    assert_eq!(mail.count, 1);
+    assert_eq!(mail.messages[0].subject, "increment");
+}
+
+#[tokio::test]
 async fn ews_sync_folder_calibrates_ghost_unread_reuses_memory_and_converges_historical_flags() {
     use std::sync::Mutex;
 

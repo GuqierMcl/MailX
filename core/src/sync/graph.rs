@@ -209,7 +209,7 @@ async fn round(
                 &folder_id,
                 round.stored,
                 round.arrivals,
-                round.rule_effects.suppress_notification_ids,
+                round.rule_effects.notifications,
             )
             .await;
         match result {
@@ -1058,7 +1058,6 @@ pub(crate) async fn fetch_mime_bounded(
 mod tests {
     use super::*;
     use crate::{
-        events::{CoreEvent, NewMail},
         graph::tests::{MockReply, create_test_graph_account, spawn_mock_graph},
         mail::{
             EmailListQuery, MailRuleActions, MailRuleCondition, MailRuleMatchMode, MailRuleTextOp,
@@ -1096,7 +1095,7 @@ mod tests {
         service: Arc<Mutex<AccountService>>,
         shared: Arc<Shared>,
         token: WorkerToken,
-        new_mail: Arc<Mutex<Vec<NewMail>>>,
+        arrivals: Arc<manager::ArrivalCapture>,
     }
 
     fn build_fixture(base: &url::Url) -> GraphFixture {
@@ -1105,16 +1104,8 @@ mod tests {
             AccountService::open(dir.path(), Arc::new(MemorySecrets::default())).unwrap();
         let account = create_test_graph_account(&mut service, base);
         let service = Arc::new(Mutex::new(service));
-        let new_mail = Arc::new(Mutex::new(Vec::new()));
-        let arrived = new_mail.clone();
-        let shared = Shared::test_shared(
-            &service,
-            Arc::new(move |event: &CoreEvent| {
-                if let CoreEvent::NewMail(mail) = event {
-                    arrived.lock().unwrap().push(mail.clone());
-                }
-            }),
-        );
+        let arrivals = Arc::new(manager::ArrivalCapture::default());
+        let shared = Shared::test_shared(&service, arrivals.clone());
         let token = WorkerToken::test_token(
             account.id.clone(),
             account.mailbox_source_id.clone(),
@@ -1127,7 +1118,7 @@ mod tests {
             service,
             shared,
             token,
-            new_mail,
+            arrivals,
         }
     }
 
@@ -1384,10 +1375,18 @@ mod tests {
                     MockReply::json(200, json!({ "unreadItemCount": unread, "totalItemCount": 3 }))
                 }
                 ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-inbox/messages/delta?") && p.contains("dt-init") => {
+                    let mut changes = Vec::new();
+                    if step == 4 {
+                        changes.push(json!({
+                            "id": "m-arrival", "changeKey": "ck-new", "subject": "New arrival",
+                            "from": { "emailAddress": { "address": "sender@example.test" } },
+                            "receivedDateTime": Utc::now().to_rfc3339(), "isRead": false
+                        }));
+                    }
                     MockReply::json(
                         200,
                         json!({
-                            "value": [],
+                            "value": changes,
                             "@odata.deltaLink": format!("{base}/me/mailFolders/f-inbox/messages/delta?$deltatoken=dt-init")
                         }),
                     )
@@ -1527,7 +1526,7 @@ mod tests {
         .await;
         assert!(matches!(outcome, Outcome::Synced));
         assert!(
-            f.new_mail.lock().unwrap().is_empty(),
+            f.arrivals.batches.lock().unwrap().is_empty(),
             "out-of-window historical unread must never emit NewMail notifications"
         );
 
@@ -1656,6 +1655,29 @@ mod tests {
             memory.take_remote_counts(&inbox_id).is_none(),
             "pending unread writeback must not poison FolderMemory with pre-writeback counts"
         );
+
+        // Replay the same delta. Only its first insertion is a new arrival.
+        phase.store(4, Ordering::SeqCst);
+        for _ in 0..2 {
+            let outcome = sync_once(
+                &f.shared,
+                &f.token,
+                &mut last_refresh,
+                &mut memory,
+                Reconcile::default(),
+                None,
+                &HashSet::new(),
+            )
+            .await;
+            assert!(matches!(outcome, Outcome::Synced));
+        }
+        let batches = f.arrivals.batches.lock().unwrap();
+        assert_eq!(batches.len(), 1);
+        let (mail, source, verified) = &batches[0];
+        assert_eq!(source, &f.token.source);
+        assert!(*verified);
+        assert_eq!(mail.count, 1);
+        assert_eq!(mail.messages[0].subject, "New arrival");
     }
     #[test]
     fn graph_changed_metadata_without_a_change_key_retires_old_bytes() {

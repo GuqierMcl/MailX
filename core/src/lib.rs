@@ -145,8 +145,8 @@ pub use e2ee_sync::model::{
 pub use error::{ApiFailure, ApiResult, ApiSuccess, AppError, ErrorCode};
 pub use events::{
     BodyDownloadProgress, CoreEvent, EmailPreviewItem, EmailPreviews, EventSink, Events,
-    MailChangeSource, MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, RemindersDue,
-    SentCopiesChanged, SnoozeDue, SnoozeDueItem,
+    MailChangeSource, MailStateChangeKind, MailStateChanged, NewMail, NewMailEvidence,
+    NewMailMessage, RemindersDue, SentCopiesChanged, SnoozeDue, SnoozeDueItem,
 };
 pub use fonts::SystemFont;
 pub use identities::{
@@ -163,6 +163,7 @@ pub use mail::*;
 pub use net::certificate::{CertificateDetails, CertificateProblem};
 pub use net::images::ImageFetchError;
 pub use net::install_platform_tls_root_certs;
+pub use net::notifications::{NotificationRoute, connect_notification};
 pub use net::probe::{
     DetectedSystemProxy, NetworkProxySecretScope, NetworkProxyTestPassword, NetworkRouteTestInput,
     NetworkRouteTestResult, NetworkTestFailureKind, NetworkTestStepId, NetworkTestStepResult,
@@ -195,13 +196,13 @@ pub use settings::{
     LayoutSettings, LayoutSettingsPatch, ListDensity, MAIL_FONT_SIZE_DEFAULT, MAIL_FONT_SIZE_MAX,
     MAIL_FONT_SIZE_MIN, MAX_MCP_MAX_CONNECTIONS, MAX_MUTED_SENDERS, MIN_MCP_MAX_CONNECTIONS,
     MailProfile, MailSettings, MailTheme, MailboxLabel, McpSettings, NETWORK_PROXY_PASSWORD_SECRET,
-    NetworkSettings, NotificationAction, NotificationScope, NotificationSettings,
-    NotificationSound, NowAmbientMode, NowArrangement, NowSettings, OfflineWindow, PreviewLines,
-    ProfilesSettings, ProfilesSettingsPatch, QuoteFoldMode, ReadingMode, RemoteImagePolicy,
-    SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch, SettingsSnapshot,
-    SettingsStore, SidebarFolderStyle, SidebarMotion, SidebarSettings, StartupView,
-    SubjectChangeThreading, SwipeAction, SyncInterval, SyncWindow, TagIndicatorStyle, ThemeMode,
-    ThreadExpand, ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle,
+    NetworkSettings, NotificationAction, NotificationRecovery, NotificationScope,
+    NotificationSettings, NotificationSound, NowAmbientMode, NowArrangement, NowSettings,
+    OfflineWindow, PreviewLines, ProfilesSettings, ProfilesSettingsPatch, QuoteFoldMode,
+    ReadingMode, RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch,
+    SettingsSnapshot, SettingsStore, SidebarFolderStyle, SidebarMotion, SidebarSettings,
+    StartupView, SubjectChangeThreading, SwipeAction, SyncInterval, SyncWindow, TagIndicatorStyle,
+    ThemeMode, ThreadExpand, ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle,
     TranslationProviderId, TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };
 pub use startup::{StartupMigrationStatus, StartupStatus};

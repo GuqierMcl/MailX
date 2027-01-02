@@ -170,6 +170,8 @@ docker compose up -d
 | --- | --- | --- |
 | 邮件、草稿与附件 | 本地数据库与文件（缓存本身未加密） | 无 MailX 账号、云端中转或遥测收集 |
 | 密码与 API 密钥 | 系统钥匙串（Keychain / 凭据管理器 / Secret Service） | 应用内不会再次明文显示 |
+| 自托管外部通知 | Webhook、飞书群机器人、Bark、ntfy、Telegram Bot 和企业微信群机器人可接收新信数量和固定文案。Webhook 另含事件类型和随机投递标识 | 默认关闭，选择邮箱后逐个启用目标。测试发送固定样例。关页或退出后仍可自动投递。跟随应用默认代理 |
+| 自托管浏览器推送 | 浏览器推送服务接收签名请求，数量、提醒类型和随机标识经加密传输。服务能看到出口地址、时间和请求大小，并得知工作台的 HTTPS 主站地址 | 按会话和邮箱授权。可选的验证码邮件提示可能需要读取原文，锁屏展示可能暴露登录活动 |
 | 邮箱连接与更新检查 | 你的邮件服务器（含 Outlook / Microsoft 365 直连的微软登录 `login.microsoftonline.com` 与 Microsoft Graph `graph.microsoft.com` HTTPS 接口、选择 Microsoft 365 中国版（世纪互联）时直连的 `login.partner.microsoftonline.cn`、`microsoftgraph.chinacloudapi.cn`、`partner.outlook.cn` 与 `smtp.partner.outlook.cn` 官方接口、桌面端使用自建客户端登录 Gmail 时直连的 Google OAuth `accounts.google.com` / `oauth2.googleapis.com` HTTPS 接口，以及同步、发信、按需阅读（含指向或阅读邮件时提前建立连接）与桌面端和自托管网页版可选的近期收件箱提前下载）；GitHub（默认）或 CNB 镜像（启动时与每小时检查更新，所选源不可用时自动回退另一源；以及在网络或同步与备份设置手动点击连通性测试时向 GitHub 发起握手检查）；自托管时服务端进程还会检查 GitHub（默认）或 CNB 以提示新版本，只提示不下载（默认开启，可在「设置 → 服务端」关闭） | 支持应用默认与单账号 / 单功能 SOCKS5/HTTP 代理（失败直接停止不回退直连）；提前下载与自动下载更新均可关闭，更新源可在关于页切换，实例主人可在服务端设置中关闭更新检查 |
 | 远程图片与发件人头像 | 对应图片服务；头像查询向 Gravatar 发送发件人地址哈希，向 DuckDuckGo 或 Google 发送非个人邮箱发件人域名 | 远程图片默认先询问；头像查询默认开启，可在设置中关闭 |
 | 在线查找 OpenPGP 公钥 | 该地址所属的邮件域名与 keys.openpgp.org（发送所查地址） | 仅在你搜索时；使用所选账号的代理 |

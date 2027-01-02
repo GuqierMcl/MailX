@@ -4379,7 +4379,6 @@ fn apply_remote_winners_inner(
             record_kinds::MAIL_CATEGORY => {
                 if env.deleted {
                     service.storage_mut().delete_synced_mail_category(&env.id)?;
-                    report.applied_records += 1;
                 } else {
                     let mut cat: crate::storage::categories::SyncedMailCategoryPayload =
                         serde_json::from_slice(plain)
@@ -4399,8 +4398,9 @@ fn apply_remote_winners_inner(
                     service
                         .storage_mut()
                         .apply_synced_mail_category(&cat, &now)?;
-                    report.applied_records += 1;
                 }
+                service.notify_synced_notification_rules_changed();
+                report.applied_records += 1;
             }
             record_kinds::MAIL_TAG => {
                 if env.deleted {
@@ -4497,6 +4497,7 @@ fn apply_remote_winners_inner(
                         );
                         if hashed == env.id {
                             service.storage().delete_synced_sender_rule(&rule.address)?;
+                            service.notify_synced_notification_rules_changed();
                         }
                     }
                     report.applied_records += 1;
@@ -4504,12 +4505,14 @@ fn apply_remote_winners_inner(
                     let rule: SyncedSenderRulePayload = serde_json::from_slice(plain)
                         .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
                     service.storage().apply_synced_sender_rule(&rule, &now)?;
+                    service.notify_synced_notification_rules_changed();
                     report.applied_records += 1;
                 }
             }
             record_kinds::MAIL_RULE => {
                 if env.deleted {
                     service.storage().delete_synced_mail_rule(&env.id)?;
+                    service.notify_synced_notification_rules_changed();
                     report.applied_records += 1;
                 } else {
                     let mut rule: SyncedMailRulePayload = serde_json::from_slice(plain)
@@ -4520,7 +4523,10 @@ fn apply_remote_winners_inner(
                         rule.account_id = Some(mapped.clone());
                     }
                     match service.storage_mut().apply_synced_mail_rule(&rule) {
-                        Ok(()) => report.applied_records += 1,
+                        Ok(()) => {
+                            service.notify_synced_notification_rules_changed();
+                            report.applied_records += 1;
+                        }
                         Err(e) if e.code == ErrorCode::NotFound => {
                             service
                                 .storage()

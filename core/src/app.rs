@@ -374,6 +374,7 @@ impl MailxCore {
             on_migration_progress,
         )?;
         service.set_diagnostics(diagnostics.clone());
+        service.set_sync_events(&events);
         // Recovering malformed settings can rename files. Only do this after
         // the profile has been checked and locked.
         let report_stage = |stage: crate::diagnostics::StartupFailureStage, err: &AppError| {
@@ -753,6 +754,14 @@ impl MailxCore {
     ) -> Result<crate::net::NetRoute, AppError> {
         self.read_accounts()?
             .resolve_default_net_route_app(for_images)
+    }
+
+    /// The route for one server notification attempt. Run off the async runtime
+    /// and resolve again for every retry. A proxy password that is configured
+    /// but missing fails here instead of connecting unauthenticated.
+    pub fn notification_route(&self) -> Result<crate::NotificationRoute, AppError> {
+        self.resolve_default_net_route(false)
+            .map(crate::NotificationRoute::new)
     }
 
     /// Updates the global default route and immediately restarts workers for

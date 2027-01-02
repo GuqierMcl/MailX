@@ -101,6 +101,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
   const exportSearch = useExportSearch(webTransport && !!target)
   const searchEntries = useMemo(() => SETTINGS_SEARCH_ENTRIES.filter((entry) => {
     if (entry.id.startsWith('server.exports')) return exportSearch
+    if (entry.id === 'server.notifications' || entry.id === 'notifications.webPush') return webTransport && !!webSession
     if (entry.section === 'webAccount' || entry.section === 'server') return Boolean(webSession)
     if (entry.section === 'diagnostics') return supports('diagnosticLogs')
     if (entry.capability && !supports(entry.capability)) return false
@@ -375,6 +376,10 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
                 {section === 'notifications' && (
                   <NotificationsPane
                     client={client}
+                    onManageTargets={webTransport && webSession ? () => {
+                      selectSection('server')
+                      setAnchorJump({ anchor: 'server.notifications', nonce: 1 })
+                    } : undefined}
                     onManageMutedSenders={() => openContactsTab('muted')}
                   />
                 )}

@@ -25,6 +25,7 @@ pub mod instance_runtime;
 mod lifecycle;
 pub(crate) mod mcp_http;
 pub(crate) mod mcp_oauth_http;
+mod notifications;
 pub(crate) mod secret_store;
 pub mod state;
 #[cfg(test)]

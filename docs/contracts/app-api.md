@@ -490,6 +490,58 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 | `instance_confirm_oidc` | `{revision, id}` | 发起绑定的本地会话在主站确认已验证的候选身份，返回最新快照 |
 | `instance_cancel_oidc` | `{revision, id}` | 原会话取消候选并保留正式绑定 |
 | `instance_unbind_oidc` | `{revision, proof}` | 本地会话复验后解除绑定，清除客户端密钥与 OIDC 会话 |
+| `instance_list_notification_targets` | `{}` | 返回 `{targets, available}`。目标含独立修订号、名称、状态、暂停原因、脱敏目的地、固定模板、来源、最近结果和丢弃数。核心故障时可读配置，动态状态不可用 |
+| `instance_save_notification_target` | `{id?, revision?, name, sources, destination, template, confirmHttp, proof}` | 新建或更新后返回 `{id, revision}`。变更后转停用，暂停中的目标保留暂停。原样保存保留状态与版本 |
+| `instance_enable_notification_target` | `{id, revision, proof}` | 核验来源后启用，后续新信才可投递 |
+| `instance_disable_notification_target` | `{id, revision}` | 停用并取消待发项。传输中的请求可能完成 |
+| `instance_reconfirm_notification_target` | `{id, revision, proof}` | 复核暂停目标后转停用，启用需单独操作 |
+| `instance_delete_notification_target` | `{id, revision, proof}` | 同事务删除目标、来源与加密配置 |
+| `instance_test_notification_target` | `{id, revision, proof}` | 校验已保存的启用或停用目标，以固定样例调度一次测试，返回 `{result}`。只有 `accepted` 表示接收端已接受 |
+
+外部通知使用独立的目标版本，过期写入返回 HTTP 409 和 `revision_conflict`。来源为 `{accountId, mailboxSourceId}` 数组，重建邮箱后需重新选择。模板 `{title,text}` 只替换 `{{count}}`。Webhook 的 `destination` 为 `{kind:"webhook", url, token}`。地址与凭据使用 `{action:"keep"}`、`{action:"replace",value}` 或可选字段的 `{action:"clear"}`。更换地址时需重新提供凭据或清除。HTTP 目的地需明确确认，普通启停沿用已验证的确认。目标与凭据仅保存在实例认证库。
+
+Webhook 向保存的地址发送 `POST`，使用 `Content-Type: application/json`。配置令牌时附加 `Authorization: Bearer <token>`。请求体只含以下五个字段。
+
+```json
+{
+  "event": "newMail",
+  "deliveryId": "446db263-7a67-42de-a157-eaffb1a29991",
+  "title": "MailX",
+  "text": "收到 3 封新邮件",
+  "count": 3
+}
+```
+
+`event` 为 `newMail` 或 `test`。自动通知的 `count` 是本次投递的合格邮件数，范围为 1 到 500。测试固定为 2，标题前增加 `[Test] `。接收端应按 `deliveryId` 去重，处理后返回完整的 HTTP 2xx 响应，建议使用空正文的 204。MailX 不跟随重定向。每个目标的每次投递单独生成 UUID，同次自动重试沿用原 ID 和内容。仅在确定尚未发出或明确限流时重试，含首次最多三次，截止时间为到达后五分钟。响应超时、断开或服务端错误等结果未知的请求不自动重发。测试仅尝试一次。
+
+机器人和单设备目标沿用上述密文字段编辑协议。飞书为 `{kind:"feishu",url,signingKey}`，企业微信为 `{kind:"wecom",url}`，Telegram 为 `{kind:"telegram",token,chatId}`（十进制字符串），Bark 为 `{kind:"bark",url,deviceKey}`。更换聊天或网关时重新提供凭据。测试与自动请求共享机器人限额。默认代理缺少密码时结果为 `proxyPassword`，出站策略不允许目标或自定义代理时为 `blocked`。平台返回的最短等待时间也约束后续批次和同一机器人的其他目标，等待不会延长投递期限。平台业务回执由对应适配器判定，聊天不匹配或回执不完整时结果为未知。
+
+ntfy 使用 `{kind:"ntfy",url,topic,token}`。更换服务时重新提供主题，更换服务或主题时重新提供或清除令牌。每个目标向服务根地址发布一次 JSON，响应的消息 ID、事件类型和主题共同确认接受。
+
+Bark 按标准 APNs 通知整包 4096 字节校验，ntfy 按服务默认 JSON 请求上限 8192 字节校验。两者均检查最大计数和测试标记，超过上限时返回 `validation`，字段分别为 `barkPayload` 和 `ntfyPayload`。启动检查发现超限的未暂停目标时，暂停原因记为 `payloadTooLarge`。仍可读取脱敏摘要并在原接收端沿用 `keep`，修正后重新确认再启用。
+
+浏览器推送命令均使用正式会话、当前主站来源和 CSRF。身份为 `{publicKey,keyVersion}`。绑定为 `{id,revision,origin,deviceLabel?,expiresAt,sources}`，截止时间取订阅和会话的较早值，单位为 Unix 毫秒。每个来源含 `accountId`、`mailboxSourceId`、`verificationMode` 和供旧页面读取的 `verificationHint`（启用识别时为真）。仅当前会话及入口可见来源的授权上限 `verificationGrant` 和绑定的端点摘要 `endpointHash`（SHA-256 十六进制）。
+
+模式和上限由低至高为 `off`、`hint`、`code`。写入的 `sources` 仅含邮箱与来源标识。登记、更新和改档都要核对来源。相同订阅材料下保留未替换的已选来源，新来源默认关闭。旧版登记的 `verificationHint` 最多授权提示。按供应商或整台设备操作时，页面一次提交明确的来源列表。改档是绑定版本上的原子操作，版本冲突返回 409，刷新后由用户决定是否重做。
+
+| 命令 | 请求与结果 |
+| --- | --- |
+| `instance_get_web_push` | 空对象，返回 `{identity,current,others,available}`。身份和当前绑定可为空 |
+| `instance_prepare_web_push` | 空对象，幂等准备签名身份并返回公钥和版本 |
+| `instance_register_web_push` | 提交 `{proof,sources,keyVersion,subscription:{endpoint,p256dh,auth},expirationTime?}`，更新带原 `id,revision`。公钥和订阅密钥采用无填充 base64url。返回绑定 |
+| `instance_set_web_push_verification_mode` | 提交 `{id,revision,endpointHash,sources,mode,workerVersion?,proof?,revoke?}`，返回本机绑定。提升上限时提交一次本地证明，`code` 要求活动 Worker 确认版本 2。普通降低保留上限，`off` 配 `revoke:true` 同时清除上限 |
+| `instance_reduce_web_push_verification_mode` | 提交 `{id,revision,sources,mode}`，仅对其他绑定执行。限 `hint` 和 `off`，每个来源的当前模式和上限分别取原值与请求值的较低者。返回更新的远端绑定 |
+| `instance_test_web_push` | 提交 `{id,revision,proof}`，仅测试当前浏览器，返回 `{result}`。推送服务拒绝签名时为 `pushIdentity` |
+| `instance_revoke_web_push` | 提交 `{id,revision}`，撤销指定绑定，返回空对象 |
+| `instance_ack_web_push_focus` | 提交 `{displayId}`，返回 `{accepted}`，聚焦静默窗口严格小于 500 毫秒 |
+| `instance_claim_web_notice` | 提交 `{displayId}`，首次合格领取返回 `{count}`，失效时数量为空 |
+| `instance_resolve_web_push_click` | 提交 `{displayId}`，返回 `{accountId,emailId}`，只有可见未读单封可定位，失效时两项均为空 |
+| `instance_prepare_web_push_copy` | 提交 `{displayId}`，可复制时返回 `{emailId,recognitionId}`。仅符合条件的 v2 通知等待投递回执时返回 `{emailId:null,recognitionId:null,pending:true,expiresAt}`，截止时间沿用原通知的 Unix 毫秒值。其他不可用状态只返回两个空标识。可重复检查，不消费操作 |
+| `instance_complete_web_push_copy` | 剪贴板写入成功后提交 `{displayId,recognitionId}`。服务端复验后一次性消费操作，返回 `VerificationCodeCopyOutcome`。已失效或重复确认返回 409 |
+
+已接管或无法确认的新信在对应 SSE 连接上仅发布 `mailx-notice`，载荷为 `{version:1,decision,displayId?}`。决策为 `push`、`countOnly` 或 `silent`。其他未覆盖的浏览器仍使用 `mailx-state`。普通推送的加密载荷为 `{version:1,kind,count,displayId}`，类型为 `newMail`、`verificationMail` 或 `test`。
+
+仅对已授权展示且命中唯一有效结果的单封，使用 `{version:2,kind:"verificationCode",count:1,displayId,code,expiresAt}`。码值为含数字的 4 至 8 位 ASCII 字母数字串，保留前导零。截止时间为 Unix 毫秒。Worker 拒绝字段或类型异常的消息，过期或剩余时间超过五分钟时只显示数量。通知操作、URL 和页面消息只携带动作和展示标识。
 
 `access` 包含 `publicOrigin`、`additionalOrigins`、`trustedProxies`。主站留空表示自动同源，此时额外来源为空。浏览器地址只接受 HTTP(S) 的协议、主机和可选端口。可信代理为 IP 或 CIDR 数组。`pendingAccess` 为 `null` 或 `{id, access, confirmationOrigin, expiresAt, remainingMs, canConfirm}`，截止时间使用 Unix 秒，`remainingMs` 表示服务端剩余的确认毫秒数。网页按单调时钟倒计时。`canConfirm` 和确认提交都要求完成本地登录的会话、目标入口、实际对端及协议符合候选设置。候选到期或重启后自动丢弃。
 
@@ -604,7 +656,7 @@ v9 为旧草稿增加可空 `body_html`；读取旧草稿时由核心把纯文�
 | `AssistantConversationsChanged(ConversationsChanged)` | 已保存的助手对话有变化（保存了一轮、删除、清除、账号移除带走了一些） | `mailx://assistant-conversations`，仅 main 窗口 |
 | `OfflineDownload(OfflineDownload)` | 按文件夹离线下载的节流进度快照（`accountId` 与该账号各文件夹的 `FolderOfflineStatus`：`done / total / failed / bytes / phase / pauseReason / failureReasons`） | `mailx://offline-download`，仅 main 窗口 |
 
-事件在核心的工作线程上发出，宿主必须很快返回，送不到可以丢：事件只是提示，真实数据始终以查询为准。以后加事件种类只需扩展枚举，宿主 `match` 未处理的分支即可，不改 `open` 的签名。服务器宿主可以实现另一个出口（例如把 `NewMail` 投递到 webhook），核心无需改动。
+事件在核心的工作线程上发出，宿主必须很快返回，送不到可以丢：事件只是提示，真实数据始终以查询为准。以后加事件种类只需扩展枚举，宿主 `match` 未处理的分支即可，不改 `open` 的签名。Server 在进程内接收新信候选，独立完成授权复核、排队和投递。
 
 ### 当前：宿主设置事件
 
@@ -1317,9 +1369,11 @@ type ConversationsChanged = { conversationId: string | null; change: "saved" | "
 
 ### 新邮件通知
 
-**判定在核心。** 头部同步每轮对每个文件夹记下此前见过的最大 UID；本轮新存入、UID 高于它的邮件才算“新到达”，再筛掉不在收件箱（`role = inbox`）、已读（例如已在手机上读过）、或收到时间早于 24 小时前（离线多日后补齐的）的邮件。以下情况一律不算新邮件：首次同步一个文件夹；UIDVALIDITY 变化导致整夹重建；补齐 30 天窗口内的旧邮件。首轮为空的收件箱完成之后，下一封到达的邮件可以通知。新邮件按“账号 × 同步轮次 × 文件夹”合并成一个 `NewMail { accountId, accountName, count, messages }`，`messages` 保留本轮全部到达邮件（发件人、主题、时间、邮件 id），供宿主从完整候选中识别验证码；普通摘要仍只列最新的 3 封发件人。已经入库的新邮件即使这一轮后面失败也会通知：游标已越过它们，以后不会再出现。
+宿主通过进程内回调 `EventSink::on_new_mail` 接收一次通知候选和本轮收信的 `NewMailEvidence`。默认实现发出一次原有的 `CoreEvent::NewMail`。邮箱来源取自同步任务，收信规则、分类静音或主列表查询回退时标记受影响邮件的判定不完整。启用规则时，同一账号和邮箱来源内按整理键跳过的已处理邮件没有本轮判定证据。整理键使用可信的服务商对象标识或本地记录标识，仅有相同的 `Message-ID` 不足以判定为同一封邮件。同步或恢复写入分类、发件人规则、收信规则后，通过进程内的 `EventSink::on_synced_notification_rules_changed` 通知 Server 作废之前的候选。回调在账号锁内执行，宿主不得重入核心，默认实现无操作。POP3 首轮可能在写入完成标记前发出宿主事件，该轮邮件也标记为不完整。依赖可靠判定的投递须逐封检查并复核来源。附加信息只在回调期间有效，桌面、移动和 SSE 使用原有载荷。独立的 `on_inbox_arrivals` 仍接收通知静音前的可见未读邮件。
 
-**设置也在核心，所有宿主一致。** `notifications` 设置节：`enabled`（默认开）、`showPreview`（默认开）、`whenFocused`（默认关）、`sound`（`system | chime | ding | droplet | bubble | marimba | sparkle | knock | chord | none`，默认 `system`）、`mutedAccounts`（账号 id 列表）、`trayFlash`（默认关，见下文“托盘图标闪烁”）。核心的 `NewMail::for_delivery(&settings)` 统一套用前三项中与内容相关的规则：总开关关闭或账号被静音时什么都不发；关闭预览时把 `messages` 清空，发出的内容里就不含发件人和主题，任何宿主（包括以后的 webhook）都不会泄露。桌面以当前 `effectiveLocale` 调用 `NewMail::summary_localized(locale)` 生成标题和正文：一封时保留发件人与主题，多封时生成当前语言的账号摘要；空主题、计数和摘要模板来自共享资源。`summary()` 保留默认中文的兼容入口。`mutedAccounts` 保存时去空白、排序、去重，含空项或控制字符返回 `validation`（`field` 为 `notifications.mutedAccounts`）；手工编辑出的非法列表加载时整体清空。
+**判定在核心。** IMAP 头部同步以每个文件夹此前见过的最大 UID 为界，只考虑本轮新存入且 UID 更高的邮件。首次同步、UIDVALIDITY 变化后的整夹重建和补齐历史邮件都不触发通知。IMAP、Graph 和 EWS 只保留最近 24 小时收到的未读收件箱邮件。POP3 的 Server 自动投递要求首次收信已完成，之后按增量收取的新邮件判断，不按邮件头时间额外过滤 24 小时以前的邮件。首轮为空的收件箱完成之后，下一封到达的邮件可以通知。新邮件按“账号 × 同步轮次 × 文件夹”合并成一个 `NewMail { accountId, accountName, count, messages }`，`messages` 保留本轮全部到达邮件（发件人、主题、时间、邮件 id），供宿主从完整候选中识别验证码；普通摘要仍只列最新的 3 封发件人。已经入库的新邮件即使这一轮后面失败也会通知：游标已越过它们，以后不会再出现。
+
+**设置也在核心，所有宿主一致。** `notifications` 设置节：`enabled`（默认开）、`showPreview`（默认开）、`whenFocused`（默认关）、`sound`（`system | chime | ding | droplet | bubble | marimba | sparkle | knock | chord | none`，默认 `system`）、`mutedAccounts`（账号 id 列表）、`trayFlash`（默认关，见下文“托盘图标闪烁”）。核心的 `NewMail::for_delivery(&settings)` 统一套用前三项中与内容相关的规则：总开关关闭或账号被静音时什么都不发；关闭预览时把 `messages` 清空，宿主只收到数量等摘要信息。Server 的外部通知模板始终只支持固定文字和数量，浏览器验证码提示还需单独授权。桌面以当前 `effectiveLocale` 调用 `NewMail::summary_localized(locale)` 生成标题和正文：一封时保留发件人与主题，多封时生成当前语言的账号摘要；空主题、计数和摘要模板来自共享资源。`summary()` 保留默认中文的兼容入口。`mutedAccounts` 保存时去空白、排序、去重，含空项或控制字符返回 `validation`（`field` 为 `notifications.mutedAccounts`）；手工编辑出的非法列表加载时整体清空。
 
 **桌面宿主。** Linux 使用 `tauri-plugin-notification`；macOS（打包 `.app` 且 macOS 11+）使用原生 `UNUserNotificationCenter`（`objc2-user-notifications`）统一发送全部通知，包括无按钮通知、单封新邮件快捷操作、到期提醒快捷操作以及验证码复制 / 撤销通知，并由 `UNUserNotificationCenterDelegate` 的 `willPresentNotification:` 控制前台展示与系统提示音；未打包的 macOS 开发二进制（`tauri dev`、`cargo test`）自动回退到 `tauri-plugin-notification` + `mac-notification-sys`（由 `desktop/src/notifications/foreground.m` 为旧 delegate 补上 `shouldPresentNotification:`）。Windows 使用 WinRT Toast 协议激活（原生路径失败时退回插件）。窗口可见、未最小化且处于焦点时，除非开启 `whenFocused`，否则不弹通知（未读数照常更新）。提示音：`system` 由系统通知自带的默认提示音播放；`chime / ding / droplet / bubble / marimba / sparkle / knock / chord` 是 MailX 自带的短音效，在本机合成（几个正弦音加包络，没有音频文件），通知本身静音，由应用经默认输出设备播放，两者不会同时响；`none` 静音。点击通知本体时窗口被带到前台，并向页面发 `mailx://notification-open`（`{ accountId, emailId | null }`）：只有一封邮件时在阅读区打开它（不改动列表所在的邮箱；当前页面没有阅读区时，例如“此刻”、草稿和发件箱，先切到统一收件箱），多封时切到该账号的收件箱。关闭预览时通知不指向具体邮件，测试通知也同步隐藏快捷操作按钮。
 

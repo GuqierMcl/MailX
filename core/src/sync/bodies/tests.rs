@@ -58,7 +58,7 @@ pub(crate) fn seed(
     (target, messages)
 }
 
-fn seed_folder(
+pub(crate) fn seed_folder(
     service: &mut AccountService,
     account: &Account,
     count: u32,
@@ -101,7 +101,7 @@ fn seed_folder(
     target
 }
 
-fn seed_messages(
+pub(crate) fn seed_messages(
     service: &mut AccountService,
     target: &SyncTarget,
     sizes: &[Option<u32>],

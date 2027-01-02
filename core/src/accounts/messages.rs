@@ -1486,22 +1486,10 @@ impl AccountService {
         now: chrono::DateTime<chrono::Utc>,
     ) -> crate::storage::rules::IncomingRuleEffects {
         let policy = self.archive_policy();
-        match self
+        let result = self
             .storage
-            .apply_incoming_rules_to_uids_with_policy(target, uids, now, &policy)
-        {
-            Ok(effects) => effects,
-            Err(err) => {
-                if let Some(sink) = self.storage.diagnostics.get() {
-                    sink(
-                        crate::diagnostics::DiagnosticEvent::MailRuleExecutionFailure {
-                            code: err.code,
-                        },
-                    );
-                }
-                crate::storage::rules::IncomingRuleEffects::default()
-            }
-        }
+            .apply_incoming_rules_to_uids_with_policy(target, uids, now, &policy);
+        self.incoming_rule_result(result)
     }
 
     pub(crate) fn apply_incoming_rules_to_message_ids(
@@ -1511,10 +1499,17 @@ impl AccountService {
         now: chrono::DateTime<chrono::Utc>,
     ) -> crate::storage::rules::IncomingRuleEffects {
         let policy = self.archive_policy();
-        match self
+        let result = self
             .storage
-            .apply_incoming_rules_to_message_ids_with_policy(account_id, message_ids, now, &policy)
-        {
+            .apply_incoming_rules_to_message_ids_with_policy(account_id, message_ids, now, &policy);
+        self.incoming_rule_result(result)
+    }
+
+    fn incoming_rule_result(
+        &self,
+        result: Result<crate::storage::rules::IncomingRuleEffects, AppError>,
+    ) -> crate::storage::rules::IncomingRuleEffects {
+        match result {
             Ok(effects) => effects,
             Err(err) => {
                 if let Some(sink) = self.storage.diagnostics.get() {
@@ -1524,7 +1519,9 @@ impl AccountService {
                         },
                     );
                 }
-                crate::storage::rules::IncomingRuleEffects::default()
+                let mut effects = crate::storage::rules::IncomingRuleEffects::default();
+                effects.notifications.incomplete = true;
+                effects
             }
         }
     }

@@ -10,10 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mailx_core::{
-    AiService, AppError, Assistant, BeginOAuthAccount, BeginOAuthReauthorization,
+    AiService, AppError, AppSettings, Assistant, BeginOAuthAccount, BeginOAuthReauthorization,
     ConfirmOAuthMailbox, CreateOAuthAccount, ErrorCode, MailxCore, OAuthSessionRequest,
-    RemoteImagePolicy, SenderIdentity, SettingsChanged, SettingsSnapshot, SettingsStore,
-    SignaturesState, TemplatesState,
+    RemoteImagePolicy, SenderIdentity, SettingsChanged, SettingsPatch, SettingsSnapshot,
+    SettingsStore, SignaturesState, TemplatesState,
 };
 use mailx_host_rpc::{
     BatchIdArgs, EmptyArgs, HostRpcContext, RpcScope, WriteArgs, parse_args, to_json,
@@ -51,6 +51,19 @@ impl HostRpcContext for ServerRpcContext<'_> {
         self.runtime.run_settings(op)
     }
 
+    fn patch_settings(
+        &self,
+        patch: SettingsPatch,
+    ) -> impl Future<Output = Result<(AppSettings, SettingsSnapshot), AppError>> + Send {
+        let notifications = self.runtime.notifications.clone();
+        self.runtime.run_settings(move |store| {
+            if patch.notifications.is_none() {
+                return store.patch_with_previous_settings(patch);
+            }
+            notifications.write_settings(store, |store| store.patch_with_previous_settings(patch))
+        })
+    }
+
     fn ai(&self) -> Result<Arc<AiService>, AppError> {
         Ok(Arc::clone(&self.runtime.ai))
     }
@@ -60,6 +73,7 @@ impl HostRpcContext for ServerRpcContext<'_> {
     }
 
     fn on_account_revoked(&self, account_id: &str) {
+        self.runtime.notifications.invalidate(account_id);
         self.runtime.body_store.revoke_account(account_id);
     }
 
@@ -68,6 +82,7 @@ impl HostRpcContext for ServerRpcContext<'_> {
     }
 
     fn on_settings_updated(&self, snapshot: &SettingsSnapshot) {
+        self.runtime.notifications.settings_changed();
         if let Ok(val) = serde_json::to_value(SettingsChanged {
             revision: snapshot.revision,
         }) {
@@ -194,6 +209,31 @@ struct AllowTrashArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReadHtmlArgs {
     read_html: bool,
+}
+
+// Both Web flows call this after the browser reports a successful clipboard write.
+pub(super) async fn complete_verification_copy(
+    runtime: &Arc<InstanceRuntime>,
+    email_id: String,
+    recognition_id: String,
+) -> Result<Value, AppError> {
+    let policy = runtime
+        .run_settings(|s| s.get())
+        .await
+        .map(|snap| mailx_core::VerificationCodeCopyPolicy {
+            mark_read_after_copy: snap.settings.mail.mark_verification_mail_read_after_copy,
+            trash_after_copy: snap.settings.mail.trash_verification_mail_after_copy,
+        })
+        .unwrap_or_default();
+    let outcome =
+        runtime
+            .run_blocking(move |c| {
+                c.copy_verification_code_with_options(&email_id, &recognition_id, policy, |_code| {
+                    Ok(())
+                })
+            })
+            .await?;
+    to_json(outcome)
 }
 
 #[derive(Deserialize)]
@@ -513,25 +553,7 @@ pub(crate) async fn dispatch(
         // --- Web Verification Code Copy & Undo ---
         "emails_copy_verification_code" => {
             let args: CopyVerificationArgs = parse_args(payload)?;
-            let policy = runtime
-                .run_settings(|s| s.get())
-                .await
-                .map(|snap| mailx_core::VerificationCodeCopyPolicy {
-                    mark_read_after_copy: snap.settings.mail.mark_verification_mail_read_after_copy,
-                    trash_after_copy: snap.settings.mail.trash_verification_mail_after_copy,
-                })
-                .unwrap_or_default();
-            let outcome = runtime
-                .run_blocking(move |c| {
-                    c.copy_verification_code_with_options(
-                        &args.email_id,
-                        &args.recognition_id,
-                        policy,
-                        |_code| Ok(()),
-                    )
-                })
-                .await?;
-            to_json(outcome)
+            complete_verification_copy(runtime, args.email_id, args.recognition_id).await
         }
         "emails_undo_verification_code_delete" => {
             let args: BatchIdArgs = parse_args(payload)?;

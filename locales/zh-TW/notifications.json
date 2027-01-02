@@ -37,5 +37,10 @@
   "actionFailedHint": "請在 MailX 中檢視郵件的目前狀態。",
   "actionUnavailable": "該操作已無法使用",
   "actionUnavailableHint": "郵件可能已變動，或此通知已過期。",
-  "test": "這是一則測試通知，新郵件會這樣提醒你。"
+  "test": "這是一則測試通知，新郵件會這樣提醒你。",
+  "pushCopyPrompt": "要複製通知中的驗證碼嗎？",
+  "pushCopyWaiting": "正在確認通知…",
+  "pushCopyTimeout": "通知確認逾時。",
+  "pushCopyRetry": "再試複製",
+  "pushCopyUnconfirmed": "驗證碼已複製，請在 MailX 中確認郵件的處理狀態。"
 }

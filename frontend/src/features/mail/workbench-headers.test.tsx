@@ -7,6 +7,7 @@ import type { AccountSyncState, DraftSummary, EmailDetail, EmailPage, EmailSumma
 import { exampleAccount, exampleEwsAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
 import { DEFAULT_APPEARANCE } from '@/lib/appearance'
+import * as hostEnv from '@/lib/host/env'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { MailxClientError } from '@/lib/mailx-client'
@@ -1389,6 +1390,118 @@ describe('clicked notifications', () => {
     expect(await screen.findByRole('heading', { name: '新到的周报' })).toBeInTheDocument()
     // The list is left where the user put it.
     expect(screen.getByRole('heading', { name: '已发送' })).toBeInTheDocument()
+  })
+
+  it.each([true, false])('keeps notification targets readable below the split minimum only on Web (web=%s)', async (web) => {
+    const host = vi.spyOn(hostEnv, 'webTransport', 'get').mockReturnValue(web)
+    const width = vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(590)
+    try {
+      const arrived = email('arrived', { subject: '窄窗通知' })
+      const { client, click } = withNotifications([arrived])
+      render(withTitleBar(<Workbench client={client} />))
+      await screen.findByRole('list', { name: '邮件列表' })
+      click({ accountId: account.id, emailId: arrived.id })
+      await screen.findByRole('heading', { name: arrived.subject })
+      const list = () => screen.queryByRole('list', { name: '邮件列表' })
+      if (web) {
+        expect(list()).toBeNull()
+        expect(screen.getByRole('button', { name: '返回邮件列表' })).toBeVisible()
+      } else {
+        expect(list()).toBeVisible()
+      }
+
+      width.mockReturnValue(1280)
+      fireEvent.resize(window)
+      expect(list()).toBeVisible()
+      expect(screen.getByRole('heading', { name: arrived.subject })).toBeVisible()
+    } finally {
+      width.mockRestore()
+      host.mockRestore()
+    }
+  })
+
+  it.each([
+    { web: true, windowWidth: 800, expanded: 256, restored: 48 },
+    { web: true, windowWidth: 900, expanded: 420, restored: 224 },
+    { web: false, windowWidth: 800, expanded: 256, restored: 48 },
+  ])('tracks the room left by a $expanded px sidebar at $windowWidth px (web=$web)', async ({ web, windowWidth, expanded, restored }) => {
+    vi.spyOn(hostEnv, 'webTransport', 'get').mockReturnValue(web)
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(windowWidth)
+    // jsdom has no layout. Report only the island's width, without a window resize.
+    const original = globalThis.ResizeObserver
+    const observers = new Map<ResizeObserver, ResizeObserverCallback>()
+    globalThis.ResizeObserver = class extends original {
+      private readonly callback: ResizeObserverCallback
+      constructor(callback: ResizeObserverCallback) { super(callback); this.callback = callback }
+      observe(target: Element) {
+        if (target.matches('[data-slot="island"]')) observers.set(this, this.callback)
+      }
+      disconnect() { observers.delete(this) }
+    }
+    try {
+      const arrived = email('arrived', { subject: '侧栏旁的通知' })
+      const { client, click } = withNotifications([arrived])
+      const view = render(withTitleBar(<Workbench client={client} />))
+      const list = await screen.findByRole('list', { name: '邮件列表' })
+      const target = list.closest('[data-slot="island"]')!
+      const group = list.closest<HTMLElement>('[data-slot="resizable-panel-group"]')!
+      expect(group.style.minWidth).toBe(web ? '660px' : '')
+      const resizeSidebar = (width: number) => {
+        const contentRect = new DOMRect(0, 0, windowWidth - width - 16, 800)
+        for (const [observer, callback] of observers) callback([{ target, contentRect } as ResizeObserverEntry], observer)
+      }
+      const nextFrame = () => new Promise(requestAnimationFrame)
+      await act(async () => { resizeSidebar(expanded); await nextFrame() })
+      click({ accountId: account.id, emailId: arrived.id })
+      await screen.findByRole('heading', { name: arrived.subject })
+      if (web) {
+        expect(group.style.minWidth).toBe('')
+        expect(list.closest('[inert]')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: '返回邮件列表' })).toBeVisible()
+      } else {
+        expect(screen.getByRole('list', { name: '邮件列表' })).toBe(list)
+      }
+
+      // Folding the sidebar or dragging it back to exactly 660px of free space restores the split.
+      const request = vi.spyOn(window, 'requestAnimationFrame')
+      const cancel = vi.spyOn(window, 'cancelAnimationFrame')
+      await act(async () => {
+        resizeSidebar(expanded)
+        const previous = request.mock.results.at(-1)?.value
+        resizeSidebar(restored)
+        if (web) expect(cancel).toHaveBeenCalledWith(previous)
+        await nextFrame()
+      })
+      expect(screen.getByRole('list', { name: '邮件列表' })).toBe(list)
+      expect(screen.getByRole('heading', { name: arrived.subject })).toBeVisible()
+      await act(async () => { fireEvent(window, new Event('pagehide')) })
+      expect(client.updateSettings).not.toHaveBeenCalled()
+      resizeSidebar(expanded)
+      const pending = request.mock.results.at(-1)?.value
+      view.unmount()
+      if (web) expect(cancel).toHaveBeenCalledWith(pending)
+      expect(observers.size).toBe(0)
+    } finally {
+      globalThis.ResizeObserver = original
+    }
+  })
+
+  it('closes the previous message when a Web Push click falls back to the unified inbox', async () => {
+    const web = vi.spyOn(hostEnv, 'webTransport', 'get').mockReturnValue(true)
+    try {
+      const previous = email('previous', { subject: '上一封邮件' })
+      const { client, click } = withNotifications([previous])
+      render(withTitleBar(<Workbench client={client} />))
+      await screen.findByRole('list', { name: '邮件列表' })
+      click({ accountId: account.id, emailId: previous.id })
+      await screen.findByRole('heading', { name: previous.subject })
+
+      click({ accountId: '', emailId: null })
+      expect(screen.queryByRole('heading', { name: previous.subject })).not.toBeInTheDocument()
+      expect(screen.getByRole('list', { name: '邮件列表' })).toBeVisible()
+    } finally {
+      web.mockRestore()
+    }
   })
 
   it("shows the account's inbox for a notification about several messages", async () => {

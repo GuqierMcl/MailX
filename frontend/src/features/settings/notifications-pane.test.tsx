@@ -5,6 +5,7 @@ import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { LifecycleContext } from '@/features/lifecycle/lifecycle-context'
 import type { LifecycleClient, LifecycleSnapshot } from '@/features/lifecycle/lifecycle-client'
+import { NotificationsPane } from './notifications-pane'
 import { SettingsDialog } from './settings-dialog'
 
 // jsdom has no Tauri webview; each test says which shell it wants to present.
@@ -50,6 +51,7 @@ describe('notification settings', () => {
     const { dialog } = renderPane()
     expect(await within(dialog).findByRole('switch', { name: '收到新邮件时提醒我' })).toBeChecked()
     expect(within(dialog).getByRole('switch', { name: '显示通知内容' })).toBeChecked()
+    expect(within(dialog).queryByText(/关闭将撤销所有设备/)).toBeNull()
     expect(within(dialog).getByRole('switch', { name: '正在使用时也通知' })).not.toBeChecked()
     expect(within(dialog).getByRole('combobox', { name: '提示音' })).toHaveTextContent('系统默认')
     // The system sound is the system's to play: nothing to preview here.
@@ -225,6 +227,17 @@ describe('notification settings', () => {
     client.testNotification.mockRejectedValueOnce(new Error('denied'))
     await userEvent.click(within(dialog).getByRole('button', { name: '发送测试通知' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('发送失败')
+  })
+
+  it('warns about revoking all devices beside the self-hosted notification preview switch', async () => {
+    hostSupports.mockImplementation(() => false)
+    try {
+      render(<NotificationsPane client={testClient([work])} onManageTargets={vi.fn()} />)
+      const preview = await screen.findByRole('switch', { name: '显示通知内容' })
+      expect(preview.closest('[data-settings-row]')).toHaveTextContent('关闭将撤销所有设备的验证码授权。')
+    } finally {
+      hostSupports.mockImplementation(() => true)
+    }
   })
 
   it('adapts notification controls for the Web host without desktop sound selectors', async () => {

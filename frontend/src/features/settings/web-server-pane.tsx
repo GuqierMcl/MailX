@@ -18,6 +18,7 @@ import { oidcBindingReturn } from '@/features/web-auth/oidc-binding'
 import { AccessSettings, PendingAccessSettings } from './web-access-settings'
 import { WebMcpSettings } from './web-mcp-settings'
 import { WebOidcSettings } from './web-oidc-settings'
+import { WebNotificationTargets } from './web-notification-targets'
 import { startupReason } from '@/features/startup/web-startup-reason'
 import { WebAuthApiError, type InstanceAccess, type InstanceNetwork, type InstanceSettings, type InstanceUpdate, type RemoteMcp } from '@/features/web-auth/auth-api'
 import { authErrorKey } from '@/features/web-auth/auth-errors'
@@ -40,7 +41,10 @@ function ServerWithExports({ navigation, client, ...props }: ServerProps & { nav
   return <>
     {/* Keep the server form outside the export boundary so a retry never resets its drafts. */}
     <div hidden={detail} className="min-h-full">
-      <ServerOverview {...props} summary={<div className="contents" ref={setSlot} />} />
+      <ServerOverview {...props} summary={<>
+        <div className="contents" ref={setSlot} />
+        <WebNotificationTargets client={client} />
+      </>} />
     </div>
     <FailureBoundary key={navigation.session} area="app" onFailure={reportFailureTo(client)} resetKey={detail} fallback={retry => {
       const notice = <ErrorNotice layout={detail ? 'centered' : 'inline'} message={t('exports.viewFailed')}

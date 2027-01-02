@@ -803,13 +803,11 @@ pub(super) async fn sync_folder(
         written(stored_rows, changed)?;
         round.stored.add(batch_stored);
         stored_new_count = stored_new_count.saturating_add(batch_record_count);
-        if !batch_rule_effects.suppress_notification_ids.is_empty() {
-            round
-                .rule_effects
-                .suppress_notification_ids
-                .extend(batch_rule_effects.suppress_notification_ids.iter().cloned());
-        }
         shared.emit_rule_effects(&batch_rule_effects);
+        round
+            .rule_effects
+            .notifications
+            .merge_batch(batch_rule_effects.notifications, &batch_arrivals);
         persisted_highest_uid = persisted_highest_uid.max(safe_highest);
         if !batch_arrivals.is_empty() {
             let needs_resort = round

@@ -123,6 +123,10 @@ cargo run -p mailx-server --locked -- serve
 
 `reset-owner` 同时暂停 OIDC 绑定并清除进行中的登录与绑定事务。使用外部 OIDC 的远程 MCP 会关闭，内省凭据随之清除。重新验证绑定后，可在主站重新配置远程 MCP。请核查保留的个人访问令牌和内置 OAuth 授权，撤销不再需要的访问。
 
+### 后台新信提醒
+
+实例就绪后接收已核验的增量新信。外部通知支持 Webhook、飞书群机器人、Bark、ntfy、Telegram Bot 与企业微信群机器人。Web Push 另按会话、工作台来源和邮箱授权。默认只发数量。可按浏览器、供应商或单个邮箱开启验证码提示或显示并复制。仅授权显示的单封浏览器推送可携带加密码值，外部渠道不接收识别结果。目标、签名身份和订阅保存在实例认证库，队列与展示关联仅在内存中保留。重启后重新检查授权，从新到达邮件继续。参见[自托管入门](../docs/guides/zh-CN/self-hosting.md)、[通知链路](../docs/architecture/web-server.md#常驻收信与通知)和[出站策略](../docs/architecture/network-security.md)。
+
 ## 7. 新增能力落在哪里
 
 1. 业务规则与数据变化写在 `core/`，并提供宿主持有的应用服务入口。

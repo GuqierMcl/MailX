@@ -202,6 +202,7 @@ impl Instance {
         }
         if mode == OpenMode::Serve {
             auth.initialize_sessions()?;
+            auth.initialize_notifications().map_err(|e| e.message())?;
             auth.ready_check()?;
         }
         Ok(Self {
@@ -411,6 +412,7 @@ fn initialize_database(conn: &mut Connection, id: Uuid, master: &[u8; 32]) -> Re
     let tx = conn.transaction().map_err(database_error)?;
     auth::init_schema(&tx)?;
     auth::sessions::create_tables(&tx).map_err(database_error)?;
+    auth::notifications::create_tables(&tx).map_err(database_error)?;
     let check = pairing_mac(master, id).finalize().into_bytes();
     tx.execute(
         "INSERT INTO instance (id, format_version, instance_id, key_check, initialized_at)
@@ -992,7 +994,19 @@ pub(crate) fn read_private_file(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn open_lock(auth: &Path, fresh: bool, mode: OpenMode) -> Result<Option<File>, String> {
+pub(crate) struct InstanceLock(File);
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        // A concurrent process launch can retain a duplicate until exec. Release
+        // the lock when the store closes, without waiting for that last close.
+        if self.0.unlock().is_err() {
+            eprintln!("[mailx-server] instance unlock failed, falling back to file close");
+        }
+    }
+}
+
+fn open_lock(auth: &Path, fresh: bool, mode: OpenMode) -> Result<Option<InstanceLock>, String> {
     let lock = open_private_file(
         &auth.join(LOCK_FILE),
         private_options().read(true).write(true).create_new(fresh),
@@ -1001,7 +1015,7 @@ fn open_lock(auth: &Path, fresh: bool, mode: OpenMode) -> Result<Option<File>, S
         format!("Cannot open auth/instance.lock: {e}. Check the volume and file ownership.")
     })?;
     match lock.try_lock() {
-        Ok(()) => Ok(Some(lock)),
+        Ok(()) => Ok(Some(InstanceLock(lock))),
         Err(fs::TryLockError::WouldBlock) if mode == OpenMode::ResetOwner => Ok(None),
         Err(e) => Err(format!(
             "Cannot lock this instance: {e}. Check for another running MailX server."
@@ -1061,6 +1075,29 @@ mod tests {
             let error = open(root, mode).err().expect("instance must be rejected");
             assert!(error.contains(reason), "{error}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retiring_instance_releases_lock_even_with_a_duplicate_descriptor() {
+        let dir = crate::test_support::instance_dir();
+        let lock = open_lock(dir.path(), true, OpenMode::Serve)
+            .unwrap()
+            .unwrap();
+        // Model a concurrent process launch before close-on-exec takes effect.
+        let _inherited = lock.0.try_clone().unwrap();
+        assert!(
+            open_lock(dir.path(), false, OpenMode::ResetOwner)
+                .unwrap()
+                .is_none()
+        );
+        assert!(open_lock(dir.path(), false, OpenMode::Serve).is_err());
+        drop(lock);
+        assert!(
+            open_lock(dir.path(), false, OpenMode::Serve)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]

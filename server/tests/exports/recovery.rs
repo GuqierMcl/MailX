@@ -451,15 +451,39 @@ async fn attachment_export_interrupted_reoccupation_invalidates_old_authorizatio
         let restored = wait(&h, &s, &json!(job)).await;
         assert_eq!(restored[0]["status"], "done", "{restored}");
         assert_ne!(restored[0]["location"], prior);
-        let prior_delete = h
-            .send(request_json(
-                Method::POST,
-                "/api/v1/attachment-exports/files/delete",
-                Some(&s),
-                Some(json!({"ids":[prior],"last":[],"proof":proof})),
-            ))
-            .await;
-        assert_eq!(prior_delete.status(), StatusCode::NOT_FOUND);
+        // The worker commits "done" before releasing the exclusive file-operation lock.
+        let payload = json!({"ids":[prior],"last":[],"proof":proof});
+        let mut busy_count = 0;
+        let mut last_busy = Value::Null;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let response = h
+                    .send(request_json(
+                        Method::POST,
+                        "/api/v1/attachment-exports/files/delete",
+                        Some(&s),
+                        Some(payload.clone()),
+                    ))
+                    .await;
+                let status = response.status();
+                let body = body_json(response).await;
+                let error = &body["error"];
+                assert_eq!(error["code"], "attachment_export", "{status} {body}");
+                if status == StatusCode::SERVICE_UNAVAILABLE && error["field"] == "busy" {
+                    busy_count += 1;
+                    last_busy = body;
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                    continue;
+                }
+                assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+                assert_eq!(error["field"], "missing", "{body}");
+                break;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!("old location delete timed out after {busy_count} busy responses: {last_busy}")
+        });
         assert_eq!(std::fs::read(&path).unwrap(), b"data");
         assert_eq!(std::fs::read_dir(root.path().join("A")).unwrap().count(), 1);
     }

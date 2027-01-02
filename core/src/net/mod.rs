@@ -22,6 +22,7 @@ pub(crate) mod http;
 pub(crate) mod images;
 #[cfg(test)]
 mod live_tls;
+pub(crate) mod notifications;
 pub mod probe;
 mod proxy;
 pub(crate) mod system_proxy;
@@ -317,34 +318,51 @@ impl OutboundPolicy {
     }
 
     async fn resolve(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
-        let resolved: Vec<_> = tokio::net::lookup_host((host.trim_matches(['[', ']']), port))
-            .await?
-            .collect();
-        if resolved.is_empty() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::AddrNotAvailable,
-                "no socket addresses resolved",
-            ));
-        }
-        let allowed: Vec<_> = resolved
-            .into_iter()
-            .filter(|addr| self.allows_address(host, addr.ip()))
-            .collect();
-        if allowed.is_empty() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "target address is blocked by outbound network policy",
-            ));
-        }
-        Ok(happy_eyeballs::interleave_addrs(&allowed))
+        let resolved = lookup_addresses(host, port).await?;
+        checked_addresses(resolved, |ip| self.allows_address(host, ip))
     }
 
     async fn connect_tcp(&self, host: &str, port: u16) -> std::io::Result<TcpStream> {
         let addresses = self.resolve(host, port).await?;
-        let stream = happy_eyeballs::connect_addrs(&addresses).await?;
-        configure_keepalive(&stream);
-        Ok(stream)
+        connect_checked(&addresses).await
     }
+}
+
+async fn lookup_addresses(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    Ok(
+        tokio::net::lookup_host((host.trim_matches(['[', ']']), port))
+            .await?
+            .collect(),
+    )
+}
+
+fn checked_addresses(
+    resolved: Vec<SocketAddr>,
+    allows: impl Fn(IpAddr) -> bool,
+) -> std::io::Result<Vec<SocketAddr>> {
+    if resolved.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            "no socket addresses resolved",
+        ));
+    }
+    let allowed: Vec<_> = resolved
+        .into_iter()
+        .filter(|addr| allows(addr.ip()))
+        .collect();
+    if allowed.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "target address is blocked by outbound network policy",
+        ));
+    }
+    Ok(happy_eyeballs::interleave_addrs(&allowed))
+}
+
+async fn connect_checked(addresses: &[SocketAddr]) -> std::io::Result<TcpStream> {
+    let stream = happy_eyeballs::connect_addrs(addresses).await?;
+    configure_keepalive(&stream);
+    Ok(stream)
 }
 
 /// Enables OS-level TCP keepalive probes (best-effort) so long-lived IMAP IDLE

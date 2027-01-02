@@ -108,6 +108,14 @@ fn accept(
 }
 
 async fn ntlm_server(listener: TcpListener, expected_binding: &'static [u8], expect_success: bool) {
+    ntlm_session(&listener, expected_binding, expect_success).await;
+}
+
+async fn ntlm_session(
+    listener: &TcpListener,
+    expected_binding: &'static [u8],
+    expect_success: bool,
+) -> TcpStream {
     let (mut stream, _) = listener.accept().await.unwrap();
     let (head, _) = read_request(&mut stream).await;
     assert!(!head.to_ascii_lowercase().contains("authorization"));
@@ -163,6 +171,24 @@ async fn ntlm_server(listener: TcpListener, expected_binding: &'static [u8], exp
         )
         .await;
     }
+    stream
+}
+
+pub(crate) async fn answer_mime(listener: &TcpListener, item: &str, raw: &[u8]) {
+    let mut stream = ntlm_session(listener, b"", true).await;
+    let (_, request) = read_request(&mut stream).await;
+    let request = String::from_utf8(request).unwrap();
+    assert!(request.contains("<m:GetItem>"));
+    assert!(request.contains("<t:IncludeMimeContent>true</t:IncludeMimeContent>"));
+    assert!(request.contains(&format!(r#"Id="{item}""#)));
+    let body = success(
+        "GetItem",
+        &format!(
+            "<m:Items><t:Message><t:MimeContent>{}</t:MimeContent></t:Message></m:Items>",
+            STANDARD.encode(raw)
+        ),
+    );
+    reply(&mut stream, "200 OK", "", &body).await;
 }
 
 #[tokio::test]

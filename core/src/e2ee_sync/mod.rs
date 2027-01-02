@@ -3052,6 +3052,7 @@ impl CloudSyncManager {
                     let key = format!("{}:{}", record_kinds::MAIL_CATEGORY, cat.id);
                     if !is_live_in_remote(&key) {
                         svc.storage_mut().delete_synced_mail_category(&cat.id)?;
+                        svc.notify_synced_notification_rules_changed();
                         svc.storage().delete_e2ee_sync_record(&key)?;
                     }
                 }
@@ -3085,6 +3086,7 @@ impl CloudSyncManager {
                     let key = format!("{}:{rec_id}", record_kinds::SENDER_RULE);
                     if !is_live_in_remote(&key) {
                         svc.storage().delete_synced_sender_rule(&rule.address)?;
+                        svc.notify_synced_notification_rules_changed();
                         svc.storage().delete_e2ee_sync_record(&key)?;
                     }
                 }
@@ -3092,6 +3094,7 @@ impl CloudSyncManager {
                     let key = format!("{}:{}", record_kinds::MAIL_RULE, mail_rule.id);
                     if !is_live_in_remote(&key) {
                         svc.storage().delete_synced_mail_rule(&mail_rule.id)?;
+                        svc.notify_synced_notification_rules_changed();
                         svc.storage().delete_e2ee_sync_record(&key)?;
                     }
                 }
@@ -4778,6 +4781,17 @@ mod integration_tests {
     use crate::settings::{MailProfile, ProfilesSettingsPatch, SettingsPatch};
     use tempfile::TempDir;
 
+    #[derive(Default)]
+    struct RuleChanges(AtomicU64);
+
+    impl crate::EventSink for RuleChanges {
+        fn emit(&self, _: &CoreEvent) {}
+
+        fn on_synced_notification_rules_changed(&self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     fn make_imap_account_request(email: &str, tls: TlsMode) -> CreateAccountRequest {
         CreateAccountRequest {
             request_id: Uuid::new_v4().to_string(),
@@ -5834,12 +5848,16 @@ mod integration_tests {
             }
         });
 
-        let noop_events: Events = Arc::new(|_: &CoreEvent| {});
+        let changes = Arc::new(RuleChanges::default());
         let dir = TempDir::new().unwrap();
         let secrets = Arc::new(MemorySecrets::default());
-        let core =
-            crate::MailxCore::open(dir.path(), secrets.clone(), Handle::current(), noop_events)
-                .unwrap();
+        let core = crate::MailxCore::open(
+            dir.path(),
+            secrets.clone(),
+            Handle::current(),
+            changes.clone(),
+        )
+        .unwrap();
 
         let mut req_alice = make_imap_account_request("alice@example.test", TlsMode::Implicit);
         req_alice.config.display_name = "Alice Remote".into();
@@ -5916,11 +5934,23 @@ mod integration_tests {
         })
         .unwrap();
 
+        core.set_sender_rule(
+            "local-only@example.test",
+            crate::mail::SenderRuleState {
+                is_priority: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(changes.0.load(Ordering::Relaxed), 0);
+
         // Restore from remote -> discards unsynced local changes, restores remote vault state,
         // writes a decryptable local `.mailxbak` safety snapshot first, and clears pending_changes.
         let restored = core.e2ee_sync().restore_from_remote().await.unwrap();
         assert_eq!(restored.phase, E2eeSyncPhase::Idle);
         assert_eq!(restored.pending_changes, 0);
+        assert!(core.list_sender_rules().unwrap().rules.is_empty());
+        assert_eq!(changes.0.load(Ordering::Relaxed), 1);
 
         let tags_after: Vec<String> = core
             .list_mail_tags()
@@ -6969,15 +6999,12 @@ mod integration_tests {
             let dir_b = TempDir::new().unwrap();
             let secrets_a = Arc::new(MemorySecrets::default());
             let secrets_b = Arc::new(MemorySecrets::default());
-            let core_a = crate::MailxCore::open(
-                dir_a.path(),
-                secrets_a,
-                Handle::current(),
-                noop_events.clone(),
-            )
-            .unwrap();
+            let core_a =
+                crate::MailxCore::open(dir_a.path(), secrets_a, Handle::current(), noop_events)
+                    .unwrap();
+            let changes = Arc::new(RuleChanges::default());
             let core_b =
-                crate::MailxCore::open(dir_b.path(), secrets_b, Handle::current(), noop_events)
+                crate::MailxCore::open(dir_b.path(), secrets_b, Handle::current(), changes.clone())
                     .unwrap();
 
             core_a
@@ -7069,6 +7096,7 @@ mod integration_tests {
                 Some(crate::mail::MailCategory::newsletters())
             );
             assert!(synced_rule.show_in_main_list);
+            assert_eq!(changes.0.load(Ordering::Relaxed), 1);
 
             // Delete sender rule on Device A -> tombstone syncs and removes it on Device B.
             core_a
@@ -7088,6 +7116,7 @@ mod integration_tests {
             );
             core_b.e2ee_sync().run_now().await.unwrap();
             let rules_b_after = core_b.list_sender_rules().unwrap();
+            assert_eq!(changes.0.load(Ordering::Relaxed), 2);
             assert!(
                 !rules_b_after
                     .rules
@@ -8932,6 +8961,175 @@ mod integration_tests {
         assert_eq!(after_partial[0].tag_ids, vec![tag_a.id.clone()]);
     }
 
+    #[tokio::test]
+    async fn imported_rules_invalidate_notifications_before_tracking_can_fail() {
+        use crate::mail::{
+            CreateMailCategoryRequest, MailRuleActions, MailRuleCondition, MailRuleMatchMode,
+            MailRuleTextOp, UpsertMailRuleRequest,
+        };
+
+        let src_dir = TempDir::new().unwrap();
+        let secrets = Arc::new(MemorySecrets::default());
+        let mut src = AccountService::open(src_dir.path(), secrets.clone()).unwrap();
+        src.create_mail_category(&CreateMailCategoryRequest {
+            name: "Muted".into(),
+            icon: crate::mail::CategoryIcon::Academic,
+            color: "#7c3aed".into(),
+            fold_in_focused: None,
+            mute_notifications: Some(true),
+            auto_rule: None,
+            apply_to_existing: None,
+        })
+        .unwrap();
+        src.upsert_mail_rule(&UpsertMailRuleRequest {
+            id: None,
+            name: "Mute invoices".into(),
+            enabled: true,
+            account_id: None,
+            match_mode: MailRuleMatchMode::All,
+            conditions: vec![MailRuleCondition::Subject {
+                op: MailRuleTextOp::Contains,
+                values: vec!["Invoice".into()],
+            }],
+            actions: MailRuleActions {
+                mute_notification: true,
+                ..Default::default()
+            },
+            stop_processing: true,
+            keep_unresolved_folder: false,
+        })
+        .unwrap();
+        let passphrase = SecretValue::new(Uuid::new_v4().to_string());
+        let bytes = export_backup_bytes(
+            &src,
+            &SettingsStore::open(src_dir.path()).unwrap(),
+            &*secrets,
+            passphrase.expose_secret(),
+            false,
+            E2eeDocumentSource::ManualBackup,
+            Some(KdfParams::generate_fast_for_test().unwrap()),
+        )
+        .unwrap();
+        let dir = TempDir::new().unwrap();
+        let changes = Arc::new(RuleChanges::default());
+        let core = crate::MailxCore::open(
+            dir.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            changes.clone(),
+        )
+        .unwrap();
+        let sync = core.e2ee_sync();
+        sync.preview_backup(&bytes, Some(&passphrase), None)
+            .unwrap();
+        assert_eq!(changes.0.load(Ordering::Relaxed), 0);
+
+        let service = sync.upgrade_service().unwrap();
+        lock_service(&service)
+            .storage()
+            .db
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_tracking BEFORE INSERT ON e2ee_sync_records
+             WHEN NEW.kind = 'mail_category' BEGIN SELECT RAISE(ABORT, 'tracking failed'); END;",
+            )
+            .unwrap();
+        let import =
+            || sync.import_backup(&bytes, Some(&passphrase), None, E2eeMergeStrategy::Merge);
+        assert!(import().is_err());
+        assert_eq!(changes.0.load(Ordering::Relaxed), 1);
+        let categories = lock_service(&service)
+            .storage()
+            .export_synced_mail_categories()
+            .unwrap();
+        assert_eq!(categories.len(), 1);
+        assert!(categories[0].mute_notifications);
+        assert!(core.list_mail_rules().unwrap().is_empty());
+
+        lock_service(&service)
+            .storage()
+            .db
+            .execute_batch("DROP TRIGGER fail_tracking")
+            .unwrap();
+        import().unwrap();
+        assert_eq!(core.list_mail_rules().unwrap().len(), 1);
+        assert_eq!(changes.0.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn backup_remaps_alert_rules_and_preserves_device_notification_choices() {
+        use crate::settings::{NotificationScope, NotificationSettings};
+
+        let src_dir = TempDir::new().unwrap();
+        let src_secrets = Arc::new(MemorySecrets::default());
+        let mut src = AccountService::open(src_dir.path(), src_secrets.clone()).unwrap();
+        let src_settings = SettingsStore::open(src_dir.path()).unwrap();
+        let account = || make_imap_account_request("alerts@example.test", TlsMode::Implicit);
+        let remote = src.create(account()).unwrap();
+        src_settings
+            .patch(SettingsPatch {
+                notifications: Some(NotificationSettings {
+                    enabled: false,
+                    show_preview: false,
+                    when_focused: true,
+                    muted_accounts: vec![remote.id.clone()],
+                    muted_senders: vec!["promo@example.test".into()],
+                    scope: NotificationScope::PriorityOnly,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+
+        for include_secrets in [false, true] {
+            let dst_dir = TempDir::new().unwrap();
+            let dst_secrets = Arc::new(MemorySecrets::default());
+            let mut dst = AccountService::open(dst_dir.path(), dst_secrets.clone()).unwrap();
+            let settings = SettingsStore::open(dst_dir.path()).unwrap();
+            let changes = Arc::new(RuleChanges::default());
+            let events: Events = changes.clone();
+            dst.set_sync_events(&events);
+            let local = dst.create(account()).unwrap();
+            assert_ne!(local.id, remote.id);
+            let passphrase = Uuid::new_v4().to_string();
+            let bytes = export_backup_bytes(
+                &src,
+                &src_settings,
+                &*src_secrets,
+                &passphrase,
+                include_secrets,
+                E2eeDocumentSource::ManualBackup,
+                Some(KdfParams::generate_fast_for_test().unwrap()),
+            )
+            .unwrap();
+            let before = settings.notification_settings();
+            let preview =
+                preview_backup_bytes(&dst, &bytes, VaultUnlock::Passphrase(&passphrase)).unwrap();
+            assert_eq!(preview.has_remote_secrets, include_secrets);
+            assert_eq!(settings.notification_settings(), before);
+            let (outcome, revision, _, _) = import_backup_bytes(
+                &mut dst,
+                &settings,
+                &*dst_secrets,
+                dst_dir.path(),
+                &bytes,
+                VaultUnlock::Passphrase(&passphrase),
+                &passphrase,
+                E2eeMergeStrategy::Merge,
+            )
+            .unwrap();
+            assert!(outcome.applied_records > 0);
+            let (current, prefs) = settings.notification_settings();
+            // App preferences carry their own revision and must not invalidate unrelated mail.
+            assert_eq!(changes.0.load(Ordering::Relaxed), 0);
+            assert_eq!(revision, Some(settings.get().unwrap().revision));
+            assert!(current > before.0);
+            assert_eq!(prefs.muted_accounts, [local.id]);
+            assert_eq!(prefs.muted_senders, ["promo@example.test"]);
+            assert_eq!(prefs.effective_scope(), NotificationScope::PriorityOnly);
+            assert!(prefs.enabled && prefs.show_preview && !prefs.when_focused);
+        }
+    }
+
     #[test]
     fn backup_prefer_local_preserves_message_tags_across_deduped_account_ids() {
         let src_dir = TempDir::new().unwrap();
@@ -10356,7 +10554,7 @@ mod integration_tests {
             dir_a.path(),
             Arc::new(MemorySecrets::default()),
             Handle::current(),
-            noop_events.clone(),
+            noop_events,
         )
         .unwrap();
         let acct_a = core_a
@@ -10422,6 +10620,8 @@ mod integration_tests {
             }),
             notifications: Some(NotificationSettings {
                 enabled: false,
+                show_preview: false,
+                when_focused: true,
                 tray_flash: true,
                 muted_accounts: vec![acct_a.id.clone()],
                 muted_senders: vec!["promo@shop.test".into()],
@@ -10471,11 +10671,18 @@ mod integration_tests {
 
         // Device B configures distinct device-local settings before joining.
         let dir_b = TempDir::new().unwrap();
+        let (changes, mut applied) = tokio::sync::mpsc::unbounded_channel();
         let core_b = crate::MailxCore::open(
             dir_b.path(),
             Arc::new(MemorySecrets::default()),
             Handle::current(),
-            noop_events,
+            Arc::new(move |event: &CoreEvent| {
+                if let CoreEvent::E2eeSync(change) = event
+                    && let Some(revision) = change.settings_revision
+                {
+                    let _ = changes.send((change.applied_records, revision));
+                }
+            }),
         )
         .unwrap();
         let patch_b = SettingsPatch {
@@ -10675,11 +10882,43 @@ mod integration_tests {
             vec!["tags".to_owned()]
         );
         assert!(b_settings.notifications.enabled);
+        assert!(b_settings.notifications.show_preview);
+        assert!(!b_settings.notifications.when_focused);
         assert!(!b_settings.notifications.tray_flash);
         assert!(b_settings.badge.enabled);
         assert!(b_settings.general.auto_update);
         assert_eq!(b_settings.general.update_source, UpdateSource::Github);
         assert_eq!(b_settings.general.close_behavior, CloseBehavior::Background);
+
+        let store = core_b.e2ee_sync().settings_store();
+        let (muted_revision, muted) = store.notification_settings();
+        assert_eq!(muted, b_settings.notifications);
+        let committed = store.get().unwrap().revision;
+        assert!(
+            std::iter::from_fn(|| applied.try_recv().ok())
+                .any(|(count, revision)| count > 0 && revision == committed)
+        );
+
+        let resume = SettingsPatch {
+            notifications: Some(NotificationSettings::default()),
+            ..Default::default()
+        };
+        core_a
+            .e2ee_sync()
+            .settings_store()
+            .patch(resume.clone())
+            .unwrap();
+        core_a.notify_settings_patch_dirty(&resume);
+        core_a.e2ee_sync().run_now().await.unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+        let (revision, resumed) = store.notification_settings();
+        assert!(revision > muted_revision);
+        assert_eq!(resumed, NotificationSettings::default());
+        let committed = store.get().unwrap().revision;
+        assert!(
+            std::iter::from_fn(|| applied.try_recv().ok())
+                .any(|(count, current)| count > 0 && current == committed)
+        );
 
         server_task.abort();
     }

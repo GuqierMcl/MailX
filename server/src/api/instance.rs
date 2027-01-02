@@ -11,6 +11,9 @@ use super::{AppState, AuthError, ValidatedSession, api_ok, auth_err_response};
 use crate::auth::settings::{Edit, InstanceSettings};
 use crate::config::MasterKeySource;
 
+mod notifications;
+mod web_push;
+
 pub(super) async fn settings(
     state: &Arc<AppState>,
     session: ValidatedSession,
@@ -19,6 +22,30 @@ pub(super) async fn settings(
     command: &str,
     mut payload: Value,
 ) -> Response {
+    if command.ends_with("_web_push")
+        || matches!(
+            command,
+            "instance_set_web_push_verification_mode"
+                | "instance_reduce_web_push_verification_mode"
+                | "instance_ack_web_push_focus"
+                | "instance_claim_web_notice"
+                | "instance_resolve_web_push_click"
+                | "instance_prepare_web_push_copy"
+                | "instance_complete_web_push_copy"
+        )
+    {
+        return web_push::dispatch(state, session, &headers, peer, command, payload)
+            .await
+            .map(api_ok)
+            .unwrap_or_else(auth_err_response);
+    }
+    if command.ends_with("_notification_target") || command == "instance_list_notification_targets"
+    {
+        return notifications::dispatch(state, session, &headers, peer, command, payload)
+            .await
+            .map(api_ok)
+            .unwrap_or_else(auth_err_response);
+    }
     let Some(args) = payload.as_object_mut() else {
         return auth_err_response(AuthError::Validation("Expected an object.".into()));
     };

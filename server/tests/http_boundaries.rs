@@ -2874,6 +2874,30 @@ async fn static_routes_emit_tiered_cache_control_headers() {
         Some("public, max-age=3600, stale-while-revalidate=86400")
     );
 
+    let worker = "/mailx-push.js";
+    let missing = app.clone().oneshot(get(worker, None)).await.unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert!(
+        !missing
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|mime| mime.as_bytes().starts_with(b"text/html"))
+    );
+    std::fs::write(
+        static_dir.path().join("mailx-push.js"),
+        "self.onpush = () => {};",
+    )
+    .unwrap();
+    let script = app.clone().oneshot(get(worker, None)).await.unwrap();
+    assert_eq!(script.status(), StatusCode::OK);
+    assert!(
+        script.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .contains("javascript")
+    );
+    assert_eq!(cache_control(&script).as_deref(), Some("no-cache"));
+
     let health = app.oneshot(get("/api/v1/healthz", None)).await.unwrap();
     assert_eq!(health.status(), StatusCode::OK);
     assert_eq!(cache_control(&health).as_deref(), Some("no-store"));

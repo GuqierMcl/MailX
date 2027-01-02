@@ -1,3 +1,29 @@
+// Clipboard API writes do not dispatch DOM copy events. Claim the next write
+// when the user acts, before any code lookup, and observe native selections too.
+let pendingCopy: AbortController | undefined
+
+function cancelPendingCopy() {
+  pendingCopy?.abort()
+}
+
+export function beginClipboardCopy(controller: AbortController) {
+  controller.signal.throwIfAborted()
+  cancelPendingCopy()
+  pendingCopy = controller
+  const page = globalThis.document
+  page?.addEventListener('copy', cancelPendingCopy, true)
+  page?.addEventListener('cut', cancelPendingCopy, true)
+  function stop() {
+    controller.signal.removeEventListener('abort', stop)
+    if (pendingCopy !== controller) return
+    pendingCopy = undefined
+    page?.removeEventListener('copy', cancelPendingCopy, true)
+    page?.removeEventListener('cut', cancelPendingCopy, true)
+  }
+  controller.signal.addEventListener('abort', stop, { once: true })
+  return stop
+}
+
 /**
  * Copies plain text to the clipboard.
  *
@@ -6,6 +32,8 @@
  * `document.execCommand('copy')`. Returns whether the copy succeeded.
  */
 export async function writeClipboardText(text: string): Promise<boolean> {
+  const controller = new AbortController()
+  const stop = beginClipboardCopy(controller)
   try {
     const clipboard = globalThis.navigator?.clipboard
     if (typeof clipboard?.writeText === 'function') {
@@ -14,8 +42,37 @@ export async function writeClipboardText(text: string): Promise<boolean> {
     }
   } catch {
     // Some browsers expose the API but reject the write.
+  } finally {
+    stop()
   }
-  return writeClipboardTextFallback(text)
+  return !controller.signal.aborted && writeClipboardTextFallback(text)
+}
+
+// Start a deferred write inside the page click for browsers that require
+// transient user activation. A denied async write must never trigger a later
+// DOM copy, which could overwrite a newer selection after the user left.
+export async function writePushClipboard(text: Promise<string>, fromWorker: boolean) {
+  let clipboard: Clipboard | undefined
+  try {
+    clipboard = navigator.clipboard
+  } catch {
+    // The text promise still needs to settle if the API is blocked.
+  }
+  if (fromWorker || !clipboard?.write || typeof ClipboardItem !== 'function') {
+    const value = await text
+    try {
+      if (!clipboard?.writeText) return false
+      await clipboard.writeText(value)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const content = text.then(value => new Blob([value], { type: 'text/plain' }))
+  const write = async () => clipboard.write([new ClipboardItem({ 'text/plain': content })])
+  const [lookup, result] = await Promise.allSettled([content, write()])
+  if (lookup.status === 'rejected') throw lookup.reason
+  return result.status === 'fulfilled'
 }
 
 function writeClipboardTextFallback(text: string): boolean {

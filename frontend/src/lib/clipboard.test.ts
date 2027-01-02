@@ -6,6 +6,20 @@ function stubClipboard(value: Partial<Clipboard> | undefined) {
 }
 
 describe('writeClipboardText', () => {
+  it('skips a delayed fallback after a newer clipboard write', async () => {
+    let deny!: () => void
+    const writeText = vi.fn(async () => {})
+      .mockImplementationOnce(() => new Promise<void>((_, reject) => { deny = reject }))
+    stubClipboard({ writeText })
+    const execCommand = vi.fn(() => true)
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: execCommand })
+    const old = writeClipboardText('first')
+    await expect(writeClipboardText('second')).resolves.toBe(true)
+    deny()
+    await expect(old).resolves.toBe(false)
+    expect(execCommand).not.toHaveBeenCalled()
+  })
+
   const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
   const originalExecCommand = Object.getOwnPropertyDescriptor(document, 'execCommand')
 

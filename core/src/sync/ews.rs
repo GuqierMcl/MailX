@@ -206,7 +206,7 @@ async fn round(
                 &folder_id,
                 round.stored,
                 round.arrivals,
-                round.rule_effects.suppress_notification_ids,
+                round.rule_effects.notifications,
             )
             .await;
         match result {
