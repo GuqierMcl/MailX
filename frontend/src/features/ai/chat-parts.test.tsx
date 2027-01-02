@@ -6,7 +6,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import type { Draft, EmailDetail, EmailSummary, ToolActivity } from '@/generated/accounts'
 import { MailxClientError } from '@/lib/mailx-client'
-import { createQueryClient, mailKeys } from '@/lib/query-client'
+import { categoryKeys, createQueryClient, mailKeys } from '@/lib/query-client'
 import { i18n } from '@/i18n'
 import { ChatEnvContext, type ChatEnv } from './chat-env'
 import { ChatMessages } from './chat-messages'
@@ -446,6 +446,43 @@ describe('ToolRow', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: '撤销' })).not.toBeInTheDocument())
     expect(lateMoveEnv.markUndone).not.toHaveBeenCalled()
   })
+
+  it('undoes mail_set_category via restoreEmailsCategory and invalidates category caches', async () => {
+    const catEnv = setup()
+    const qc = createQueryClient()
+    const invSpy = vi.spyOn(qc, 'invalidateQueries')
+    render(
+      <QueryClientProvider client={qc}>
+        {catEnv.view(<ToolRow tool={tool({
+          callId: 'cat-1',
+          name: 'mail_set_category',
+          summary: {
+            type: 'changed',
+            count: 2,
+            emailIds: ['m1', 'm2'],
+            undo: {
+              type: 'category',
+              restore: [
+                { emailId: 'm1', category: null },
+                { emailId: 'm2', category: 'notifications' },
+              ],
+            },
+          },
+        })} />)}
+      </QueryClientProvider>,
+    )
+    expect(screen.getByText('调整了 2 封邮件的分类')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await waitFor(() => expect(catEnv.markUndone).toHaveBeenCalledWith('cat-1'))
+    expect(catEnv.client.restoreEmailsCategory).toHaveBeenCalledWith({
+      entries: [
+        { emailId: 'm1', category: null },
+        { emailId: 'm2', category: 'notifications' },
+      ],
+    })
+    expect(invSpy).toHaveBeenCalledWith({ queryKey: categoryKeys.all })
+    expect(invSpy).toHaveBeenCalledWith({ queryKey: mailKeys.overviews() })
+  })
 })
 
 const turn = (over: Partial<ChatTurn>): ChatTurn => ({
@@ -531,6 +568,91 @@ describe('ChatMessages', () => {
     expect(respond).toHaveBeenCalledWith(true)
     rerender(view(<ChatMessages messages={[reply({ confirms: [{ requestId: 'q', callId: 'k', request, at: 0 }], answers: { q: true } })]} />))
     expect(screen.getByText('已同意 · 已取消发送')).toBeInTheDocument()
+  })
+
+  it('renders category, template, and archiveCategory confirmations and surfaces Undo after approval', async () => {
+    const { client, view, markUndone } = setup()
+    const archiveReq = {
+      action: 'organize' as const,
+      tool: 'mail_archive',
+      details: {
+        type: 'organize' as const,
+        change: { type: 'archiveCategory' as const, categoryId: 'notifications', categoryName: 'Notifications', capped: true },
+        count: 200,
+        subjects: ['告警 1'],
+      },
+    }
+    const { rerender } = render(view(<ChatMessages messages={[reply({
+      state: 'awaitingConfirmation',
+      confirms: [{ requestId: 'q-arch', callId: 'k-arch', request: archiveReq, at: 0 }],
+      pendingId: 'q-arch',
+      finishedReason: null,
+    })]} />))
+    expect(screen.getByRole('group', { name: '按分类批量归档这些邮件？' })).toBeInTheDocument()
+    expect(screen.getByText(/超过 200 封/)).toBeInTheDocument()
+
+    // Once approved and completed with an archive undo token, the folded confirm line still offers Undo.
+    rerender(view(<ChatMessages messages={[reply({
+      confirms: [{ requestId: 'q-arch', callId: 'k-arch', request: archiveReq, at: 0 }],
+      answers: { 'q-arch': true },
+      tools: [tool({
+        callId: 'k-arch',
+        name: 'mail_archive',
+        summary: { type: 'changed', count: 200, emailIds: ['m1'], undo: { type: 'archive', token: 'cat-arch-tok' } },
+      })],
+    })]} />))
+    expect(screen.getByText('已同意 · 已整理')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '撤销' }))
+    expect(client.undoArchive).toHaveBeenCalledWith('cat-arch-tok')
+    await waitFor(() => expect(markUndone).toHaveBeenCalledWith('k-arch'))
+
+    const catReq = {
+      action: 'category' as const,
+      tool: 'categories_upsert',
+      details: {
+        type: 'category' as const,
+        change: 'create' as const,
+        name: '财务账单',
+        icon: 'finance' as const,
+        color: '#0891b2',
+        enabled: true,
+        foldInFocused: true,
+        muteNotifications: true,
+        autoRuleSenders: ['billing.example.com'],
+        autoRuleKeywords: ['发票'],
+        warnings: ['muteNotification' as const, 'foldInFocused' as const],
+      },
+    }
+    rerender(view(<ChatMessages messages={[reply({
+      state: 'awaitingConfirmation',
+      confirms: [{ requestId: 'q-cat', callId: 'k-cat', request: catReq, at: 0 }],
+      pendingId: 'q-cat',
+      finishedReason: null,
+    })]} />))
+    expect(screen.getByRole('group', { name: '新建这个收件箱分类？' })).toBeInTheDocument()
+    expect(screen.getByText('财务账单')).toBeInTheDocument()
+    expect(screen.getByText('billing.example.com')).toBeInTheDocument()
+
+    const tmplReq = {
+      action: 'template' as const,
+      tool: 'templates_save',
+      details: {
+        type: 'template' as const,
+        change: 'create' as const,
+        name: '跟进模板',
+        subject: '跟进 {{today}}',
+        variables: ['today', 'recipientName'],
+        bodyPreview: '你好，请查收本周进展。',
+      },
+    }
+    rerender(view(<ChatMessages messages={[reply({
+      state: 'awaitingConfirmation',
+      confirms: [{ requestId: 'q-tmpl', callId: 'k-tmpl', request: tmplReq, at: 0 }],
+      pendingId: 'q-tmpl',
+      finishedReason: null,
+    })]} />))
+    expect(screen.getByRole('group', { name: '新建这个邮件模板？' })).toBeInTheDocument()
+    expect(screen.getByText('{{today}}、{{recipientName}}')).toBeInTheDocument()
   })
 })
 

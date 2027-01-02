@@ -54,6 +54,9 @@ pub struct TrustedOutput {
     /// One-use token of `undo_archive` for an archive or unarchive call that
     /// changed something.
     pub archive_undo_token: Option<String>,
+    /// Sampled email ids affected by a category-based `mail_archive` call (when
+    /// the caller did not pass explicit `emailIds`), for chat step chips.
+    pub archive_email_ids: Vec<String>,
     /// One-use token of `undo_email_set_aside` for a `mail_set_aside` call that
     /// changed something.
     pub set_aside_undo_token: Option<String>,
@@ -73,6 +76,9 @@ pub struct TrustedOutput {
     pub previous_flags: Vec<PreviousFlags>,
     /// For `mail_tags`: inverse tag edits for each message whose tags changed.
     pub tag_restores: Vec<PreviousEmailTags>,
+    /// For `mail_set_category`: prior per-message manual category overrides so
+    /// the host UI can restore them with one click.
+    pub category_restores: Vec<crate::PreviousEmailCategoryOverride>,
     /// For `action_item_set_status`: prior status of each item whose status changed.
     pub action_item_restores: Vec<PreviousActionItemStatus>,
 }

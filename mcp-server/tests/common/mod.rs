@@ -12,7 +12,7 @@ use mailx_core::tools::{McpActivityLog, ToolAudit, ToolCallRecord, Tools};
 use mailx_mcp_server::{DEFAULT_MAX_CONNECTIONS, McpConfig};
 use serde_json::json;
 
-pub const DEFAULT_TOOL_COUNT: usize = 46;
+pub const DEFAULT_TOOL_COUNT: usize = 49;
 
 struct FixtureAudit(McpActivityLog);
 

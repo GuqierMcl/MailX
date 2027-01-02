@@ -185,6 +185,7 @@ const AssistantMessage = memo(function AssistantMessage({ turn, latest }: { turn
               key={fragment.key}
               request={fragment.confirm.request}
               status={confirmStatus(turn, fragment.confirm.requestId)}
+              tool={turn.tools.find((item) => item.callId === fragment.confirm.callId)}
               onRespond={env.respond}
               onAnswered={env.focusInput}
             />

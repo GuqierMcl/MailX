@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
@@ -6,11 +6,15 @@ import { t } from '@/i18n'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import type { ConfirmRuleActions, ConfirmationDetails, ConfirmationRequest, MailAddress } from '@/generated/accounts'
-import { builtinCategoryDefaultName } from '@/features/mail/category-utils'
+import { CATEGORY_ICON_LIST, builtinCategoryDefaultName } from '@/features/mail/category-utils'
 import { formatFullTime, formatSize } from '@/features/mail/format'
 import { summarizeRuleConditions } from '@/features/settings/rule-summary'
 import { cn } from '@/lib/utils'
+import { ChatEnvContext } from './chat-env'
 import type { ConfirmStatus, SavedOutcome } from './chat-model'
+import { extractToolUndo } from './tool-labels'
+import { UndoButton } from './tool-parts'
+import type { RunTool } from './use-assistant-run'
 
 /** Which words the card uses: the action, narrowed by what exactly it changes. */
 type ConfirmKind =
@@ -18,6 +22,7 @@ type ConfirmKind =
   | 'retrySend'
   | 'cancelSend'
   | 'archive'
+  | 'archiveCategory'
   | 'unarchive'
   | 'setAside'
   | 'unsetAside'
@@ -26,6 +31,8 @@ type ConfirmKind =
   | 'folderCreate'
   | 'flags'
   | 'tags'
+  | 'setCategory'
+  | 'clearCategory'
   | 'snooze'
   | 'unsnooze'
   | 'watchReply'
@@ -40,6 +47,11 @@ type ConfirmKind =
   | 'ruleUpdate'
   | 'ruleDelete'
   | 'ruleRun'
+  | 'categoryCreate'
+  | 'categoryUpdate'
+  | 'templateCreate'
+  | 'templateUpdate'
+  | 'templateFromDraft'
 
 function confirmKind({ details }: ConfirmationRequest): ConfirmKind {
   switch (details.type) {
@@ -49,10 +61,25 @@ function confirmKind({ details }: ConfirmationRequest): ConfirmKind {
       if (details.change.type === 'snooze') return details.change.until ? 'snooze' : 'unsnooze'
       if (details.change.type === 'watchReply') return details.change.dueAt ? 'watchReply' : 'unwatchReply'
       if (details.change.type === 'createFolder') return 'folderCreate'
+      if (details.change.type === 'setCategory') return details.change.categoryId ? 'setCategory' : 'clearCategory'
       return details.change.type
     case 'draft': return details.change.type === 'create' ? 'draftCreate' : details.change.type === 'delete' ? 'draftDelete' : 'draftUpdate'
     case 'rule': return details.change === 'create' ? 'ruleCreate' : details.change === 'update' ? 'ruleUpdate' : details.change === 'delete' ? 'ruleDelete' : 'ruleRun'
+    case 'category': return details.change === 'create' ? 'categoryCreate' : 'categoryUpdate'
+    case 'template': return details.change === 'create' ? 'templateCreate' : details.change === 'update' ? 'templateUpdate' : 'templateFromDraft'
   }
+}
+
+function localizedCategoryName(categoryId: string | null | undefined, categoryName: string | null | undefined): string {
+  const isBuiltin = categoryId === 'personal' || categoryId === 'notifications' || categoryId === 'newsletters'
+  const isDefaultFallbackName = !categoryName
+    || (categoryId === 'personal' && categoryName === 'Personal')
+    || (categoryId === 'notifications' && categoryName === 'Notifications')
+    || (categoryId === 'newsletters' && categoryName === 'Newsletters')
+  if (isBuiltin && isDefaultFallbackName && categoryId) {
+    return builtinCategoryDefaultName(categoryId)
+  }
+  return categoryName ?? categoryId ?? ''
 }
 
 const address = (value: MailAddress) => value.name?.trim() ? `${value.name.trim()} <${value.address}>` : value.address
@@ -90,7 +117,7 @@ function formatRuleActions(actions: ConfirmRuleActions): string {
 
 /** The facts of one request as label/value pairs, from the host's own data. */
 function rows(details: ConfirmationDetails): { label: string; value: string; block?: boolean }[] {
-  const field = (name: 'from' | 'to' | 'cc' | 'bcc' | 'subject' | 'body' | 'attachments' | 'scheduledAt' | 'remindAt' | 'emails' | 'reminders' | 'account' | 'folder' | 'targetFolder' | 'parentFolder' | 'folderName' | 'draft' | 'change' | 'rule' | 'scope' | 'conditions' | 'actions' | 'newTags' | 'matched') => t(`ai:chat.confirm.field.${name}`)
+  const field = (name: 'from' | 'to' | 'cc' | 'bcc' | 'subject' | 'body' | 'attachments' | 'scheduledAt' | 'remindAt' | 'emails' | 'reminders' | 'account' | 'folder' | 'targetFolder' | 'parentFolder' | 'folderName' | 'draft' | 'change' | 'rule' | 'scope' | 'conditions' | 'actions' | 'newTags' | 'matched' | 'category' | 'appearance' | 'behavior' | 'autoRuleSenders' | 'autoRuleKeywords' | 'template' | 'sourceDraft' | 'variables') => t(`ai:chat.confirm.field.${name}`)
   switch (details.type) {
     case 'send': return [
       { label: field('from'), value: details.accountName ? `${details.accountName} <${details.accountAddress}>` : details.accountAddress },
@@ -130,6 +157,10 @@ function rows(details: ConfirmationDetails): { label: string; value: string; blo
         : null
       return [
         ...(moveAccountLabel ? [{ label: field('account'), value: moveAccountLabel }] : []),
+        ...(details.change.type === 'archiveCategory' ? [{
+          label: field('category'),
+          value: localizedCategoryName(details.change.categoryId, details.change.categoryName),
+        }] : []),
         {
           label: field(isDismissReminders ? 'reminders' : 'emails'),
           value: t(isDismissReminders ? 'ai:chat.confirm.reminderCount' : 'ai:chat.confirm.emailCount', { count: details.count }),
@@ -142,6 +173,14 @@ function rows(details: ConfirmationDetails): { label: string; value: string; blo
         ] : []),
         ...(details.change.type === 'flags' ? [{ label: field('change'), value: flagChange(details.change.isRead, details.change.isStarred) }] : []),
         ...(details.change.type === 'tags' ? [{ label: field('change'), value: tagChange(details.change.add, details.change.remove) }] : []),
+        ...(details.change.type === 'setCategory' ? [{
+          label: field('change'),
+          value: details.change.categoryId
+            ? t('ai:chat.confirm.change.setCategory', {
+                category: localizedCategoryName(details.change.categoryId, details.change.categoryName),
+              })
+            : t('ai:chat.confirm.change.clearCategory'),
+        }] : []),
         ...(details.change.type === 'snooze' && details.change.until ? [{ label: field('remindAt'), value: formatFullTime(details.change.until) }] : []),
         ...(details.change.type === 'watchReply' && details.change.dueAt ? [{ label: field('remindAt'), value: formatFullTime(details.change.dueAt) }] : []),
         ...(details.change.type === 'actionItemStatus' ? [{
@@ -187,6 +226,50 @@ function rows(details: ConfirmationDetails): { label: string; value: string; blo
               ...(subjects.length > 0 ? [{ label: '', value: subjects.join('\n') + (more ? '\n…' : ''), block: true }] : []),
             ]
           : []),
+      ]
+    }
+    case 'category': {
+      const sep = t('ai:chat.confirm.change.separator')
+      const iconEntry = CATEGORY_ICON_LIST.find((item) => item.id === details.icon)
+      const iconLabel = iconEntry ? t(iconEntry.labelKey as never) : details.icon
+      const behaviorParts = [
+        t(details.enabled ? 'ai:chat.confirm.categoryState.enabled' : 'ai:chat.confirm.categoryState.disabled'),
+        ...(details.categoryId !== 'personal'
+          ? [t(details.foldInFocused ? 'ai:chat.confirm.categoryState.folded' : 'ai:chat.confirm.categoryState.inMainList')]
+          : []),
+        ...(details.muteNotifications ? [t('ai:chat.confirm.categoryState.muted')] : []),
+      ]
+      const senders = details.autoRuleSenders ?? []
+      const keywords = details.autoRuleKeywords ?? []
+      const scopeAccounts = details.scopeAccounts ?? []
+      return [
+        { label: field('category'), value: localizedCategoryName(details.categoryId, details.name) },
+        { label: field('appearance'), value: `${iconLabel} · ${details.color}` },
+        { label: field('behavior'), value: behaviorParts.join(' · ') },
+        ...(details.categoryId !== 'personal' && (senders.length > 0 || keywords.length > 0 || scopeAccounts.length > 0)
+          ? [{ label: field('scope'), value: scopeAccounts.length > 0 ? scopeAccounts.join(sep) : t('settings:mailRulesScopeAll') }]
+          : []),
+        ...(senders.length > 0 ? [{ label: field('autoRuleSenders'), value: senders.join(sep) }] : []),
+        ...(keywords.length > 0 ? [{ label: field('autoRuleKeywords'), value: keywords.join(sep) }] : []),
+      ]
+    }
+    case 'template': {
+      const sep = t('ai:chat.confirm.change.separator')
+      const to = details.to ?? []
+      const cc = details.cc ?? []
+      const bcc = details.bcc ?? []
+      const variables = details.variables ?? []
+      return [
+        { label: field('template'), value: details.name },
+        ...(details.change === 'fromDraft' && details.sourceDraftSubject !== undefined
+          ? [{ label: field('sourceDraft'), value: details.sourceDraftSubject.trim() || t('ai:chat.confirm.noSubject') }]
+          : []),
+        ...(details.subject.trim() ? [{ label: field('subject'), value: details.subject.trim() }] : []),
+        ...(to.length > 0 ? [{ label: field('to'), value: to.join(sep) }] : []),
+        ...(cc.length > 0 ? [{ label: field('cc'), value: cc.join(sep) }] : []),
+        ...(bcc.length > 0 ? [{ label: field('bcc'), value: bcc.join(sep) }] : []),
+        ...(variables.length > 0 ? [{ label: field('variables'), value: variables.map((v) => `{{${v}}}`).join(sep) }] : []),
+        ...(details.bodyPreview.trim() ? [{ label: field('body'), value: details.bodyPreview.trim(), block: true }] : []),
       ]
     }
   }
@@ -237,7 +320,9 @@ function approvedText(request: ConfirmationRequest) {
   const key = request.details.type === 'send' ? 'send'
     : request.details.type === 'outbox' ? (request.details.retry ? 'retrySend' : 'cancelSend')
       : request.details.type === 'organize' ? 'organize'
-        : request.details.type === 'rule' ? 'rule' : 'draft'
+        : request.details.type === 'rule' ? 'rule'
+          : request.details.type === 'category' ? 'category'
+            : request.details.type === 'template' ? 'template' : 'draft'
   return t(`ai:chat.confirm.result.approved.${key}`)
 }
 
@@ -246,15 +331,18 @@ function approvedText(request: ConfirmationRequest) {
  * colour but amber for risk lines, "取消" focused first. Once answered it folds in place to one line:
  * the details collapse (height and opacity) and the result fades in.
  */
-export function ConfirmCard({ request, status, onRespond, onAnswered, cardRef }: {
+export function ConfirmCard({ request, status, tool, onRespond, onAnswered, cardRef }: {
   request: ConfirmationRequest
   status: ConfirmStatus
+  /** The backing tool call for this confirmation, used to surface 1-click Undo once approved and done. */
+  tool?: RunTool
   onRespond: (approved: boolean, options?: { runRuleNow?: boolean }) => void
   /** Called after the user answered, to give the focus back to the input. */
   onAnswered?: () => void
   cardRef?: (element: HTMLElement | null) => void
 }) {
-  useTranslation(['ai', 'settings'])
+  useTranslation(['ai', 'mail', 'settings'])
+  const chatEnv = useContext(ChatEnvContext)
   const waiting = status === 'waiting'
   const kind = confirmKind(request)
   const cancel = useRef<HTMLButtonElement>(null)
@@ -267,11 +355,16 @@ export function ConfirmCard({ request, status, onRespond, onAnswered, cardRef }:
   const title = t(`ai:chat.confirm.title.${kind}`)
   const sendWarnings = request.details.type === 'send' ? request.details.warnings : []
   const ruleWarnings = request.details.type === 'rule' ? request.details.warnings : []
+  const categoryWarnings = request.details.type === 'category' ? request.details.warnings : []
+  const archiveCategoryCapped = request.details.type === 'organize'
+    && request.details.change.type === 'archiveCategory'
+    && request.details.change.capped
   const remoteFolderCreateWarning = request.details.type === 'organize'
     && request.details.change.type === 'createFolder'
     && !request.details.change.isLocal
   const canRunNow = request.details.type === 'rule' && request.details.canRunNow
   const previewActionable = request.details.type === 'rule' ? request.details.previewActionable : 0
+  const approvedUndo = !waiting && status === 'approved' && chatEnv ? extractToolUndo(tool) : null
 
   // It appears where the user may be typing: take the focus only from nothing, never from a text field.
   useEffect(() => {
@@ -321,10 +414,12 @@ export function ConfirmCard({ request, status, onRespond, onAnswered, cardRef }:
               </div>
             ))}
           </dl>
-          {(sendWarnings.length > 0 || ruleWarnings.length > 0 || remoteFolderCreateWarning) && (
+          {(sendWarnings.length > 0 || ruleWarnings.length > 0 || categoryWarnings.length > 0 || archiveCategoryCapped || remoteFolderCreateWarning) && (
             <ul className="mt-3 flex flex-col gap-0.5 text-xs text-amber-600 dark:text-amber-400">
               {sendWarnings.map((warning) => <li key={warning}>{t(`ai:chat.confirm.warning.${warning}`)}</li>)}
               {ruleWarnings.map((warning) => <li key={warning}>{t(`ai:chat.confirm.ruleWarning.${warning}`)}</li>)}
+              {categoryWarnings.map((warning) => <li key={warning}>{t(`ai:chat.confirm.categoryWarning.${warning}`)}</li>)}
+              {archiveCategoryCapped && <li>{t('ai:chat.confirm.archiveCategoryCappedWarning')}</li>}
               {remoteFolderCreateWarning && <li>{t('ai:chat.confirm.folderCreateRemoteWarning')}</li>}
             </ul>
           )}
@@ -346,13 +441,14 @@ export function ConfirmCard({ request, status, onRespond, onAnswered, cardRef }:
       <p
         role="status"
         className={cn(
-          'flex items-center gap-1.5 text-muted-foreground transition-opacity duration-200 ease-(--ease-out-soft) motion-reduce:duration-100',
+          'flex flex-wrap items-center gap-x-1.5 text-muted-foreground transition-opacity duration-200 ease-(--ease-out-soft) motion-reduce:duration-100',
           waiting ? 'pointer-events-none absolute opacity-0' : 'py-1.5 opacity-100',
         )}
       >
         {!waiting && <>
           <HugeiconsIcon icon={Tick02Icon} aria-hidden className={cn('size-3.5', status !== 'approved' && 'invisible')} />
           {result}
+          {tool && approvedUndo && <UndoButton tool={tool} undo={approvedUndo} />}
         </>}
       </p>
     </div>
@@ -365,7 +461,9 @@ export function ConfirmOutcomeLine({ outcome }: { outcome: SavedOutcome }) {
   const key = outcome.action === 'send' ? 'send'
     : outcome.action === 'cancelSend' ? 'cancelSend'
       : outcome.action === 'organize' ? 'organize'
-        : outcome.action === 'rule' ? 'rule' : 'draft'
+        : outcome.action === 'rule' ? 'rule'
+          : outcome.action === 'category' ? 'category'
+            : outcome.action === 'template' ? 'template' : 'draft'
   const result = outcome.outcome === 'approved' ? t(`ai:chat.confirm.result.approved.${key}`) : outcome.outcome === 'denied' ? t('ai:chat.confirm.result.denied') : t('ai:chat.confirm.result.expired')
   return (
     <p data-slot="confirm-card" data-status={outcome.outcome} className="flex items-center gap-1.5 px-1 py-1.5 text-sm text-muted-foreground">

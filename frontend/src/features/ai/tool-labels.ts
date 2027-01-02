@@ -1,4 +1,5 @@
 import { t } from '@/i18n'
+import type { ToolUndo } from '@/generated/accounts'
 import type { RunTool } from './use-assistant-run'
 
 /** How long "撤销" stays on a finished organize step. */
@@ -24,10 +25,11 @@ type CountedTool =
   | 'action_item_set_status'
   | 'mail_flags'
   | 'mail_tags'
+  | 'mail_set_category'
   | 'rules_list'
   | 'rules_preview'
   | 'rules_run'
-type PlainTool = 'accounts_list' | 'mail_folders' | 'categories_list' | 'tags_list' | 'draft_list' | 'draft_read' | 'outbox_read' | 'accounts_refresh_sync'
+type PlainTool = 'accounts_list' | 'mail_folders' | 'categories_list' | 'categories_upsert' | 'tags_list' | 'templates_list' | 'templates_save' | 'draft_list' | 'draft_read' | 'outbox_read' | 'accounts_refresh_sync'
   | 'mail_folder_create'
   | 'draft_create' | 'draft_reply' | 'draft_update' | 'draft_delete' | 'draft_attachments'
   | 'outbox_send' | 'outbox_cancel' | 'show_in_app' | 'mail_save_attachment' | 'mail_help' | 'rules_upsert' | 'rules_delete' | 'other'
@@ -50,12 +52,13 @@ const COUNTED: ReadonlySet<string> = new Set<CountedTool>([
   'action_item_set_status',
   'mail_flags',
   'mail_tags',
+  'mail_set_category',
   'rules_list',
   'rules_preview',
   'rules_run',
 ])
 const PLAIN: ReadonlySet<string> = new Set<PlainTool>([
-  'accounts_list', 'mail_folders', 'categories_list', 'tags_list', 'draft_list', 'draft_read', 'outbox_read', 'accounts_refresh_sync', 'mail_folder_create', 'draft_create', 'draft_reply',
+  'accounts_list', 'mail_folders', 'categories_list', 'categories_upsert', 'tags_list', 'templates_list', 'templates_save', 'draft_list', 'draft_read', 'outbox_read', 'accounts_refresh_sync', 'mail_folder_create', 'draft_create', 'draft_reply',
   'draft_update', 'draft_delete', 'draft_attachments', 'outbox_send', 'outbox_cancel', 'show_in_app', 'mail_save_attachment', 'mail_help', 'rules_upsert', 'rules_delete',
 ])
 
@@ -73,4 +76,13 @@ export function toolLabel(tool: RunTool): string {
   }
   const plain = (PLAIN.has(name) ? name : 'other') as PlainTool
   return t(tool.status === 'running' ? `ai:chat.tool.${plain}.running` : `ai:chat.tool.${plain}.done`)
+}
+
+/** Extracts a usable undo handle from a completed organize tool, if one exists. */
+export function extractToolUndo(tool: RunTool | undefined): ToolUndo | null {
+  if (!tool || tool.status !== 'done' || tool.summary.type !== 'changed') return null
+  const rawUndo = tool.summary.undo
+  if (!rawUndo) return null
+  if (rawUndo.type === 'move' && !rawUndo.batchId && !rawUndo.sourceFolderId) return null
+  return rawUndo
 }

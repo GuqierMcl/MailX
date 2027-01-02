@@ -177,6 +177,7 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "draft_delete",
             "signatures_list",
             "templates_list",
+            "templates_save",
             "mail_flags",
             "mail_archive",
             "mail_set_aside",
@@ -184,6 +185,8 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "mail_folder_create",
             "mail_save_to_local",
             "categories_list",
+            "mail_set_category",
+            "categories_upsert",
             "tags_list",
             "mail_tags",
             "accounts_refresh_sync",
@@ -205,8 +208,8 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "mail_read_attachment",
         ];
         if audience == Audience::Mcp {
-            expected.insert(17, "mail_trash");
-            expected.insert(18, "mail_undo");
+            expected.insert(18, "mail_trash");
+            expected.insert(19, "mail_undo");
             expected.push("show_in_app");
         }
         expected.extend(["mail_conversation", "mail_contacts", "contacts_search"]);
@@ -1708,7 +1711,6 @@ async fn tool_schemas_are_portable_and_still_resolve() {
             "accounts_list",
             "signatures_list",
             "templates_list",
-            "categories_list",
             "tags_list",
         ] {
             let tool = list
@@ -6101,4 +6103,595 @@ async fn mcp_undo_restores_60s_move_and_trash_batches_and_enforces_principal_and
     let hits = f.call(&scoped, "mail_search", json!({})).unwrap();
     assert_eq!(hits["emails"], json!([]));
     assert_eq!(code(f.read(&scoped, 0, json!({}))), ToolErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn mail_set_category_sets_clears_tracks_undo_and_enforces_scope() {
+    let f = fx();
+    let second = f.add_account();
+
+    // 1. Set manual category by case-insensitive built-in name and verify trusted restore entries.
+    let (res, trusted) = f.tools.call_traced(
+        &agent(),
+        "mail_set_category",
+        json!({ "emailIds": [&f.emails[0], &f.emails[1]], "category": "Notifications" }),
+    );
+    let res = res.unwrap();
+    assert_eq!(res["processedCount"], 2);
+    assert_eq!(res["changedCount"], 2);
+    assert_eq!(res["categoryId"], "notifications");
+    assert_eq!(trusted.category_restores.len(), 2);
+    assert!(
+        trusted
+            .category_restores
+            .iter()
+            .all(|e| e.category.is_none())
+    );
+
+    // 2. Restore via core.restore_emails_category restores automatic classification.
+    f.core
+        .restore_emails_category(
+            &crate::RestoreEmailsCategoryRequest {
+                entries: trusted.category_restores,
+            },
+            crate::MailChangeSource::Ai,
+        )
+        .unwrap();
+    let override_count: i64 =
+        f.db.query_row("SELECT COUNT(*) FROM message_category_overrides", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(override_count, 0);
+
+    // 3. Re-set then clear via null category.
+    f.call(
+        &agent(),
+        "mail_set_category",
+        json!({ "emailIds": [&f.emails[0]], "category": "newsletters" }),
+    )
+    .unwrap();
+    let cleared = f
+        .call(
+            &agent(),
+            "mail_set_category",
+            json!({ "emailIds": [&f.emails[0]], "category": null }),
+        )
+        .unwrap();
+    assert_eq!(cleared["changedCount"], 1);
+    assert!(cleared.get("categoryId").is_none());
+
+    // 4. Out-of-scope account email is rejected as NotFound.
+    let scoped = with_grant(
+        mcp(),
+        Grant::mcp_default().with_accounts(AccountScope::Only(vec![second])),
+    );
+    assert_eq!(
+        code(f.call(
+            &scoped,
+            "mail_set_category",
+            json!({ "emailIds": [&f.emails[0]], "category": "notifications" })
+        )),
+        ToolErrorCode::NotFound
+    );
+
+    // 5. Disabled category is rejected as InvalidInput.
+    f.core
+        .update_mail_category(
+            &crate::UpdateMailCategoryRequest {
+                id: "newsletters".into(),
+                name: None,
+                icon: None,
+                color: None,
+                enabled: Some(false),
+                fold_in_focused: None,
+                mute_notifications: None,
+                auto_rule: None,
+                apply_to_existing: None,
+            },
+            crate::MailChangeSource::User,
+        )
+        .unwrap();
+    assert_eq!(
+        code(f.call(
+            &agent(),
+            "mail_set_category",
+            json!({ "emailIds": [&f.emails[0]], "category": "newsletters" })
+        )),
+        ToolErrorCode::InvalidInput
+    );
+}
+
+#[tokio::test]
+async fn categories_upsert_and_list_respect_scope_and_primary_guardrails() {
+    let f = fx();
+    let second = f.add_account();
+
+    // 1. Create a custom category with an autoRule.
+    let created = f
+        .call(
+            &mcp(),
+            "categories_upsert",
+            json!({
+                "name": "Finance",
+                "icon": "finance",
+                "color": "#0891b2",
+                "foldInFocused": true,
+                "muteNotifications": true,
+                "autoRule": {
+                    "sendersAndDomains": ["billing.example.com"],
+                    "subjectKeywords": ["invoice"],
+                    "accountIds": [&f.account]
+                }
+            }),
+        )
+        .unwrap();
+    assert_eq!(created["created"], true);
+    let cat_id = created["category"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["category"]["name"], "Finance");
+    assert_eq!(created["category"]["muteNotifications"], true);
+    assert_eq!(
+        created["category"]["autoRule"]["sendersAndDomains"],
+        json!(["@billing.example.com"])
+    );
+
+    // 2. Primary category 'personal' rejects disabling, folding, muting, or autoRule.
+    assert_eq!(
+        code(f.call(
+            &mcp(),
+            "categories_upsert",
+            json!({ "categoryId": "personal", "enabled": false })
+        )),
+        ToolErrorCode::InvalidInput
+    );
+    assert_eq!(
+        code(f.call(
+            &mcp(),
+            "categories_upsert",
+            json!({ "categoryId": "personal", "foldInFocused": true })
+        )),
+        ToolErrorCode::InvalidInput
+    );
+
+    // 3. Scoped MCP caller (only `second`) cannot see out-of-scope autoRule in categories_list,
+    // cannot edit a category whose autoRule references out-of-scope `f.account`, and cannot create
+    // a global autoRule (`accountIds: []`).
+    let scoped = with_grant(
+        mcp(),
+        Grant::mcp_default().with_accounts(AccountScope::Only(vec![second.clone()])),
+    );
+    let listed = f.call(&scoped, "categories_list", json!({})).unwrap();
+    let finance = listed["categories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == cat_id)
+        .unwrap();
+    assert!(
+        finance.get("autoRule").is_none(),
+        "autoRule referencing out-of-scope account must be redacted"
+    );
+    assert_eq!(
+        code(f.call(
+            &scoped,
+            "categories_upsert",
+            json!({ "categoryId": cat_id, "name": "Hijacked" })
+        )),
+        ToolErrorCode::NotPermitted
+    );
+    assert_eq!(
+        code(f.call(
+            &scoped,
+            "categories_upsert",
+            json!({
+                "name": "GlobalAttempt",
+                "autoRule": { "sendersAndDomains": ["news.example.com"], "accountIds": [] }
+            })
+        )),
+        ToolErrorCode::NotPermitted
+    );
+
+    // 4. Scoped caller CAN create a category whose autoRule targets only its permitted account.
+    let allowed = f
+        .call(
+            &scoped,
+            "categories_upsert",
+            json!({
+                "name": "SecondOnly",
+                "autoRule": {
+                    "subjectKeywords": ["digest"],
+                    "accountIds": [&second]
+                }
+            }),
+        )
+        .unwrap();
+    assert_eq!(allowed["created"], true);
+    assert_eq!(
+        allowed["category"]["autoRule"]["accountIds"],
+        json!([second])
+    );
+
+    // 5. includeDisabled: false hides disabled categories in categories_list.
+    f.call(
+        &mcp(),
+        "categories_upsert",
+        json!({ "categoryId": cat_id, "enabled": false }),
+    )
+    .unwrap();
+    let enabled_only = f
+        .call(
+            &mcp(),
+            "categories_list",
+            json!({ "includeDisabled": false }),
+        )
+        .unwrap();
+    assert!(
+        !enabled_only["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == cat_id)
+    );
+}
+
+#[tokio::test]
+async fn mail_archive_by_category_batches_respects_filters_cap_and_undo() {
+    let f = fx();
+
+    // Reject invalid combinations: both emailIds & category, neither, or archive: false with category.
+    assert_eq!(
+        code(f.call(
+            &agent(),
+            "mail_archive",
+            json!({ "emailIds": [&f.emails[0]], "category": "notifications", "archive": true })
+        )),
+        ToolErrorCode::InvalidInput
+    );
+    assert_eq!(
+        code(f.call(&agent(), "mail_archive", json!({ "archive": true }))),
+        ToolErrorCode::InvalidInput
+    );
+    assert_eq!(
+        code(f.call(
+            &agent(),
+            "mail_archive",
+            json!({ "category": "notifications", "archive": false })
+        )),
+        ToolErrorCode::InvalidInput
+    );
+
+    // Assign two inbox messages to notifications (one read, one unread).
+    f.call(
+        &agent(),
+        "mail_set_category",
+        json!({ "emailIds": [&f.emails[0], &f.emails[1]], "category": "notifications" }),
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET is_read = 1 WHERE id = ?1",
+        [&f.emails[0]],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET is_read = 0 WHERE id = ?1",
+        [&f.emails[1]],
+    )
+    .unwrap();
+
+    // Archive unreadOnly in notifications -> archives only emails[1] and returns a single undo token.
+    let (res, trusted) = f.tools.call_traced(
+        &agent(),
+        "mail_archive",
+        json!({ "category": "Notifications", "unreadOnly": true, "archive": true }),
+    );
+    let res = res.unwrap();
+    assert_eq!(res["processedCount"], 1);
+    assert_eq!(res["changedCount"], 1);
+    assert!(res.get("capped").is_none());
+    assert_eq!(trusted.archive_email_ids, vec![f.emails[1].clone()]);
+    let token = trusted.archive_undo_token.expect("archive undo token");
+    assert!(f.core.get_email(&f.emails[1]).unwrap().summary.archived);
+    assert!(!f.core.get_email(&f.emails[0]).unwrap().summary.archived);
+
+    // Undo restores emails[1] back to Inbox.
+    f.core.undo_archive(&token).unwrap();
+    assert!(!f.core.get_email(&f.emails[1]).unwrap().summary.archived);
+
+    // Cap test: seed 202 messages in newsletters and verify capped == true & processedCount == 200.
+    let inbox_id: String =
+        f.db.query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND role = 'inbox' LIMIT 1",
+            [&f.account],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let source_id: String =
+        f.db.query_row(
+            "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+            [&f.account],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut seeded_ids = Vec::with_capacity(202);
+    for i in 0..202u32 {
+        let id = uuid::Uuid::new_v4().to_string();
+        let ts = format!("2026-06-{:02}T{:02}:00:00Z", 1 + (i / 24), i % 24);
+        f.db.execute(
+            "INSERT INTO messages (id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                                   message_id_header, subject, from_address, to_addresses,
+                                   cc_addresses, reply_to_addresses, received_at, sent_at,
+                                   is_read, is_flagged, flags, has_attachment, remote_state, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, 'news@example.test', '[]', '[]', '[]',
+                     ?8, ?8, 0, 0, '[]', 0, 'present', ?8)",
+            rusqlite::params![
+                id,
+                f.account,
+                source_id,
+                inbox_id,
+                10_000 + i as i64,
+                format!("news-{i}@example.test"),
+                format!("Newsletter #{i}"),
+                ts
+            ],
+        )
+        .unwrap();
+        seeded_ids.push(id);
+    }
+    for chunk in seeded_ids.chunks(50) {
+        f.core
+            .set_emails_category(
+                &crate::SetEmailsCategoryRequest {
+                    email_ids: chunk.to_vec(),
+                    category: Some("newsletters".into()),
+                },
+                crate::MailChangeSource::User,
+            )
+            .unwrap();
+    }
+    let capped_res = f
+        .call(
+            &agent(),
+            "mail_archive",
+            json!({ "category": "newsletters", "archive": true }),
+        )
+        .unwrap();
+    assert_eq!(capped_res["processedCount"], 200);
+    assert_eq!(capped_res["changedCount"], 200);
+    assert_eq!(capped_res["capped"], true);
+}
+
+#[tokio::test]
+async fn templates_save_creates_updates_expands_variable_chips_and_saves_from_draft() {
+    let f = fx();
+    let second = f.add_account();
+
+    // 1. Direct create from bodyMarkdown expands {{recipientName|there}} and {{today}} outside code blocks.
+    let created = f
+        .call(
+            &mcp(),
+            "templates_save",
+            json!({
+                "name": "Weekly Update",
+                "subject": "Weekly update - {{today}}",
+                "bodyMarkdown": "Hi {{recipientName|there}},\n\nLiteral code: `{{myName}}`\n\nRegards,\n{{myName}}",
+                "to": [{ "name": "Team", "address": "team@example.test" }]
+            }),
+        )
+        .unwrap();
+    assert_eq!(created["created"], true);
+    let tmpl_id = created["template"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["template"]["name"], "Weekly Update");
+    let vars = created["template"]["variables"].as_array().unwrap();
+    assert!(vars.iter().any(|v| v == "today"));
+    assert!(vars.iter().any(|v| v == "recipientName"));
+    assert!(vars.iter().any(|v| v == "myName"));
+
+    let state = f.core.templates_state().unwrap();
+    let saved = state.templates.iter().find(|t| t.id == tmpl_id).unwrap();
+    assert!(
+        saved
+            .body_html
+            .contains(r#"data-mailx-var="recipientName""#)
+            && saved.body_html.contains(r#"data-fallback="there""#),
+        "expected variable chip span, got: {}",
+        saved.body_html
+    );
+    assert!(
+        saved.body_html.contains("<code>{{myName}}</code>"),
+        "placeholders inside <code> must stay literal: {}",
+        saved.body_html
+    );
+
+    // 2. Partial update by templateId preserves existing subject & recipients while updating name.
+    let updated = f
+        .call(
+            &mcp(),
+            "templates_save",
+            json!({
+                "templateId": tmpl_id,
+                "name": "Weekly Team Update"
+            }),
+        )
+        .unwrap();
+    assert_eq!(updated["created"], false);
+    assert_eq!(updated["template"]["name"], "Weekly Team Update");
+    assert_eq!(updated["template"]["subject"], "Weekly update - {{today}}");
+
+    // 3. Save from existing draftId and verify account scope enforcement.
+    let draft = f
+        .core
+        .create_draft_with_origin(
+            crate::CreateDraftRequest {
+                account_id: Some(f.account.clone()),
+                sender_address: None,
+                to: vec![crate::MailAddress {
+                    name: Some("Alice".into()),
+                    address: "alice@example.test".into(),
+                }],
+                cc: vec![],
+                bcc: vec![],
+                subject: "Onboarding Checklist".into(),
+                body_html: "<p>Welcome aboard!</p>".into(),
+                client_mutation_id: uuid::Uuid::new_v4().to_string(),
+                signature: None,
+                template: None,
+            },
+            &f.account,
+            crate::DraftOrigin::User,
+        )
+        .unwrap();
+    let scoped = with_grant(
+        mcp(),
+        Grant::mcp_default().with_accounts(AccountScope::Only(vec![second])),
+    );
+    assert_eq!(
+        code(f.call(
+            &scoped,
+            "templates_save",
+            json!({ "draftId": draft.id, "name": "Stolen" })
+        )),
+        ToolErrorCode::NotFound
+    );
+    let from_draft = f
+        .call(
+            &mcp(),
+            "templates_save",
+            json!({
+                "draftId": draft.id,
+                "name": "Onboarding Template",
+                "includeRecipients": true
+            }),
+        )
+        .unwrap();
+    assert_eq!(from_draft["created"], true);
+    assert_eq!(from_draft["template"]["name"], "Onboarding Template");
+    assert_eq!(from_draft["template"]["subject"], "Onboarding Checklist");
+    assert_eq!(
+        from_draft["template"]["to"],
+        json!([{ "name": "Alice", "address": "alice@example.test" }])
+    );
+
+    // 4. Scoped MCP caller cannot overwrite a template bound as an effective default for an
+    // excluded account (P2-6), and draft_update preserves richHtml: true (P1-1).
+    f.core
+        .set_default_template(crate::SetDefaultTemplateRequest {
+            kind: crate::DraftKind::New,
+            template_id: Some(tmpl_id.clone()),
+        })
+        .unwrap();
+    assert_eq!(
+        code(f.call(
+            &scoped,
+            "templates_save",
+            json!({ "templateId": tmpl_id, "name": "Hijacked Default" })
+        )),
+        ToolErrorCode::NotPermitted
+    );
+
+    // P1-1 regression: draft_update with richHtml: true keeps data-mailx-html-block and rejects
+    // richHtml: true paired with bodyMarkdown.
+    let updated_draft = f
+        .call(
+            &mcp(),
+            "draft_update",
+            json!({
+                "draftId": draft.id,
+                "expectedRevision": draft.revision,
+                "bodyHtml": "<table style=\"border:1px solid #ccc\"><tr><td>Cell</td></tr></table>",
+                "richHtml": true
+            }),
+        )
+        .unwrap();
+    let read_draft = f
+        .call(&mcp(), "draft_read", json!({ "draftId": draft.id }))
+        .unwrap();
+    assert!(
+        read_draft["bodyHtml"]
+            .as_str()
+            .unwrap()
+            .contains("data-mailx-html-block"),
+        "draft_update richHtml: true must preserve passive HTML block: {}",
+        read_draft["bodyHtml"]
+    );
+    assert_eq!(
+        code(f.call(
+            &mcp(),
+            "draft_update",
+            json!({
+                "draftId": draft.id,
+                "expectedRevision": updated_draft["revision"],
+                "bodyMarkdown": "# Bad",
+                "richHtml": true
+            })
+        )),
+        ToolErrorCode::InvalidInput
+    );
+
+    // P2-2 + P2-4 + P3-9 regressions:
+    // - categories_upsert create with enabled: false creates a disabled category
+    // - scoped categories_upsert does not leak out-of-scope inboxTotalCount
+    // - zh-TW / ja built-in category aliases resolve cleanly
+    let disabled_cat = f
+        .call(
+            &mcp(),
+            "categories_upsert",
+            json!({ "name": "Disabled Promo", "enabled": false }),
+        )
+        .unwrap();
+    assert_eq!(disabled_cat["created"], true);
+    assert_eq!(disabled_cat["category"]["enabled"], false);
+
+    // Assign an inbox email in `f.account` (excluded from `scoped`) to a custom category, then
+    // update it from `scoped` and verify `inboxTotalCount == 0` (not leaking `f.account`'s count).
+    let shared_cat = f
+        .call(&mcp(), "categories_upsert", json!({ "name": "SharedBox" }))
+        .unwrap();
+    let shared_id = shared_cat["category"]["id"].as_str().unwrap().to_owned();
+    f.core
+        .set_emails_category(
+            &crate::SetEmailsCategoryRequest {
+                email_ids: vec![f.emails[0].clone()],
+                category: Some(shared_id.clone().into()),
+            },
+            crate::MailChangeSource::User,
+        )
+        .unwrap();
+    let scoped_update = f
+        .call(
+            &scoped,
+            "categories_upsert",
+            json!({ "categoryId": shared_id, "color": "#2563eb" }),
+        )
+        .unwrap();
+    assert_eq!(scoped_update["category"]["inboxTotalCount"], 0);
+    assert_eq!(scoped_update["category"]["inboxUnreadCount"], 0);
+
+    // P3-9: zh-TW and ja built-in names resolve via find_mail_category_by_id_or_name.
+    assert_eq!(
+        f.core
+            .find_mail_category_by_id_or_name("電子報")
+            .unwrap()
+            .unwrap()
+            .id
+            .as_str(),
+        "newsletters"
+    );
+    assert_eq!(
+        f.core
+            .find_mail_category_by_id_or_name("ニュースレター")
+            .unwrap()
+            .unwrap()
+            .id
+            .as_str(),
+        "newsletters"
+    );
+    assert_eq!(
+        f.core
+            .find_mail_category_by_id_or_name("個人")
+            .unwrap()
+            .unwrap()
+            .id
+            .as_str(),
+        "personal"
+    );
 }

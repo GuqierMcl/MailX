@@ -7,15 +7,20 @@ use std::{collections::HashSet, path::Path};
 use serde_json::Value;
 
 use super::types::{
-    ConfirmAction, ConfirmAttachment, ConfirmDraftChange, ConfirmRuleActions, ConfirmRuleChange,
-    ConfirmRuleWarning, ConfirmWarning, ConfirmationDetails, ConfirmationRequest, OrganizeChange,
+    ConfirmAction, ConfirmAttachment, ConfirmCategoryChange, ConfirmCategoryWarning,
+    ConfirmDraftChange, ConfirmRuleActions, ConfirmRuleChange, ConfirmRuleWarning,
+    ConfirmTemplateChange, ConfirmWarning, ConfirmationDetails, ConfirmationRequest,
+    OrganizeChange,
 };
 use crate::{
     AppError, DraftOrigin, ErrorCode, MailxCore, RunMailRuleRequest,
     accounts::backend::MailBackend,
     mail::{FolderOrigin, FolderRole, action_items::ActionItemStatus},
     storage::folders::validate_folder_segment_name,
-    tools::{Grant, organize as organize_tools, reminders as reminder_tools, rules as rule_tools},
+    tools::{
+        Grant, drafts as draft_tools, organize as organize_tools, reminders as reminder_tools,
+        rules as rule_tools,
+    },
 };
 
 /// Characters of the body shown on a send confirmation.
@@ -145,6 +150,7 @@ fn scoped_outbox(
 
 /// `seen` holds the lowercased addresses of the mail the assistant read or
 /// searched in this run.
+#[cfg(test)]
 pub(crate) fn build(
     core: &MailxCore,
     grant: &Grant,
@@ -152,6 +158,26 @@ pub(crate) fn build(
     arguments: &Value,
     seen: &HashSet<String>,
 ) -> Result<ConfirmationRequest, AppError> {
+    build_with_pinned(core, grant, tool, arguments, seen).map(|(req, _)| req)
+}
+
+/// Builds the user-facing confirmation card plus any pinned execution snapshot
+/// (such as exact candidate message IDs for category archive or draft revision
+/// for saving a template from a draft).
+pub(crate) fn build_with_pinned(
+    core: &MailxCore,
+    grant: &Grant,
+    tool: &str,
+    arguments: &Value,
+    seen: &HashSet<String>,
+) -> Result<
+    (
+        ConfirmationRequest,
+        Option<crate::tools::context::PinnedApproval>,
+    ),
+    AppError,
+> {
+    let mut pinned = None;
     let (action, details) = match tool {
         "outbox_send" => {
             if str_arg(arguments, "action") == Some("retry") {
@@ -168,6 +194,11 @@ pub(crate) fn build(
             let item = scoped_outbox(core, grant, arguments)?;
             (ConfirmAction::CancelSend, outbox_details(item, false))
         }
+        "mail_archive" if arguments.get("category").and_then(Value::as_str).is_some() => {
+            let (details, arch_pinned) = archive_category_details(core, grant, arguments)?;
+            pinned = Some(arch_pinned);
+            (ConfirmAction::Organize, details)
+        }
         "mail_flags"
         | "mail_archive"
         | "mail_set_aside"
@@ -175,6 +206,7 @@ pub(crate) fn build(
         | "mail_folder_create"
         | "mail_save_to_local"
         | "mail_tags"
+        | "mail_set_category"
         | "mail_snooze"
         | "mail_watch_reply"
         | "reminders_dismiss"
@@ -326,13 +358,25 @@ pub(crate) fn build(
             ConfirmAction::Rule,
             rule_existing_details(core, grant, arguments, ConfirmRuleChange::Run)?,
         ),
+        "categories_upsert" => (
+            ConfirmAction::Category,
+            category_upsert_details(core, grant, arguments)?,
+        ),
+        "templates_save" => {
+            let (details, tmpl_pinned) = template_save_details(core, grant, arguments)?;
+            pinned = tmpl_pinned;
+            (ConfirmAction::Template, details)
+        }
         _ => return Err(AppError::new(ErrorCode::Internal)),
     };
-    Ok(ConfirmationRequest {
-        action,
-        tool: tool.to_owned(),
-        details,
-    })
+    Ok((
+        ConfirmationRequest {
+            action,
+            tool: tool.to_owned(),
+            details,
+        },
+        pinned,
+    ))
 }
 
 /// The name the file will carry: `fileName`, else the path's last part.
@@ -429,6 +473,63 @@ fn send_details(
     })
 }
 
+fn archive_category_details(
+    core: &MailxCore,
+    grant: &Grant,
+    arguments: &Value,
+) -> Result<(ConfirmationDetails, crate::tools::context::PinnedApproval), AppError> {
+    let category_raw = arguments
+        .get("category")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::validation("category"))?;
+    if arguments.get("emailIds").is_some_and(|v| !v.is_null()) {
+        return Err(AppError::validation("emailIds"));
+    }
+    if arguments.get("archive").and_then(Value::as_bool) != Some(true) {
+        return Err(AppError::validation("archive"));
+    }
+    let account_id = match arguments.get("accountId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) => Some(id.as_str()),
+        Some(_) => return Err(AppError::validation("accountId")),
+    };
+    let unread_only = match arguments.get("unreadOnly") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(AppError::validation("unreadOnly")),
+    };
+    let (cat, items, capped) = organize_tools::query_category_archive_candidates(
+        core,
+        grant,
+        category_raw,
+        account_id,
+        unread_only,
+    )
+    .map_err(tool_error_to_app)?;
+    let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
+    let email_ids: Vec<String> = items.iter().map(|m| m.id.clone()).collect();
+    let subjects = items
+        .iter()
+        .take(MAX_SUBJECTS)
+        .map(|m| clip(&m.subject, MAX_SUBJECT_CHARS))
+        .collect();
+    Ok((
+        ConfirmationDetails::Organize {
+            change: OrganizeChange::ArchiveCategory {
+                category_name: clip(
+                    &organize_tools::category_display_name(&cat),
+                    MAX_SUBJECT_CHARS,
+                ),
+                category_id: cat.id,
+                capped,
+            },
+            count,
+            subjects,
+        },
+        crate::tools::context::PinnedApproval::ArchiveCategory { email_ids, capped },
+    ))
+}
+
 fn organize_details(
     core: &MailxCore,
     grant: &Grant,
@@ -436,7 +537,7 @@ fn organize_details(
     arguments: &Value,
 ) -> Result<ConfirmationDetails, AppError> {
     let change = match tool {
-        // One tool now covers both directions.
+        // Category mode is handled by `archive_category_details` in `build_with_pinned`.
         "mail_archive" => match arguments
             .get("archive")
             .and_then(serde_json::Value::as_bool)
@@ -444,6 +545,34 @@ fn organize_details(
             Some(false) => OrganizeChange::Unarchive,
             _ => OrganizeChange::Archive,
         },
+        "mail_set_category" => {
+            let (category_id, category_name) = match arguments.get("category") {
+                None | Some(Value::Null) => (None, None),
+                Some(Value::String(raw)) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty()
+                        || trimmed.chars().count() > 64
+                        || trimmed.chars().any(char::is_control)
+                    {
+                        return Err(AppError::validation("category"));
+                    }
+                    let cat = core
+                        .find_mail_category_by_id_or_name(trimmed)?
+                        .filter(|c| c.enabled)
+                        .ok_or_else(|| AppError::validation("category"))?;
+                    let name = clip(
+                        &organize_tools::category_display_name(&cat),
+                        MAX_SUBJECT_CHARS,
+                    );
+                    (Some(cat.id), Some(name))
+                }
+                Some(_) => return Err(AppError::validation("category")),
+            };
+            OrganizeChange::SetCategory {
+                category_id,
+                category_name,
+            }
+        }
         "mail_set_aside" => match arguments
             .get("setAside")
             .and_then(serde_json::Value::as_bool)
@@ -1230,4 +1359,160 @@ fn rule_existing_details(
         can_run_now: false,
         warnings,
     })
+}
+
+fn tool_error_to_app(err: crate::tools::ToolError) -> AppError {
+    match err.code {
+        crate::tools::ToolErrorCode::NotFound => AppError::new(ErrorCode::NotFound),
+        crate::tools::ToolErrorCode::NotPermitted => AppError::new(ErrorCode::Forbidden),
+        crate::tools::ToolErrorCode::InvalidInput => AppError::validation("request"),
+        crate::tools::ToolErrorCode::Conflict => AppError::new(ErrorCode::Conflict),
+        _ => AppError::new(ErrorCode::Internal),
+    }
+}
+
+fn category_upsert_details(
+    core: &MailxCore,
+    grant: &Grant,
+    arguments: &Value,
+) -> Result<ConfirmationDetails, AppError> {
+    let input: organize_tools::UpsertCategoryInput =
+        serde_json::from_value(arguments.clone()).map_err(|_| AppError::validation("request"))?;
+    let prepared = organize_tools::prepare_category_upsert(core, grant, false, &input)
+        .map_err(tool_error_to_app)?;
+    let change = if prepared.existing.is_some() {
+        ConfirmCategoryChange::Update
+    } else {
+        ConfirmCategoryChange::Create
+    };
+    let mut warnings = Vec::new();
+    if prepared.mute_notifications {
+        warnings.push(ConfirmCategoryWarning::MuteNotification);
+    }
+    if prepared.fold_in_focused && prepared.effective_auto_rule.is_some() {
+        warnings.push(ConfirmCategoryWarning::FoldInFocused);
+    }
+    if !prepared.enabled {
+        warnings.push(ConfirmCategoryWarning::DisablesCategory);
+    }
+    if prepared.affects_excluded_accounts {
+        warnings.push(ConfirmCategoryWarning::GlobalAffectsExcludedAccounts);
+    }
+    let (auto_rule_senders, auto_rule_keywords, scope_accounts) = match prepared.effective_auto_rule
+    {
+        Some(rule) => {
+            let accounts = rule
+                .account_ids
+                .iter()
+                .map(|aid| match scope_account_info(core, Some(aid)) {
+                    (Some(name), Some(addr)) => format!("{name} <{addr}>"),
+                    (None, Some(addr)) => addr,
+                    _ => aid.clone(),
+                })
+                .collect();
+            (rule.senders_and_domains, rule.subject_keywords, accounts)
+        }
+        None => (Vec::new(), Vec::new(), Vec::new()),
+    };
+    Ok(ConfirmationDetails::Category {
+        change,
+        category_id: prepared.existing.map(|c| c.id),
+        name: clip(&prepared.name, MAX_SUBJECT_CHARS),
+        icon: prepared.icon,
+        color: prepared.color,
+        enabled: prepared.enabled,
+        fold_in_focused: prepared.fold_in_focused,
+        mute_notifications: prepared.mute_notifications,
+        auto_rule_senders,
+        auto_rule_keywords,
+        scope_accounts,
+        warnings,
+    })
+}
+
+fn format_mail_addresses(list: &[crate::MailAddress]) -> Vec<String> {
+    list.iter()
+        .take(50)
+        .map(|entry| {
+            let addr = entry.address.trim();
+            match entry
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+            {
+                Some(name) => clip(&format!("{name} <{addr}>"), MAX_SUBJECT_CHARS),
+                None => clip(addr, MAX_SUBJECT_CHARS),
+            }
+        })
+        .collect()
+}
+
+fn template_save_details(
+    core: &MailxCore,
+    grant: &Grant,
+    arguments: &Value,
+) -> Result<
+    (
+        ConfirmationDetails,
+        Option<crate::tools::context::PinnedApproval>,
+    ),
+    AppError,
+> {
+    let input: draft_tools::SaveTemplateInput =
+        serde_json::from_value(arguments.clone()).map_err(|_| AppError::validation("request"))?;
+    let prepared =
+        draft_tools::prepare_template_save(core, grant, false, input).map_err(tool_error_to_app)?;
+    match prepared {
+        draft_tools::PreparedTemplateSaveKind::FromDraft {
+            request,
+            draft_revision,
+            source_draft_subject,
+            preview_subject,
+            to,
+            cc,
+            bcc,
+            variables,
+            body_preview,
+        } => Ok((
+            ConfirmationDetails::Template {
+                change: ConfirmTemplateChange::FromDraft,
+                name: clip(&request.name, MAX_SUBJECT_CHARS),
+                subject: clip(&preview_subject, MAX_SUBJECT_CHARS),
+                to: format_mail_addresses(&to),
+                cc: format_mail_addresses(&cc),
+                bcc: format_mail_addresses(&bcc),
+                variables,
+                body_preview: clip(&body_preview, BODY_PREVIEW_CHARS),
+                source_draft_subject: Some(clip(&source_draft_subject, MAX_SUBJECT_CHARS)),
+            },
+            Some(crate::tools::context::PinnedApproval::TemplateFromDraft {
+                draft_id: request.draft_id,
+                revision: draft_revision,
+            }),
+        )),
+        draft_tools::PreparedTemplateSaveKind::Direct {
+            request,
+            is_update,
+            variables,
+            body_preview,
+        } => Ok((
+            ConfirmationDetails::Template {
+                change: if is_update {
+                    ConfirmTemplateChange::Update
+                } else {
+                    ConfirmTemplateChange::Create
+                },
+                name: clip(&request.name, MAX_SUBJECT_CHARS),
+                subject: clip(&request.subject, MAX_SUBJECT_CHARS),
+                to: format_mail_addresses(&request.to),
+                cc: format_mail_addresses(&request.cc),
+                bcc: format_mail_addresses(&request.bcc),
+                variables,
+                body_preview: clip(&body_preview, BODY_PREVIEW_CHARS),
+                source_draft_subject: None,
+            },
+            None,
+        )),
+    }
 }

@@ -112,6 +112,9 @@
     "openContactNamed": "查看联系人：{{name}}",
     "openRuleNamed": "打开规则：{{name}}",
     "ruleDisabled": "已停用",
+    "openCategoryNamed": "打开分类：{{name}}",
+    "categoryDisabled": "已停用",
+    "openTemplateNamed": "打开模板：{{name}}",
     "folderUnread": "{{count}} 封未读",
     "copyCode": "复制代码",
     "codeCopied": "已复制",
@@ -129,7 +132,11 @@
       "accounts_list": { "running": "正在查看账号…", "done": "查看了账号" },
       "mail_folders": { "running": "正在查看文件夹…", "done": "查看了文件夹" },
       "categories_list": { "running": "正在查看分类…", "done": "查看了分类" },
+      "categories_upsert": { "running": "正在保存分类…", "done": "已保存分类" },
+      "mail_set_category": { "running": "正在调整邮件分类…", "done_other": "调整了 {{count}} 封邮件的分类" },
       "tags_list": { "running": "正在查看标签…", "done": "查看了标签" },
+      "templates_list": { "running": "正在查看模板…", "done": "查看了模板" },
+      "templates_save": { "running": "正在保存模板…", "done": "已保存模板" },
       "draft_list": { "running": "正在查看草稿…", "done": "查看了草稿" },
       "draft_read": { "running": "正在查看草稿…", "done": "查看了草稿" },
       "outbox_read": { "running": "正在查看发件箱…", "done": "查看了发件箱" },
@@ -173,6 +180,7 @@
         "retrySend": "重新发送这封邮件？",
         "cancelSend": "取消发送？",
         "archive": "归档这些邮件？",
+        "archiveCategory": "按分类批量归档这些邮件？",
         "unarchive": "取消归档这些邮件？",
         "setAside": "暂放这些邮件？",
         "unsetAside": "将这些暂放邮件移回收件箱？",
@@ -187,6 +195,8 @@
         "actionItemStatus": "更新这些日程或待办的本机状态？",
         "flags": "修改这些邮件的标记？",
         "tags": "修改这些邮件的标签？",
+        "setCategory": "调整这些邮件的分类？",
+        "clearCategory": "清除这些邮件的手动分类？",
         "refresh": "刷新同步？",
         "draftCreate": "新建这份草稿？",
         "draftUpdate": "修改这份草稿？",
@@ -194,13 +204,19 @@
         "ruleCreate": "新建这条收信规则？",
         "ruleUpdate": "修改这条收信规则？",
         "ruleDelete": "删除这条收信规则？",
-        "ruleRun": "立即对现有收件箱执行这条规则？"
+        "ruleRun": "立即对现有收件箱执行这条规则？",
+        "categoryCreate": "新建这个收件箱分类？",
+        "categoryUpdate": "更新这个收件箱分类？",
+        "templateCreate": "新建这个邮件模板？",
+        "templateUpdate": "更新这个邮件模板？",
+        "templateFromDraft": "将这份草稿保存为邮件模板？"
       },
       "action": {
         "send": "发送",
         "retrySend": "重新发送",
         "cancelSend": "取消发送",
         "archive": "归档",
+        "archiveCategory": "批量归档",
         "unarchive": "取消归档",
         "setAside": "暂放",
         "unsetAside": "移回收件箱",
@@ -215,6 +231,8 @@
         "actionItemStatus": "更新状态",
         "flags": "修改",
         "tags": "修改",
+        "setCategory": "调整分类",
+        "clearCategory": "恢复自动分类",
         "refresh": "刷新",
         "draftCreate": "新建",
         "draftUpdate": "修改",
@@ -222,7 +240,12 @@
         "ruleCreate": "新建规则",
         "ruleUpdate": "更新规则",
         "ruleDelete": "删除规则",
-        "ruleRun": "立即执行"
+        "ruleRun": "立即执行",
+        "categoryCreate": "新建分类",
+        "categoryUpdate": "更新分类",
+        "templateCreate": "保存模板",
+        "templateUpdate": "更新模板",
+        "templateFromDraft": "存为模板"
       },
       "field": {
         "from": "发件账号",
@@ -248,7 +271,15 @@
         "conditions": "匹配条件",
         "actions": "执行动作",
         "newTags": "将新建标签",
-        "matched": "试运行预览"
+        "matched": "试运行预览",
+        "category": "分类",
+        "appearance": "图标与颜色",
+        "behavior": "行为设置",
+        "autoRuleSenders": "自动匹配发件人/域名",
+        "autoRuleKeywords": "自动匹配主题关键词",
+        "template": "模板",
+        "sourceDraft": "来源草稿",
+        "variables": "变量占位符"
       },
       "ruleMoveToFolder": "移入 {{folder}}",
       "rulePreviewEmpty": "当前收件箱暂无匹配邮件",
@@ -265,6 +296,20 @@
       "emailCount_other": "{{count}} 封邮件",
       "reminderCount_other": "{{count}} 条提醒",
       "andMore": "等共 {{count}} 封",
+      "archiveCategoryCappedWarning": "该分类匹配的收件箱邮件超过 200 封，本次仅归档最新的 200 封",
+      "categoryState": {
+        "enabled": "已启用",
+        "disabled": "已停用",
+        "folded": "在专注收件箱中折叠",
+        "inMainList": "显示在主列表中",
+        "muted": "静音新邮件通知"
+      },
+      "categoryWarning": {
+        "muteNotification": "该分类的邮件将被静音，不再弹出新邮件通知",
+        "foldInFocused": "该分类的邮件在专注收件箱中会被折叠显示",
+        "disablesCategory": "停用后该分类不会出现在收件箱标签栏，已有邮件会按其余分类展示",
+        "globalAffectsExcludedAccounts": "收件箱分类目录与未限定账号的自动归类规则是全局配置，保存后也会对未向 AI 开放的账号生效"
+      },
       "folderCreateRemoteWarning": "将在邮件服务器上直接创建文件夹，创建后无法在对话中撤销",
       "noSubject": "（无主题）",
       "change": {
@@ -279,6 +324,8 @@
         "unstar": "取消星标",
         "addTags": "添加标签 {{tags}}",
         "removeTags": "移除标签 {{tags}}",
+        "setCategory": "归入「{{category}}」",
+        "clearCategory": "清除手动分类，恢复自动归类",
         "saveToLocal": "保留原文件夹中的源邮件，仅在本地文件夹创建完整离线副本",
         "actionItemStatus_other": "将 {{count}} 条标为「{{status}}」（仅更新 MailX 本机状态，不写入外部系统日历）",
         "separator": "、"
@@ -309,7 +356,9 @@
           "cancelSend": "已同意 · 已取消发送",
           "organize": "已同意 · 已整理",
           "draft": "已同意 · 草稿已更新",
-          "rule": "已同意 · 规则已处理"
+          "rule": "已同意 · 规则已处理",
+          "category": "已同意 · 分类已保存",
+          "template": "已同意 · 模板已保存"
         },
         "denied": "已取消",
         "expired": "没有回应"

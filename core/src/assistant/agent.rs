@@ -708,8 +708,12 @@ impl Executed {
 /// Where a call stands before it can run.
 enum Step {
     Done(Executed),
-    /// The settings ask the user first; this is what to show them.
-    Ask(Box<ConfirmationRequest>),
+    /// The settings ask the user first; this is what to show them, plus any
+    /// execution snapshot pinned at confirmation time.
+    Ask(
+        Box<ConfirmationRequest>,
+        Option<crate::tools::context::PinnedApproval>,
+    ),
 }
 
 /// How long a confirmation waits for the user before it counts as declined.
@@ -727,9 +731,9 @@ async fn run_call(
         return Executed::denied("The user already declined this exact action in this run.");
     }
     let mut confirmation = None;
-    let mut executed = match run_tool(inner, run_id, call, false, false, &memory.seen).await {
+    let mut executed = match run_tool(inner, run_id, call, false, false, None, &memory.seen).await {
         Step::Done(done) => done,
-        Step::Ask(request) => {
+        Step::Ask(request, pinned) => {
             let action = request.action;
             let Some((request_id, answer)) = inner.runs.ask(run_id, &call.id, *request) else {
                 return Executed::failed("canceled", "The run was stopped.");
@@ -737,11 +741,19 @@ async fn run_call(
             match tokio::time::timeout(inner.confirmation_timeout(), answer).await {
                 Ok(Ok(reply)) if reply.approved => {
                     confirmation = Some((action, ConfirmOutcome::Approved));
-                    match run_tool(inner, run_id, call, true, reply.run_rule_now, &memory.seen)
-                        .await
+                    match run_tool(
+                        inner,
+                        run_id,
+                        call,
+                        true,
+                        reply.run_rule_now,
+                        pinned,
+                        &memory.seen,
+                    )
+                    .await
                     {
                         Step::Done(done) => done,
-                        Step::Ask(_) => Executed::declined(),
+                        Step::Ask(_, _) => Executed::declined(),
                     }
                 }
                 Ok(_) => {
@@ -772,6 +784,7 @@ async fn run_tool(
     call: &ToolCallRequest,
     approved: bool,
     run_rule_now: bool,
+    pinned: Option<crate::tools::context::PinnedApproval>,
     seen: &HashSet<String>,
 ) -> Step {
     let inner = inner.clone();
@@ -779,7 +792,15 @@ async fn run_tool(
     let call = call.clone();
     let seen = seen.clone();
     tokio::task::spawn_blocking(move || {
-        execute(&inner, &run_id, &call, approved, run_rule_now, &seen)
+        execute(
+            &inner,
+            &run_id,
+            &call,
+            approved,
+            run_rule_now,
+            pinned,
+            &seen,
+        )
     })
     .await
     .unwrap_or_else(|_| Step::Done(Executed::failed("internal", "An internal error occurred.")))
@@ -815,6 +836,7 @@ fn execute(
     call: &ToolCallRequest,
     approved: bool,
     run_rule_now: bool,
+    pinned: Option<crate::tools::context::PinnedApproval>,
     seen: &HashSet<String>,
 ) -> Step {
     let Ok(snapshot) = inner.settings.get() else {
@@ -846,9 +868,17 @@ fn execute(
         } else {
             DraftSource::Missing
         };
-        if policy::classify(&call.name, &settings, source) == Decision::Ask {
-            return match confirm::build(&inner.core, &grant, &call.name, &call.arguments, seen) {
-                Ok(request) => Step::Ask(Box::new(request)),
+        if policy::classify_with_args(&call.name, &call.arguments, &settings, source)
+            == Decision::Ask
+        {
+            return match confirm::build_with_pinned(
+                &inner.core,
+                &grant,
+                &call.name,
+                &call.arguments,
+                seen,
+            ) {
+                Ok((request, pinned)) => Step::Ask(Box::new(request), pinned),
                 // The record is missing, out of scope, invalid, or forbidden:
                 // report the exact category to the model without a question.
                 Err(error) if error.code == ErrorCode::NotFound => Step::Done(Executed::failed(
@@ -876,7 +906,8 @@ fn execute(
         },
         grant,
         call.id.chars().take(64).collect::<String>(),
-    );
+    )
+    .with_pinned_approval(pinned);
     let (result, trusted) = inner
         .tools
         .call_traced(&context, &call.name, call.arguments.clone());
@@ -1164,17 +1195,39 @@ fn summarize(
                 undo: (!restore.is_empty()).then_some(ToolUndo::Flags { restore }),
             }
         }
-        "mail_archive" => ToolActivitySummary::Changed {
-            count: output
-                .get("changedCount")
-                .and_then(Value::as_u64)
-                .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
-            email_ids: strings(input.get("emailIds")),
-            undo: trusted
-                .archive_undo_token
-                .clone()
-                .map(|token| ToolUndo::Archive { token }),
-        },
+        "mail_archive" => {
+            let mut email_ids = strings(input.get("emailIds"));
+            if email_ids.is_empty() {
+                email_ids = trusted
+                    .archive_email_ids
+                    .iter()
+                    .take(MAX_SUMMARY_ITEMS)
+                    .map(|id| id.chars().take(64).collect())
+                    .collect();
+            }
+            ToolActivitySummary::Changed {
+                count: output
+                    .get("changedCount")
+                    .and_then(Value::as_u64)
+                    .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+                email_ids,
+                undo: trusted
+                    .archive_undo_token
+                    .clone()
+                    .map(|token| ToolUndo::Archive { token }),
+            }
+        }
+        "mail_set_category" => {
+            let restore = trusted.category_restores.clone();
+            ToolActivitySummary::Changed {
+                count: output
+                    .get("changedCount")
+                    .and_then(Value::as_u64)
+                    .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+                email_ids: strings(input.get("emailIds")),
+                undo: (!restore.is_empty()).then_some(ToolUndo::Category { restore }),
+            }
+        }
         "mail_set_aside" => ToolActivitySummary::Changed {
             count: output
                 .get("changedCount")

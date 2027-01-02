@@ -12,11 +12,11 @@ import type { ToolUndo } from '@/generated/accounts'
 import { SenderAvatar } from '@/features/mail/sender-avatar'
 import { displayName, formatFullTime } from '@/features/mail/format'
 import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
-import { composeKeys, mailKeys } from '@/lib/query-client'
+import { categoryKeys, composeKeys, mailKeys } from '@/lib/query-client'
 import { useAssistantEmail } from './use-assistant-email'
 import { cn } from '@/lib/utils'
 import { toolEmailIds } from './chat-model'
-import { CHIP_LIMIT, UNDO_WINDOW_MS, toolLabel } from './tool-labels'
+import { CHIP_LIMIT, UNDO_WINDOW_MS, extractToolUndo, toolLabel } from './tool-labels'
 import { useChatEnv } from './chat-env'
 import type { RunTool } from './use-assistant-run'
 
@@ -27,9 +27,9 @@ type PendingUndo =
   | { type: 'actionItems'; restore: Extract<ToolUndo, { type: 'actionItems' }>['restore'] }
 
 type UndoSettlement =
-  | { kind: 'done'; succeededAny: boolean; invalidateOverviews: boolean; invalidateMove: boolean }
-  | { kind: 'gone'; invalidateOverviews: boolean; invalidateMove: boolean }
-  | { kind: 'retry'; remaining: PendingUndo; error: unknown; succeededAny: boolean; invalidateOverviews: boolean; invalidateMove: boolean }
+  | { kind: 'done'; succeededAny: boolean; invalidateOverviews: boolean; invalidateMove: boolean; invalidateCategories: boolean; invalidateMailLists: boolean }
+  | { kind: 'gone'; invalidateOverviews: boolean; invalidateMove: boolean; invalidateCategories: boolean; invalidateMailLists: boolean }
+  | { kind: 'retry'; remaining: PendingUndo; error: unknown; succeededAny: boolean; invalidateOverviews: boolean; invalidateMove: boolean; invalidateCategories: boolean; invalidateMailLists: boolean }
 
 function initialPendingUndo(undo: ToolUndo): PendingUndo {
   if (undo.type === 'remindersDismiss') {
@@ -55,6 +55,10 @@ async function runSingleUndo(client: MailxClient, undo: SingleToolUndo) {
   if (undo.type === 'setAside') return client.undoSetAside(undo.token)
   if (undo.type === 'snooze') return client.undoSnooze(undo.token)
   if (undo.type === 'watchReply') return client.undoWatchReply(undo.token)
+  if (undo.type === 'category') {
+    await client.restoreEmailsCategory({ entries: undo.restore })
+    return
+  }
   if (undo.type === 'move') {
     if (undo.batchId) {
       await client.undoMove(undo.batchId)
@@ -95,12 +99,23 @@ async function runSingleUndo(client: MailxClient, undo: SingleToolUndo) {
 async function executePendingUndo(client: MailxClient, pending: PendingUndo): Promise<UndoSettlement> {
   if (pending.type === 'single') {
     const isMove = pending.undo.type === 'move'
+    const isCategory = pending.undo.type === 'category'
+    const isArchive = pending.undo.type === 'archive'
     try {
       await runSingleUndo(client, pending.undo)
-      return { kind: 'done', succeededAny: true, invalidateOverviews: isMove, invalidateMove: isMove }
+      return {
+        kind: 'done',
+        succeededAny: true,
+        invalidateOverviews: isMove || isCategory || isArchive,
+        invalidateMove: isMove,
+        invalidateCategories: isCategory || isArchive,
+        invalidateMailLists: isCategory,
+      }
     } catch (error: unknown) {
-      if (isNotFoundError(error)) return { kind: 'gone', invalidateOverviews: false, invalidateMove: false }
-      return { kind: 'retry', remaining: pending, error, succeededAny: false, invalidateOverviews: false, invalidateMove: false }
+      if (isNotFoundError(error)) {
+        return { kind: 'gone', invalidateOverviews: false, invalidateMove: false, invalidateCategories: false, invalidateMailLists: false }
+      }
+      return { kind: 'retry', remaining: pending, error, succeededAny: false, invalidateOverviews: false, invalidateMove: false, invalidateCategories: false, invalidateMailLists: false }
     }
   }
 
@@ -143,12 +158,12 @@ async function executePendingUndo(client: MailxClient, pending: PendingUndo): Pr
       else remaining.awaitingReplyEmailIds = pending.awaitingReplyEmailIds
     }
     if (hasRetryable) {
-      return { kind: 'retry', remaining, error: firstError, succeededAny: succeededCount > 0, invalidateOverviews: false, invalidateMove: false }
+      return { kind: 'retry', remaining, error: firstError, succeededAny: succeededCount > 0, invalidateOverviews: false, invalidateMove: false, invalidateCategories: false, invalidateMailLists: false }
     }
     if (succeededCount > 0) {
-      return { kind: 'done', succeededAny: true, invalidateOverviews: false, invalidateMove: false }
+      return { kind: 'done', succeededAny: true, invalidateOverviews: false, invalidateMove: false, invalidateCategories: false, invalidateMailLists: false }
     }
-    return { kind: 'gone', invalidateOverviews: false, invalidateMove: false }
+    return { kind: 'gone', invalidateOverviews: false, invalidateMove: false, invalidateCategories: false, invalidateMailLists: false }
   }
 
   const results = await Promise.allSettled(
@@ -176,16 +191,18 @@ async function executePendingUndo(client: MailxClient, pending: PendingUndo): Pr
       succeededAny: succeededCount > 0,
       invalidateOverviews,
       invalidateMove: false,
+      invalidateCategories: false,
+      invalidateMailLists: false,
     }
   }
   if (succeededCount > 0) {
-    return { kind: 'done', succeededAny: true, invalidateOverviews: true, invalidateMove: false }
+    return { kind: 'done', succeededAny: true, invalidateOverviews: true, invalidateMove: false, invalidateCategories: false, invalidateMailLists: false }
   }
-  return { kind: 'gone', invalidateOverviews: false, invalidateMove: false }
+  return { kind: 'gone', invalidateOverviews: false, invalidateMove: false, invalidateCategories: false, invalidateMailLists: false }
 }
 
 /** "撤销" for a finished organize step: for a minute, once; then it is gone. */
-function UndoButton({ tool, undo }: { tool: RunTool; undo: ToolUndo }) {
+export function UndoButton({ tool, undo }: { tool: RunTool; undo: ToolUndo }) {
   const { client, undone, markUndone } = useChatEnv()
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
@@ -220,6 +237,12 @@ function UndoButton({ tool, undo }: { tool: RunTool; undo: ToolUndo }) {
         void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
         void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
         void queryClient.invalidateQueries({ queryKey: mailKeys.reminders() })
+      } else if (settlement.invalidateMailLists) {
+        void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+        void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
+      }
+      if (settlement.invalidateCategories) {
+        void queryClient.invalidateQueries({ queryKey: categoryKeys.all })
       }
       if (settlement.invalidateOverviews) {
         void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
@@ -306,8 +329,7 @@ export function ToolRow({ tool }: { tool: RunTool }) {
   const { summary } = tool
   if (tool.status === 'done' && summary.type === 'draft' && tool.name !== 'draft_delete') return <DraftCard draftId={summary.draftId} subject={summary.subject} />
   const ids = tool.status === 'done' ? toolEmailIds(tool) : []
-  const rawUndo = tool.status === 'done' && summary.type === 'changed' ? summary.undo : null
-  const undo = rawUndo?.type === 'move' && !rawUndo.batchId && !rawUndo.sourceFolderId ? null : rawUndo
+  const undo = extractToolUndo(tool)
   const label = toolLabel(tool)
   const running = tool.status === 'running'
   const bad = tool.status === 'failed' || tool.status === 'denied'

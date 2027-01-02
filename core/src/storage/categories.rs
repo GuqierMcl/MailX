@@ -555,9 +555,11 @@ impl Storage {
         }
         let lower = trimmed.to_lowercase();
         let builtin_alias = match lower.as_str() {
-            "personal" | "primary" | "个人" | "主要" => Some(PERSONAL_CATEGORY_ID),
+            "personal" | "primary" | "个人" | "個人" | "主要" => Some(PERSONAL_CATEGORY_ID),
             "notifications" | "notification" | "通知" => Some(NOTIFICATIONS_CATEGORY_ID),
-            "newsletters" | "newsletter" | "订阅" => Some(NEWSLETTERS_CATEGORY_ID),
+            "newsletters" | "newsletter" | "订阅" | "電子報" | "ニュースレター" => {
+                Some(NEWSLETTERS_CATEGORY_ID)
+            }
             _ => None,
         };
         let rows = load_raw_categories(&self.db)?;

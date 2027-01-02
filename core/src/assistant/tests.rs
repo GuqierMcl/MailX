@@ -1464,7 +1464,6 @@ async fn chat_advertises_explicit_properties_for_all_tools_including_parameterle
         "accounts_list",
         "signatures_list",
         "templates_list",
-        "categories_list",
         "tags_list",
     ] {
         let tool = tools
@@ -1499,6 +1498,8 @@ async fn every_tool_the_agent_can_see_is_classified() {
                 | "rules_run"
                 | "mail_folder_create"
                 | "mail_save_to_local"
+                | "categories_upsert"
+                | "templates_save"
         ) {
             policy::Decision::Ask
         } else {
@@ -4521,15 +4522,15 @@ async fn now_briefing_respects_consent_exclusions_scope_and_cache() {
 #[tokio::test]
 async fn multi_step_mail_queries_auto_compact_and_persist_checkpoint() {
     let fx = Fx::new().await;
-    // Set a tight context window (budget = 12,600 tokens, above tool definitions
+    // Set a tight context window (budget = 20,800 tokens, above tool definitions
     // + system prompt) so a verbose earlier reply triggers proactive
     // auto-compaction on the next turn.
     fx.ai
-        .set_default_model(Some(model_ref(&fx.connection_id, "m", Some(18_000))))
+        .set_default_model(Some(model_ref(&fx.connection_id, "m", Some(26_000))))
         .await
         .unwrap();
     let long_reply =
-        "这是一段很长的邮件汇总记录，包含发票编号 INV-2026-01 与金额 1280 元。".repeat(200);
+        "这是一段很长的邮件汇总记录，包含发票编号 INV-2026-01 与金额 1280 元。".repeat(400);
     fx.model(vec![say(&long_reply)]);
     let first = fx.chat_and_wait("帮我整理第一批邮件").await;
     assert_eq!(first.state, RunState::Completed);
@@ -4670,12 +4671,12 @@ async fn chat_injects_client_time_zone_into_system_prompt() {
 async fn regenerating_a_compacted_turn_preserves_checkpoint_across_reload() {
     let fx = Fx::new().await;
     fx.ai
-        .set_default_model(Some(model_ref(&fx.connection_id, "m", Some(18_000))))
+        .set_default_model(Some(model_ref(&fx.connection_id, "m", Some(26_000))))
         .await
         .unwrap();
     let long_reply =
         "这是一段很长的邮件汇总记录，包含合同编号 CONTRACT-2026-99 与到期日 12 月 31 日。"
-            .repeat(200);
+            .repeat(400);
     fx.model(vec![say(&long_reply)]);
     let first = fx.chat_and_wait("整理合同邮件").await;
     assert_eq!(first.state, RunState::Completed);
@@ -5693,4 +5694,349 @@ async fn folder_organize_tools_enforce_policy_and_build_confirmation_cards() {
         .code,
         ErrorCode::Validation
     );
+}
+
+#[tokio::test]
+async fn phase2_1_policy_confirm_and_undo_for_categories_and_templates() {
+    let fx = Fx::new().await;
+    let excluded = fx.other_account();
+
+    // 1. Policy: categories_upsert, templates_save, and mail_archive(category) ALWAYS Ask even when
+    // organize = Direct and drafts = Direct, whereas mail_archive(emailIds) and mail_set_category
+    // follow organize mode.
+    let cfg = AssistantSettings {
+        organize: AssistantMode::Direct,
+        ai_drafts: AssistantMode::Direct,
+        excluded_accounts: vec![excluded.clone()],
+        ..AssistantSettings::default()
+    };
+    assert_eq!(
+        policy::classify_with_args(
+            "categories_upsert",
+            &json!({ "name": "Finance" }),
+            &cfg,
+            policy::DraftSource::Other,
+        ),
+        policy::Decision::Ask
+    );
+    assert_eq!(
+        policy::classify_with_args(
+            "templates_save",
+            &json!({ "name": "Weekly", "bodyMarkdown": "Hi" }),
+            &cfg,
+            policy::DraftSource::Other,
+        ),
+        policy::Decision::Ask
+    );
+    assert_eq!(
+        policy::classify_with_args(
+            "mail_archive",
+            &json!({ "category": "notifications", "archive": true }),
+            &cfg,
+            policy::DraftSource::Other,
+        ),
+        policy::Decision::Ask
+    );
+    assert_eq!(
+        policy::classify_with_args(
+            "mail_archive",
+            &json!({ "emailIds": [&fx.emails[0]], "archive": true }),
+            &cfg,
+            policy::DraftSource::Other,
+        ),
+        policy::Decision::Run
+    );
+    assert_eq!(
+        policy::classify_with_args(
+            "mail_set_category",
+            &json!({ "emailIds": [&fx.emails[0]], "category": "notifications" }),
+            &cfg,
+            policy::DraftSource::Other,
+        ),
+        policy::Decision::Run
+    );
+
+    // 2. Confirm details for mail_set_category, mail_archive(category), categories_upsert, templates_save.
+    let scoped_grant = policy::grant(&cfg, &[fx.account.clone(), excluded]);
+    let seen = std::collections::HashSet::new();
+
+    let set_cat = confirm::build(
+        &fx.core,
+        &scoped_grant,
+        "mail_set_category",
+        &json!({ "emailIds": [&fx.emails[0]], "category": "notifications" }),
+        &seen,
+    )
+    .unwrap();
+    assert_eq!(set_cat.action, ConfirmAction::Organize);
+    assert!(matches!(
+        set_cat.details,
+        ConfirmationDetails::Organize {
+            change: OrganizeChange::SetCategory {
+                category_id: Some(ref id),
+                ..
+            },
+            count: 1,
+            ..
+        } if id.as_str() == "notifications"
+    ));
+
+    fx.core
+        .set_emails_category(
+            &crate::SetEmailsCategoryRequest {
+                email_ids: vec![fx.emails[0].clone()],
+                category: Some("notifications".into()),
+            },
+            crate::MailChangeSource::Ai,
+        )
+        .unwrap();
+    let arch_cat = confirm::build(
+        &fx.core,
+        &scoped_grant,
+        "mail_archive",
+        &json!({ "category": "notifications", "archive": true }),
+        &seen,
+    )
+    .unwrap();
+    assert!(matches!(
+        arch_cat.details,
+        ConfirmationDetails::Organize {
+            change: OrganizeChange::ArchiveCategory {
+                ref category_id,
+                capped: false,
+                ..
+            },
+            count: 1,
+            ..
+        } if category_id.as_str() == "notifications"
+    ));
+
+    let cat_confirm = confirm::build(
+        &fx.core,
+        &scoped_grant,
+        "categories_upsert",
+        &json!({
+            "name": "Invoices",
+            "foldInFocused": true,
+            "muteNotifications": true,
+            "autoRule": { "sendersAndDomains": ["billing.example.test"], "accountIds": [] }
+        }),
+        &seen,
+    )
+    .unwrap();
+    assert_eq!(cat_confirm.action, ConfirmAction::Category);
+    match cat_confirm.details {
+        ConfirmationDetails::Category {
+            change: ConfirmCategoryChange::Create,
+            name,
+            fold_in_focused: true,
+            mute_notifications: true,
+            warnings,
+            ..
+        } => {
+            assert_eq!(name, "Invoices");
+            assert!(warnings.contains(&ConfirmCategoryWarning::MuteNotification));
+            assert!(warnings.contains(&ConfirmCategoryWarning::FoldInFocused));
+            assert!(warnings.contains(&ConfirmCategoryWarning::GlobalAffectsExcludedAccounts));
+        }
+        other => panic!("unexpected category details: {other:?}"),
+    }
+
+    let tmpl_confirm = confirm::build(
+        &fx.core,
+        &scoped_grant,
+        "templates_save",
+        &json!({
+            "name": "Follow-up",
+            "subject": "Follow-up {{today}}",
+            "bodyMarkdown": "Hi {{recipientName|there}}, checking in."
+        }),
+        &seen,
+    )
+    .unwrap();
+    assert_eq!(tmpl_confirm.action, ConfirmAction::Template);
+    match tmpl_confirm.details {
+        ConfirmationDetails::Template {
+            change: ConfirmTemplateChange::Create,
+            name,
+            variables,
+            body_preview,
+            ..
+        } => {
+            assert_eq!(name, "Follow-up");
+            assert!(variables.contains(&"today".to_owned()));
+            assert!(variables.contains(&"recipientName".to_owned()));
+            assert!(body_preview.contains("checking in"));
+        }
+        other => panic!("unexpected template details: {other:?}"),
+    }
+
+    // 3. Live agent run for mail_set_category produces ToolUndo::Category.
+    fx.configure(|a| a.organize = AssistantMode::Direct);
+    fx.model(vec![
+        calls(&[(
+            "cat1",
+            "mail_set_category",
+            json!({ "emailIds": [&fx.emails[1]], "category": "newsletters" }),
+        )]),
+        say("Done."),
+    ]);
+    let snap = fx.chat_and_wait("Move email 1 to newsletters").await;
+    assert_eq!(snap.state, RunState::Completed);
+    let act = snap
+        .tools
+        .iter()
+        .find(|t| t.name == "mail_set_category")
+        .expect("mail_set_category activity");
+    match &act.summary {
+        ToolActivitySummary::Changed {
+            count: 1,
+            undo: Some(ToolUndo::Category { restore }),
+            ..
+        } => {
+            assert_eq!(restore.len(), 1);
+            assert_eq!(restore[0].email_id, fx.emails[1]);
+            assert_eq!(restore[0].category, None);
+        }
+        other => panic!("expected ToolUndo::Category, got: {other:?}"),
+    }
+
+    // 4. P2-1 regression: mail_archive(category) pins the candidate IDs shown on ConfirmCard, so
+    // messages reclassified into the category while waiting for user approval are NOT archived.
+    fx.core
+        .set_emails_category(
+            &crate::SetEmailsCategoryRequest {
+                email_ids: vec![fx.emails[0].clone()],
+                category: Some("notifications".into()),
+            },
+            crate::MailChangeSource::User,
+        )
+        .unwrap();
+    fx.model(vec![
+        calls(&[(
+            "arch_pin",
+            "mail_archive",
+            json!({ "category": "notifications", "archive": true }),
+        )]),
+        say("Archived pinned."),
+    ]);
+    let started = fx.chat("Archive all notifications").await;
+    let asked = pending(&fx.assistant, &started.run_id).await;
+    // While waiting on ConfirmCard, classify emails[1] into notifications too.
+    fx.core
+        .set_emails_category(
+            &crate::SetEmailsCategoryRequest {
+                email_ids: vec![fx.emails[1].clone()],
+                category: Some("notifications".into()),
+            },
+            crate::MailChangeSource::User,
+        )
+        .unwrap();
+    fx.assistant
+        .respond(&started.run_id, &asked.request_id, true)
+        .unwrap();
+    let done = fx.finished(&started.run_id).await;
+    assert_eq!(done.state, RunState::Completed);
+    assert!(fx.core.get_email(&fx.emails[0]).unwrap().summary.archived);
+    assert!(
+        !fx.core.get_email(&fx.emails[1]).unwrap().summary.archived,
+        "newly classified email arriving while ConfirmCard waited must NOT be archived"
+    );
+
+    // 5. P2-5 regression: clearing an existing auto-rule that targets an excluded account emits
+    // GlobalAffectsExcludedAccounts warning on ConfirmCard.
+    let excluded_cat = fx
+        .core
+        .create_mail_category(
+            &crate::CreateMailCategoryRequest {
+                name: "ExcludedRuleCat".into(),
+                icon: crate::CategoryIcon::Folder,
+                color: "#64748b".into(),
+                fold_in_focused: Some(true),
+                mute_notifications: Some(false),
+                auto_rule: Some(crate::CategoryAutoRule {
+                    senders_and_domains: vec!["@alerts.example.test".into()],
+                    subject_keywords: vec![],
+                    account_ids: vec![cfg.excluded_accounts[0].clone()],
+                }),
+                apply_to_existing: Some(false),
+            },
+            crate::MailChangeSource::User,
+        )
+        .unwrap();
+    let clear_confirm = confirm::build(
+        &fx.core,
+        &scoped_grant,
+        "categories_upsert",
+        &json!({ "categoryId": excluded_cat.id.as_str(), "clearAutoRule": true }),
+        &seen,
+    )
+    .unwrap();
+    match clear_confirm.details {
+        ConfirmationDetails::Category { warnings, .. } => {
+            assert!(warnings.contains(&ConfirmCategoryWarning::GlobalAffectsExcludedAccounts));
+        }
+        other => panic!("expected category confirm details, got: {other:?}"),
+    }
+
+    // 6. P3-4 regression: templates_save(draftId) pins draft revision and fails with conflict if
+    // the draft is edited while waiting for confirmation.
+    let draft = fx
+        .core
+        .create_draft_with_origin(
+            crate::CreateDraftRequest {
+                account_id: Some(fx.account.clone()),
+                sender_address: None,
+                to: vec![],
+                cc: vec![],
+                bcc: vec![],
+                subject: "Pinned Draft".into(),
+                body_html: "<p>Original body</p>".into(),
+                client_mutation_id: uuid::Uuid::new_v4().to_string(),
+                signature: None,
+                template: None,
+            },
+            &fx.account,
+            crate::DraftOrigin::User,
+        )
+        .unwrap();
+    fx.model(vec![
+        calls(&[(
+            "tmpl_pin",
+            "templates_save",
+            json!({ "draftId": draft.id, "name": "From Pinned Draft" }),
+        )]),
+        say("Draft changed, aborted."),
+    ]);
+    let t_started = fx.chat("Save that draft as a template").await;
+    let t_asked = pending(&fx.assistant, &t_started.run_id).await;
+    fx.core
+        .draft_update(crate::UpdateDraftRequest {
+            id: draft.id.clone(),
+            expected_revision: draft.revision,
+            account_id: None,
+            sender_address: None,
+            to: vec![],
+            cc: vec![],
+            bcc: vec![],
+            subject: "Mutated Draft".into(),
+            body_html: "<p>Changed while waiting</p>".into(),
+            detach_thread: None,
+        })
+        .unwrap();
+    fx.assistant
+        .respond(&t_started.run_id, &t_asked.request_id, true)
+        .unwrap();
+    let t_done = fx.finished(&t_started.run_id).await;
+    assert_eq!(t_done.state, RunState::Completed);
+    let t_act = t_done
+        .tools
+        .iter()
+        .find(|t| t.name == "templates_save")
+        .expect("templates_save activity");
+    assert_eq!(t_act.status, ToolStatus::Failed);
+    assert!(matches!(
+        &t_act.summary,
+        ToolActivitySummary::Error { code } if code == "conflict"
+    ));
 }

@@ -112,6 +112,9 @@
     "openContactNamed": "檢視聯絡人：{{name}}",
     "openRuleNamed": "開啟規則：{{name}}",
     "ruleDisabled": "已停用",
+    "openCategoryNamed": "開啟分類：{{name}}",
+    "categoryDisabled": "已停用",
+    "openTemplateNamed": "開啟範本：{{name}}",
     "folderUnread": "{{count}} 封未讀",
     "copyCode": "複製程式碼",
     "codeCopied": "已複製",
@@ -129,7 +132,11 @@
       "accounts_list": { "running": "正在檢視帳號…", "done": "檢視了帳號" },
       "mail_folders": { "running": "正在檢視資料夾…", "done": "檢視了資料夾" },
       "categories_list": { "running": "正在檢視分類…", "done": "檢視了分類" },
+      "categories_upsert": { "running": "正在儲存分類…", "done": "已儲存分類" },
+      "mail_set_category": { "running": "正在調整郵件分類…", "done_other": "調整了 {{count}} 封郵件的分類" },
       "tags_list": { "running": "正在檢視標籤…", "done": "檢視了標籤" },
+      "templates_list": { "running": "正在檢視範本…", "done": "檢視了範本" },
+      "templates_save": { "running": "正在儲存範本…", "done": "已儲存範本" },
       "draft_list": { "running": "正在檢視草稿…", "done": "檢視了草稿" },
       "draft_read": { "running": "正在檢視草稿…", "done": "檢視了草稿" },
       "outbox_read": { "running": "正在檢視寄件匣…", "done": "檢視了寄件匣" },
@@ -173,6 +180,7 @@
         "retrySend": "重新寄送這封郵件？",
         "cancelSend": "取消寄送？",
         "archive": "封存這些郵件？",
+        "archiveCategory": "依分類批次封存這些郵件？",
         "unarchive": "取消封存這些郵件？",
         "setAside": "暫放這些郵件？",
         "unsetAside": "將這些暫放郵件移回收件匣？",
@@ -187,6 +195,8 @@
         "actionItemStatus": "更新這些行程或待辦的本機狀態？",
         "flags": "修改這些郵件的標記？",
         "tags": "修改這些郵件的標籤？",
+        "setCategory": "調整這些郵件的分類？",
+        "clearCategory": "清除這些郵件的手動分類？",
         "refresh": "重新整理同步？",
         "draftCreate": "新增這份草稿？",
         "draftUpdate": "修改這份草稿？",
@@ -194,13 +204,19 @@
         "ruleCreate": "新增這條收信規則？",
         "ruleUpdate": "修改這條收信規則？",
         "ruleDelete": "刪除這條收信規則？",
-        "ruleRun": "立即對現有收件匣執行這條規則？"
+        "ruleRun": "立即對現有收件匣執行這條規則？",
+        "categoryCreate": "新增這個收件匣分類？",
+        "categoryUpdate": "更新這個收件匣分類？",
+        "templateCreate": "新增這個郵件範本？",
+        "templateUpdate": "更新這個郵件範本？",
+        "templateFromDraft": "將這份草稿儲存為郵件範本？"
       },
       "action": {
         "send": "寄送",
         "retrySend": "重新寄送",
         "cancelSend": "取消寄送",
         "archive": "封存",
+        "archiveCategory": "批次封存",
         "unarchive": "取消封存",
         "setAside": "暫放",
         "unsetAside": "移回收件匣",
@@ -215,6 +231,8 @@
         "actionItemStatus": "更新狀態",
         "flags": "修改",
         "tags": "修改",
+        "setCategory": "調整分類",
+        "clearCategory": "恢復自動分類",
         "refresh": "重新整理",
         "draftCreate": "新增",
         "draftUpdate": "修改",
@@ -222,7 +240,12 @@
         "ruleCreate": "新增規則",
         "ruleUpdate": "更新規則",
         "ruleDelete": "刪除規則",
-        "ruleRun": "立即執行"
+        "ruleRun": "立即執行",
+        "categoryCreate": "新增分類",
+        "categoryUpdate": "更新分類",
+        "templateCreate": "儲存範本",
+        "templateUpdate": "更新範本",
+        "templateFromDraft": "存為範本"
       },
       "field": {
         "from": "寄件帳號",
@@ -248,7 +271,15 @@
         "conditions": "符合條件",
         "actions": "執行動作",
         "newTags": "將新增標籤",
-        "matched": "試執行預覽"
+        "matched": "試執行預覽",
+        "category": "分類",
+        "appearance": "圖示與顏色",
+        "behavior": "行為設定",
+        "autoRuleSenders": "自動符合寄件者／網域",
+        "autoRuleKeywords": "自動符合主旨關鍵字",
+        "template": "範本",
+        "sourceDraft": "來源草稿",
+        "variables": "變數預留位置"
       },
       "ruleMoveToFolder": "移入 {{folder}}",
       "rulePreviewEmpty": "目前收件匣尚無符合條件的郵件",
@@ -265,6 +296,20 @@
       "emailCount_other": "{{count}} 封郵件",
       "reminderCount_other": "{{count}} 則提醒",
       "andMore": "等共 {{count}} 封",
+      "archiveCategoryCappedWarning": "該分類符合條件的收件匣郵件超過 200 封，本次僅封存最新的 200 封",
+      "categoryState": {
+        "enabled": "已啟用",
+        "disabled": "已停用",
+        "folded": "在專注收件匣中收合",
+        "inMainList": "顯示於主清單中",
+        "muted": "靜音新郵件通知"
+      },
+      "categoryWarning": {
+        "muteNotification": "該分類的郵件將被靜音，不再跳出新郵件通知",
+        "foldInFocused": "該分類的郵件在專注收件匣中會收合顯示",
+        "disablesCategory": "停用後該分類不會出現在收件匣分頁列，現有郵件會依其他分類顯示",
+        "globalAffectsExcludedAccounts": "收件匣分類目錄與未限定帳號的自動歸類規則為全域設定，儲存後也會對未向 AI 開放的帳號生效"
+      },
       "folderCreateRemoteWarning": "將在郵件伺服器上直接建立資料夾，建立後無法在對話中復原",
       "noSubject": "（無主旨）",
       "change": {
@@ -279,6 +324,8 @@
         "unstar": "移除星號",
         "addTags": "新增標籤 {{tags}}",
         "removeTags": "移除標籤 {{tags}}",
+        "setCategory": "歸入「{{category}}」",
+        "clearCategory": "清除手動分類，恢復自動歸類",
         "saveToLocal": "保留原資料夾中的來源郵件，僅在本機資料夾建立完整離線副本",
         "actionItemStatus_other": "將 {{count}} 項標為「{{status}}」（僅更新 MailX 本機狀態，不寫入外部系統行事曆）",
         "separator": "、"
@@ -309,7 +356,9 @@
           "cancelSend": "已同意 · 已取消寄送",
           "organize": "已同意 · 已整理",
           "draft": "已同意 · 草稿已更新",
-          "rule": "已同意 · 規則已處理"
+          "rule": "已同意 · 規則已處理",
+          "category": "已同意 · 分類已儲存",
+          "template": "已同意 · 範本已儲存"
         },
         "denied": "已取消",
         "expired": "沒有回應"
