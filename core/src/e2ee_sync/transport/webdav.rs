@@ -859,15 +859,15 @@ mod tests {
                     let response = {
                         let mut st = state.lock().unwrap();
                         if st.force_302_cross_host_put && method == "PUT" {
-                            b"HTTP/1.1 302 Found\r\nLocation: https://evil.example/leak\r\nContent-Length: 0\r\n\r\n"
+                            b"HTTP/1.1 302 Found\r\nLocation: https://evil.example/leak\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                                 .to_vec()
                         } else if method == "MKCOL" {
                             st.mkcol_paths.push(path.clone());
                             if st.jianguoyun_mode {
-                                b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                b"HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
                             } else {
                                 st.existing_dirs.insert(path);
-                                b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                b"HTTP/1.1 201 Created\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
                             }
                         } else if method == "PUT" {
                             st.put_if_match.push(headers_map.get("if-match").cloned());
@@ -880,18 +880,18 @@ mod tests {
                                     .map(|i| path[..=i].to_owned())
                                     .unwrap_or_else(|| "/".to_owned());
                                 if !st.existing_dirs.contains(&parent) {
-                                    b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                    b"HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
                                 } else {
                                     let etag = format!("\"jgy-v{}\"", st.files.len() + 1);
                                     st.files.insert(path, (body, etag.clone()));
                                     format!(
-                                        "HTTP/1.1 201 Created\r\nETag: {etag}\r\nContent-Length: 0\r\n\r\n"
+                                        "HTTP/1.1 201 Created\r\nETag: {etag}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                                     )
                                     .into_bytes()
                                 }
                             } else if st.force_412_once {
                                 st.force_412_once = false;
-                                b"HTTP/1.1 412 Precondition Failed\r\nContent-Length: 0\r\n\r\n"
+                                b"HTTP/1.1 412 Precondition Failed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                                     .to_vec()
                             } else {
                                 let etag = if st.use_weak_etag {
@@ -901,56 +901,56 @@ mod tests {
                                 };
                                 st.files.insert(path, (body, etag.clone()));
                                 format!(
-                                    "HTTP/1.1 201 Created\r\nETag: {etag}\r\nContent-Length: 0\r\n\r\n"
+                                    "HTTP/1.1 201 Created\r\nETag: {etag}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                                 )
                                 .into_bytes()
                             }
                         } else if method == "HEAD" {
                             if st.head_returns_405 {
-                                b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n"
+                                b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                                     .to_vec()
                             } else if let Some((_, etag)) = st.files.get(&path) {
                                 format!(
-                                    "HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Length: 0\r\n\r\n"
+                                    "HTTP/1.1 200 OK\r\nETag: {etag}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                                 )
                                 .into_bytes()
                             } else if st.jianguoyun_mode {
-                                b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                b"HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
                             } else {
-                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
                             }
                         } else if method == "GET" {
                             if let Some((data, etag)) = st.files.get(&path) {
                                 let mut resp = format!(
-                                    "HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Length: {}\r\n\r\n",
+                                    "HTTP/1.1 200 OK\r\nETag: {etag}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
                                     data.len()
                                 )
                                 .into_bytes();
                                 resp.extend_from_slice(data);
                                 resp
                             } else if st.jianguoyun_mode {
-                                b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                b"HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
                             } else {
-                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
                             }
                         } else if method == "PROPFIND" {
                             if path == "/dav/" || st.existing_dirs.contains(&path) {
-                                b"HTTP/1.1 207 Multi-Status\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                b"HTTP/1.1 207 Multi-Status\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
                             } else if let Some((_, etag)) = st.files.get(&path) {
                                 let xml = format!(
                                     "<?xml version=\"1.0\"?><D:multistatus xmlns:D=\"DAV:\"><D:response><D:propstat><D:prop><D:getetag>{}</D:getetag></D:prop></D:propstat></D:response></D:multistatus>",
                                     etag.replace('"', "&quot;")
                                 );
                                 format!(
-                                    "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\nContent-Length: {}\r\n\r\n{xml}",
+                                    "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{xml}",
                                     xml.len()
                                 )
                                 .into_bytes()
                             } else {
-                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
                             }
                         } else {
-                            b"HTTP/1.1 207 Multi-Status\r\nContent-Length: 0\r\n\r\n".to_vec()
+                            b"HTTP/1.1 207 Multi-Status\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
                         }
                     };
                     let _ = socket.write_all(&response).await;

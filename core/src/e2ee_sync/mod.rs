@@ -5456,8 +5456,7 @@ mod integration_tests {
                                 })
                                 .to_string(),
                                 None => {
-                                    let resp =
-                                        "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}";
+                                    let resp = "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}";
                                     let _ = sock.write_all(resp.as_bytes()).await;
                                     return;
                                 }
@@ -5466,7 +5465,7 @@ mod integration_tests {
                         _ => "{}".to_owned(),
                     };
                     let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"etag-{}\"\r\nContent-Length: {}\r\n\r\n{resp_body}",
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"etag-{}\"\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{resp_body}",
                         resp_body.len(),
                         resp_body.len()
                     );
@@ -5789,13 +5788,15 @@ mod integration_tests {
                     match method {
                         "MKCOL" => {
                             let _ = sock
-                                .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n")
+                                .write_all(
+                                    b"HTTP/1.1 201 Created\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                                )
                                 .await;
                         }
                         "PUT" => {
                             *stored.lock().unwrap() = Some(body.to_vec());
                             let resp = format!(
-                                "HTTP/1.1 201 Created\r\nETag: \"v-{}\"\r\nContent-Length: 0\r\n\r\n",
+                                "HTTP/1.1 201 Created\r\nETag: \"v-{}\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
                                 body.len()
                             );
                             let _ = sock.write_all(resp.as_bytes()).await;
@@ -5805,7 +5806,7 @@ mod integration_tests {
                             match data {
                                 Some(bytes) => {
                                     let head = format!(
-                                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"v-{}\"\r\nContent-Length: {}\r\n\r\n",
+                                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"v-{}\"\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
                                         bytes.len(),
                                         bytes.len()
                                     );
@@ -5815,7 +5816,7 @@ mod integration_tests {
                                 None => {
                                     let _ = sock
                                         .write_all(
-                                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                                            b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
                                         )
                                         .await;
                                 }
@@ -5823,7 +5824,9 @@ mod integration_tests {
                         }
                         _ => {
                             let _ = sock
-                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                                .write_all(
+                                    b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                                )
                                 .await;
                         }
                     }
@@ -6028,7 +6031,7 @@ mod integration_tests {
                         "PUT" => {
                             *stored.lock().unwrap() = Some(body.to_vec());
                             let resp = format!(
-                                "HTTP/1.1 201 Created\r\nETag: \"v-{}\"\r\nContent-Length: 0\r\n\r\n",
+                                "HTTP/1.1 201 Created\r\nETag: \"v-{}\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
                                 body.len()
                             );
                             let _ = sock.write_all(resp.as_bytes()).await;
@@ -6038,7 +6041,7 @@ mod integration_tests {
                             match data {
                                 Some(bytes) => {
                                     let head = format!(
-                                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"v-{}\"\r\nContent-Length: {}\r\n\r\n",
+                                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"v-{}\"\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
                                         bytes.len(),
                                         bytes.len()
                                     );
@@ -6048,7 +6051,7 @@ mod integration_tests {
                                 None => {
                                     let _ = sock
                                         .write_all(
-                                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                                            b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
                                         )
                                         .await;
                                 }
@@ -6056,7 +6059,9 @@ mod integration_tests {
                         }
                         _ => {
                             let _ = sock
-                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                                .write_all(
+                                    b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                                )
                                 .await;
                         }
                     }
@@ -6913,13 +6918,15 @@ mod integration_tests {
                         match method {
                             "MKCOL" => {
                                 let _ = sock
-                                    .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n")
+                                    .write_all(
+                                        b"HTTP/1.1 201 Created\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                                    )
                                     .await;
                             }
                             "PUT" => {
                                 *stored.lock().unwrap() = Some(body.to_vec());
                                 let resp = format!(
-                                    "HTTP/1.1 201 Created\r\nETag: \"v-{}\"\r\nContent-Length: 0\r\n\r\n",
+                                    "HTTP/1.1 201 Created\r\nETag: \"v-{}\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
                                     body.len()
                                 );
                                 let _ = sock.write_all(resp.as_bytes()).await;
@@ -6929,7 +6936,7 @@ mod integration_tests {
                                 match data {
                                     Some(bytes) => {
                                         let head = format!(
-                                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"v-{}\"\r\nContent-Length: {}\r\n\r\n",
+                                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"v-{}\"\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
                                             bytes.len(),
                                             bytes.len()
                                         );
@@ -6939,7 +6946,7 @@ mod integration_tests {
                                     None => {
                                         let _ = sock
                                             .write_all(
-                                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                                                b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
                                             )
                                             .await;
                                     }
@@ -6947,7 +6954,9 @@ mod integration_tests {
                             }
                             _ => {
                                 let _ = sock
-                                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                                    .write_all(
+                                        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                                    )
                                     .await;
                             }
                         }
@@ -7388,7 +7397,7 @@ mod integration_tests {
                                 next
                             };
                             let head = format!(
-                                "HTTP/1.1 201 Created\r\nETag: \"v{ver}\"\r\nContent-Length: 0\r\n\r\n"
+                                "HTTP/1.1 201 Created\r\nETag: \"v{ver}\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                             );
                             let _ = sock.write_all(head.as_bytes()).await;
                         }
@@ -7397,7 +7406,7 @@ mod integration_tests {
                             match data {
                                 Some((ver, bytes)) => {
                                     let head = format!(
-                                        "HTTP/1.1 200 OK\r\nETag: \"v{ver}\"\r\nContent-Length: {}\r\n\r\n",
+                                        "HTTP/1.1 200 OK\r\nETag: \"v{ver}\"\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
                                         bytes.len()
                                     );
                                     let _ = sock.write_all(head.as_bytes()).await;
@@ -7406,7 +7415,7 @@ mod integration_tests {
                                 None => {
                                     let _ = sock
                                         .write_all(
-                                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                                            b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
                                         )
                                         .await;
                                 }
@@ -7414,7 +7423,9 @@ mod integration_tests {
                         }
                         _ => {
                             let _ = sock
-                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                                .write_all(
+                                    b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                                )
                                 .await;
                         }
                     }

@@ -648,7 +648,7 @@ mod tests {
                     };
 
                     let resp = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra_hdr}Content-Length: {}\r\n\r\n{resp_body}",
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra_hdr}Connection: close\r\nContent-Length: {}\r\n\r\n{resp_body}",
                         resp_body.len()
                     );
                     let _ = sock.write_all(resp.as_bytes()).await;
@@ -751,7 +751,7 @@ mod tests {
                         ("404 Not Found", Vec::new())
                     };
                     let head = format!(
-                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n",
+                        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
                         resp_body.len()
                     );
                     let _ = sock.write_all(head.as_bytes()).await;

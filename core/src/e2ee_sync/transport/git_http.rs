@@ -1626,7 +1626,7 @@ mod tests {
                     };
 
                     let head = format!(
-                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n",
+                        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
                         resp_body.len()
                     );
                     let _ = sock.write_all(head.as_bytes()).await;

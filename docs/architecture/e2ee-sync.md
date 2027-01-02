@@ -237,7 +237,7 @@ RPC 层面新增 `e2ee_sync_recovery_key`（查看）与 `e2ee_sync_reset_passph
 
 在 `core/src/e2ee_sync/transport/` 中定义统一的异步抽象与共享传输基座：
 
-- **单传输实例 HTTP/1.1 Keep-Alive 连接池（`SyncHttpPool`）**：按 `(scheme, host, port, certificate_pin)` 隔离复用同一 `NetRoute` 下的长连接，降低多步探测/拉取/推送的 TLS 握手开销；仅在 `ready()` 失败、`try_send_request` 尚未发出请求体或只读幂等方法（`GET` / `HEAD` / `PROPFIND`）时自动重建过期连接，绝不重发中途断开的写请求；对 `PUT` / `POST` / `PATCH` / `MKCOL` 显式补齐 `Content-Length`（含空请求体 `0`）以兼容严格反向代理与 WebDAV 服务器。
+- **单传输实例 HTTP/1.1 Keep-Alive 连接池（`SyncHttpPool`）**：按 `(scheme, host, port, certificate_pin)` 隔离复用同一 `NetRoute` 下的长连接，降低多步探测/拉取/推送的 TLS 握手开销；仅在 `ready()` 失败、`try_send_request` 尚未发出请求体或 RFC 幂等方法（`GET` / `HEAD` / `PROPFIND` / `MKCOL` / `PUT`）遇到过期长连接断开时自动重建连接，绝不重发中途断开的 `POST` / `PATCH` 非幂等写请求；对 `PUT` / `POST` / `PATCH` / `MKCOL` 显式补齐 `Content-Length`（含空请求体 `0`）以兼容严格反向代理与 WebDAV 服务器。
 - **统一限流识别与退避（`SyncRateLimited`）**：统一识别 7 家后端的 `429 Too Many Requests`、`503 SlowDown` / `RequestLimitExceeded` 与携带 `Retry-After` / `X-RateLimit-Remaining: 0` / 明确限流正文的 `403`（绝不将 `401` 或普通权限 `403` 误判为限流），向上传递 `Retry-After` 秒数供调度器按瞬态限流退避，不触发致命暂停。
 - **全路径 CAS 重试闭环**：不仅常规同步循环，修改同步口令、恢复密钥重设口令（`push_rewrapped_slot`，同时防范并发口令槽位变更）与清除云端凭据（`clear_remote_secrets`，每轮单调推进远端凭据 HLC）均走统一 `MAX_CONFLICT_RETRIES` 乐观锁重试闭环，并在确认重拉后 ETag 未变化时安全降级规避损坏条件代理的假 `412`；若操作期间远端含未应用记录，自动清空本地远端水位以确保下次同步完整拉取。
 - **结构化零 PII 诊断事件**：同步、连接测试、改口令、清凭据、远端恢复与备份导入失败时发射 `DiagnosticEvent::E2eeSyncFailure`，后续恢复时发射 `DiagnosticEvent::E2eeSyncRecovery`，仅记录后端枚举、操作阶段、固定 `ErrorCode` 与耗时，不含 URL、路径、仓库名、邮箱、证书或 ETag。

@@ -651,32 +651,32 @@ mod tests {
                     let resp = match method {
                         "PUT" => {
                             store.lock().unwrap().insert(path, body);
-                            b"HTTP/1.1 200 OK\r\nETag: \"s3-etag-1\"\r\nContent-Length: 0\r\n\r\n"
+                            b"HTTP/1.1 200 OK\r\nETag: \"s3-etag-1\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                                 .to_vec()
                         }
                         "HEAD" => {
                             if store.lock().unwrap().contains_key(&path) {
-                                b"HTTP/1.1 200 OK\r\nETag: \"s3-etag-1\"\r\nContent-Length: 0\r\n\r\n"
+                                b"HTTP/1.1 200 OK\r\nETag: \"s3-etag-1\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                                     .to_vec()
                             } else {
-                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
                             }
                         }
                         "GET" => {
                             if let Some(data) = store.lock().unwrap().get(&path).cloned() {
                                 let mut r = format!(
-                                    "HTTP/1.1 200 OK\r\nETag: \"s3-etag-1\"\r\nContent-Length: {}\r\n\r\n",
+                                    "HTTP/1.1 200 OK\r\nETag: \"s3-etag-1\"\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
                                     data.len()
                                 )
                                 .into_bytes();
                                 r.extend_from_slice(&data);
                                 r
                             } else {
-                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
                             }
                         }
                         _ => {
-                            b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n".to_vec()
+                            b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec()
                         }
                     };
                     let _ = sock.write_all(&resp).await;
@@ -800,7 +800,7 @@ mod tests {
                         "<Error><Code>NoSuchKey</Code></Error>"
                     };
                     let resp = format!(
-                        "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\n\r\n{xml}",
+                        "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{xml}",
                         xml.len()
                     );
                     let _ = sock.write_all(resp.as_bytes()).await;

@@ -725,7 +725,7 @@ mod tests {
                     };
 
                     let resp = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{resp_body}",
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{resp_body}",
                         resp_body.len()
                     );
                     let _ = sock.write_all(resp.as_bytes()).await;
@@ -828,7 +828,7 @@ mod tests {
                         _ => ("500 Internal Server Error", "{}".to_owned()),
                     };
                     let resp = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{resp_body}",
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{resp_body}",
                         resp_body.len()
                     );
                     let _ = sock.write_all(resp.as_bytes()).await;

@@ -308,8 +308,11 @@ fn method_needs_explicit_content_length(method: &Method) -> bool {
     matches!(method.as_str(), "PUT" | "POST" | "PATCH" | "MKCOL")
 }
 
-fn is_idempotent_read_method(method: &Method) -> bool {
-    matches!(method.as_str(), "GET" | "HEAD" | "PROPFIND")
+fn is_idempotent_stale_conn_retryable(method: &Method) -> bool {
+    matches!(
+        method.as_str(),
+        "GET" | "HEAD" | "PROPFIND" | "MKCOL" | "PUT"
+    )
 }
 
 fn response_allows_keep_alive(headers: &HeaderMap) -> bool {
@@ -444,6 +447,9 @@ async fn send_inner(
     };
 
     let response = if reused {
+        // Yield once so Hyper's background HTTP/1.1 connection driver task can poll
+        // any already-queued server FIN/EOF before we attempt to write request bytes.
+        tokio::task::yield_now().await;
         if conn.sender.ready().await.is_err() {
             // Idle socket closed before any request bytes were written: safe to redial for any method.
             drop(conn);
@@ -466,8 +472,9 @@ async fn send_inner(
                             .send_request(retry_req)
                             .await
                             .map_err(|_| SyncTransportError::Network)?
-                    } else if is_idempotent_read_method(&req.method) {
-                        // Stale keep-alive dropped mid-request: retry only for read-only verbs.
+                    } else if is_idempotent_stale_conn_retryable(&req.method) {
+                        // Stale keep-alive dropped mid-request: retry only RFC-idempotent verbs
+                        // (GET/HEAD/PROPFIND/MKCOL/PUT); never retry mid-flight POST/PATCH.
                         drop(conn);
                         conn = dial_http1(req.route, &host, port, tls, req.certificate_pin.clone())
                             .await?;
@@ -754,5 +761,96 @@ mod tests {
             1,
             "mid-flight POST must never be retried automatically"
         );
+    }
+
+    #[tokio::test]
+    async fn pool_redials_immediately_closed_keep_alive_socket_for_put_and_mkcol() {
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepts_bg = accepts.clone();
+
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                accepts_bg.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    // Intentionally respond WITHOUT `Connection: close` and immediately close
+                    // the socket (0ms delay), reproducing the server keep-alive FIN race.
+                    let mut buf = vec![0u8; 16 * 1024];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let method = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().next())
+                        .unwrap_or("");
+                    let resp: &[u8] = match method {
+                        "GET" => b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+                        "MKCOL" | "PUT" => b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n",
+                        _ => b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n",
+                    };
+                    let _ = sock.write_all(resp).await;
+                });
+            }
+        });
+
+        let pool = SyncHttpPool::new();
+        let url = Url::parse(&format!("http://{addr}/dav/mailx/sync.json")).unwrap();
+        let route = NetRoute::default();
+
+        // Repeat multiple rapid GET -> MKCOL -> PUT cycles with zero sleep between calls.
+        for _ in 0..5 {
+            let g = pool
+                .send(SyncHttpRequest {
+                    method: Method::GET,
+                    url: &url,
+                    route: &route,
+                    allow_insecure_http: true,
+                    certificate_pin: None,
+                    headers: Vec::new(),
+                    body: None,
+                    timeout: DEFAULT_TIMEOUT,
+                    max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+                })
+                .await
+                .unwrap();
+            assert_eq!(g.status, 200);
+
+            let m = pool
+                .send(SyncHttpRequest {
+                    method: Method::from_bytes(b"MKCOL").unwrap(),
+                    url: &url,
+                    route: &route,
+                    allow_insecure_http: true,
+                    certificate_pin: None,
+                    headers: Vec::new(),
+                    body: None,
+                    timeout: DEFAULT_TIMEOUT,
+                    max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+                })
+                .await
+                .unwrap();
+            assert_eq!(m.status, 201);
+
+            let p = pool
+                .send(SyncHttpRequest {
+                    method: Method::PUT,
+                    url: &url,
+                    route: &route,
+                    allow_insecure_http: true,
+                    certificate_pin: None,
+                    headers: Vec::new(),
+                    body: Some(b"{\"v\":1}".to_vec()),
+                    timeout: DEFAULT_TIMEOUT,
+                    max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+                })
+                .await
+                .unwrap();
+            assert_eq!(p.status, 201);
+        }
+        assert!(accepts.load(Ordering::SeqCst) >= 15);
     }
 }
