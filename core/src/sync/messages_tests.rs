@@ -312,7 +312,7 @@ async fn run_with(
             &targets[0].0,
             round.stored,
             round.arrivals,
-            round.rule_effects.suppress_notification_ids,
+            round.rule_effects.notifications,
         )
         .await;
     if success {
@@ -447,6 +447,88 @@ fn arrivals(fixture: &Fixture) -> Vec<NewMail> {
 }
 
 #[tokio::test]
+async fn arrival_evidence_distinguishes_rule_fallback_from_an_unmuted_message() {
+    for failed in [false, true] {
+        let mut fixture = fixture();
+        let capture = Arc::new(ArrivalCapture::default());
+        Arc::get_mut(&mut fixture.shared).unwrap().events = capture.clone();
+        run(&fixture, commands(21, &[]), true).await.unwrap();
+        if failed {
+            // Shadow just the incoming-rule lookup on this temporary connection.
+            fixture
+                .service
+                .lock()
+                .unwrap()
+                .storage()
+                .db
+                .execute_batch("CREATE TEMP TABLE mail_rules (id TEXT)")
+                .unwrap();
+        }
+        let mut second = commands(21, &[1]);
+        add_headers(&mut second, &[(1, "Welcome")]);
+        run(&fixture, second, true).await.unwrap();
+        let [(mail, source, verified)] = std::mem::take(&mut *capture.batches.lock().unwrap())
+            .try_into()
+            .unwrap_or_else(|_| panic!("expected exactly one batch"));
+        assert_eq!(source, fixture.source);
+        assert_eq!(verified, !failed);
+        assert_eq!(mail.messages[0].subject, "Welcome");
+        let payload = serde_json::to_value(&mail).unwrap();
+        assert_eq!(payload.as_object().unwrap().len(), 4);
+        assert!(payload.get("mailboxSourceId").is_none());
+        assert!(payload.get("rulesFailed").is_none());
+
+        let mut stale = fixture.token.clone();
+        stale.source = "replaced-source".to_owned();
+        fixture
+            .shared
+            .announce(
+                &stale,
+                "inbox",
+                StoredMail::default(),
+                mail.messages,
+                Default::default(),
+            )
+            .await;
+        assert!(capture.batches.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn arrival_evidence_distinguishes_category_and_main_list_fallbacks() {
+    for columns in [
+        "id, enabled, fold_in_focused",
+        "id, enabled, mute_notifications",
+    ] {
+        let fixture = fixture();
+        run(&fixture, commands(21, &[]), true).await.unwrap();
+        let mut second = commands(21, &[1]);
+        add_headers(&mut second, &[(1, "Welcome")]);
+        run(&fixture, second, true).await.unwrap();
+        let mail = arrivals(&fixture).pop().unwrap();
+        let service = fixture.service.lock().unwrap();
+        service
+            .storage()
+            .db
+            .execute_batch(&format!(
+                "CREATE TEMP TABLE mail_categories AS SELECT {columns} FROM main.mail_categories"
+            ))
+            .unwrap();
+        let mut checks = crate::events::NotificationChecks::default();
+        let (_, fallback) = service
+            .prepare_inbox_arrivals(
+                &mail.account_id,
+                mail.account_name.clone(),
+                mail.messages.clone(),
+                &mut checks,
+            )
+            .unwrap();
+        assert_eq!(fallback.unwrap(), mail);
+        assert!(checks.unverified.contains(&mail.messages[0].email_id));
+    }
+}
+
+#[tokio::test]
 async fn only_unread_recent_inbox_mail_that_arrived_after_the_first_round_is_new() {
     let fixture = fixture();
     let now = chrono::Utc::now();
@@ -543,6 +625,18 @@ async fn new_mail_outside_the_inbox_is_not_announced() {
     add_headers(&mut second, &[(3, "Spam")]);
     second.push(flags_of(&[2]));
     run(&fixture, second, true).await.unwrap();
+    assert!(arrivals(&fixture).is_empty());
+}
+
+#[tokio::test]
+async fn retry_after_a_failed_first_search_does_not_announce_history() {
+    let fixture = fixture();
+    let mut failed = commands(21, &[]);
+    failed.last_mut().unwrap().1 = "{tag} NO search unavailable\r\n".into();
+    assert!(run(&fixture, failed, false).await.is_err());
+    let mut retry = commands(21, &[1]);
+    add_headers(&mut retry, &[(1, "History")]);
+    run(&fixture, retry, true).await.unwrap();
     assert!(arrivals(&fixture).is_empty());
 }
 

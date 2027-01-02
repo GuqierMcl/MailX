@@ -1560,6 +1560,42 @@ fn ambiguous_tags_stay_local_across_two_replays_and_source_change() {
 }
 
 #[test]
+fn a_returning_provider_object_does_not_get_fresh_notification_evidence() {
+    use crate::mail::compatibility::ProviderIdentity;
+
+    let mut g = setup_gmail("imap.gmail.com");
+    g.f.db
+        .execute(
+            "UPDATE mail_categories SET enabled=1, mute_notifications=1 WHERE id='newsletters'",
+            [],
+        )
+        .unwrap();
+    // The same provider object leaves the inbox and returns under a new UID.
+    for (uid, fresh) in [(105, true), (106, false)] {
+        let mut row = record(uid);
+        row.provider_identity = Some(ProviderIdentity::Gmail(900001));
+        put_in(&mut g.f, &g.inbox, &[row]);
+        let id = id_in(&g.f, &g.inbox.folder_id, uid);
+        let effects =
+            g.f.service
+                .storage_mut()
+                .apply_incoming_rules_to_uids(&g.inbox, &[uid], Utc::now())
+                .unwrap();
+        let evidence = crate::events::NewMailEvidence {
+            mailbox_source_id: &g.inbox.mailbox_source_id,
+            checks: &effects.notifications,
+        };
+        assert_eq!(evidence.is_verified(&id), fresh);
+        g.f.db
+            .execute(
+                "UPDATE messages SET remote_state='deleted' WHERE id=?1",
+                [&id],
+            )
+            .unwrap();
+    }
+}
+
+#[test]
 fn same_header_rules_categories_and_versioned_undo_keep_the_original_owner() {
     use crate::mail::{
         MailCategory, MailRuleActions, MailRuleCondition, MailRuleMatchMode, MailRuleTextOp,
@@ -1601,7 +1637,7 @@ fn same_header_rules_categories_and_versioned_undo_keep_the_original_owner() {
         let effects = store
             .apply_incoming_rules_to_uids(&g.inbox, &[105], Utc::now())
             .unwrap();
-        assert_eq!(effects.suppress_notification_ids.len(), count);
+        assert_eq!(effects.notifications.suppressed.len(), count);
     }
     assert_eq!(store.list_mail_rules().unwrap()[0].hit_count, 1);
     for id in [&a, &b, &c, &d] {

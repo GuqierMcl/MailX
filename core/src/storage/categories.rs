@@ -198,6 +198,7 @@ struct RawCategoryRow {
     fold_in_focused: bool,
     mute_notifications: bool,
     auto_rule: Option<CategoryAutoRule>,
+    invalid_auto_rule: bool,
     created_at: String,
     updated_at: String,
 }
@@ -215,8 +216,8 @@ fn load_raw_categories(conn: &Connection) -> Result<Vec<RawCategoryRow>, AppErro
             let auto_rule_json: Option<String> = row.get(9)?;
             let auto_rule = auto_rule_json
                 .as_deref()
-                .and_then(|raw| serde_json::from_str::<CategoryAutoRule>(raw).ok())
-                .filter(|r| !r.is_empty());
+                .map(serde_json::from_str::<CategoryAutoRule>)
+                .transpose();
             Ok(RawCategoryRow {
                 id: row.get(0)?,
                 is_builtin: row.get::<_, i64>(1)? != 0,
@@ -227,7 +228,8 @@ fn load_raw_categories(conn: &Connection) -> Result<Vec<RawCategoryRow>, AppErro
                 enabled: row.get::<_, i64>(6)? != 0,
                 fold_in_focused: row.get::<_, i64>(7)? != 0,
                 mute_notifications: row.get::<_, i64>(8)? != 0,
-                auto_rule,
+                invalid_auto_rule: auto_rule.is_err(),
+                auto_rule: auto_rule.ok().flatten().filter(|r| !r.is_empty()),
                 created_at: row.get(10)?,
                 updated_at: row.get(11)?,
             })
@@ -349,12 +351,11 @@ pub(crate) struct AutoRuleCandidate {
     pub is_blocked: bool,
 }
 
-fn load_enabled_auto_rules(conn: &Connection) -> Result<Vec<(String, CategoryAutoRule)>, AppError> {
-    Ok(load_raw_categories(conn)?
-        .into_iter()
+fn enabled_auto_rules(rows: Vec<RawCategoryRow>) -> Vec<(String, CategoryAutoRule)> {
+    rows.into_iter()
         .filter(|c| c.enabled && c.id != PERSONAL_CATEGORY_ID)
         .filter_map(|c| c.auto_rule.map(|rule| (c.id, rule)))
-        .collect())
+        .collect()
 }
 
 /// Evaluates all enabled categories' `CategoryAutoRule`s in `sort_order` order for
@@ -364,11 +365,16 @@ pub(crate) fn apply_category_auto_rules_in_tx(
     tx: &Transaction<'_>,
     candidates: &[AutoRuleCandidate],
     timestamp: &str,
+    checks: &mut crate::events::NotificationChecks,
 ) -> Result<usize, AppError> {
     if candidates.is_empty() {
         return Ok(0);
     }
-    let categories = load_enabled_auto_rules(tx)?;
+    let rows = load_raw_categories(tx)?;
+    checks.incomplete |= rows
+        .iter()
+        .any(|c| c.enabled && c.id != PERSONAL_CATEGORY_ID && c.invalid_auto_rule);
+    let categories = enabled_auto_rules(rows);
     if categories.is_empty() {
         return Ok(0);
     }
@@ -415,7 +421,7 @@ fn recompute_all_auto_assignments_in_tx(
         "DELETE FROM message_assigned_categories WHERE source = 'auto'",
         [],
     )?;
-    let rules = load_enabled_auto_rules(tx)?;
+    let rules = enabled_auto_rules(load_raw_categories(tx)?);
     if rules.is_empty() {
         return Ok(0);
     }
@@ -801,7 +807,7 @@ impl Storage {
         }
         drop(update);
 
-        if load_enabled_auto_rules(&tx)?.len() >= 2 {
+        if enabled_auto_rules(load_raw_categories(&tx)?).len() >= 2 {
             recompute_all_auto_assignments_in_tx(&tx, &now)?;
         }
 
@@ -1026,38 +1032,20 @@ impl Storage {
         })
     }
 
-    /// Returns true if the message's effective category has `mute_notifications = 1`.
-    pub(crate) fn is_message_category_muted(&self, message_id: &str) -> bool {
-        let Ok(plan) = super::messages::CategoryQueryPlan::load(&self.db) else {
-            return false;
-        };
-        let cat_expr = plan.effective_category_sql("m");
-        let sql = format!(
-            "SELECT EXISTS (
-                 SELECT 1 FROM mail_categories mc
-                 WHERE mc.id = ({cat_expr}) AND mc.enabled = 1 AND mc.mute_notifications = 1
-             )
-             FROM messages m
-             WHERE m.id = ?1"
-        );
-        self.db
-            .prepare_cached(&sql)
-            .and_then(|mut stmt| stmt.query_row([message_id], |row| row.get::<_, bool>(0)))
-            .unwrap_or(false)
-    }
-
-    /// Batch version of `is_message_category_muted` that loads `CategoryQueryPlan`
-    /// and prepares the statement once for the entire slice.
-    pub(crate) fn muted_category_message_ids(
+    /// Keep read errors distinct from a successful unmuted result. This runs
+    /// both during rule execution and immediately before host notification.
+    pub(crate) fn check_category_mutes<'a>(
         &self,
-        message_ids: &[String],
-    ) -> std::collections::HashSet<String> {
-        let mut muted = std::collections::HashSet::new();
-        if message_ids.is_empty() {
-            return muted;
+        message_ids: impl Iterator<Item = &'a str>,
+        checks: &mut crate::events::NotificationChecks,
+    ) {
+        let mut ids = message_ids.peekable();
+        if ids.peek().is_none() {
+            return;
         }
         let Ok(plan) = super::messages::CategoryQueryPlan::load(&self.db) else {
-            return muted;
+            checks.unverified.extend(ids.map(str::to_owned));
+            return;
         };
         let cat_expr = plan.effective_category_sql("m");
         let sql = format!(
@@ -1069,17 +1057,20 @@ impl Storage {
              WHERE m.id = ?1"
         );
         let Ok(mut stmt) = self.db.prepare_cached(&sql) else {
-            return muted;
+            checks.unverified.extend(ids.map(str::to_owned));
+            return;
         };
-        for id in message_ids {
-            if stmt
-                .query_row([id.as_str()], |row| row.get::<_, bool>(0))
-                .unwrap_or(false)
-            {
-                muted.insert(id.clone());
+        for id in ids {
+            match stmt.query_row([id], |row| row.get::<_, bool>(0)) {
+                Ok(true) => {
+                    checks.suppressed.insert(id.to_owned());
+                }
+                Ok(false) => {}
+                Err(_) => {
+                    checks.unverified.insert(id.to_owned());
+                }
             }
         }
-        muted
     }
 
     /// Exports custom categories and non-default built-in categories for E2EE sync & backup.

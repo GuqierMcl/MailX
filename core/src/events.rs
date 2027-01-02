@@ -6,6 +6,7 @@
 //! to a webhook. Delivery is a hint, never a source of truth: a missed event
 //! only means a missed refresh or notice, so sinks must return quickly and may
 //! drop what they cannot deliver.
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -176,9 +177,65 @@ pub struct SentCopiesChanged {
     pub account_id: String,
 }
 
+/// Local to the receiving operation. Hosts must compare this source to the
+/// one the user authorized, even if the account ID still matches.
+pub struct NewMailEvidence<'a> {
+    pub mailbox_source_id: &'a str,
+    pub(crate) checks: &'a NotificationChecks,
+}
+
+impl NewMailEvidence<'_> {
+    /// For a message in this callback, was the incremental arrival fully checked?
+    pub fn is_verified(&self, email_id: &str) -> bool {
+        !self.mailbox_source_id.is_empty() && !email_id.is_empty() && self.checks.verified(email_id)
+    }
+}
+
+/// Host notifications retain their existing fallbacks. Automatic delivery
+/// additionally requires successful filtering of the individual message.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NotificationChecks {
+    /// None when no rules applied to this mailbox. Some(empty) means every
+    /// candidate was skipped, e.g. its organization key was already handled.
+    pub evaluated: Option<HashSet<String>>,
+    pub suppressed: HashSet<String>,
+    pub unverified: HashSet<String>,
+    pub incomplete: bool,
+}
+
+impl NotificationChecks {
+    fn verified(&self, id: &str) -> bool {
+        !self.incomplete
+            && !self.unverified.contains(id)
+            && self.evaluated.as_ref().is_none_or(|ids| ids.contains(id))
+    }
+
+    pub(crate) fn merge_batch(&mut self, batch: Self, arrivals: &[NewMailMessage]) {
+        // Each IMAP batch can see a different set of rules.
+        self.unverified.extend(
+            arrivals
+                .iter()
+                .filter(|m| !batch.verified(&m.email_id))
+                .map(|m| m.email_id.clone()),
+        );
+        self.suppressed.extend(batch.suppressed);
+    }
+}
+
 /// Receives every event. Called on the core's worker threads.
 pub trait EventSink: Send + Sync {
     fn emit(&self, event: &CoreEvent);
+
+    /// Called once in place of emitting NewMail directly. Evidence is never
+    /// serialized into the shared event or forwarded to UI listeners.
+    fn on_new_mail(&self, mail: NewMail, _evidence: NewMailEvidence<'_>) {
+        self.emit(&CoreEvent::NewMail(mail));
+    }
+
+    /// A sync or restore committed a category, sender rule or incoming rule.
+    /// Called under the account service lock, before sync bookkeeping can fail.
+    /// Only invalidate pending notifications here. Do not re-enter the core.
+    fn on_synced_notification_rules_changed(&self) {}
 
     /// Newly arrived non-blocked unread inbox mail, before category or
     /// incoming-rule notification mutes. Hosts that run opt-in new-mail
@@ -544,6 +601,28 @@ impl NewMail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrival_evidence_limits_failures_to_the_affected_batch() {
+        let mut checks = NotificationChecks::default();
+        let failed = NotificationChecks {
+            incomplete: true,
+            ..Default::default()
+        };
+        checks.merge_batch(failed, &[message("failed", None, "a@example.test", "test")]);
+        let evidence = NewMailEvidence {
+            mailbox_source_id: "source",
+            checks: &checks,
+        };
+        assert!(!evidence.is_verified("failed"));
+        assert!(evidence.is_verified("next"));
+        assert!(!evidence.is_verified(""));
+        let calls = std::sync::Mutex::new(Vec::new());
+        let sink = |event: &CoreEvent| calls.lock().unwrap().push(event.clone());
+        let original = mail(1, vec![message("next", None, "a@example.test", "test")]);
+        sink.on_new_mail(original.clone(), evidence);
+        assert_eq!(*calls.lock().unwrap(), [CoreEvent::NewMail(original)]);
+    }
 
     #[test]
     fn full_arrivals_are_available_but_summary_remains_bounded() {

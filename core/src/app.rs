@@ -373,6 +373,7 @@ impl MailxCore {
             on_migration_progress,
         )?;
         service.set_diagnostics(diagnostics.clone());
+        service.set_sync_events(&events);
         // Recovering malformed settings can rename files. Only do this after
         // the profile has been checked and locked.
         let report_stage = |stage: crate::diagnostics::StartupFailureStage, err: &AppError| {

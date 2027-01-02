@@ -74,12 +74,16 @@ impl MailServer {
         }
     }
 
-    /// An account on this server, with its inbox known already.
-    fn account(&self) -> Fixture {
+    fn account_config(&self) -> serde_json::Value {
         let mut account = config(json!({"kind":"direct"}));
         account["imap"] =
             json!({"host":"localhost","port":self.port,"tls":"none","username":"lin"});
-        fixture_with_config(account)
+        account
+    }
+
+    /// An account on this server, with its inbox known already.
+    fn account(&self) -> Fixture {
+        fixture_with_config(self.account_config())
     }
 
     fn refuse(&self, answer: Option<&'static str>) {
@@ -469,6 +473,87 @@ async fn one_refusal_keeps_every_connection_of_the_account_away() {
             .await
             .is_ok()
     );
+}
+
+#[tokio::test]
+async fn notification_reads_obey_the_account_pause_but_can_use_cached_mail() {
+    use crate::sync::bodies::tests::seed;
+
+    let server = MailServer::start(WITH_UNSELECT).await;
+    let other_server = MailServer::start(WITH_UNSELECT).await;
+    let directory = TempDir::new().unwrap();
+    let core = crate::MailxCore::open(
+        directory.path(),
+        Arc::new(MemorySecrets::default()),
+        Handle::current(),
+        Arc::new(|_: &CoreEvent| {}),
+    )
+    .unwrap();
+    let raw = b"Subject: Your verification code\r\nContent-Type: text/plain\r\n\r\nYour verification code: 482913";
+    let (plan, cached, uncached, other) = {
+        let mut service = core.accounts().unwrap();
+        let mut create = |name: &str, host: &MailServer| {
+            let mut config = host.account_config();
+            config["emailAddress"] = json!(format!("{name}@example.test"));
+            config["imap"]["username"] = json!(name);
+            service
+                .create(
+                    serde_json::from_value(json!({
+                        "requestId": uuid::Uuid::new_v4().to_string(), "config": config
+                    }))
+                    .unwrap(),
+                )
+                .unwrap()
+        };
+        let first = create("first", &server);
+        let second = create("second", &other_server);
+        let size = Some(raw.len() as u32);
+        let (_, ids) = seed(&mut service, &first, &[size, size]);
+        let (_, other) = seed(&mut service, &second, &[size]);
+        rusqlite::Connection::open(directory.path().join("mailx.sqlite3"))
+            .unwrap()
+            .execute(
+                "UPDATE messages SET subject = 'Your verification code', received_at = ?1",
+                [chrono::Utc::now().to_rfc3339()],
+            )
+            .unwrap();
+        let identity = service.body_identity(&ids[0]).unwrap();
+        let blob = service.body_blobs().put(raw).unwrap();
+        let rendered = crate::mail::render::render(raw, &ids[0]).unwrap();
+        assert!(service.body_begin(&identity).unwrap());
+        assert!(service.body_commit(&identity, &blob, &rendered).unwrap());
+        let plan = service.sync_plan(&first.id).ok().unwrap();
+        (plan, ids[0].clone(), ids[1].clone(), other[0].clone())
+    };
+
+    server.refuse(Some("NO [LIMIT] come back later"));
+    let refused = open_session(&plan, ImapLoginChannel::Push, None).await;
+    assert_eq!(refused.err(), Some(ImapError::ServerBusy));
+    server.refuse(None);
+    assert!(plan.sign_in.paused());
+    assert_eq!(server.count("LOGIN"), 1);
+    assert_eq!(other_server.count("LOGIN"), 0);
+    let (hit, miss, independent) = tokio::join!(
+        core.notification_verification_code(cached),
+        core.notification_verification_code(uncached.clone()),
+        core.notification_verification_code(other),
+    );
+    assert!(hit.unwrap().is_some());
+    assert!(miss.unwrap().is_none());
+    assert_eq!(server.count("LOGIN"), 1);
+    // The second server allows login but has an empty inbox.
+    assert!(independent.unwrap().is_none());
+    assert_eq!(other_server.count("LOGIN"), 1);
+    assert!(plan.sign_in.paused());
+    plan.sign_in.allow_now();
+    assert!(
+        core.notification_verification_code(uncached)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(server.count("LOGIN"), 2);
+    assert_eq!(other_server.count("LOGIN"), 1);
 }
 
 #[tokio::test]

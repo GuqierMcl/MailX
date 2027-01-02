@@ -242,6 +242,17 @@ enum Prepared {
 }
 
 impl MailxCore {
+    /// Latest instant a notification may still indicate a verification message.
+    /// The host must independently check unread state and authorization.
+    pub fn notification_verification_deadline(received_at: &str) -> Option<DateTime<Utc>> {
+        let received = DateTime::parse_from_rfc3339(received_at).ok()?.to_utc();
+        let age = Utc::now().signed_duration_since(received);
+        if age < -MAX_FUTURE_SKEW || age > MAX_AGE {
+            return None;
+        }
+        received.checked_add_signed(MAX_AGE)
+    }
+
     /// Status for a visible server message, independent of notification
     /// settings, unread flags, folder role and age. Cached complete MIME may
     /// be checked with any subject; missing bodies are fetched only when the
@@ -740,11 +751,7 @@ fn eligible(
     if unread && (is_read || !verification_code::is_candidate_subject(&subject)) {
         return Ok(None);
     }
-    let Ok(received) = DateTime::parse_from_rfc3339(&received_at) else {
-        return Ok(None);
-    };
-    let age = Utc::now().signed_duration_since(received);
-    if age < -MAX_FUTURE_SKEW || age > MAX_AGE {
+    if MailxCore::notification_verification_deadline(&received_at).is_none() {
         return Ok(None);
     }
     Ok(Some(service.body_identity(email_id)?))

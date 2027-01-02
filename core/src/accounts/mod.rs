@@ -97,6 +97,7 @@ impl Default for DefaultRouteState {
 pub struct AccountService {
     storage: Storage,
     pub(crate) diagnostics: crate::diagnostics::SharedDiagnosticSink,
+    sync_events: Option<std::sync::Weak<dyn crate::events::EventSink>>,
     secrets: Arc<dyn SecretStore>,
     default_route: Arc<std::sync::RwLock<DefaultRouteState>>,
     oauth_managers: OAuthManagers,
@@ -134,6 +135,7 @@ impl AccountService {
         let mut service = Self {
             storage,
             diagnostics,
+            sync_events: None,
             secrets,
             default_route: Arc::new(std::sync::RwLock::new(DefaultRouteState::default())),
             oauth_managers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -186,6 +188,7 @@ impl AccountService {
         Ok(Self {
             storage: primary.storage.open_read_only_sibling(path)?,
             diagnostics: primary.diagnostics.clone(),
+            sync_events: None,
             secrets: primary.secrets.clone(),
             default_route: primary.default_route.clone(),
             oauth_managers: primary.oauth_managers.clone(),
@@ -276,6 +279,16 @@ impl AccountService {
 
     pub(crate) fn set_diagnostics(&mut self, sink: Option<crate::diagnostics::DiagnosticSink>) {
         self.storage.set_diagnostics(sink);
+    }
+
+    pub(crate) fn set_sync_events(&mut self, events: &crate::events::Events) {
+        self.sync_events = Some(Arc::downgrade(events));
+    }
+
+    pub(crate) fn notify_synced_notification_rules_changed(&self) {
+        if let Some(events) = self.sync_events.as_ref().and_then(std::sync::Weak::upgrade) {
+            events.on_synced_notification_rules_changed();
+        }
     }
 
     pub(crate) fn prune_retired_blobs(

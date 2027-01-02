@@ -959,10 +959,11 @@ impl NotificationSettings {
 
 /// Drops notification fields of the wrong type, so a hand-edited file loses
 /// only that field.
-fn repair_notifications(value: &mut serde_json::Value) {
+fn repair_notifications(value: &mut serde_json::Value) -> NotificationRecovery {
     let Some(section) = value.as_object_mut() else {
-        return;
+        return NotificationRecovery::Delivery;
     };
+    let had_scope = section.contains_key("scope");
     section.retain(|key, v| match key.as_str() {
         "enabled"
         | "showPreview"
@@ -984,14 +985,27 @@ fn repair_notifications(value: &mut serde_json::Value) {
         _ => true,
     });
     // Upgrade legacy settings files that persisted `priorityOnly: true` before `scope` existed.
-    if !section.contains_key("scope")
-        && section
-            .get("priorityOnly")
-            .and_then(serde_json::Value::as_bool)
-            == Some(true)
-    {
+    let priority = section
+        .get("priorityOnly")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    let missing_scope = !section.contains_key("scope");
+    if missing_scope && priority {
         section.insert("scope".into(), serde_json::json!("priorityOnly"));
     }
+    if !section.contains_key("enabled")
+        || !section.contains_key("mutedAccounts")
+        || !section.contains_key("mutedSenders")
+        || (missing_scope && (had_scope || !priority))
+        || (priority
+            && section.get("scope").and_then(serde_json::Value::as_str) != Some("priorityOnly"))
+    {
+        return NotificationRecovery::Delivery;
+    }
+    if !section.contains_key("showPreview") {
+        return NotificationRecovery::Preview;
+    }
+    NotificationRecovery::Intact
 }
 
 /// Sorted, unique, bounded account ids; `None` for input that is not. Ids of
@@ -3051,10 +3065,20 @@ impl State {
     }
 }
 
+/// Startup repairs that may have broadened what can be disclosed. Host-only
+/// evidence, independent of the general settings recovery banner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationRecovery {
+    Intact,
+    Preview,
+    Delivery,
+}
+
 pub struct SettingsStore {
     directory: PathBuf,
     state: Mutex<State>,
     system_locale: SupportedLocale,
+    notification_recovery: NotificationRecovery,
 }
 
 fn storage_error() -> AppError {
@@ -3066,7 +3090,7 @@ impl SettingsStore {
     pub fn startup_general(data_directory: &Path) -> Option<GeneralSettings> {
         let path = data_directory.join(SETTINGS_FILE_NAME);
         let metadata = fs::symlink_metadata(&path).ok()?;
-        read_file(&path, &metadata).map(|settings| settings.general)
+        read_file(&path, &metadata).map(|(settings, _)| settings.general)
     }
 
     /// Loads settings without creating the directory or file. Only I/O errors
@@ -3081,6 +3105,7 @@ impl SettingsStore {
         system_locale: SupportedLocale,
     ) -> Result<Self, AppError> {
         let path = data_directory.join(SETTINGS_FILE_NAME);
+        let mut notification_recovery = NotificationRecovery::Delivery;
         let state = match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == ErrorKind::NotFound => State {
                 settings: AppSettings::default(),
@@ -3090,12 +3115,15 @@ impl SettingsStore {
             },
             Err(_) => return Err(storage_error()),
             Ok(metadata) => match read_file(&path, &metadata) {
-                Some(settings) => State {
-                    settings,
-                    stored: true,
-                    recovered: false,
-                    revision: 0,
-                },
+                Some((settings, recovery)) => {
+                    notification_recovery = recovery;
+                    State {
+                        settings,
+                        stored: true,
+                        recovered: false,
+                        revision: 0,
+                    }
+                }
                 None => {
                     fs::rename(&path, data_directory.join(BACKUP_FILE_NAME))
                         .map_err(|_| storage_error())?;
@@ -3112,7 +3140,20 @@ impl SettingsStore {
             directory: data_directory.to_owned(),
             state: Mutex::new(state),
             system_locale,
+            notification_recovery,
         })
+    }
+
+    /// Inspect before writing recovered defaults back to disk.
+    pub fn notification_recovery(&self) -> NotificationRecovery {
+        self.notification_recovery
+    }
+
+    /// Capture only the committed rules and their revision. A receiving worker
+    /// must skip delivery if a write is in progress, never wait for disk I/O.
+    pub fn try_notification_settings(&self) -> Option<(u64, NotificationSettings)> {
+        let state = self.state.try_lock().ok()?;
+        Some((state.revision, state.settings.notifications.clone()))
     }
 
     pub fn get(&self) -> Result<SettingsSnapshot, AppError> {
@@ -3628,12 +3669,13 @@ impl SettingsStore {
     }
 }
 
-fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
+fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<(AppSettings, NotificationRecovery)> {
     if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
         return None;
     }
     let text = fs::read_to_string(path).ok()?;
     let mut json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let mut recovery = NotificationRecovery::Delivery;
     if let Some(file) = json.as_object_mut()
         && !file.contains_key("settings")
     {
@@ -3879,7 +3921,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
         }
         if let Some(notifications) = settings.get_mut("notifications") {
             if notifications.is_object() {
-                repair_notifications(notifications);
+                recovery = repair_notifications(notifications);
             } else {
                 settings.remove("notifications");
             }
@@ -3995,7 +4037,16 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
         }
     }
     let file: SettingsFile = serde_json::from_value(json).ok()?;
-    (file.version == CURRENT_VERSION).then(|| file.settings.sanitized())
+    if file.settings.notifications.normalized_muted().is_none()
+        || file
+            .settings
+            .notifications
+            .normalized_muted_senders()
+            .is_none()
+    {
+        recovery = NotificationRecovery::Delivery;
+    }
+    (file.version == CURRENT_VERSION).then(|| (file.settings.sanitized(), recovery))
 }
 
 fn write_file(directory: &Path, settings: &AppSettings) -> Result<(), AppError> {

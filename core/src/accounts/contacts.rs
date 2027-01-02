@@ -366,7 +366,7 @@ impl AccountService {
             account_id,
             account_name,
             arrivals,
-            &std::collections::HashSet::new(),
+            &mut crate::events::NotificationChecks::default(),
         )?;
         Ok(notify)
     }
@@ -382,7 +382,7 @@ impl AccountService {
         account_id: &str,
         account_name: String,
         arrivals: Vec<crate::events::NewMailMessage>,
-        suppressed_notification_ids: &std::collections::HashSet<String>,
+        checks: &mut crate::events::NotificationChecks,
     ) -> Result<
         (
             Option<crate::events::NewMail>,
@@ -434,26 +434,20 @@ impl AccountService {
             message.in_main_list = self
                 .storage
                 .try_is_message_in_main_list(&message.email_id)
-                .unwrap_or(
+                .unwrap_or_else(|| {
+                    checks.unverified.insert(message.email_id.clone());
                     rule.is_priority
                         || rule.show_in_main_list
                         || is_fresh_code
-                        || effective_personal,
-                );
+                        || effective_personal
+                });
             inbox_messages.push(message);
         }
-        let unmuted_ids: Vec<String> = inbox_messages
-            .iter()
-            .filter(|m| !suppressed_notification_ids.contains(&m.email_id))
-            .map(|m| m.email_id.clone())
-            .collect();
-        let category_muted = self.storage.muted_category_message_ids(&unmuted_ids);
+        self.storage
+            .check_category_mutes(inbox_messages.iter().map(|m| m.email_id.as_str()), checks);
         let notification_messages: Vec<crate::events::NewMailMessage> = inbox_messages
             .iter()
-            .filter(|m| {
-                !suppressed_notification_ids.contains(&m.email_id)
-                    && !category_muted.contains(&m.email_id)
-            })
+            .filter(|m| !checks.suppressed.contains(&m.email_id))
             .cloned()
             .collect();
         let build = |messages: Vec<crate::events::NewMailMessage>| {

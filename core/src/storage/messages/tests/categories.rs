@@ -1428,8 +1428,13 @@ fn custom_category_crud_precedence_folding_mute_and_safe_delete() {
     assert!(f.service.delete_mail_category("notifications").is_err());
 
     // Mute notification check follows effective category.
-    assert!(f.service.storage().is_message_category_muted(&m1));
-    assert!(!f.service.storage().is_message_category_muted(&m3));
+    let mut checks = crate::events::NotificationChecks::default();
+    f.service
+        .storage()
+        .check_category_mutes([m1.as_str(), m3.as_str()].into_iter(), &mut checks);
+    assert!(checks.suppressed.contains(&m1));
+    assert!(!checks.suppressed.contains(&m3));
+    assert!(checks.unverified.is_empty());
 
     // Dynamic Focused Inbox folds custom category with fold_in_focused = true.
     let focused_page = f.service.list_emails(&focused_query()).unwrap();

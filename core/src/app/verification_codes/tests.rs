@@ -22,7 +22,7 @@ struct Fixture {
     connections: mpsc::UnboundedReceiver<oneshot::Sender<Result<imap::Session, imap::ImapError>>>,
 }
 
-fn fixture(cached: bool) -> Fixture {
+fn open_core() -> (TempDir, MailxCore) {
     let directory = TempDir::new().unwrap();
     let core = MailxCore::open(
         directory.path(),
@@ -31,28 +31,30 @@ fn fixture(cached: bool) -> Fixture {
         Arc::new(|_: &crate::CoreEvent| {}),
     )
     .unwrap();
-    let (account, id) = {
-        let mut service = core.accounts().unwrap();
-        let account = create_account(&mut service, "notification");
-        let (_, ids) = seed(&mut service, &account, &[Some(RAW.len() as u32)]);
-        (account.id, ids[0].clone())
-    };
+    (directory, core)
+}
+
+fn mark_candidates(directory: &TempDir) -> Connection {
     let db = Connection::open(directory.path().join("mailx.sqlite3")).unwrap();
     db.execute(
         "UPDATE messages SET subject = 'Your verification code', received_at = ?1",
         [Utc::now().to_rfc3339()],
     )
     .unwrap();
-    if cached {
-        let (identity, blobs) = {
-            let service = core.accounts().unwrap();
-            (service.body_identity(&id).unwrap(), service.body_blobs())
-        };
-        let blob = blobs.put(RAW).unwrap();
-        let rendered = render::render(RAW, &id).unwrap();
+    db
+}
+
+fn fixture(cached: bool) -> Fixture {
+    let (directory, core) = open_core();
+    let (account, id) = {
         let mut service = core.accounts().unwrap();
-        assert!(service.body_begin(&identity).unwrap());
-        assert!(service.body_commit(&identity, &blob, &rendered).unwrap());
+        let account = create_account(&mut service, "notification");
+        let (_, ids) = seed(&mut service, &account, &[Some(RAW.len() as u32)]);
+        (account.id, ids[0].clone())
+    };
+    let db = mark_candidates(&directory);
+    if cached {
+        store_raw(&core, &id, RAW);
     }
     let (sender, connections) = mpsc::unbounded_channel();
     *core.notification_codes.connector.lock().unwrap() = Some(sender);
@@ -79,6 +81,134 @@ async fn cached_notification_detection_has_no_network_or_state_effects() {
     assert_eq!(code.code, "482913");
     assert_eq!(f.core.get_email(&f.id).unwrap(), before);
     assert!(f.connections.try_recv().is_err());
+}
+
+async fn check_remote_mime(create_account: impl FnOnce(&mut AccountService) -> crate::Account) {
+    use crate::sync::bodies::tests::{seed_folder, seed_messages};
+
+    let (directory, core) = open_core();
+    let ids = {
+        let mut service = core.accounts().unwrap();
+        let account = create_account(&mut service);
+        let target = seed_folder(
+            &mut service,
+            &account,
+            4,
+            crate::mail::PROXY_GENERATION.get(),
+        );
+        let items =
+            ["cold", "cached", "unknown-size", "known-large"].map(|id| (id.to_owned(), None));
+        if account.connection.is_graph() {
+            service.graph_assign(&target, &items).unwrap().unwrap();
+        } else {
+            service.ews_assign(&target, &items).unwrap().unwrap();
+        }
+        let size = Some(RAW.len() as u32);
+        seed_messages(
+            &mut service,
+            &target,
+            &[size, size, None, Some(MAX_EML_BYTES as u32 + 1)],
+        )
+    };
+    drop(mark_candidates(&directory));
+    store_raw(&core, &ids[1], RAW);
+    let (connector, mut imap) = mpsc::unbounded_channel();
+    *core.notification_codes.connector.lock().unwrap() = Some(connector);
+    for (index, id) in ids.iter().enumerate() {
+        let before = core.get_email(id).unwrap();
+        let found = core
+            .notification_verification_code(id.clone())
+            .await
+            .unwrap()
+            .is_some();
+        assert_eq!(found, index < 2, "synthetic MIME case {index}");
+        let state = core.cached_verification_code_status(id).unwrap().state;
+        if found {
+            assert_eq!(state, VerificationCodeState::Ready);
+            assert!(
+                core.notification_verification_code(id.clone())
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        } else {
+            // Oversized responses must be rejected before detection can cache a result.
+            assert_eq!(state, VerificationCodeState::Unchecked);
+        }
+        assert!(core.get_email(id).unwrap() == before);
+    }
+    assert!(imap.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn graph_notification_reads_only_uncached_bounded_mime() {
+    use crate::graph::tests::{MockReply, create_test_graph_account, spawn_mock_graph};
+
+    let (base, requests) = spawn_mock_graph(|request, _| match request.path.as_str() {
+        "/oauth/token" => MockReply::json(
+            200,
+            serde_json::json!({"access_token":"synthetic", "token_type":"Bearer", "expires_in":3600}),
+        ),
+        "/v1.0/me/messages/cold/$value" => MockReply::bytes(200, "message/rfc822", RAW.to_vec()),
+        "/v1.0/me/messages/unknown-size/$value" => {
+            MockReply::bytes(200, "message/rfc822", vec![b'x'; MAX_EML_BYTES + 1])
+        }
+        _ => MockReply::empty(404),
+    })
+    .await;
+    check_remote_mime(|service| create_test_graph_account(service, &base)).await;
+    let requests = requests.lock().unwrap();
+    let reads: Vec<_> = requests
+        .iter()
+        .filter(|request| request.path != "/oauth/token")
+        .map(|request| (request.method.as_str(), request.path.as_str()))
+        .collect();
+    assert_eq!(
+        reads,
+        [
+            ("GET", "/v1.0/me/messages/cold/$value"),
+            ("GET", "/v1.0/me/messages/unknown-size/$value"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn ews_notification_reads_only_uncached_bounded_mime() {
+    use crate::ews::tests::answer_mime;
+    use serde_json::json;
+
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let url = format!(
+        "http://{}/EWS/Exchange.asmx",
+        listener.local_addr().unwrap()
+    );
+    let receiver = async {
+        answer_mime(&listener, "cold", RAW).await;
+        answer_mime(&listener, "unknown-size", &vec![b'x'; MAX_EML_BYTES + 1]).await;
+    };
+    let check = check_remote_mime(|service| {
+        let config = json!({
+            "displayName":"Exchange", "emailAddress":"alice@example.test", "providerId":null,
+            "backend":"ews", "ews":{"url":url,"username":"EXAMPLE\\alice"},
+            "authentication":{"kind":"password","mode":"shared","password":{"action":"replace","value":"controlled-password"}},
+            "route":{"kind":"direct"}
+        });
+        let request = json!({"requestId":Uuid::new_v4(), "config":config});
+        service
+            .create(serde_json::from_value(request).unwrap())
+            .unwrap()
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        tokio::join!(receiver, check)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        listener.into_std().unwrap().accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[tokio::test]
@@ -287,13 +417,17 @@ async fn global_gate_limits_parallel_requests_and_timeout_discards_waiting_work(
 }
 
 fn cache_raw(f: &Fixture, raw: &[u8]) {
+    store_raw(&f.core, &f.id, raw);
+}
+
+fn store_raw(core: &MailxCore, id: &str, raw: &[u8]) {
     let (identity, blobs) = {
-        let service = f.core.accounts().unwrap();
-        (service.body_identity(&f.id).unwrap(), service.body_blobs())
+        let service = core.accounts().unwrap();
+        (service.body_identity(id).unwrap(), service.body_blobs())
     };
     let blob = blobs.put(raw).unwrap();
-    let rendered = render::render(raw, &f.id).unwrap();
-    let mut service = f.core.accounts().unwrap();
+    let rendered = render::render(raw, id).unwrap();
+    let mut service = core.accounts().unwrap();
     if !service.body_begin(&identity).unwrap() {
         assert!(service.body_rebuild(&identity).unwrap());
     }
@@ -1120,10 +1254,11 @@ async fn prepare_inbox_arrivals_delivers_category_and_rule_muted_mail_without_no
             in_main_list: true,
         },
     ];
-    let suppressed = std::collections::HashSet::from([rule_muted_id.clone()]);
+    let mut checks = crate::events::NotificationChecks::default();
+    checks.suppressed.insert(rule_muted_id.clone());
     let service = f.core.accounts().unwrap();
     let (inbox_mail, notification_mail) = service
-        .prepare_inbox_arrivals(&f.account, "Test".into(), arrivals, &suppressed)
+        .prepare_inbox_arrivals(&f.account, "Test".into(), arrivals, &mut checks)
         .unwrap();
     assert!(notification_mail.is_none());
     let inbox_mail = inbox_mail.expect("non-blocked muted arrivals must reach inbox automation");
@@ -1240,7 +1375,7 @@ async fn archived_and_moving_inbox_mail_is_excluded_from_auto_copy_and_inbox_arr
             &f.account,
             "Test".into(),
             arrivals,
-            &std::collections::HashSet::new(),
+            &mut crate::events::NotificationChecks::default(),
         )
         .unwrap();
     assert!(inbox_mail.is_none());

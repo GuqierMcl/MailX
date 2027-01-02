@@ -675,7 +675,7 @@ impl Shared {
         folder_id: &str,
         stored: StoredMail,
         arrivals: Vec<NewMailMessage>,
-        suppressed_notification_ids: HashSet<String>,
+        mut checks: crate::events::NotificationChecks,
     ) {
         let log = (stored.total > 0)
             .then(|| self.events.diagnostics())
@@ -688,24 +688,25 @@ impl Shared {
         let folder = folder_id.to_owned();
         let arrived = arrivals.len();
         let logged = log.is_some();
-        let Ok((inbox, inbox_mail, notification_mail)) = with_store(self, token, move |service| {
-            let inbox = logged
-                && service
-                    .inbox_folder_ids(&id, &source)
-                    .is_ok_and(|ids| ids.contains(&folder));
-            if arrivals.is_empty() {
-                return Ok((inbox, None, None));
-            }
-            let account = service.get(&id)?;
-            let (inbox_mail, notification_mail) = service.prepare_inbox_arrivals(
-                &id,
-                account.display_name,
-                arrivals,
-                &suppressed_notification_ids,
-            )?;
-            Ok((inbox, inbox_mail, notification_mail))
-        })
-        .await
+        let Ok((inbox, inbox_mail, notification_mail, checks)) =
+            with_store(self, token, move |service| {
+                let inbox = logged
+                    && service
+                        .inbox_folder_ids(&id, &source)
+                        .is_ok_and(|ids| ids.contains(&folder));
+                if arrivals.is_empty() {
+                    return Ok((inbox, None, None, checks));
+                }
+                let account = service.get(&id)?;
+                let (inbox_mail, notification_mail) = service.prepare_inbox_arrivals(
+                    &id,
+                    account.display_name,
+                    arrivals,
+                    &mut checks,
+                )?;
+                Ok((inbox, inbox_mail, notification_mail, checks))
+            })
+            .await
         else {
             return;
         };
@@ -724,7 +725,13 @@ impl Shared {
             self.events.on_inbox_arrivals(&inbox_mail);
         }
         if let Some(notification_mail) = notification_mail {
-            self.events.emit(&CoreEvent::NewMail(notification_mail));
+            self.events.on_new_mail(
+                notification_mail,
+                crate::events::NewMailEvidence {
+                    mailbox_source_id: &token.source,
+                    checks: &checks,
+                },
+            );
         }
     }
 
@@ -3312,7 +3319,7 @@ where
                     &folder_id,
                     round.stored,
                     round.arrivals,
-                    round.rule_effects.suppress_notification_ids,
+                    round.rule_effects.notifications,
                 )
                 .await;
             match result {
@@ -3554,6 +3561,33 @@ pub(crate) fn failure(
         detail,
         certificate_problem: None,
         will_retry,
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct ArrivalCapture {
+    pub(super) batches: Mutex<Vec<(crate::NewMail, String, bool)>>,
+}
+
+#[cfg(test)]
+impl crate::EventSink for ArrivalCapture {
+    fn emit(&self, event: &CoreEvent) {
+        assert!(
+            !matches!(event, CoreEvent::NewMail(_)),
+            "duplicate delivery"
+        );
+    }
+
+    fn on_new_mail(&self, mail: crate::NewMail, evidence: crate::NewMailEvidence<'_>) {
+        let verified = mail
+            .messages
+            .iter()
+            .all(|m| evidence.is_verified(&m.email_id));
+        self.batches
+            .lock()
+            .unwrap()
+            .push((mail, evidence.mailbox_source_id.to_owned(), verified));
     }
 }
 
