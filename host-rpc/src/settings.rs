@@ -51,9 +51,7 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
         }
     }
     let sync_patch_for_dirty = patch.clone();
-    let (previous_settings, snapshot) = ctx
-        .run_settings(move |store| store.patch_with_previous_settings(patch))
-        .await?;
+    let (previous_settings, snapshot) = ctx.patch_settings(patch).await?;
     let previous_security = previous_settings.security.clone();
     if let Ok(core) = ctx.core() {
         core.notify_settings_patch_dirty_with_previous(

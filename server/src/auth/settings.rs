@@ -39,7 +39,7 @@ pub(crate) enum SecretEdit {
 }
 
 impl SecretEdit {
-    pub(super) fn resolve(
+    pub(crate) fn resolve(
         self,
         previous: Option<&Secret>,
         field: &'static str,
@@ -580,6 +580,7 @@ impl AuthStore {
             .map_err(database_error)?;
         }
         current.persist(&tx, &self.settings_cipher)?;
+        super::web_push::retain_allowed_origins(&tx, &current.values.access)?;
         if mcp_changed {
             current.mcp_revision = current.revision;
         }

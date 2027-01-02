@@ -32,8 +32,9 @@ use std::future::Future;
 use std::sync::Arc;
 
 use mailx_core::{
-    AiService, AppError, Assistant, Caller, Draft, ErrorCode, MailxCore, SenderIdentity,
-    SettingsSnapshot, SettingsStore, SignaturesState, TemplatesState,
+    AiService, AppError, AppSettings, Assistant, Caller, Draft, ErrorCode, MailxCore,
+    SenderIdentity, SettingsPatch, SettingsSnapshot, SettingsStore, SignaturesState,
+    TemplatesState,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -174,6 +175,15 @@ pub trait HostRpcContext: Send + Sync {
     where
         T: Send + 'static,
         F: FnOnce(&SettingsStore) -> Result<T, AppError> + Send + 'static;
+
+    /// Commit a patch off the async runtime. Hosts with dependent grants can
+    /// serialize revocation with the write while keeping shared side effects here.
+    fn patch_settings(
+        &self,
+        patch: SettingsPatch,
+    ) -> impl Future<Output = Result<(AppSettings, SettingsSnapshot), AppError>> + Send {
+        self.run_settings(move |store| store.patch_with_previous_settings(patch))
+    }
 
     /// Returns the `AiService` handle.
     fn ai(&self) -> Result<Arc<AiService>, AppError>;

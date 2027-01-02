@@ -102,12 +102,12 @@ impl Lifecycle {
         }
     }
 
-    fn open(&self, auth: &AuthStore) -> Result<Arc<InstanceRuntime>, AppError> {
+    fn open(&self, auth: &Arc<AuthStore>) -> Result<Arc<InstanceRuntime>, AppError> {
         validate_mailbox(&self.mail_dir, &self.vault, auth).map_err(|error| {
             eprintln!("[mailx-server] mailbox validation failed: {error}");
             AppError::new(ErrorCode::StorageUnavailable)
         })?;
-        let runtime = InstanceRuntime::open(&self.mail_dir, auth.instance_id, self.vault.clone())?;
+        let runtime = InstanceRuntime::open(&self.mail_dir, auth, self.vault.clone())?;
         if let Err(error) = mark_mailbox_initialized(auth) {
             eprintln!("[mailx-server] recording mailbox initialization failed: {error}");
             // Sending is still paused and no client has seen this runtime.
@@ -146,6 +146,9 @@ impl Lifecycle {
                     Phase::Failed(error)
                 }
             };
+            if let Phase::Ready(runtime) = &state.phase {
+                runtime.notifications.start(&runtime.core);
+            }
             state.revision += 1;
             None
         }));
@@ -211,6 +214,26 @@ mod tests {
     use crate::{config::ServerConfig, state::AppState};
     use std::sync::mpsc;
     use std::thread;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_releases_notification_authority_before_immediate_reopen() {
+        let data = crate::test_support::instance_dir();
+        let config = ServerConfig::from_lookup(|name| {
+            (name == "MAILX_DATA_DIR").then(|| data.path().to_string_lossy().into_owned())
+        })
+        .unwrap();
+        let state = AppState::new(config.clone()).unwrap();
+        state.test_owner().await;
+        // A pending core callback must not keep the auth store alive by owning the sink.
+        let core = state.ready_runtime().unwrap().core.clone();
+        let notifications = Arc::downgrade(&state.ready_runtime().unwrap().notifications);
+        assert!(state.shutdown().await);
+        drop(state);
+        assert!(notifications.upgrade().is_none());
+        drop(core);
+        let reopened = AppState::new(config).unwrap();
+        assert!(reopened.shutdown().await);
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn shutdown_releases_the_runtime_off_the_only_async_worker() {

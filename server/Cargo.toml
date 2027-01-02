@@ -26,6 +26,7 @@ hkdf.workspace = true
 hmac.workspace = true
 http = "1"
 http-body-util = "0.1"
+httpdate = "1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12"] }
 hyper-util = { version = "0.1", features = ["client", "client-legacy", "tokio"] }
@@ -45,11 +46,13 @@ sha2 = "0.10"
 subtle.workspace = true
 tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "set-header"] }
 url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
+web-push-native = { version = "0.6.0", default-features = false }
 zeroize = { version = "1", features = ["derive"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -64,7 +67,8 @@ unicode-normalization = "0.1"
 
 [dev-dependencies]
 mailx-core = { workspace = true, features = ["test-support"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+tokio = { version = "1", features = ["test-util"] }
 
 [lints]
 workspace = true

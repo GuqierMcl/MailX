@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, Weak,
     atomic::{AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -11,15 +11,17 @@ use std::time::{Duration, Instant};
 use mailx_core::secrets::SecretStore;
 use mailx_core::tools::{McpActivityLog, ToolAudit, ToolCallRecord, Tools};
 use mailx_core::{
-    AiService, AppError, Assistant, CoreEvent, CoreOpenOptions, ErrorCode, Events, MailxCore,
-    SettingsSnapshot, SettingsStore, SupportedLocale,
+    AiService, AppError, Assistant, CoreEvent, CoreOpenOptions, ErrorCode, EventSink, Events,
+    MailxCore, NewMail, NewMailEvidence, SettingsSnapshot, SettingsStore, SupportedLocale,
 };
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
+use crate::auth::AuthStore;
 use crate::body_server::BodyTokenStore;
+use crate::notifications::{Notifications, Routes};
 
 const SSE_CHANNEL_CAPACITY: usize = 256;
 const MAX_STAGED_PREVIEWS: usize = 64;
@@ -30,6 +32,8 @@ pub struct SsePayload {
     pub id: u64,
     pub event: String,
     pub data: Value,
+    #[serde(skip)]
+    pub(crate) routes: Option<Routes>,
 }
 
 #[derive(Default)]
@@ -169,8 +173,42 @@ fn build_tools(
     }))
 }
 
+type Broadcast = Box<dyn Fn(&CoreEvent, Option<Routes>) + Send + Sync>;
+
+struct RuntimeEvents {
+    // Background core tasks may still hold the sink after runtime shutdown.
+    notifications: Weak<Notifications>,
+    broadcast: Broadcast,
+}
+
+impl EventSink for RuntimeEvents {
+    fn emit(&self, event: &CoreEvent) {
+        if let Some(notifications) = self.notifications.upgrade() {
+            notifications.observe(event);
+        }
+        let routes = matches!(event, CoreEvent::NewMail(_)).then(Routes::silent);
+        (self.broadcast)(event, routes);
+    }
+
+    fn on_new_mail(&self, mail: NewMail, evidence: NewMailEvidence<'_>) {
+        let routes = self
+            .notifications
+            .upgrade()
+            .map_or_else(Routes::silent, |n| n.receive(&mail, evidence));
+        (self.broadcast)(&CoreEvent::NewMail(mail), Some(routes));
+    }
+
+    fn on_synced_notification_rules_changed(&self) {
+        // Rules can change their account scope, including from or to global.
+        if let Some(notifications) = self.notifications.upgrade() {
+            notifications.invalidate("");
+        }
+    }
+}
+
 pub struct InstanceRuntime {
     pub core: MailxCore,
+    pub(crate) notifications: Arc<Notifications>,
     pub settings: Arc<SettingsStore>,
     pub ai: Arc<AiService>,
     pub tools: Arc<Tools>,
@@ -184,10 +222,16 @@ pub struct InstanceRuntime {
     sse_seq: Arc<AtomicU64>,
 }
 
+impl Drop for InstanceRuntime {
+    fn drop(&mut self) {
+        self.notifications.stop();
+    }
+}
+
 impl InstanceRuntime {
     pub(crate) fn open(
         mail_dir: &Path,
-        instance_id: Uuid,
+        auth: &Arc<AuthStore>,
         secrets: Arc<dyn SecretStore>,
     ) -> Result<Arc<Self>, AppError> {
         let tokio_handle = tokio::runtime::Handle::current();
@@ -195,8 +239,23 @@ impl InstanceRuntime {
             mail_dir,
             SupportedLocale::ZhCn,
         )?);
+        let instance_id = auth.instance_id;
         let mut snapshot = settings.get()?;
-        if !snapshot.stored {
+        let recovery = settings.notification_recovery();
+        let push_recovery = if recovery == mailx_core::NotificationRecovery::Intact
+            && !snapshot.settings.notifications.show_preview
+        {
+            mailx_core::NotificationRecovery::Preview
+        } else {
+            recovery
+        };
+        auth.prepare_notifications(recovery)
+            .and_then(|_| auth.prepare_push_grants(push_recovery))
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let notifications = Notifications::new(Arc::clone(auth), settings.clone());
+        if !snapshot.stored
+            || settings.notification_recovery() != mailx_core::NotificationRecovery::Intact
+        {
             snapshot = settings.update(snapshot.settings)?;
         }
         let ai = Arc::new(AiService::new(settings.clone(), secrets.clone(), mail_dir));
@@ -208,7 +267,7 @@ impl InstanceRuntime {
         let tx_for_events = sse_tx.clone();
         let seq_for_events = Arc::clone(&sse_seq);
         let body_for_events = Arc::clone(&body_store);
-        let events: Events = Arc::new(move |event: &CoreEvent| {
+        let broadcast: Broadcast = Box::new(move |event: &CoreEvent, routes| {
             if let CoreEvent::AccountRemoved(removed) = event {
                 body_for_events.revoke_account(&removed.account_id);
             }
@@ -221,8 +280,14 @@ impl InstanceRuntime {
                     id,
                     event: name.to_owned(),
                     data: payload,
+                    routes,
                 });
             }
+        });
+
+        let events: Events = Arc::new(RuntimeEvents {
+            notifications: Arc::downgrade(&notifications),
+            broadcast,
         });
 
         // A browser may retry its first save after the server restarts.
@@ -258,6 +323,7 @@ impl InstanceRuntime {
 
         Ok(Arc::new(Self {
             core,
+            notifications,
             settings,
             ai,
             tools,
@@ -289,6 +355,7 @@ impl InstanceRuntime {
                 id: seq,
                 event: event_name.to_owned(),
                 data,
+                routes: None,
             });
         }
     }
@@ -383,6 +450,7 @@ impl InstanceRuntime {
     }
 
     pub(crate) fn close_clients(&self) {
+        self.notifications.stop();
         // A browser observing the end of its stream must already have lost
         // access to documents prepared by this runtime.
         self.body_store.revoke_all();
@@ -392,6 +460,7 @@ impl InstanceRuntime {
     }
 
     pub(crate) async fn finish_shutdown(&self) -> bool {
+        let stopped = self.notifications.drain().await;
         let deadline = Instant::now() + Duration::from_secs(5);
         while !self.core.shutdown_idle() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -408,7 +477,7 @@ impl InstanceRuntime {
             eprintln!("[mailx-server] OAuth shutdown failed: {:?}", err.code);
             return false;
         }
-        drained
+        drained && stopped
     }
 }
 

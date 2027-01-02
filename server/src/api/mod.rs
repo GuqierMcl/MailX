@@ -292,7 +292,11 @@ pub fn router(state: Arc<AppState>) -> Router {
     }
     let api_router = if let Some(static_dir) = &state.config.static_dir {
         let index_file = static_dir.join("index.html");
-        let mut static_router = Router::new();
+        // A missing worker must return a plain 404 even with a branded SPA fallback.
+        let mut static_router = Router::new().route_service(
+            "/mailx-push.js",
+            ServeFile::new(static_dir.join("mailx-push.js")),
+        );
         if let Ok(manifest_raw) = std::fs::read_to_string(static_dir.join("site.webmanifest"))
             && let Some(rendered_manifest) =
                 crate::web_branding::render_branded_manifest_json(&manifest_raw, &state.branding)
@@ -532,7 +536,10 @@ async fn apply_static_cache_control(
 
     let policy = match resp.status() {
         StatusCode::OK | StatusCode::NOT_MODIFIED => {
-            if is_html_entry_path(&path) || is_html_content_type(resp.headers()) {
+            if path == "/mailx-push.js"
+                || is_html_entry_path(&path)
+                || is_html_content_type(resp.headers())
+            {
                 Some(CACHE_NO_CACHE)
             } else if path.starts_with("/assets/") || versioned_custom {
                 Some(CACHE_IMMUTABLE_ASSET)
@@ -1294,6 +1301,7 @@ async fn auth_revoke_mcp_token(
 
 struct SessionEvents {
     state: Arc<AppState>,
+    origin: String,
     session: ValidatedSession,
     changes: tokio::sync::watch::Receiver<()>,
     initial: Option<Event>,
@@ -1305,7 +1313,7 @@ struct SessionEvents {
 impl SessionEvents {
     async fn next(mut self) -> Option<(Result<Event, Infallible>, Self)> {
         loop {
-            self.state.ready_runtime()?;
+            let notifications = self.state.ready_runtime()?.notifications.clone();
             let remaining_ms = self
                 .session
                 .expires_at
@@ -1328,10 +1336,14 @@ impl SessionEvents {
                     }
                     _ = tokio::time::sleep(delay) => None,
                     item = self.events.next() => Some(match item? {
-                        Ok(payload) => Event::default()
-                            .id(payload.id.to_string())
-                            .event("mailx-state")
-                            .data(json!({"event": payload.event, "payload": payload.data}).to_string()),
+                        Ok(payload) => {
+                            let event=Event::default().id(payload.id.to_string());
+                            if let Some(notice)=payload.routes.as_ref().and_then(|routes|routes.notice(&notifications,&self.session,&self.origin)) {
+                                event.event("mailx-notice").data(notice.to_string())
+                            } else {
+                                event.event("mailx-state").data(json!({"event":payload.event,"payload":payload.data}).to_string())
+                            }
+                        },
                         Err(_) => Event::default().event("resync").data(r#"{"lagged":true}"#),
                     }),
                 }
@@ -1381,6 +1393,12 @@ async fn sse_events(
         }
     }
     let source = SessionEvents {
+        origin: state
+            .settings()
+            .values
+            .access
+            .embedding_origin(&headers, peer.as_ref().map(|p| p.0.0))
+            .unwrap_or_default(),
         headers: site,
         peer: peer.map(|p| p.0.0),
         initial: Some(

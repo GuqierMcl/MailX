@@ -4,8 +4,10 @@ mod alerts;
 pub(crate) mod binding;
 pub(crate) mod history;
 mod local;
+pub(crate) mod notifications;
 mod secrets;
 pub(crate) mod sessions;
+pub(crate) mod web_push;
 pub(crate) use local::LocalProof;
 use sessions::LoginSource;
 pub mod mcp_oauth;
@@ -15,7 +17,6 @@ pub(crate) mod settings;
 pub mod totp;
 
 use std::collections::HashMap;
-use std::fs;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
@@ -38,7 +39,7 @@ use crate::access::origin_matches_request_host;
 use crate::access::{Access, IpNet};
 #[cfg(test)]
 use crate::config::ServerConfig;
-use crate::instance::{InitOwnerOptions, InitOwnerOutcome};
+use crate::instance::{InitOwnerOptions, InitOwnerOutcome, InstanceLock};
 use crate::secret_store::EncryptedVaultStore;
 
 pub const SESSION_COOKIE_NAME: &str = "mailx_web_session";
@@ -265,11 +266,16 @@ pub struct AuthStore {
     pub(super) local_master_key: bool,
     totp_cipher: secrets::InstanceCipher,
     settings_cipher: secrets::InstanceCipher,
+    rejected_targets: notifications::RejectedVersions,
+    rejected_pushes: notifications::RejectedVersions,
+    notification_grants: std::sync::RwLock<Arc<Vec<notifications::Grant>>>,
+    push_grants: std::sync::RwLock<Arc<Vec<web_push::PushGrant>>>,
+    pub(crate) notification_changes: tokio::sync::watch::Sender<()>,
     conn: Mutex<Connection>,
     settings: tokio::sync::watch::Sender<Arc<settings::InstanceSettings>>,
     vault: Arc<EncryptedVaultStore>,
     // Keep the serving process exclusive even before the owner registers.
-    _instance_lock: Option<fs::File>,
+    _instance_lock: Option<InstanceLock>,
     session_changes: tokio::sync::watch::Sender<()>,
     // A new store invalidates every consent page from the previous process.
     mcp_consent_revision: Mutex<String>,
@@ -292,7 +298,7 @@ impl AuthStore {
         instance_id: Uuid,
         totp_key: Zeroizing<[u8; 32]>,
         settings_key: Zeroizing<[u8; 32]>,
-        instance_lock: Option<fs::File>,
+        instance_lock: Option<InstanceLock>,
         vault: Arc<EncryptedVaultStore>,
         local_master_key: bool,
     ) -> Result<Self, String> {
@@ -305,6 +311,11 @@ impl AuthStore {
             local_master_key,
             totp_cipher: secrets::InstanceCipher::new(totp_key, instance_id),
             settings_cipher,
+            rejected_targets: Default::default(),
+            rejected_pushes: Default::default(),
+            notification_grants: Default::default(),
+            push_grants: Default::default(),
+            notification_changes: tokio::sync::watch::channel(()).0,
             conn: Mutex::new(conn),
             vault,
             _instance_lock: instance_lock,
@@ -1098,6 +1109,8 @@ impl AuthStore {
         tx.execute("DELETE FROM login_rate_limits", [])
             .map_err(|e| e.to_string())?;
         let settings = self.reset_owner_settings(&tx).map_err(|e| e.message())?;
+        notifications::create_tables(&tx).map_err(|e| e.to_string())?;
+        notifications::pause_all(&tx, "reset").map_err(|e| e.to_string())?;
         record_audit_tx(&tx, "cli_reset_owner", "{}").map_err(|e| e.message())?;
         tx.commit().map_err(|e| e.to_string())?;
         self.settings.send_replace(Arc::new(settings));
@@ -1132,6 +1145,8 @@ impl AuthStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
         sessions::create_tables(&tx).map_err(|e| e.to_string())?;
+        notifications::create_tables(&tx).map_err(|e| e.to_string())?;
+        web_push::create_tables(&tx).map_err(|e| e.to_string())?;
         self.register_owner_tx(
             &tx,
             &owner.email,
