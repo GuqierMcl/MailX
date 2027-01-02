@@ -5,6 +5,8 @@ import { DEFAULT_AMBIENT_SCENE_ID, getAmbientScene } from './registry'
 import type { AmbientContext, AmbientMode, AmbientSceneDefinition } from './types'
 
 const SWAP_MS = 1200
+/** How long the window may go without input before the scene holds still. */
+export const AMBIENT_IDLE_MS = 30_000
 
 /**
  * True while the window is hidden, minimised or in the background behind another app.
@@ -32,6 +34,58 @@ function useWindowInactive() {
   return hidden || !focused
 }
 
+/**
+ * True once nobody has used the window for `AMBIENT_IDLE_MS`. A focused window that is
+ * only left open would otherwise repaint the backdrop on every frame for hours.
+ * Input only stamps the (monotonic) time; one timer checks it, so pointer moves stay cheap.
+ */
+function useUserIdle(enabled: boolean) {
+  const [idle, setIdle] = useState(false)
+  if (!enabled && idle) {
+    setIdle(false)
+  }
+  useEffect(() => {
+    if (!enabled) return
+    let lastInput = performance.now()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let pointer = ''
+    const check = () => {
+      const remaining = lastInput + AMBIENT_IDLE_MS - performance.now()
+      timer = remaining > 0 ? setTimeout(check, remaining) : undefined
+      if (remaining <= 0) setIdle(true)
+    }
+    const onInput = () => {
+      lastInput = performance.now()
+      if (timer !== undefined) return
+      setIdle(false)
+      timer = setTimeout(check, AMBIENT_IDLE_MS)
+    }
+    // Engines may repeat a move for a resting pointer when the layout under it changes.
+    const onPointerMove = (event: PointerEvent) => {
+      const position = `${event.screenX},${event.screenY},${event.clientX},${event.clientY}`
+      if (position === pointer) return
+      pointer = position
+      onInput()
+    }
+    const options = { capture: true, passive: true }
+    timer = setTimeout(check, AMBIENT_IDLE_MS)
+    window.addEventListener('pointermove', onPointerMove, options)
+    window.addEventListener('pointerdown', onInput, options)
+    window.addEventListener('wheel', onInput, options)
+    window.addEventListener('keydown', onInput, options)
+    window.addEventListener('focus', onInput)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('pointermove', onPointerMove, options)
+      window.removeEventListener('pointerdown', onInput, options)
+      window.removeEventListener('wheel', onInput, options)
+      window.removeEventListener('keydown', onInput, options)
+      window.removeEventListener('focus', onInput)
+    }
+  }, [enabled])
+  return enabled && idle
+}
+
 type RenderSnapshot = {
   key: string
   definition: AmbientSceneDefinition
@@ -40,8 +94,8 @@ type RenderSnapshot = {
 
 /**
  * Generic ambient backdrop host for the Now page and onboarding stage.
- * Owns lifecycle concerns (mode, reduced-motion, hidden / unfocused pause, dimming,
- * narrow-viewport softening, and 1.2s cross-fades) while delegating visual
+ * Owns lifecycle concerns (mode, reduced-motion, hidden / unfocused / idle pause,
+ * dimming, narrow-viewport softening, and 1.2s cross-fades) while delegating visual
  * rendering to the registered `AmbientSceneDefinition`.
  */
 export function NowAmbient({
@@ -90,7 +144,8 @@ export function NowAmbient({
   }, [previous])
 
   const animate = mode === 'full' && !reduced
-  const paused = !animate || inactive || dimmed
+  const idle = useUserIdle(animate && !inactive && !dimmed)
+  const paused = !animate || inactive || idle || dimmed
 
   if (mode === 'off') {
     return (
