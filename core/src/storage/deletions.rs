@@ -239,6 +239,13 @@ impl Storage {
             let needs_server = supports_server_delete
                 && origin == crate::mail::FolderOrigin::Remote
                 && sync_link == crate::mail::SyncLinkState::Linked;
+            if !supports_server_delete
+                && capabilities.supports_server_folders
+                && origin == crate::mail::FolderOrigin::Remote
+                && sync_link == crate::mail::SyncLinkState::Linked
+            {
+                return Err(AppError::new(ErrorCode::Unsupported));
+            }
             let trash: Option<String> = if role == "trash" {
                 None
             } else if needs_server {

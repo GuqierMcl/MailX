@@ -53,6 +53,8 @@ import type {
   CreateDraftFromRequest,
   CreateDraftRequest,
   CreateMailTagRequest,
+  CreateOAuthTokenAccountRequest,
+  CreatedOAuthTokenAccount,
   DeleteFolderStrategy,
   DetectedActionItem,
   DiscoverEwsSettings,
@@ -124,10 +126,12 @@ import type {
   NetworkProxyPasswordState,
   NetworkRouteTestInput,
   NetworkRouteTestResult,
+  OAuthTokenVerificationResult,
   OutboxChanged,
   OutboxItem,
   ProtocolVerification,
   QueueSendRequest,
+  ReauthorizeOAuthTokenAccount,
   RemoveAccountRequest,
   RemoveAttachmentRequest,
   ResolveUnknownRequest,
@@ -178,6 +182,7 @@ import type {
   UpdateProfileRequest,
   UpsertContactGroupInput,
   UpsertContactInput,
+  VerifyOAuthTokenAccount,
   MergeContactsInput,
   OrganizationPeer,
   VcardExportResult,
@@ -322,6 +327,12 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
     getAccount: (accountId: string) => call<Account>('accounts_get', { accountId }),
     discoverEwsSettings: (request: DiscoverEwsSettings) =>
       call<EwsSettingsDiscovery>('accounts_discover_ews_settings', { request }),
+    verifyOAuthTokenAccount: (request: VerifyOAuthTokenAccount) =>
+      call<OAuthTokenVerificationResult>('accounts_oauth_token_verify', { request }),
+    createOAuthTokenAccount: (request: CreateOAuthTokenAccountRequest) =>
+      call<CreatedOAuthTokenAccount>('accounts_oauth_token_create', { request }),
+    reauthorizeOAuthTokenAccount: (request: ReauthorizeOAuthTokenAccount) =>
+      call<CreatedOAuthTokenAccount>('accounts_oauth_token_reauthorize', { request }),
     verifyAccountConnection: (accountId: string, expectedRevision: number, signal?: AbortSignal) =>
       withSavedVerificationCancel(accountId, signal, (verificationId, activeSignal) =>
         call<AccountConnectionVerification>(

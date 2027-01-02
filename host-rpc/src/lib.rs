@@ -233,6 +233,9 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "accounts_verify_draft_connection",
     "accounts_cancel_draft_verification",
     "accounts_discover_ews_settings",
+    "accounts_oauth_token_verify",
+    "accounts_oauth_token_create",
+    "accounts_oauth_token_reauthorize",
     // folders (24)
     "folders_list",
     "folders_create",
@@ -534,7 +537,10 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "accounts_cancel_verification"
         | "accounts_verify_draft_connection"
         | "accounts_cancel_draft_verification"
-        | "accounts_discover_ews_settings" => Some(RpcDomain::Accounts),
+        | "accounts_discover_ews_settings"
+        | "accounts_oauth_token_verify"
+        | "accounts_oauth_token_create"
+        | "accounts_oauth_token_reauthorize" => Some(RpcDomain::Accounts),
 
         "folders_list"
         | "folders_create"

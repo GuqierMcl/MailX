@@ -356,15 +356,19 @@ impl AccountService {
                     self.secrets.get(&profile.secret_ref)?.is_some();
             }
             AccountAuthenticationSummary::OAuth2(auth) => {
-                let needs_client_secret = crate::providers::oauth::is_custom_client_provider(
-                    &auth.configuration.provider_id,
-                );
                 for summary in [&mut auth.imap, &mut auth.smtp] {
                     let profile = snapshot
                         .profiles
                         .iter()
                         .find(|p| p.id == summary.id)
                         .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+                    let needs_client_secret = profile.oauth.as_ref().is_some_and(|binding| {
+                        crate::providers::oauth::registration_requires_client_secret(
+                            &binding.provider_id,
+                            &binding.client_registration_id,
+                            &binding.client_id,
+                        )
+                    });
                     let stored = self.secrets.get(&profile.secret_ref)?;
                     let decoded = stored
                         .as_ref()

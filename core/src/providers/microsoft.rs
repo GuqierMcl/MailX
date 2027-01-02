@@ -266,6 +266,14 @@ pub(crate) fn providers() -> [&'static dyn OAuthProvider; 2] {
     [&*PERSONAL_GRAPH, &*ORGANIZATION_GRAPH]
 }
 
+pub(crate) fn legacy_rejection_provider(provider_id: &str) -> Option<&'static dyn OAuthProvider> {
+    match provider_id {
+        "microsoft-personal" => Some(&*PERSONAL_LEGACY),
+        "microsoft-work" => Some(&*ORGANIZATION_LEGACY),
+        _ => None,
+    }
+}
+
 /// Legacy Microsoft IMAP/SMTP entries preserved for already-saved accounts.
 pub(crate) fn legacy_providers() -> [&'static dyn OAuthProvider; 2] {
     [&*PERSONAL_LEGACY, &*ORGANIZATION_LEGACY]
@@ -547,9 +555,11 @@ impl IdentityVerifier for MicrosoftGraphVerifier {
     }
 }
 
+pub(crate) mod token_import;
+
 /// The canonical hyphenated form only; `Uuid::parse_str` alone also accepts
 /// braced, URN and simple spellings.
-fn is_guid(text: &str) -> bool {
+pub(crate) fn is_guid(text: &str) -> bool {
     text.len() == 36 && uuid::Uuid::parse_str(text).is_ok()
 }
 

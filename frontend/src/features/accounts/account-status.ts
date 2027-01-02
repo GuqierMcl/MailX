@@ -58,9 +58,14 @@ export function connectionMethod(account: Account): string {
   if ('ews' in account) return t('accounts:ewsConnection')
   if (account.authentication.kind === 'local') return t('accounts:localContainer')
   if (account.authentication.kind === 'pop3') return t(account.authentication.smtp ? 'accounts:methodPop3Smtp' : 'accounts:methodPop3')
-  return account.authentication.kind === 'oauth2'
-    ? t('accounts:browserSignInMethod', { name: providerOf(account.providerId).name })
-    : t('accounts:methodImapSmtp')
+  if (account.authentication.kind === 'oauth2') {
+    const isImportedToken = account.authentication.configuration.reauthorization === 'importedToken'
+    return t(
+      isImportedToken ? 'accounts:msTokenSignInMethod' : 'accounts:browserSignInMethod',
+      { name: providerOf(account.providerId).name },
+    )
+  }
+  return t('accounts:methodImapSmtp')
 }
 
 /** A credential problem to show beside the connection method, so it is never hidden in the fold. */
@@ -73,12 +78,13 @@ export function credentialProblem(account: Account): string | null {
 }
 
 /**
- * Whether the account has an outgoing server at all. A receive-only POP3
- * account never sends, and the outbox never starts for it, so it is not
- * offered as a sender anywhere.
+ * Whether the account has an outgoing server and sending permission. Receive-only
+ * POP3 accounts and receive-only OAuth tokens never start the outbox, so they are
+ * not offered as senders anywhere.
  */
 export function canSend(account: Account): boolean {
   if (account.authentication.kind === 'local') return false
   if (account.authentication.kind === 'pop3') return account.authentication.smtp != null
+  if (account.authentication.kind === 'oauth2') return account.authentication.configuration.canSend !== false
   return true
 }

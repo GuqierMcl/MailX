@@ -306,7 +306,7 @@ impl VerificationRegistry {
 enum SavedPlans {
     ImapSmtp(
         Result<crate::accounts::sync_plan::SyncPlan, PlanError>,
-        Result<crate::smtp::SmtpPlan, PlanError>,
+        Option<Result<crate::smtp::SmtpPlan, PlanError>>,
     ),
     Ews(Result<Option<crate::accounts::sync_plan::EwsPlan>, PlanError>),
     Graph(Result<Option<crate::accounts::sync_plan::GraphPlan>, PlanError>),
@@ -440,7 +440,15 @@ impl MailxCore {
                 }
                 let imap = service.sync_plan(&account_id);
                 check_active(&prepare_control, deadline)?;
-                let smtp = service.smtp_plan(&account_id);
+                let supports_send = service
+                    .storage()
+                    .account_capabilities(&account_id)?
+                    .supports_send;
+                let smtp = if supports_send {
+                    Some(service.smtp_plan(&account_id))
+                } else {
+                    None
+                };
                 check_active(&prepare_control, deadline)?;
                 Ok(SavedPlans::ImapSmtp(imap, smtp))
             })
@@ -456,8 +464,12 @@ impl MailxCore {
                     };
                     let outgoing = async {
                         match smtp {
-                            Err(error) => plan_failure(error),
-                            Ok(plan) => Box::pin(verify_smtp(&plan.route, &plan.login)).await,
+                            None => ProtocolVerification::failed(
+                                ConnectionVerificationStage::Configuration,
+                                ConnectionVerificationCode::Unsupported,
+                            ),
+                            Some(Err(error)) => plan_failure(error),
+                            Some(Ok(plan)) => Box::pin(verify_smtp(&plan.route, &plan.login)).await,
                         }
                     };
                     let (imap, smtp) = tokio::join!(incoming, outgoing);

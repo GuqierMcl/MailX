@@ -325,6 +325,9 @@ pub enum OAuthDiagnosticStage {
     Create,
     ReauthorizeBegin,
     ReauthorizeFinish,
+    TokenVerify,
+    TokenCreate,
+    TokenReauthorize,
 }
 
 /// Stage of creating a draft or opening a composer window where a failure occurred.

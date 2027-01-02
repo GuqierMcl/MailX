@@ -35,7 +35,7 @@ import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
 import { sortAccountsForDisplay } from './account-order'
 import { AccountHeader, type ProfilePreview } from './account-header'
-import { accountIssues, connectionMethod, credentialProblem, isGraphAccount } from './account-status'
+import { accountIssues, canSend, connectionMethod, credentialProblem, isGraphAccount } from './account-status'
 import { SortableAccountList } from './sortable-account-list'
 import { ConnectionVerificationActions, VerificationHelp, VerificationNotice, VerificationSummary } from './connection-verification'
 import { useConnectionVerification, verificationFailed, verificationReport } from './use-connection-verification'
@@ -52,7 +52,7 @@ import { MailProfilesPage, type MailProfilesManager } from './mail-profiles-page
 import { ProfileFields } from './profile-fields'
 import { SenderAddresses } from './sender-addresses'
 import { SpecialFoldersDisclosure } from './special-folders-section'
-import { canManageRemoteFolders } from '@/features/mail/folder-capabilities'
+import { hasRemoteServerFolders } from '@/features/mail/folder-capabilities'
 import { useAccount } from './use-account'
 import { RemoveAccountDialog } from './remove-account-dialog'
 
@@ -358,7 +358,7 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
   const issues = accountIssues(account, sync)
   const problem = credentialProblem(account)
   const report = verificationReport(verification.state)
-  const passed = report !== null && !verificationFailed(verification.state)
+  const passed = report !== null && !verificationFailed(verification.state, account)
   const canTrustCertificate = client.available && !removing && account.authentication.kind !== 'oauth2'
   const trustCertificate = canTrustCertificate
     ? async (protocol: import('./connection-trust').MailProtocol, sha256: string) => {
@@ -420,7 +420,7 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
               <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
                 <span>{connectionMethod(account)}</span>
                 {problem && <span className="text-destructive">· {problem}</span>}
-                <VerificationSummary state={verification.state} />
+                <VerificationSummary state={verification.state} receiveOnly={!canSend(account)} />
               </span>
             }
           >
@@ -443,14 +443,22 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
           </SettingsRow>
           <SettingsRow
             label={t('accounts:connectionCheck')}
-            description={t(passed ? (('ews' in account || isGraphAccount(account)) ? 'accounts:ewsVerificationSucceeded' : 'accounts:verificationSucceeded') : 'accounts:verificationHint')}
+            description={t(
+              passed
+                ? (('ews' in account || isGraphAccount(account))
+                    ? 'accounts:ewsVerificationSucceeded'
+                    : !canSend(account)
+                      ? 'accounts:pop3VerificationReceiveOnlySucceeded'
+                      : 'accounts:verificationSucceeded')
+                : 'accounts:verificationHint',
+            )}
           >
-            <ConnectionVerificationActions verification={verification} client={client} isEws={'ews' in account || isGraphAccount(account)} onStart={() => setDetailsOpen(null)} />
+            <ConnectionVerificationActions verification={verification} client={client} isEws={'ews' in account || isGraphAccount(account) || !canSend(account)} onStart={() => setDetailsOpen(null)} />
           </SettingsRow>
           <VerificationNotice state={verification.state} />
         </SettingsGroup>
       </div>
-      <ConnectionDetails account={account} defaultNetworkRoute={defaultNetworkRoute} verification={verification.state} open={detailsOpen ?? verificationFailed(verification.state)} onOpenChange={setDetailsOpen}
+      <ConnectionDetails account={account} defaultNetworkRoute={defaultNetworkRoute} verification={verification.state} open={detailsOpen ?? verificationFailed(verification.state, account)} onOpenChange={setDetailsOpen}
         onTrustCertificate={trustCertificate} />
       {'pop3' in account && (
         <Pop3PolicyFields client={client} account={account} disabled={removing || !client.available}
@@ -460,7 +468,7 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
           }} />
       )}
       <VerificationHelp report={verificationReport(verification.state)} client={client} providerId={account.providerId} />
-      {canManageRemoteFolders(account) && (
+      {hasRemoteServerFolders(account) && (
         <SpecialFoldersDisclosure
           key={`special-folders:${account.id}:${account.mailboxSourceId}`}
           client={client}

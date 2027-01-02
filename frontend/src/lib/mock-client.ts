@@ -2238,6 +2238,109 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       return structuredClone(accounts[index])
     },
     async cancelOAuthAccount(sessionId) { oauthSessions.cancel(sessionId) },
+    async verifyOAuthTokenAccount({ providerId, emailAddress, clientId, refreshToken, protocol = 'auto', route }) {
+      if (providerId !== 'microsoft-personal' && providerId !== 'microsoft-work') {
+        throw new MailxClientError({ code: 'unsupported', message: '', field: null })
+      }
+      const trimmedEmail = emailAddress.trim()
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+        throw new MailxClientError({ code: 'validation', message: '', field: 'emailAddress' })
+      }
+      const trimmedClientId = clientId.trim().toLowerCase()
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmedClientId)) {
+        throw new MailxClientError({ code: 'validation', message: '', field: 'clientId' })
+      }
+      if (!refreshToken.trim()) {
+        throw new MailxClientError({ code: 'validation', message: '', field: 'refreshToken' })
+      }
+      const resolvedProtocol = protocol === 'imapSmtp' ? 'imapSmtp' : 'graph'
+      const handle = oauthSessions.begin({
+        kind: 'create',
+        providerId,
+        route,
+        customClientId: trimmedClientId,
+        hint: trimmedEmail,
+        mailbox: trimmedEmail,
+        attempts: 0,
+        importedToken: { protocol: resolvedProtocol, canWrite: true, canSend: true },
+      })
+      return {
+        sessionId: handle.sessionId,
+        emailAddress: trimmedEmail,
+        providerId,
+        protocol: resolvedProtocol,
+        canWrite: true,
+        canSend: true,
+      }
+    },
+    async createOAuthTokenAccount({ providerId, emailAddress, clientId, refreshToken, protocol = 'auto', route, profile }) {
+      if (providerId !== 'microsoft-personal' && providerId !== 'microsoft-work') {
+        throw new MailxClientError({ code: 'unsupported', message: '', field: null })
+      }
+      const trimmedEmail = emailAddress.trim()
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+        throw new MailxClientError({ code: 'validation', message: '', field: 'emailAddress' })
+      }
+      const trimmedClientId = clientId.trim().toLowerCase()
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmedClientId)) {
+        throw new MailxClientError({ code: 'validation', message: '', field: 'clientId' })
+      }
+      if (!refreshToken.trim()) {
+        throw new MailxClientError({ code: 'validation', message: '', field: 'refreshToken' })
+      }
+      const resolvedProtocol = protocol === 'imapSmtp' ? 'imapSmtp' : 'graph'
+      const session: CreateSession = {
+        kind: 'create',
+        providerId,
+        route,
+        customClientId: trimmedClientId,
+        hint: trimmedEmail,
+        mailbox: trimmedEmail,
+        attempts: 0,
+        importedToken: { protocol: resolvedProtocol, canWrite: true, canSend: true },
+      }
+      const displayName = profile.displayName.trim() || trimmedEmail
+      const account = oauthAccountFromSession(randomUuid(), session, { ...profile, displayName })
+      accounts.push(account)
+      folders.push(...buildFolders(account.id, emails, dataset.customFolders))
+      return { account: structuredClone(account), protocol: resolvedProtocol, canWrite: true, canSend: true }
+    },
+    async reauthorizeOAuthTokenAccount({ accountId, expectedRevision, clientId, refreshToken }) {
+      const index = accounts.findIndex((row) => row.id === accountId)
+      if (index < 0) throw notFound()
+      const current = accounts[index]
+      if (current.revision !== expectedRevision) throw new MailxClientError({ code: 'conflict', message: '', field: null })
+      if (current.authentication.kind !== 'oauth2' || current.authentication.configuration.reauthorization !== 'importedToken') {
+        throw new MailxClientError({ code: 'unsupported', message: '', field: null })
+      }
+      const trimmedClientId = clientId.trim().toLowerCase()
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmedClientId)) {
+        throw new MailxClientError({ code: 'validation', message: '', field: 'clientId' })
+      }
+      if (!refreshToken.trim()) {
+        throw new MailxClientError({ code: 'validation', message: '', field: 'refreshToken' })
+      }
+      const protocol = 'backend' in current && current.backend === 'graph' ? 'graph' : 'imapSmtp'
+      accounts[index] = {
+        ...current,
+        revision: current.revision + 1,
+        authentication: {
+          ...current.authentication,
+          configuration: {
+            ...current.authentication.configuration,
+            customClientId: trimmedClientId,
+            reauthorization: 'importedToken',
+            canSend: true,
+            canWrite: true,
+          },
+          state: 'connected',
+          imap: { ...current.authentication.imap, credentialConfigured: true },
+          smtp: { ...current.authentication.smtp, credentialConfigured: true },
+        },
+        updatedAt: new Date().toISOString(),
+      }
+      return { account: structuredClone(accounts[index]), protocol, canWrite: true, canSend: true }
+    },
     async updateConnection({ accountId, expectedRevision, connection }) {
       const index = accounts.findIndex((row) => row.id === accountId)
       if (index < 0) throw notFound()
@@ -6501,6 +6604,7 @@ type CreateSession = {
   providerId: string
   route: RouteInput
   customClientId?: string
+  importedToken?: { protocol: 'graph' | 'imapSmtp'; canWrite: boolean; canSend: boolean }
   /** What the sign-in names; tried first. */
   hint: string
   /** The address the mock mail server accepted, once there is one. */
@@ -6575,6 +6679,51 @@ function oauthAccountFromSession(id: string, session: CreateSession, profile: Pi
         state: 'connected',
         imap: endpoint('imap'),
         smtp: endpoint('smtp'),
+      },
+    }
+  }
+  if (session.importedToken) {
+    const { protocol, canWrite, canSend } = session.importedToken
+    const config = {
+      providerId,
+      issuer: 'https://login.microsoftonline.com/consumers/v2.0',
+      clientRegistrationId: `ms-token-v1:${providerId === 'microsoft-personal' ? 'personal' : 'work'}:${protocol === 'graph' ? 'g-rws' : 'i-rws'}:pub:consumers:0000000000000000`,
+      ...(session.customClientId ? { customClientId: session.customClientId } : {}),
+      authorizationSubject: protocol === 'graph' ? `graph-inbox:mock-${id}` : `imap-mailbox:${address.toLowerCase()}`,
+      targetMailboxResource: address,
+      reauthorization: 'importedToken' as const,
+      canSend,
+      canWrite,
+    }
+    if (protocol === 'imapSmtp') {
+      return {
+        ...accountFromConfig(id, 1, {
+          ...profile, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null, offlineWindow: profile.offlineWindow ?? null, emailAddress: address, providerId, route: session.route,
+          imap: { host: 'outlook.office365.com', port: 993, tls: 'implicit', username: address },
+          smtp: { host: providerId === 'microsoft-personal' ? 'smtp-mail.outlook.com' : 'smtp.office365.com', port: 587, tls: 'startTls', username: address },
+          authentication: { kind: 'oauth2', configuration: config },
+        }),
+        authentication: {
+          kind: 'oauth2',
+          configuration: config,
+          state: 'connected',
+          imap: endpoint('imap'),
+          smtp: endpoint('smtp'),
+        },
+      }
+    }
+    return {
+      ...accountFromConfig(id, 1, {
+        ...profile, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null, offlineWindow: profile.offlineWindow ?? null, emailAddress: address, providerId, route: session.route,
+        backend: 'graph',
+        authentication: { kind: 'oauth2', configuration: config },
+      }),
+      authentication: {
+        kind: 'oauth2',
+        configuration: config,
+        state: 'connected',
+        imap: endpoint('graph'),
+        smtp: endpoint('graph'),
       },
     }
   }

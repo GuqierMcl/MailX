@@ -334,6 +334,21 @@ pub enum PasswordAuthenticationInput {
     },
 }
 
+/// How an OAuth2 account renews expired or revoked credentials.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum OAuthReauthorizationMode {
+    /// Interactive browser (or device-code / mobile) OAuth authorization flow.
+    #[default]
+    Browser,
+    /// In-place replacement of an imported OAuth refresh token (`Client ID` + `Refresh Token`).
+    ImportedToken,
+}
+
+fn default_oauth_capability_true() -> bool {
+    true
+}
+
 /// Sanitized OAuth identity metadata. Only backend-verified authorization
 /// establishes these values; public configuration input is never proof of identity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -343,12 +358,24 @@ pub struct OAuth2Configuration {
     pub issuer: String,
     pub client_registration_id: String,
     /// Non-secret OAuth client ID for providers that use a user-supplied client
-    /// (currently Gmail BYO OAuth). Never contains a client secret.
+    /// (Gmail BYO OAuth or Microsoft imported OAuth token). Never contains a client secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub custom_client_id: Option<String>,
     pub authorization_subject: Option<String>,
     pub target_mailbox_resource: Option<String>,
+    /// How this OAuth account should reauthorize when its grant expires or is revoked.
+    #[serde(default)]
+    #[ts(as = "Option<OAuthReauthorizationMode>", optional)]
+    pub reauthorization: OAuthReauthorizationMode,
+    /// Whether the OAuth grant includes sending permission (`Mail.Send` / `SMTP.Send`).
+    #[serde(default = "default_oauth_capability_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub can_send: bool,
+    /// Whether the OAuth grant includes remote mailbox mutation permission (`Mail.ReadWrite` / IMAP).
+    #[serde(default = "default_oauth_capability_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub can_write: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, TS)]
@@ -891,9 +918,14 @@ pub struct Account {
 }
 
 impl Account {
-    /// Whether this account has a sending server at all. POP3 accounts are
-    /// receive-only unless the user configured an SMTP server beside them.
+    /// Whether this account has a sending server and granted sending permission.
+    /// Receive-only POP3 accounts and receive-only OAuth tokens never start the outbox.
     pub fn can_send(&self) -> bool {
+        if let AccountAuthenticationSummary::OAuth2(auth) = &self.authentication
+            && !auth.configuration.can_send
+        {
+            return false;
+        }
         match &self.connection {
             MailConnection::ImapSmtp { .. }
             | MailConnection::Ews { .. }
@@ -933,6 +965,9 @@ mod authentication_contract_tests {
                 custom_client_id: None,
                 authorization_subject: Some("subject".into()),
                 target_mailbox_resource: None,
+                reauthorization: OAuthReauthorizationMode::Browser,
+                can_send: true,
+                can_write: true,
             },
             state: OAuthAuthenticationState::Connected,
             imap: endpoint.clone(),

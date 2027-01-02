@@ -19,6 +19,29 @@ pub(super) struct ExchangeResponse {
     pub id_token: Option<SecretValue>,
 }
 
+/// Raw answer from a brand-neutral token probe (`refresh_probe`). Does not
+/// validate `raw_scopes` or build a `TokenTarget`, so provider adapters can
+/// inspect granted scopes and follow up with an exact canonical exchange.
+#[derive(Debug)]
+pub(crate) struct ProbeExchangeResponse {
+    pub refresh_token: Option<SecretValue>,
+    pub id_token: Option<SecretValue>,
+    pub raw_scopes: Vec<String>,
+}
+
+/// Sanitized non-2xx outcome from `refresh_probe`. Retains only structured
+/// OAuth error identifiers and numeric error codes; never retains server
+/// `error_description` text (which can embed UPNs or trace IDs).
+#[derive(Debug)]
+pub(crate) enum ProbeEndpointError {
+    Transport(OAuthError),
+    OAuthRejected {
+        error: String,
+        error_codes: Vec<u32>,
+        suberror: Option<String>,
+    },
+}
+
 pub(super) struct DeviceCodeGrantResponse {
     pub device_code: SecretValue,
     pub user_code: String,
@@ -184,6 +207,93 @@ pub(super) async fn exchange(
     parse_token_response(&bytes, resource, previous, required_scopes)
 }
 
+/// Sends a form-encoded token request for provider-level capability probing,
+/// returning raw echoed scopes on 2xx and structured error identifiers / numeric
+/// codes on non-2xx without ever retaining `error_description` text.
+pub(crate) async fn refresh_probe(
+    route: &NetRoute,
+    endpoint: &Url,
+    body: String,
+) -> Result<ProbeExchangeResponse, ProbeEndpointError> {
+    let (status, bytes) = post_form_raw(route, endpoint, body)
+        .await
+        .map_err(ProbeEndpointError::Transport)?;
+    if !status.is_success() {
+        let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return Err(ProbeEndpointError::Transport(OAuthError::InvalidResponse));
+        };
+        let sanitized_ident = |key: &str| -> Option<String> {
+            let value = json.get(key)?.as_str()?.trim();
+            (!value.is_empty()
+                && value.len() <= 128
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+            .then(|| value.to_ascii_lowercase())
+        };
+        let Some(error) = sanitized_ident("error") else {
+            return Err(ProbeEndpointError::Transport(OAuthError::InvalidResponse));
+        };
+        let error_codes = json
+            .get("error_codes")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .take(16)
+                    .filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let suberror = sanitized_ident("suberror");
+        return Err(ProbeEndpointError::OAuthRejected {
+            error,
+            error_codes,
+            suberror,
+        });
+    }
+    use oauth2::TokenResponse;
+    let parsed: oauth2::basic::BasicTokenResponse = serde_json::from_slice(&bytes)
+        .map_err(|_| ProbeEndpointError::Transport(OAuthError::InvalidResponse))?;
+    if parsed.token_type() != &oauth2::basic::BasicTokenType::Bearer {
+        return Err(ProbeEndpointError::Transport(OAuthError::InvalidResponse));
+    }
+    let access = parsed.access_token().secret();
+    if access.is_empty() || access.len() > 16384 || access.chars().any(char::is_control) {
+        return Err(ProbeEndpointError::Transport(OAuthError::InvalidResponse));
+    }
+    let refresh_token = match parsed.refresh_token() {
+        Some(s)
+            if s.secret().is_empty()
+                || s.secret().len() > 16384
+                || s.secret().chars().any(char::is_control) =>
+        {
+            return Err(ProbeEndpointError::Transport(OAuthError::InvalidResponse));
+        }
+        Some(s) => Some(SecretValue::new(s.secret().clone())),
+        None => None,
+    };
+    let id_token = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|v| v.get("id_token")?.as_str().map(str::to_owned))
+        .filter(|t| !t.is_empty() && t.len() <= 16384 && !t.chars().any(char::is_control))
+        .map(SecretValue::new);
+    match parsed.expires_in().map(|d| d.as_secs()) {
+        None => {}
+        Some(n) if n > 0 && n <= 31_536_000 => {}
+        Some(_) => return Err(ProbeEndpointError::Transport(OAuthError::InvalidResponse)),
+    };
+    let raw_scopes = parsed
+        .scopes()
+        .map(|scopes| scopes.iter().map(|s| s.as_str().to_owned()).collect())
+        .unwrap_or_default();
+    Ok(ProbeExchangeResponse {
+        refresh_token,
+        id_token,
+        raw_scopes,
+    })
+}
+
 pub(super) async fn request_device_code(
     route: &NetRoute,
     endpoint: &Url,
@@ -273,9 +383,44 @@ const DEFAULT_TOKEN_LIFETIME_SECS: u64 = 30 * 60;
 /// omits `offline_access`). They never grant mailbox access by themselves.
 const UNECHOED_META_SCOPES: &[&str] = &["offline_access", "openid", "profile", "email"];
 
+/// Extracts the single shared `https://<host>/` (or test loopback `http://127.0.0.1:<port>/`)
+/// resource prefix when every non-meta required scope belongs to one URI namespace.
+fn single_resource_scope_prefix(required_scopes: &[String]) -> Option<String> {
+    let mut shared: Option<String> = None;
+    for scope in required_scopes {
+        if UNECHOED_META_SCOPES.contains(&scope.as_str()) {
+            continue;
+        }
+        let parsed = Url::parse(scope).ok()?;
+        let scheme_ok = parsed.scheme() == "https"
+            || (cfg!(test) && parsed.scheme() == "http" && parsed.host_str() == Some("127.0.0.1"));
+        if !scheme_ok || parsed.host_str().is_none() || parsed.path() == "/" {
+            return None;
+        }
+        let prefix = format!("{}/", &parsed[..url::Position::AfterPort]);
+        match &shared {
+            None => shared = Some(prefix),
+            Some(existing) if existing.eq_ignore_ascii_case(&prefix) => {}
+            Some(_) => return None,
+        }
+    }
+    shared
+}
+
+fn strip_ascii_prefix_ignore_case<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    if value.len() < prefix.len() || !value.is_char_boundary(prefix.len()) {
+        return None;
+    }
+    let (head, tail) = value.split_at(prefix.len());
+    head.eq_ignore_ascii_case(prefix).then_some(tail)
+}
+
 /// Validates the granted scope list (RFC 6749 §5.1: omitted means "as
 /// requested"). Every requested resource scope must be granted; requested meta
 /// scopes missing from the echo are kept so stored grants stay self-consistent.
+/// When all non-meta required scopes belong to a single URI resource origin,
+/// bare relative scope echoes (without `://`) are matched against that origin
+/// and canonicalized back to the requested URI form; cross-origin URIs never match.
 pub(super) fn granted_scopes(
     granted: Option<Vec<String>>,
     required_scopes: &[String],
@@ -283,8 +428,37 @@ pub(super) fn granted_scopes(
     let Some(mut scopes) = granted else {
         return Ok(required_scopes.to_vec());
     };
+    let single_prefix = single_resource_scope_prefix(required_scopes);
     for scope in required_scopes {
         if scopes.contains(scope) {
+            continue;
+        }
+        let matched_via_normalization = scopes.iter().any(|echoed| {
+            if echoed.eq_ignore_ascii_case(scope) {
+                return true;
+            }
+            if let Some(prefix) = &single_prefix {
+                if !echoed.contains("://")
+                    && !UNECHOED_META_SCOPES
+                        .iter()
+                        .any(|meta| meta.eq_ignore_ascii_case(echoed))
+                {
+                    return format!("{prefix}{echoed}").eq_ignore_ascii_case(scope);
+                }
+                // Exchange Online treats `outlook.office.com` and `outlook.office365.com`
+                // as equivalent resource URI aliases and may echo either host regardless of
+                // which alias was requested. Keep all other origins strictly fail-closed.
+                if prefix.eq_ignore_ascii_case("https://outlook.office.com/")
+                    && let Some(suffix) =
+                        strip_ascii_prefix_ignore_case(echoed, "https://outlook.office365.com/")
+                {
+                    return format!("{prefix}{suffix}").eq_ignore_ascii_case(scope);
+                }
+            }
+            false
+        });
+        if matched_via_normalization {
+            scopes.push(scope.clone());
             continue;
         }
         if !UNECHOED_META_SCOPES.contains(&scope.as_str()) {

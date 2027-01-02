@@ -34,11 +34,11 @@ export function ConnectionVerificationActions({ verification, client, onStart, i
 }
 
 /** A short result to append to the connection method: passed, or which side did not. */
-export function VerificationSummary({ state }: { state: VerificationState }) {
+export function VerificationSummary({ state, receiveOnly = false }: { state: VerificationState; receiveOnly?: boolean }) {
   useTranslation()
   const report = verificationReport(state)
   if (!report) return null
-  const single = report.ews ?? report.graph
+  const single = report.ews ?? report.graph ?? (receiveOnly ? report.imap : null)
   if (single) return <span className={single.status === 'verified' ? 'text-xs text-muted-foreground' : 'text-xs text-destructive'}>· {t(single.status === 'verified' ? 'accounts:verificationPassed' : 'accounts:verificationNotPassed')}</span>
   const incoming = report.imap.status === 'verified'
   const outgoing = report.smtp.status === 'verified'

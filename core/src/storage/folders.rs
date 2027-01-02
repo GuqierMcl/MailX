@@ -1050,11 +1050,13 @@ impl Storage {
         name: &str,
         parent_id: Option<&str>,
     ) -> Result<RemoteFolderCreatePlan, AppError> {
-        let backend = self.account_backend(account_id)?.backend;
+        let account_backend = self.account_backend(account_id)?;
+        let backend = account_backend.backend;
         if !matches!(
             backend,
             MailBackend::ImapSmtp | MailBackend::Ews | MailBackend::Graph
-        ) {
+        ) || !account_backend.capabilities.supports_server_move
+        {
             return Err(AppError::new(ErrorCode::Unsupported));
         }
         let mailbox_source_id: String = self
@@ -1354,11 +1356,13 @@ impl Storage {
         else {
             return Err(AppError::new(ErrorCode::NotFound));
         };
-        let backend = self.account_backend(&account_id)?.backend;
+        let account_backend = self.account_backend(&account_id)?;
+        let backend = account_backend.backend;
         if !matches!(
             backend,
             MailBackend::ImapSmtp | MailBackend::Ews | MailBackend::Graph
-        ) {
+        ) || !account_backend.capabilities.supports_server_move
+        {
             return Err(AppError::new(ErrorCode::Unsupported));
         }
         let role = role_from_text(&role_str);
@@ -1608,11 +1612,13 @@ impl Storage {
         let Some((account_id, mailbox_source_id)) = root else {
             return Err(AppError::new(ErrorCode::NotFound));
         };
-        let backend = self.account_backend(&account_id)?.backend;
+        let account_backend = self.account_backend(&account_id)?;
+        let backend = account_backend.backend;
         if !matches!(
             backend,
             MailBackend::ImapSmtp | MailBackend::Ews | MailBackend::Graph
-        ) {
+        ) || !account_backend.capabilities.supports_server_move
+        {
             return Err(AppError::new(ErrorCode::Unsupported));
         }
         let imap_host = if backend == MailBackend::ImapSmtp {
@@ -1855,11 +1861,13 @@ impl Storage {
         let Some((account_id, mailbox_source_id, remote_name, role_str, selectable)) = row else {
             return Err(AppError::new(ErrorCode::NotFound));
         };
-        let backend = self.account_backend(&account_id)?.backend;
+        let account_backend = self.account_backend(&account_id)?;
+        let backend = account_backend.backend;
         if !matches!(
             backend,
             MailBackend::ImapSmtp | MailBackend::Ews | MailBackend::Graph
-        ) {
+        ) || !account_backend.capabilities.supports_server_move
+        {
             return Err(AppError::new(ErrorCode::Unsupported));
         }
         let role = role_from_text(&role_str);
