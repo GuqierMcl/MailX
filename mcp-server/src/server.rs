@@ -4,13 +4,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mailx_core::tools::Tools;
+use mailx_core::tools::{McpActivityLog, Tools};
 use rmcp::RoleServer;
 use rmcp::ServiceExt as _;
 use rmcp::service::Peer;
 use rmcp::transport::async_rw::AsyncRwTransport;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::watch;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::discovery::{self, DISCOVERY_VERSION, Discovery};
@@ -21,14 +21,17 @@ use crate::limited::{LimitedRead, MAX_MESSAGE_BYTES};
 use crate::status::{McpClient, McpFailureCode, McpStartError, McpStatus};
 use crate::token::random_token;
 
-/// Authenticated sessions allowed at once. Further connections are refused
-/// after the handshake with `{"ok":false}`. MCP clients start one bridge each,
-/// so eight covers several editors and agents at the same time.
-pub const MAX_CONNECTIONS: usize = 8;
+/// Minimum configurable authenticated session limit.
+pub const MIN_CONNECTIONS: usize = 4;
+/// Default authenticated session limit (configurable in Settings up to 64).
+pub const DEFAULT_MAX_CONNECTIONS: usize = 32;
+/// Hard ceiling on authenticated sessions allowed at once.
+pub const MAX_CONNECTIONS: usize = 64;
 
-/// Connections (authenticated or not) the accept loop keeps in flight. Bounds
-/// what a local process that has no token can hold open during the 5 s
-/// handshake window.
+/// Unauthenticated handshakes the accept loop keeps in flight simultaneously.
+/// Bounds what a local process without a token can hold open during the 5 s
+/// handshake window without capping authenticated sessions (which are bounded
+/// independently by `max_connections` up to `MAX_CONNECTIONS`).
 const MAX_INFLIGHT: usize = 32;
 
 /// Slack above the size limit so rmcp's own line limit never fires first.
@@ -36,6 +39,14 @@ const TRANSPORT_LINE_SLACK: usize = 64 * 1024;
 
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(200);
 const MAX_CONSECUTIVE_ACCEPT_ERRORS: u32 = 25;
+
+fn clamp_max_connections(requested: usize) -> usize {
+    if requested == 0 {
+        DEFAULT_MAX_CONNECTIONS
+    } else {
+        requested.clamp(MIN_CONNECTIONS, MAX_CONNECTIONS)
+    }
+}
 
 /// Everything the server needs from its host.
 pub struct McpConfig {
@@ -49,6 +60,12 @@ pub struct McpConfig {
     /// Whether connected clients may request sanitized HTML bodies via
     /// `mailx_mail_read` (`includeHtml: true`).
     pub read_html: bool,
+    /// Maximum simultaneous authenticated sessions (`4..=64`, default `32`).
+    pub max_connections: usize,
+    /// Account IDs excluded from MCP access.
+    pub excluded_accounts: Vec<String>,
+    /// Optional privacy-safe in-memory activity ring buffer cleared on stop.
+    pub activity_log: Option<McpActivityLog>,
 }
 
 pub struct McpServer;
@@ -83,7 +100,14 @@ impl McpServer {
         let (status_tx, status_rx) = watch::channel(McpStatus::Running {
             clients: Vec::new(),
         });
-        let shared = Arc::new(Shared::new(status_tx, config.allow_trash, config.read_html));
+        let shared = Arc::new(Shared::new(
+            status_tx,
+            config.allow_trash,
+            config.read_html,
+            clamp_max_connections(config.max_connections),
+            config.excluded_accounts,
+            config.activity_log,
+        ));
         let (stop_tx, stop_rx) = watch::channel(false);
         let context = AcceptContext {
             listener,
@@ -152,6 +176,20 @@ impl McpHandle {
         }
     }
 
+    /// Updates the maximum simultaneous authenticated sessions (`4..=64`) live.
+    pub async fn set_max_connections(&self, max_connections: usize) {
+        self.shared
+            .set_max_connections(clamp_max_connections(max_connections));
+    }
+
+    /// Updates the account IDs excluded from MCP access live and notifies
+    /// connected sessions to refresh when the list changes.
+    pub async fn set_excluded_accounts(&self, excluded_accounts: Vec<String>) {
+        for peer in self.shared.set_excluded_accounts(excluded_accounts) {
+            let _ = peer.notify_tool_list_changed().await;
+        }
+    }
+
     /// Stops accepting, rejects new calls at once, disconnects every session,
     /// removes the socket and (if still ours) the discovery file, and waits for
     /// all of that. The token stops being valid immediately. Idempotent.
@@ -169,12 +207,15 @@ impl McpHandle {
 pub(crate) struct Shared {
     inner: Mutex<SharedInner>,
     status: watch::Sender<McpStatus>,
+    activity_log: Option<McpActivityLog>,
 }
 
 struct SharedInner {
     enabled: bool,
     allow_trash: bool,
     read_html: bool,
+    max_connections: usize,
+    excluded_accounts: Vec<String>,
     next_session: u64,
     /// Open sessions in connection order.
     sessions: Vec<(u64, Option<String>)>,
@@ -183,17 +224,27 @@ struct SharedInner {
 }
 
 impl Shared {
-    fn new(status: watch::Sender<McpStatus>, allow_trash: bool, read_html: bool) -> Self {
+    fn new(
+        status: watch::Sender<McpStatus>,
+        allow_trash: bool,
+        read_html: bool,
+        max_connections: usize,
+        excluded_accounts: Vec<String>,
+        activity_log: Option<McpActivityLog>,
+    ) -> Self {
         Self {
             inner: Mutex::new(SharedInner {
                 enabled: true,
                 allow_trash,
                 read_html,
+                max_connections,
+                excluded_accounts,
                 next_session: 0,
                 sessions: Vec::new(),
                 peers: Vec::new(),
             }),
             status,
+            activity_log,
         }
     }
 
@@ -207,6 +258,13 @@ impl Shared {
 
     pub(crate) fn allows_read_html(&self) -> bool {
         self.inner.lock().is_ok_and(|inner| inner.read_html)
+    }
+
+    pub(crate) fn excluded_accounts(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .map(|inner| inner.excluded_accounts.clone())
+            .unwrap_or_default()
     }
 
     /// Keeps the session's peer for later notifications. Idempotent; a session
@@ -245,6 +303,26 @@ impl Shared {
         inner.peers.iter().map(|(_, peer)| peer.clone()).collect()
     }
 
+    pub(crate) fn set_max_connections(&self, max_connections: usize) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.max_connections = max_connections;
+        }
+    }
+
+    pub(crate) fn set_excluded_accounts(
+        &self,
+        excluded_accounts: Vec<String>,
+    ) -> Vec<Peer<RoleServer>> {
+        let Ok(mut inner) = self.inner.lock() else {
+            return Vec::new();
+        };
+        if inner.excluded_accounts == excluded_accounts {
+            return Vec::new();
+        }
+        inner.excluded_accounts = excluded_accounts;
+        inner.peers.iter().map(|(_, peer)| peer.clone()).collect()
+    }
+
     /// Records the label a session's client reported; publishes on change.
     pub(crate) fn note_client(&self, session: u64, label: &str) {
         if label.is_empty() {
@@ -266,6 +344,9 @@ impl Shared {
             inner.peers.clear();
             self.status.send_replace(McpStatus::Off);
         }
+        if let Some(log) = &self.activity_log {
+            log.clear();
+        }
     }
 
     fn fail(&self, code: McpFailureCode) {
@@ -275,18 +356,21 @@ impl Shared {
             inner.peers.clear();
             self.status.send_replace(McpStatus::Failed { code });
         }
+        if let Some(log) = &self.activity_log {
+            log.clear();
+        }
     }
 
-    fn try_admit(self: &Arc<Self>) -> Option<SessionGuard> {
-        let mut inner = self.inner.lock().ok()?;
-        if !inner.enabled || inner.sessions.len() >= MAX_CONNECTIONS {
-            return None;
+    fn try_admit(self: &Arc<Self>) -> Result<SessionGuard, usize> {
+        let mut inner = self.inner.lock().map_err(|_| DEFAULT_MAX_CONNECTIONS)?;
+        if !inner.enabled || inner.sessions.len() >= inner.max_connections {
+            return Err(inner.max_connections);
         }
         let id = inner.next_session;
         inner.next_session += 1;
         inner.sessions.push((id, None));
         self.publish(&inner);
-        Some(SessionGuard {
+        Ok(SessionGuard {
             shared: Arc::clone(self),
             id,
         })
@@ -338,6 +422,7 @@ struct AcceptContext {
 
 async fn accept_loop(mut context: AcceptContext, cleanup: Cleanup) {
     let mut sessions = JoinSet::new();
+    let handshake_gate = Arc::new(Semaphore::new(MAX_INFLIGHT));
     let mut consecutive_errors = 0_u32;
     loop {
         tokio::select! {
@@ -346,12 +431,13 @@ async fn accept_loop(mut context: AcceptContext, cleanup: Cleanup) {
             accepted = context.listener.accept() => match accepted {
                 Ok(stream) => {
                     consecutive_errors = 0;
-                    if sessions.len() >= MAX_INFLIGHT {
+                    let Ok(handshake_permit) = Arc::clone(&handshake_gate).try_acquire_owned() else {
                         drop(stream);
                         continue;
-                    }
+                    };
                     sessions.spawn(run_connection(
                         stream,
+                        handshake_permit,
                         context.token.clone(),
                         Arc::clone(&context.tools),
                         Arc::clone(&context.shared),
@@ -374,12 +460,22 @@ async fn accept_loop(mut context: AcceptContext, cleanup: Cleanup) {
     drop(context.listener);
 }
 
-async fn run_connection(mut stream: Stream, token: String, tools: Arc<Tools>, shared: Arc<Shared>) {
+async fn run_connection(
+    mut stream: Stream,
+    handshake_permit: OwnedSemaphorePermit,
+    token: String,
+    tools: Arc<Tools>,
+    shared: Arc<Shared>,
+) {
     let admit_shared = Arc::clone(&shared);
-    let guard = match server_handshake(&mut stream, &token, move || admit_shared.try_admit()).await
-    {
+    let handshake_outcome =
+        server_handshake(&mut stream, &token, move || admit_shared.try_admit()).await;
+    // Release the handshake-only gate immediately once the handshake completes
+    // so authenticated sessions can scale up to `max_connections` (up to 64).
+    drop(handshake_permit);
+    let guard = match handshake_outcome {
         Ok(guard) => guard,
-        Err(HandshakeError::Busy | HandshakeError::BadToken) => {
+        Err(HandshakeError::Busy { .. } | HandshakeError::BadToken) => {
             eprintln!("[mailx-mcp] connection refused");
             return;
         }

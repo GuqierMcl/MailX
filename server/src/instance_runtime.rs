@@ -9,7 +9,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use mailx_core::secrets::SecretStore;
-use mailx_core::tools::{ToolAudit, ToolCallRecord, Tools};
+use mailx_core::tools::{McpActivityLog, ToolAudit, ToolCallRecord, Tools};
 use mailx_core::{
     AiService, AppError, Assistant, CoreEvent, CoreOpenOptions, ErrorCode, Events, MailxCore,
     SettingsSnapshot, SettingsStore, SupportedLocale,
@@ -68,7 +68,9 @@ impl StagedImageCache {
     }
 }
 
-struct ServerToolAudit;
+struct ServerToolAudit {
+    activity: McpActivityLog,
+}
 
 impl ToolAudit for ServerToolAudit {
     fn record(&self, call: &ToolCallRecord) {
@@ -77,6 +79,8 @@ impl ToolAudit for ServerToolAudit {
             call.tool_id,
             call.error.is_none()
         );
+        self.activity
+            .record_tool_call(call, mailx_mcp_server::TOOL_PREFIX);
     }
 }
 
@@ -129,6 +133,7 @@ fn build_tools(
     core: MailxCore,
     settings: Arc<SettingsStore>,
     open_drafts: Arc<OpenDrafts>,
+    mcp_activity: McpActivityLog,
 ) -> Tools {
     let settings_for_default = Arc::clone(&settings);
     let settings_for_undo = Arc::clone(&settings);
@@ -159,7 +164,9 @@ fn build_tools(
     })
     .with_draft_open_check(move |id| open_drafts.contains(id, Instant::now()))
     .without_local_filesystem()
-    .with_audit(Arc::new(ServerToolAudit))
+    .with_audit(Arc::new(ServerToolAudit {
+        activity: mcp_activity,
+    }))
 }
 
 pub struct InstanceRuntime {
@@ -167,6 +174,7 @@ pub struct InstanceRuntime {
     pub settings: Arc<SettingsStore>,
     pub ai: Arc<AiService>,
     pub tools: Arc<Tools>,
+    pub mcp_activity: McpActivityLog,
     assistant: Mutex<Option<Assistant>>,
     events: Events,
     pub body_store: Arc<BodyTokenStore>,
@@ -240,10 +248,12 @@ impl InstanceRuntime {
         let _ = core.set_offline_window(mail.offline_window, snapshot.revision);
 
         let open_drafts = Arc::new(OpenDrafts::default());
+        let mcp_activity = McpActivityLog::new();
         let tools = Arc::new(build_tools(
             core.clone(),
             settings.clone(),
             Arc::clone(&open_drafts),
+            mcp_activity.clone(),
         ));
 
         Ok(Arc::new(Self {
@@ -251,6 +261,7 @@ impl InstanceRuntime {
             settings,
             ai,
             tools,
+            mcp_activity,
             assistant: Mutex::new(None),
             events,
             body_store,
@@ -313,6 +324,12 @@ impl InstanceRuntime {
             .is_ok_and(|snap| snap.settings.mcp.enabled && snap.settings.mcp.read_html)
     }
 
+    pub fn mcp_excluded_accounts(&self) -> Result<Vec<String>, AppError> {
+        self.settings
+            .get()
+            .map(|snap| snap.settings.mcp.excluded_accounts)
+    }
+
     pub(crate) fn set_inline_draft(&self, editor: Uuid, sequence: u64, draft_id: Option<Uuid>) {
         self.open_drafts
             .report(editor, sequence, draft_id, Instant::now());
@@ -334,6 +351,7 @@ impl InstanceRuntime {
                 self.core.clone(),
                 self.settings.clone(),
                 Arc::clone(&self.open_drafts),
+                self.mcp_activity.clone(),
             ),
             self.events.clone(),
         )

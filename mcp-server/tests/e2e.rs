@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use common::{DEFAULT_TOOL_COUNT, Fixture};
 use mailx_mcp_server::{
-    Discovery, MAX_CONNECTIONS, MAX_MESSAGE_BYTES, McpHandle, McpServer, McpStatus, discovery_path,
+    Discovery, MAX_MESSAGE_BYTES, McpHandle, McpServer, McpStatus, discovery_path,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation,
@@ -747,21 +747,26 @@ async fn stop_disconnects_sessions_and_refuses_new_connections() {
 #[tokio::test]
 async fn connections_beyond_the_cap_are_refused() {
     let fixture = Fixture::new().await;
-    let handle = McpServer::start(fixture.config()).await.unwrap();
+    let mut cfg = fixture.config();
+    cfg.max_connections = 6;
+    let handle = McpServer::start(cfg).await.unwrap();
     let discovery = read_discovery(&fixture);
 
     let mut clients = Vec::new();
-    for index in 0..MAX_CONNECTIONS {
+    for index in 0..6 {
         clients.push(connect(&discovery, &format!("client-{index}")).await);
     }
     assert!(matches!(
         handle.status(),
-        McpStatus::Running { ref clients } if clients.len() == MAX_CONNECTIONS
+        McpStatus::Running { ref clients } if clients.len() == 6
     ));
 
     let hello = format!("{{\"bridge\":1,\"token\":\"{}\"}}\n", discovery.token);
     let (mut stream, reply) = raw_handshake(&discovery.endpoint, hello.as_bytes()).await;
-    assert_eq!(reply.trim(), "{\"ok\":false}");
+    let parsed: Value = serde_json::from_str(reply.trim()).unwrap();
+    assert_eq!(parsed["ok"], json!(false));
+    assert_eq!(parsed["reason"], json!("busy"));
+    assert_eq!(parsed["maxConnections"], json!(6));
     assert_closed(&mut stream).await;
 
     // Freeing a slot lets a new one in.
@@ -1181,4 +1186,95 @@ async fn set_read_html_updates_live_and_notifies_connected_clients() {
     client.cancel().await.unwrap();
     observer.cancel().await.unwrap();
     handle.stop().await;
+}
+
+#[tokio::test]
+async fn handshake_semaphore_allows_40_concurrent_sessions_past_32_inflight_and_tracks_activity_and_exclusions()
+ {
+    let fixture = Fixture::new().await;
+    let mut cfg = fixture.config();
+    cfg.max_connections = 40;
+    let handle = McpServer::start(cfg).await.unwrap();
+    let discovery = read_discovery(&fixture);
+
+    // 40 concurrent active sessions exceed the 32-permit handshake semaphore,
+    // proving the handshake permit is dropped right after authentication.
+    let mut clients = Vec::with_capacity(40);
+    for i in 0..40 {
+        clients.push(connect(&discovery, &format!("c-{i}")).await);
+    }
+    wait_until_registered(&handle, "c-39").await;
+    assert!(matches!(
+        handle.status(),
+        McpStatus::Running { ref clients } if clients.len() == 40
+    ));
+
+    // The 41st connection receives a structured busy JSON reply before closing.
+    let hello = format!("{{\"bridge\":1,\"token\":\"{}\"}}\n", discovery.token);
+    let (mut extra, reply) = raw_handshake(&discovery.endpoint, hello.as_bytes()).await;
+    let reply_json: Value = serde_json::from_str(reply.trim()).unwrap();
+    assert_eq!(
+        reply_json,
+        json!({"ok": false, "reason": "busy", "maxConnections": 40})
+    );
+    assert_closed(&mut extra).await;
+
+    // Calling a tool records a privacy-safe activity entry.
+    let listed = call(&clients[0], "mailx_accounts_list", json!({}))
+        .await
+        .unwrap();
+    assert_ne!(listed.is_error, Some(true));
+    assert!(
+        listed
+            .structured_content
+            .as_ref()
+            .unwrap()
+            .to_string()
+            .contains(&fixture.account_id)
+    );
+    let snapshot = fixture.activity_log.snapshot();
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot[0].tool_id, "mailx_accounts_list");
+    assert_eq!(snapshot[0].client_label.as_deref(), Some("c-0"));
+    assert!(snapshot[0].ok);
+    assert_eq!(snapshot[0].error_code, None);
+
+    // Free one slot for an observer, then update excluded_accounts live.
+    clients.pop().unwrap().cancel().await.unwrap();
+    for _ in 0..40 {
+        if matches!(
+            handle.status(),
+            McpStatus::Running { ref clients } if clients.len() == 39
+        ) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let recorder = RecordingClient::default();
+    let observer = connect_recording(&discovery, recorder.clone()).await;
+    wait_until_registered(&handle, "recorder").await;
+
+    handle
+        .set_excluded_accounts(vec![fixture.account_id.clone()])
+        .await;
+    recorder.wait_for_changes(1).await;
+
+    let excluded_list = call(&clients[0], "mailx_accounts_list", json!({}))
+        .await
+        .unwrap();
+    assert_ne!(excluded_list.is_error, Some(true));
+    assert_eq!(
+        excluded_list.structured_content.as_ref().unwrap()["accounts"],
+        json!([])
+    );
+
+    observer.cancel().await.unwrap();
+    for client in clients {
+        client.cancel().await.unwrap();
+    }
+    handle.stop().await;
+    assert!(
+        fixture.activity_log.snapshot().is_empty(),
+        "activity log must be cleared when MCP stops"
+    );
 }

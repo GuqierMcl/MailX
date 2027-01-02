@@ -564,5 +564,6 @@ fn main() {
         E2eeBackupImportOutcome,
         E2eeSyncChanged,
         DatabaseRepairReport,
+        McpActivityEntry,
     );
 }

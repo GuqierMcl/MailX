@@ -29,5 +29,7 @@ pub use endpoint::{MAX_SOCKET_PATH_BYTES, SOCKET_DIR_NAME, SOCKET_FILE_NAME};
 pub use handler::TOOL_PREFIX;
 pub use handshake::{BRIDGE_PROTOCOL, HANDSHAKE_TIMEOUT, MAX_HANDSHAKE_BYTES};
 pub use limited::MAX_MESSAGE_BYTES;
-pub use server::{MAX_CONNECTIONS, McpConfig, McpHandle, McpServer};
+pub use server::{
+    DEFAULT_MAX_CONNECTIONS, MAX_CONNECTIONS, MIN_CONNECTIONS, McpConfig, McpHandle, McpServer,
+};
 pub use status::{McpClient, McpFailureCode, McpStartError, McpStatus};

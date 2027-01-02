@@ -8,12 +8,12 @@ pub(crate) trait Stream: AsyncRead + AsyncWrite + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Unpin> Stream for T {}
 
 #[cfg(unix)]
-pub(crate) async fn open(endpoint: &str) -> io::Result<impl Stream> {
+pub(crate) async fn open(endpoint: &str) -> io::Result<impl Stream + use<>> {
     tokio::net::UnixStream::connect(endpoint).await
 }
 
 #[cfg(windows)]
-pub(crate) async fn open(endpoint: &str) -> io::Result<impl Stream> {
+pub(crate) async fn open(endpoint: &str) -> io::Result<impl Stream + use<>> {
     use tokio::net::windows::named_pipe::ClientOptions;
 
     // ERROR_PIPE_BUSY: every instance is in use for a moment; retry briefly.

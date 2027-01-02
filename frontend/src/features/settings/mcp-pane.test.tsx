@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { testClient } from '@/features/accounts/test-fixtures'
+import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import type { McpStatus } from '@/features/mcp/types'
 import { Toaster } from '@/components/ui/toast'
 import { SettingsDialog, type SettingsTarget } from './settings-dialog'
@@ -362,7 +362,7 @@ describe('MCP settings page', () => {
     client.getSettings.mockImplementation(async () => ({
       ...base,
       revision,
-      settings: { ...base.settings, mcp: { enabled: false, allowTrash, readHtml: false } },
+      settings: { ...base.settings, mcp: { enabled: false, allowTrash, readHtml: false, maxConnections: 32, excludedAccounts: [] } },
     }))
     client.setMcpAllowTrash.mockImplementation(async (next) => {
       allowTrash = next
@@ -468,5 +468,49 @@ describe('MCP settings page', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     await waitFor(() => expect(client.setMcpReadHtml).toHaveBeenCalledWith(false))
     await waitFor(() => expect(readHtmlToggle).not.toBeChecked())
+  })
+
+  it('toggles excluded accounts and displays collapsible privacy-safe recent MCP activity', async () => {
+    const first = exampleAccount()
+    const client = testClient([first])
+    client.getMcpActivity.mockResolvedValue([
+      {
+        timestamp: '2027-01-02T03:00:00.000Z',
+        clientLabel: 'Claude Code',
+        toolId: 'mailx_mail_search',
+        resourceCount: 2,
+        ok: true,
+      },
+      {
+        timestamp: '2027-01-02T02:59:00.000Z',
+        clientLabel: null,
+        toolId: 'mailx_mail_undo',
+        resourceCount: 0,
+        ok: false,
+        errorCode: 'conflict',
+      },
+    ])
+    renderMcp(client)
+
+    const accountCheckbox = await screen.findByRole('checkbox', { name: first.displayName })
+    expect(accountCheckbox).toBeChecked()
+    await userEvent.click(accountCheckbox)
+    await waitFor(() => expect(client.setMcpExcludedAccounts).toHaveBeenCalledWith([first.id]))
+    await waitFor(() => expect(accountCheckbox).not.toBeChecked())
+
+    await userEvent.click(accountCheckbox)
+    await waitFor(() => expect(client.setMcpExcludedAccounts).toHaveBeenCalledWith([]))
+    await waitFor(() => expect(accountCheckbox).toBeChecked())
+
+    const activityTrigger = screen.getByRole('button', { name: '最近调用记录' })
+    expect(activityTrigger).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(activityTrigger)
+    const activityList = await screen.findByRole('list', { name: '最近调用记录' })
+    const items = within(activityList).getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    expect(items[0]).toHaveTextContent('Claude Code · mailx_mail_search')
+    expect(items[0]).toHaveTextContent('成功')
+    expect(items[1]).toHaveTextContent('未知客户端 · mailx_mail_undo')
+    expect(items[1]).toHaveTextContent('conflict')
   })
 })

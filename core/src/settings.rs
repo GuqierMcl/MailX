@@ -1886,10 +1886,19 @@ impl<'de> Deserialize<'de> for ComposeOpenMode {
     }
 }
 
-/// Local MCP access for other programs on this computer. Only the desktop
-/// host's dedicated command changes it, so a generic settings save can never
-/// open or close the endpoint without the server being started or stopped.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub const DEFAULT_MCP_MAX_CONNECTIONS: u32 = 32;
+pub const MIN_MCP_MAX_CONNECTIONS: u32 = 4;
+pub const MAX_MCP_MAX_CONNECTIONS: u32 = 64;
+const MAX_MCP_EXCLUDED_ACCOUNTS: usize = 128;
+
+const fn default_mcp_max_connections() -> u32 {
+    DEFAULT_MCP_MAX_CONNECTIONS
+}
+
+/// Local MCP access for other programs on this computer. Only the host's
+/// dedicated commands change it, so a generic settings save can never open or
+/// close the endpoint or alter MCP scope without host coordination.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct McpSettings {
     /// Off until the user turns it on.
@@ -1900,6 +1909,90 @@ pub struct McpSettings {
     /// Lets connected MCP clients request sanitized HTML bodies via
     /// `mailx_mail_read` (`includeHtml: true`). Off until explicitly confirmed.
     pub read_html: bool,
+    /// Maximum simultaneous authenticated local MCP sessions (4..=64, default 32).
+    #[serde(default = "default_mcp_max_connections")]
+    pub max_connections: u32,
+    /// Account IDs excluded from MCP access. Newly added accounts not listed
+    /// here remain accessible by default.
+    #[serde(default)]
+    pub excluded_accounts: Vec<String>,
+}
+
+impl Default for McpSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            allow_trash: false,
+            read_html: false,
+            max_connections: DEFAULT_MCP_MAX_CONNECTIONS,
+            excluded_accounts: Vec::new(),
+        }
+    }
+}
+
+impl McpSettings {
+    fn sanitized(self) -> Self {
+        let max_connections = if self.max_connections == 0 {
+            DEFAULT_MCP_MAX_CONNECTIONS
+        } else {
+            self.max_connections
+                .clamp(MIN_MCP_MAX_CONNECTIONS, MAX_MCP_MAX_CONNECTIONS)
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut excluded_accounts = Vec::new();
+        for raw in self.excluded_accounts {
+            let trimmed = raw.trim();
+            if trimmed.is_empty()
+                || trimmed.chars().count() > MAX_ACCOUNT_ID_CHARS
+                || trimmed.chars().any(char::is_control)
+            {
+                continue;
+            }
+            if seen.insert(trimmed.to_owned()) {
+                excluded_accounts.push(trimmed.to_owned());
+                if excluded_accounts.len() >= MAX_MCP_EXCLUDED_ACCOUNTS {
+                    break;
+                }
+            }
+        }
+        Self {
+            enabled: self.enabled,
+            allow_trash: self.allow_trash,
+            read_html: self.read_html,
+            max_connections,
+            excluded_accounts,
+        }
+    }
+
+    fn normalized(self) -> Result<Self, AppError> {
+        if !(MIN_MCP_MAX_CONNECTIONS..=MAX_MCP_MAX_CONNECTIONS).contains(&self.max_connections) {
+            return Err(AppError::validation("mcp.maxConnections"));
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut excluded_accounts = Vec::new();
+        if self.excluded_accounts.len() > MAX_MCP_EXCLUDED_ACCOUNTS {
+            return Err(AppError::validation("mcp.excludedAccounts"));
+        }
+        for raw in self.excluded_accounts {
+            let trimmed = raw.trim();
+            if trimmed.is_empty()
+                || trimmed.chars().count() > MAX_ACCOUNT_ID_CHARS
+                || trimmed.chars().any(char::is_control)
+            {
+                return Err(AppError::validation("mcp.excludedAccounts"));
+            }
+            if seen.insert(trimmed.to_owned()) {
+                excluded_accounts.push(trimmed.to_owned());
+            }
+        }
+        Ok(Self {
+            enabled: self.enabled,
+            allow_trash: self.allow_trash,
+            read_html: self.read_html,
+            max_connections: self.max_connections,
+            excluded_accounts,
+        })
+    }
 }
 
 impl ComposeSettings {
@@ -2597,7 +2690,7 @@ impl AppSettings {
             notifications,
             badge,
             compose,
-            mcp: self.mcp,
+            mcp: self.mcp.normalized()?,
             now: self.now.normalized(),
             profiles: self.profiles.normalized()?,
             translation: self.translation.normalized()?,
@@ -2702,7 +2795,7 @@ impl AppSettings {
             notifications,
             badge,
             compose,
-            mcp: self.mcp,
+            mcp: self.mcp.sanitized(),
             now: self.now.normalized(),
             profiles: self.profiles.normalized().unwrap_or_default(),
             translation: self.translation.sanitized(),
@@ -3092,7 +3185,7 @@ impl SettingsStore {
             compose: patch
                 .compose
                 .unwrap_or_else(|| state.settings.compose.clone()),
-            mcp: state.settings.mcp,
+            mcp: state.settings.mcp.clone(),
             translation: patch
                 .translation
                 .unwrap_or_else(|| state.settings.translation.clone()),
@@ -3267,6 +3360,66 @@ impl SettingsStore {
         Ok(state.snapshot(self.system_locale))
     }
 
+    /// Updates the maximum simultaneous authenticated local MCP sessions
+    /// (`4..=64`). Preserved across `set_mcp_enabled` toggles; `patch` and
+    /// `update` keep the stored value.
+    pub fn set_mcp_max_connections(
+        &self,
+        max_connections: u32,
+    ) -> Result<SettingsSnapshot, AppError> {
+        if !(MIN_MCP_MAX_CONNECTIONS..=MAX_MCP_MAX_CONNECTIONS).contains(&max_connections) {
+            return Err(AppError::validation("mcp.maxConnections"));
+        }
+        let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let mut settings = state.settings.clone();
+        settings.mcp.max_connections = max_connections;
+        write_file(&self.directory, &settings)?;
+        *state = State {
+            revision: state.revision.saturating_add(1),
+            settings,
+            stored: true,
+            recovered: false,
+        };
+        Ok(state.snapshot(self.system_locale))
+    }
+
+    /// Updates the list of account IDs excluded from MCP access. Preserved
+    /// across `set_mcp_enabled` toggles; `patch` and `update` keep the stored
+    /// value.
+    pub fn set_mcp_excluded_accounts(
+        &self,
+        excluded_accounts: Vec<String>,
+    ) -> Result<SettingsSnapshot, AppError> {
+        if excluded_accounts.len() > MAX_MCP_EXCLUDED_ACCOUNTS {
+            return Err(AppError::validation("mcp.excludedAccounts"));
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut normalized = Vec::with_capacity(excluded_accounts.len());
+        for raw in excluded_accounts {
+            let trimmed = raw.trim();
+            if trimmed.is_empty()
+                || trimmed.chars().count() > MAX_ACCOUNT_ID_CHARS
+                || trimmed.chars().any(char::is_control)
+            {
+                return Err(AppError::validation("mcp.excludedAccounts"));
+            }
+            if seen.insert(trimmed.to_owned()) {
+                normalized.push(trimmed.to_owned());
+            }
+        }
+        let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let mut settings = state.settings.clone();
+        settings.mcp.excluded_accounts = normalized;
+        write_file(&self.directory, &settings)?;
+        *state = State {
+            revision: state.revision.saturating_add(1),
+            settings,
+            stored: true,
+            recovered: false,
+        };
+        Ok(state.snapshot(self.system_locale))
+    }
+
     /// Changes only the `ai` section, under the store lock, so it merges with
     /// concurrent edits elsewhere. The result is validated before anything is
     /// written; on error nothing changes.
@@ -3340,7 +3493,7 @@ pub(crate) fn merge_synced_settings(
     let local_hide_dock = current.general.hide_dock_in_background;
     let local_silent_start = current.general.silent_start;
     let local_layout = current.layout.clone();
-    let local_mcp = current.mcp;
+    let local_mcp = current.mcp.clone();
     let local_notifications = current.notifications.clone();
     let local_badge_enabled = current.badge.enabled;
     let local_network = current.network.clone();
@@ -3454,7 +3607,7 @@ impl SettingsStore {
                 download_directory: state.settings.general.download_directory.clone(),
                 ..settings.general
             },
-            mcp: state.settings.mcp,
+            mcp: state.settings.mcp.clone(),
             ai: state.settings.ai.clone(),
             assistant: AssistantSettings {
                 consented: state.settings.assistant.consented.clone(),

@@ -328,6 +328,18 @@ impl Storage {
     /// again. Returns the accounts touched. A batch that is already running is
     /// refused; one that is gone (finished or given back) reads as missing.
     pub(crate) fn cancel_deletion(&mut self, batch_id: &str) -> Result<Vec<String>, AppError> {
+        self.cancel_deletion_for_accounts(batch_id, |_| true)
+            .map(|(accounts, _)| accounts)
+    }
+
+    /// Like [`Self::cancel_deletion`], but also enforces an account-scope
+    /// predicate before inspecting `started` (so out-of-scope batches report
+    /// `notFound`) and returns both touched accounts and restored `message_id`s.
+    pub(crate) fn cancel_deletion_for_accounts(
+        &mut self,
+        batch_id: &str,
+        allowed: impl Fn(&str) -> bool,
+    ) -> Result<(Vec<String>, Vec<String>), AppError> {
         let backends = self.account_backend_map()?;
         let tx = self.db.transaction()?;
         let rows: Vec<(String, String, bool, bool)> = {
@@ -348,11 +360,15 @@ impl Storage {
         if rows.is_empty() {
             return Err(AppError::new(ErrorCode::NotFound));
         }
+        if rows.iter().any(|(_, acct, _, _)| !allowed(acct)) {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
         // Undo is all or nothing: half a batch coming back would be confusing.
         if rows.iter().any(|(_, _, started, _)| *started) {
             return Err(AppError::new(ErrorCode::AlreadyDeleting));
         }
         let mut account_ids: Vec<String> = Vec::new();
+        let mut restored_ids: Vec<String> = Vec::with_capacity(rows.len());
         for (message_id, account_id, _, local_row) in rows {
             let local_counts = local_row
                 || !backends
@@ -364,13 +380,14 @@ impl Storage {
             if !account_ids.contains(&account_id) {
                 account_ids.push(account_id);
             }
+            restored_ids.push(message_id);
         }
         tx.execute(
             "DELETE FROM message_deletions WHERE batch_id = ?1",
             [batch_id],
         )?;
         tx.commit()?;
-        Ok(account_ids)
+        Ok((account_ids, restored_ids))
     }
 
     /// Claims the account's deletions that are due, so undo can no longer race

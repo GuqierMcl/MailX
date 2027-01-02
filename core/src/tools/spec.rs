@@ -1,7 +1,9 @@
 //! Tool metadata, the registry, and the single call path every transport uses.
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use schemars::generate::SchemaSettings;
 use schemars::transform::{Transform, transform_subschemas};
@@ -253,6 +255,99 @@ pub struct ToolDescriptor {
     pub limits: AudiencePolicy,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum McpUndoKind {
+    Move,
+    Trash,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct McpUndoEntry {
+    connection_id: String,
+    batch_id: String,
+    pub(super) kind: McpUndoKind,
+    pub(super) account_ids: Vec<String>,
+    recorded_at: Instant,
+}
+
+const MAX_MCP_UNDO_ENTRIES: usize = 256;
+const MCP_UNDO_REGISTRY_TTL: Duration = Duration::from_secs(300);
+
+/// In-memory registry of queued `mail_move` / `mail_trash` batches created by
+/// `Principal::LocalMcp`. Scoped strictly per MCP `connection_id` so user UI
+/// batches, `BuiltinAgent` batches, and other MCP sessions/tokens on a shared
+/// `Tools` instance are never undoable across session boundaries.
+#[derive(Clone, Default)]
+struct McpUndoRegistry {
+    entries: Arc<Mutex<VecDeque<McpUndoEntry>>>,
+}
+
+impl McpUndoRegistry {
+    fn prune(entries: &mut VecDeque<McpUndoEntry>, now: Instant) {
+        while entries
+            .front()
+            .is_some_and(|e| now.duration_since(e.recorded_at) > MCP_UNDO_REGISTRY_TTL)
+        {
+            entries.pop_front();
+        }
+    }
+
+    fn record(
+        &self,
+        connection_id: String,
+        batch_id: String,
+        kind: McpUndoKind,
+        account_ids: Vec<String>,
+    ) {
+        if let Ok(mut entries) = self.entries.lock() {
+            let now = Instant::now();
+            Self::prune(&mut entries, now);
+            entries.retain(|e| e.batch_id != batch_id);
+            entries.push_back(McpUndoEntry {
+                connection_id,
+                batch_id,
+                kind,
+                account_ids,
+                recorded_at: now,
+            });
+            while entries.len() > MAX_MCP_UNDO_ENTRIES {
+                entries.pop_front();
+            }
+        }
+    }
+
+    fn take(&self, connection_id: &str, batch_id: &str) -> Option<McpUndoEntry> {
+        let mut entries = self.entries.lock().ok()?;
+        let now = Instant::now();
+        Self::prune(&mut entries, now);
+        let pos = entries
+            .iter()
+            .position(|e| e.batch_id == batch_id && e.connection_id == connection_id)?;
+        entries.remove(pos)
+    }
+
+    fn restore(&self, entry: McpUndoEntry) {
+        if let Ok(mut entries) = self.entries.lock() {
+            let now = Instant::now();
+            Self::prune(&mut entries, now);
+            if now.duration_since(entry.recorded_at) <= MCP_UNDO_REGISTRY_TTL
+                && !entries.iter().any(|e| e.batch_id == entry.batch_id)
+            {
+                entries.push_back(entry);
+                while entries.len() > MAX_MCP_UNDO_ENTRIES {
+                    entries.pop_front();
+                }
+            }
+        }
+    }
+
+    fn clear(&self) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.clear();
+        }
+    }
+}
+
 /// Handler-side view of one authorized call.
 pub struct ToolCall<'a> {
     pub core: &'a MailxCore,
@@ -266,6 +361,7 @@ pub struct ToolCall<'a> {
     ui_opener: &'a UiOpener,
     draft_opener: &'a UiOpener,
     attachment_export_dir: Option<&'a Path>,
+    mcp_undo: &'a McpUndoRegistry,
     resources: RefCell<Vec<String>>,
     trusted: RefCell<TrustedOutput>,
     catalog: Vec<CatalogTool<'a>>,
@@ -410,6 +506,38 @@ impl ToolCall<'_> {
             Err(ToolError::new(ToolErrorCode::NotFound))
         }
     }
+
+    /// Records a queued move/trash batch strictly for the calling `Principal::LocalMcp` session.
+    pub(super) fn record_mcp_undo_batch(
+        &self,
+        batch_id: &str,
+        kind: McpUndoKind,
+        account_ids: Vec<String>,
+    ) {
+        if let super::Principal::LocalMcp { connection_id, .. } = &self.ctx.principal {
+            self.mcp_undo.record(
+                connection_id.clone(),
+                batch_id.to_owned(),
+                kind,
+                account_ids,
+            );
+        }
+    }
+
+    /// Atomically claims a recorded undo batch belonging to the calling `Principal::LocalMcp` session.
+    pub(super) fn take_mcp_undo_batch(&self, batch_id: &str) -> Option<McpUndoEntry> {
+        let super::Principal::LocalMcp { connection_id, .. } = &self.ctx.principal else {
+            return None;
+        };
+        self.mcp_undo.take(connection_id, batch_id)
+    }
+
+    /// Re-inserts a claimed undo batch when pre-checks or a transient error aborted the undo.
+    pub(super) fn restore_mcp_undo_batch(&self, entry: McpUndoEntry) {
+        if matches!(self.ctx.principal, super::Principal::LocalMcp { .. }) {
+            self.mcp_undo.restore(entry);
+        }
+    }
 }
 
 type UiOpener = dyn Fn(&str, &str) -> Result<(), ToolError> + Send + Sync;
@@ -434,10 +562,23 @@ pub struct Tools {
     draft_opener: Arc<UiOpener>,
     attachment_export_dir: Option<PathBuf>,
     audit: Arc<dyn ToolAudit>,
+    mcp_undo: McpUndoRegistry,
     entries: Vec<Entry>,
 }
 
 impl Tools {
+    /// Returns the underlying [`MailxCore`] so MCP adapters can resolve
+    /// read-pool account scope against configured exclusions.
+    pub fn core(&self) -> &MailxCore {
+        &self.core
+    }
+
+    /// Drops all in-memory MCP undo handles (called when MCP is turned off so
+    /// restarting MCP starts with a clean undo registry).
+    pub fn clear_mcp_undo_batches(&self) {
+        self.mcp_undo.clear();
+    }
+
     /// `default_account` reads the host's `compose.defaultAccountId` at call
     /// time. Registers the built-in tools.
     pub fn new(
@@ -455,6 +596,7 @@ impl Tools {
             draft_opener: Arc::new(|_, _| Err(ToolError::new(ToolErrorCode::Unavailable))),
             attachment_export_dir: None,
             audit: Arc::new(NoAudit),
+            mcp_undo: McpUndoRegistry::default(),
             entries: Vec::new(),
         };
         super::accounts::register(&mut tools);
@@ -693,6 +835,7 @@ impl Tools {
             ui_opener: &*self.ui_opener,
             draft_opener: &*self.draft_opener,
             attachment_export_dir: self.attachment_export_dir.as_deref(),
+            mcp_undo: &self.mcp_undo,
             resources: RefCell::new(Vec::new()),
             trusted: RefCell::default(),
             catalog,

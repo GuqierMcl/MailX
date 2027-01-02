@@ -11,6 +11,7 @@ import type {
   FolderExportOutcome,
   InlineImage,
   LocalImportReport,
+  McpActivityEntry,
   NewMail,
   OAuthSignInResult,
   RemoteImageStatus,
@@ -1200,6 +1201,9 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
     setMcpEnabled: (enabled) => rpc<McpStatus>('mcp_set_enabled', { enabled }),
     setMcpAllowTrash: (allowTrash) => rpc<McpStatus>('mcp_set_allow_trash', { allowTrash }),
     setMcpReadHtml: (readHtml) => rpc<McpStatus>('mcp_set_read_html', { readHtml }),
+    setMcpMaxConnections: (maxConnections) => rpc<McpStatus>('mcp_set_max_connections', { maxConnections }),
+    setMcpExcludedAccounts: (excludedAccounts) => rpc<McpStatus>('mcp_set_excluded_accounts', { excludedAccounts }),
+    getMcpActivity: () => rpc<McpActivityEntry[]>('mcp_get_activity'),
     getMcpClientConfig: () => rpc<McpClientConfig>('mcp_client_config'),
     getMcpAgents: async (): Promise<McpAgent[]> => [],
     async setupMcpAgent(id: McpAgentId): Promise<McpSetupResult> {

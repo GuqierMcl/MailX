@@ -208,6 +208,7 @@ import type {
   TranslationStatus,
   TranslationTest,
   DiscoverEwsSettings,
+  McpActivityEntry,
   E2eeBackupExportRequest,
   E2eeBackupImportOutcome,
   E2eeBackupImportRequest,
@@ -1258,6 +1259,12 @@ export interface MailxClient {
   setMcpAllowTrash(allowTrash: boolean): Promise<McpStatus>
   /** Persists `mcp.readHtml`, updates any running server, and returns the resulting status. */
   setMcpReadHtml(readHtml: boolean): Promise<McpStatus>
+  /** Persists `mcp.maxConnections` (4..=64), updates any running server, and returns the resulting status. */
+  setMcpMaxConnections(maxConnections: number): Promise<McpStatus>
+  /** Persists `mcp.excludedAccounts`, updates any running server, and returns the resulting status. */
+  setMcpExcludedAccounts(excludedAccounts: string[]): Promise<McpStatus>
+  /** Returns recent privacy-safe in-memory MCP tool activity entries (newest first). */
+  getMcpActivity(): Promise<McpActivityEntry[]>
   /** Command and arguments for a client's `mcpServers` entry; `--discovery` is always among them. */
   getMcpClientConfig(): Promise<McpClientConfig>
   /** Lists host-owned client adapters and their configuration state, not live connections. */
@@ -1639,6 +1646,9 @@ export function createDesktopClient(): MailxClient {
     setMcpEnabled: (enabled) => call<McpStatus>('mcp_set_enabled', { enabled }),
     setMcpAllowTrash: (allowTrash) => call<McpStatus>('mcp_set_allow_trash', { allowTrash }),
     setMcpReadHtml: (readHtml) => call<McpStatus>('mcp_set_read_html', { readHtml }),
+    setMcpMaxConnections: (maxConnections) => call<McpStatus>('mcp_set_max_connections', { maxConnections }),
+    setMcpExcludedAccounts: (excludedAccounts) => call<McpStatus>('mcp_set_excluded_accounts', { excludedAccounts }),
+    getMcpActivity: () => call<McpActivityEntry[]>('mcp_get_activity'),
     getMcpClientConfig: () => call<McpClientConfig>('mcp_client_config'),
     getMcpAgents: () => call<McpAgent[]>('mcp_agents'),
     setupMcpAgent: (id, replace = false) => call<McpSetupResult>('mcp_agent_setup', { id, replace }),

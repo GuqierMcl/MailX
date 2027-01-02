@@ -2731,6 +2731,22 @@ impl MailxCore {
         confirmed_permanent: bool,
         partial: bool,
     ) -> Result<EmailDeletion, AppError> {
+        let (_, deletion) = self.schedule_delete_emails_with_delay(
+            email_ids,
+            confirmed_permanent,
+            partial,
+            DELETE_UNDO_WINDOW,
+        )?;
+        Ok(deletion)
+    }
+
+    fn schedule_delete_emails_with_delay(
+        &self,
+        email_ids: &[String],
+        confirmed_permanent: bool,
+        partial: bool,
+        delay: chrono::Duration,
+    ) -> Result<(Vec<String>, EmailDeletion), AppError> {
         let mark_read_on_trash = self.mark_read_on_archive_or_delete();
         let scheduled = self.accounts()?.schedule_deletion_with_mark_read(
             email_ids,
@@ -2738,7 +2754,7 @@ impl MailxCore {
             partial,
             mark_read_on_trash,
             chrono::Utc::now(),
-            DELETE_UNDO_WINDOW,
+            delay,
         )?;
         // The worker learns the due time and sleeps until then.
         for account_id in &scheduled.account_ids {
@@ -2751,14 +2767,52 @@ impl MailxCore {
                 self.sync.changes_waiting(account_id);
             }
         }
-        Ok(EmailDeletion {
+        let deletion = EmailDeletion {
             batch_id: scheduled.batch_id,
             undo_until: scheduled
                 .due_at
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             permanent: scheduled.permanent,
             skipped_ids: scheduled.skipped_ids,
-        })
+        };
+        Ok((scheduled.account_ids, deletion))
+    }
+
+    /// Tool-layer Trash helper (`mail_trash`): schedules moving visible
+    /// non-Trash messages into each account's Trash with a caller-specific
+    /// delay (60s for MCP so `mail_undo` has a generous recovery window) and
+    /// emits `MailStateChanged` so UI lists and unread counts update at once.
+    pub(crate) fn delete_emails_for_tool(
+        &self,
+        email_ids: &[String],
+        delay: chrono::Duration,
+        source: crate::MailChangeSource,
+    ) -> Result<EmailDeletion, AppError> {
+        let (account_ids, deletion) =
+            self.schedule_delete_emails_with_delay(email_ids, false, false, delay)?;
+        let trashed_count = email_ids
+            .iter()
+            .filter(|id| !deletion.skipped_ids.contains(id))
+            .count();
+        let changed_count = u32::try_from(trashed_count).unwrap_or(u32::MAX);
+        if changed_count > 0 {
+            let trashed_ids: Vec<String> = email_ids
+                .iter()
+                .filter(|id| !deletion.skipped_ids.contains(id))
+                .take(500)
+                .cloned()
+                .collect();
+            self.events
+                .emit(&CoreEvent::MailStateChanged(crate::MailStateChanged {
+                    account_ids,
+                    email_ids: trashed_ids,
+                    source,
+                    kind: crate::MailStateChangeKind::Flags,
+                    changed_count,
+                    undo_token: None,
+                }));
+        }
+        Ok(deletion)
     }
 
     /// Moves emails to another folder of the same account. They show in the
@@ -2990,6 +3044,34 @@ impl MailxCore {
         Ok(())
     }
 
+    /// Tool-layer move undo (`mail_undo`): checks account scope inside the
+    /// storage transaction, cancels the queued move batch, wakes sync, emits
+    /// `MailStateChanged`, and returns `(account_id, restored_email_ids)`.
+    pub(crate) fn undo_move_for_tool(
+        &self,
+        batch_id: &str,
+        scope: &crate::tools::AccountScope,
+        source: crate::MailChangeSource,
+    ) -> Result<(String, Vec<String>), AppError> {
+        let (account_id, restored_ids) = self
+            .accounts()?
+            .cancel_move_for_accounts(batch_id, |aid| scope.permits(aid))?;
+        self.sync.changes_waiting(&account_id);
+        let changed_count = u32::try_from(restored_ids.len()).unwrap_or(u32::MAX);
+        if changed_count > 0 {
+            self.events
+                .emit(&CoreEvent::MailStateChanged(crate::MailStateChanged {
+                    account_ids: vec![account_id.clone()],
+                    email_ids: restored_ids.iter().take(500).cloned().collect(),
+                    source,
+                    kind: crate::MailStateChangeKind::Flags,
+                    changed_count,
+                    undo_token: None,
+                }));
+        }
+        Ok((account_id, restored_ids))
+    }
+
     /// Copies complete messages into a local folder. A body that is not cached
     /// is downloaded whole first, so the copy keeps the original MIME with all
     /// its attachments and inline images. With `delete_original`, the originals
@@ -3051,6 +3133,40 @@ impl MailxCore {
             self.sync.changes_waiting(account_id);
         }
         Ok(())
+    }
+
+    /// Tool-layer trash undo (`mail_undo`): checks account scope inside the
+    /// storage transaction, cancels the queued deletion batch, wakes sync,
+    /// emits `MailStateChanged`, and returns `(account_ids, restored_email_ids)`.
+    pub(crate) fn undo_delete_for_tool(
+        &self,
+        batch_id: &str,
+        scope: &crate::tools::AccountScope,
+        source: crate::MailChangeSource,
+    ) -> Result<(Vec<String>, Vec<String>), AppError> {
+        let (account_ids, restored_ids) = self
+            .accounts()?
+            .cancel_deletion_for_accounts(batch_id, |aid| scope.permits(aid))?;
+        for account_id in &account_ids {
+            if self.is_pop3(account_id) {
+                self.pop3.start(account_id);
+            } else {
+                self.sync.changes_waiting(account_id);
+            }
+        }
+        let changed_count = u32::try_from(restored_ids.len()).unwrap_or(u32::MAX);
+        if changed_count > 0 {
+            self.events
+                .emit(&CoreEvent::MailStateChanged(crate::MailStateChanged {
+                    account_ids: account_ids.clone(),
+                    email_ids: restored_ids.iter().take(500).cloned().collect(),
+                    source,
+                    kind: crate::MailStateChangeKind::Flags,
+                    changed_count,
+                    undo_token: None,
+                }));
+        }
+        Ok((account_ids, restored_ids))
     }
 
     /// Creates a blank or pre-filled draft. `default_account_id` is the

@@ -195,6 +195,18 @@ struct ReadHtmlArgs {
     read_html: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MaxConnectionsArgs {
+    max_connections: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExcludedAccountsArgs {
+    excluded_accounts: Vec<String>,
+}
+
 async fn update_mcp_tools(
     session: crate::body_server::BodySession<'_>,
     runtime: &Arc<InstanceRuntime>,
@@ -552,7 +564,11 @@ pub(crate) async fn dispatch(
         // --- Remote MCP Status & Toggle ---
         "mcp_get_status" => {
             let _: EmptyArgs = parse_args(payload)?;
-            Ok(crate::mcp_http::status(runtime, state.settings().values.remote_mcp.enabled()))
+            Ok(crate::mcp_http::status(
+                runtime,
+                &state.mcp_sessions,
+                state.settings().values.remote_mcp.enabled(),
+            ))
         }
         "mcp_set_enabled" => {
             let args: EnabledArgs = parse_args(payload)?;
@@ -565,6 +581,28 @@ pub(crate) async fn dispatch(
         "mcp_set_read_html" => {
             let args: ReadHtmlArgs = parse_args(payload)?;
             return update_mcp_tools(body_session, runtime, ToolSetting::ReadHtml(args.read_html)).await;
+        }
+        "mcp_set_max_connections" => {
+            let args: MaxConnectionsArgs = parse_args(payload)?;
+            return update_mcp_tools(
+                body_session,
+                runtime,
+                ToolSetting::MaxConnections(args.max_connections),
+            )
+            .await;
+        }
+        "mcp_set_excluded_accounts" => {
+            let args: ExcludedAccountsArgs = parse_args(payload)?;
+            return update_mcp_tools(
+                body_session,
+                runtime,
+                ToolSetting::ExcludedAccounts(args.excluded_accounts),
+            )
+            .await;
+        }
+        "mcp_get_activity" => {
+            let _: EmptyArgs = parse_args(payload)?;
+            to_json(runtime.mcp_activity.snapshot())
         }
         "mcp_client_config" => {
             let endpoint = state.mcp_resource();

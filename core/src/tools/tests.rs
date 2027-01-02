@@ -206,6 +206,7 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
         ];
         if audience == Audience::Mcp {
             expected.insert(17, "mail_trash");
+            expected.insert(18, "mail_undo");
             expected.push("show_in_app");
         }
         expected.extend(["mail_conversation", "mail_contacts", "contacts_search"]);
@@ -5830,4 +5831,232 @@ async fn agent_draft_inputs_cannot_forge_saved_source_signatures() {
         "{}",
         after_tamper.body_html
     );
+}
+
+#[tokio::test]
+async fn mcp_undo_restores_60s_move_and_trash_batches_and_enforces_principal_and_account_scope() {
+    let f = fx_real(3);
+    file_into_trash_and_junk(&f);
+    let folders = f.call(&mcp(), "mail_folders", json!({})).unwrap();
+    let folder_id = |role: &str| {
+        folders["folders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|folder| folder["role"] == role)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let inbox = folder_id("inbox");
+    let archive = folder_id("junk");
+    f.db.execute(
+        "UPDATE folders SET role = 'archive' WHERE id = ?1",
+        [&archive],
+    )
+    .unwrap();
+
+    // 1. Built-in agent cannot invoke MCP-only mail_undo.
+    assert_eq!(
+        code(f.call(&agent(), "mail_undo", json!({ "batchId": "anything" }))),
+        ToolErrorCode::UnknownTool
+    );
+
+    // 2. MCP mail_move queues a 60s undoable batch; mail_undo restores it and reports emailIds.
+    let moved = f
+        .call(
+            &mcp(),
+            "mail_move",
+            json!({
+                "emailIds": [&f.emails[0]],
+                "accountId": f.account,
+                "sourceFolderId": inbox,
+                "targetFolderId": archive
+            }),
+        )
+        .unwrap();
+    assert_eq!(moved["undoable"], true);
+    let move_batch = moved["batchId"].as_str().unwrap().to_owned();
+    let move_due: String =
+        f.db.query_row(
+            "SELECT due_at FROM message_moves WHERE batch_id = ?1",
+            [&move_batch],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let move_due_ts = chrono::DateTime::parse_from_rfc3339(&move_due).unwrap();
+    let delta_secs = (move_due_ts.with_timezone(&chrono::Utc) - chrono::Utc::now()).num_seconds();
+    assert!(
+        (40..=70).contains(&delta_secs),
+        "expected ~60s undo window for MCP mail_move, got {delta_secs}s"
+    );
+
+    // Out-of-scope account cannot undo the batch and does not consume it.
+    let empty_scope = with_grant(
+        mcp(),
+        Grant::mcp_default().with_accounts(AccountScope::Only(vec![])),
+    );
+    assert_eq!(
+        code(f.call(&empty_scope, "mail_undo", json!({ "batchId": move_batch }))),
+        ToolErrorCode::NotFound
+    );
+
+    // A different MCP session (`connection_id`) cannot undo this session's batch and does not consume it.
+    let other_session = RequestContext::new(
+        Principal::LocalMcp {
+            connection_id: "conn-2".into(),
+            client_name: Some("Other Client".into()),
+        },
+        Grant::mcp_default(),
+        "req-mcp-2",
+    );
+    assert_eq!(
+        code(f.call(
+            &other_session,
+            "mail_undo",
+            json!({ "batchId": move_batch })
+        )),
+        ToolErrorCode::NotFound
+    );
+
+    let undone_move = f
+        .call(&mcp(), "mail_undo", json!({ "batchId": move_batch }))
+        .unwrap();
+    assert_eq!(undone_move["undone"], true);
+    assert_eq!(undone_move["kind"], "move");
+    assert_eq!(undone_move["emailIds"], json!([f.emails[0]]));
+    assert_eq!(
+        code(f.call(&mcp(), "mail_undo", json!({ "batchId": move_batch }))),
+        ToolErrorCode::NotFound
+    );
+
+    // 3. MCP mail_trash queues a 60s undoable batch; mail_undo restores it.
+    let trash_ctx = with_grant(mcp(), Grant::mcp_for(true));
+    let trashed = f
+        .call(
+            &trash_ctx,
+            "mail_trash",
+            json!({ "emailIds": [&f.emails[0]] }),
+        )
+        .unwrap();
+    let trash_batch = trashed["batchId"].as_str().unwrap().to_owned();
+    let trash_due: String =
+        f.db.query_row(
+            "SELECT due_at FROM message_deletions WHERE batch_id = ?1",
+            [&trash_batch],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let trash_due_ts = chrono::DateTime::parse_from_rfc3339(&trash_due).unwrap();
+    let trash_delta = (trash_due_ts.with_timezone(&chrono::Utc) - chrono::Utc::now()).num_seconds();
+    assert!(
+        (40..=70).contains(&trash_delta),
+        "expected ~60s undo window for MCP mail_trash, got {trash_delta}s"
+    );
+
+    let undone_trash = f
+        .call(&trash_ctx, "mail_undo", json!({ "batchId": trash_batch }))
+        .unwrap();
+    assert_eq!(undone_trash["undone"], true);
+    assert_eq!(undone_trash["kind"], "trash");
+    assert_eq!(undone_trash["emailIds"], json!([f.emails[0]]));
+
+    // 4. Non-MCP batches (UI delete_emails and BuiltinAgent mail_move) cannot be undone via MCP mail_undo.
+    let ui_del = f.core.delete_emails(&[f.emails[0].clone()], false).unwrap();
+    assert_eq!(
+        code(f.call(
+            &trash_ctx,
+            "mail_undo",
+            json!({ "batchId": ui_del.batch_id })
+        )),
+        ToolErrorCode::NotFound
+    );
+    f.core.undo_delete(&ui_del.batch_id).unwrap();
+
+    let agent_move = f
+        .call(
+            &agent(),
+            "mail_move",
+            json!({
+                "emailIds": [&f.emails[0]],
+                "accountId": f.account,
+                "sourceFolderId": inbox,
+                "targetFolderId": archive
+            }),
+        )
+        .unwrap();
+    let agent_batch = agent_move["batchId"].as_str().unwrap().to_owned();
+    assert_eq!(
+        code(f.call(&mcp(), "mail_undo", json!({ "batchId": agent_batch }))),
+        ToolErrorCode::NotFound
+    );
+    f.core.undo_move(&agent_batch).unwrap();
+
+    // 5. Started/expired MCP trash batch returns Conflict with Trash recovery guidance.
+    let started_trash = f
+        .call(
+            &trash_ctx,
+            "mail_trash",
+            json!({ "emailIds": [&f.emails[0]] }),
+        )
+        .unwrap();
+    let started_batch = started_trash["batchId"].as_str().unwrap().to_owned();
+    f.db.execute(
+        "UPDATE message_deletions SET started = 1 WHERE batch_id = ?1",
+        [&started_batch],
+    )
+    .unwrap();
+    let conflict = f
+        .call(&trash_ctx, "mail_undo", json!({ "batchId": started_batch }))
+        .unwrap_err();
+    assert_eq!(conflict.code, ToolErrorCode::Conflict);
+    assert!(
+        conflict.message.contains("folderRole:\"trash\""),
+        "expected Trash recovery guidance in error message: {}",
+        conflict.message
+    );
+    f.db.execute(
+        "DELETE FROM message_deletions WHERE batch_id = ?1",
+        [&started_batch],
+    )
+    .unwrap();
+
+    // 6. Clearing MCP undo batches (on MCP disable) invalidates in-memory undo tracking.
+    let cleared_move = f
+        .call(
+            &mcp(),
+            "mail_move",
+            json!({
+                "emailIds": [&f.emails[0]],
+                "accountId": f.account,
+                "sourceFolderId": inbox,
+                "targetFolderId": archive
+            }),
+        )
+        .unwrap();
+    let cleared_batch = cleared_move["batchId"].as_str().unwrap().to_owned();
+    f.tools.clear_mcp_undo_batches();
+    assert_eq!(
+        code(f.call(&mcp(), "mail_undo", json!({ "batchId": cleared_batch }))),
+        ToolErrorCode::NotFound
+    );
+    f.core.undo_move(&cleared_batch).unwrap();
+
+    // 7. resolve_mcp_account_scope filters excluded accounts across accounts_list, mail_search, mail_read.
+    let second = f.add_account();
+    let scope = resolve_mcp_account_scope(&f.core, std::slice::from_ref(&f.account));
+    assert_eq!(scope, AccountScope::Only(vec![second.clone()]));
+    let scoped = with_grant(mcp(), Grant::mcp_default().with_accounts(scope));
+    let listed = f.call(&scoped, "accounts_list", json!({})).unwrap();
+    let listed_ids: Vec<_> = listed["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed_ids, vec![second.as_str()]);
+    let hits = f.call(&scoped, "mail_search", json!({})).unwrap();
+    assert_eq!(hits["emails"], json!([]));
+    assert_eq!(code(f.read(&scoped, 0, json!({}))), ToolErrorCode::NotFound);
 }
