@@ -7,7 +7,11 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use mailx_core::{AppError, ErrorCode, OutboxState, SettingsSnapshot, UpdateSource};
+use mailx_core::updater::{UpdaterProxy, UpdaterRoute, UpdaterTargetRoute};
+use mailx_core::{
+    AppError, DefaultNetworkRoute, E2eeSyncChanged, ErrorCode, OutboxState, SettingsSnapshot,
+    UpdateSource,
+};
 use serde::Deserialize;
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
@@ -19,8 +23,9 @@ use crate::window_chrome::MAIN_WINDOW;
 
 mod cache;
 mod policy;
+mod socks_bridge;
 
-use cache::{Cache, InstallRecovery};
+use cache::{Cache, CachedPackage, InstallRecovery};
 #[cfg(test)]
 use policy::next_wait;
 use policy::{
@@ -29,6 +34,7 @@ use policy::{
     cap_notes, check_endpoints, download_candidates, is_newer, progress_due,
     same_release_asset_url,
 };
+use socks_bridge::SocksBridge;
 
 pub(crate) const STATE_EVENT: &str = "mailx://updater-state";
 
@@ -36,6 +42,12 @@ pub(crate) const STATE_EVENT: &str = "mailx://updater-state";
 pub(crate) enum Refusal {
     NothingReady,
     Sending,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RouteChangePlan {
+    restart_download: Option<bool>,
+    notify_scheduler: bool,
 }
 
 #[derive(Default)]
@@ -46,6 +58,8 @@ struct Inner {
     cache: Option<Cache>,
     download: Option<JoinHandle<()>>,
     check_cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    check_manual: bool,
+    pre_check_state: Option<UpdateState>,
     generation: u64,
     checking: bool,
     pending_manual: bool,
@@ -55,6 +69,8 @@ struct Inner {
     scheduler_started: bool,
     settings_revision: Option<u64>,
     source: UpdateSource,
+    network_route_setting: Option<DefaultNetworkRoute>,
+    resolved_route: Option<UpdaterRoute>,
     recheck_requested: bool,
     install_failure: Option<String>,
     installed_update_version: Option<String>,
@@ -115,6 +131,8 @@ impl Inner {
             self.automatic.reset_attempts();
             if let Some(failed_version) = self.install_failure.clone() {
                 let details = self.update.as_ref().map(release_details);
+                self.check_manual = false;
+                self.pre_check_state = None;
                 self.state = Some(UpdateState::Failed {
                     stage: FailureStage::Install,
                     version: Some(failed_version),
@@ -122,6 +140,10 @@ impl Inner {
                 });
             } else {
                 self.update = None;
+                self.pre_check_state = was_checking.then_some(UpdateState::Idle);
+                if !was_checking {
+                    self.check_manual = false;
+                }
                 self.state = Some(if was_checking {
                     UpdateState::Checking
                 } else {
@@ -131,6 +153,309 @@ impl Inner {
                 if let Some(schedule) = &mut self.schedule {
                     schedule.check_now(now);
                 }
+            }
+        }
+        true
+    }
+
+    fn apply_updater_route(&mut self, route: UpdaterRoute, now: Instant) -> RouteChangePlan {
+        let Some(current) = self.resolved_route.as_ref() else {
+            self.resolved_route = Some(route);
+            return RouteChangePlan {
+                restart_download: None,
+                notify_scheduler: false,
+            };
+        };
+        if current == &route {
+            return RouteChangePlan {
+                restart_download: None,
+                notify_scheduler: false,
+            };
+        }
+        let was_blocked = current.is_blocked();
+        let now_usable = !route.is_blocked();
+        self.resolved_route = Some(route);
+        if self.state().may_restart() {
+            return RouteChangePlan {
+                restart_download: None,
+                notify_scheduler: false,
+            };
+        }
+        self.automatic.reset_attempts();
+        if self.state().may_cancel() {
+            let was_manual = self.download_manual;
+            self.cancel_download(false);
+            let restart_download = (was_manual || self.automatic.enabled).then_some(was_manual);
+            return RouteChangePlan {
+                restart_download,
+                notify_scheduler: true,
+            };
+        }
+        if self.checking || matches!(self.state(), UpdateState::Checking) {
+            if let Some(cancel) = self.check_cancel.take() {
+                let _ = cancel.send(());
+            }
+            self.generation += 1;
+            self.checking = false;
+            self.recheck_requested = true;
+            if let Some(schedule) = &mut self.schedule {
+                schedule.check_now(now);
+            }
+            return RouteChangePlan {
+                restart_download: None,
+                notify_scheduler: true,
+            };
+        }
+        if was_blocked
+            && now_usable
+            && self.download_manual
+            && matches!(
+                self.state(),
+                UpdateState::Failed {
+                    stage: FailureStage::Download,
+                    ..
+                }
+            )
+        {
+            return RouteChangePlan {
+                restart_download: Some(true),
+                notify_scheduler: true,
+            };
+        }
+        if matches!(
+            self.state(),
+            UpdateState::Failed {
+                stage: FailureStage::Check,
+                ..
+            }
+        ) {
+            self.recheck_requested = true;
+            if let Some(schedule) = &mut self.schedule {
+                schedule.check_now(now);
+            }
+        }
+        RouteChangePlan {
+            restart_download: None,
+            notify_scheduler: true,
+        }
+    }
+
+    fn can_begin_check(&self) -> bool {
+        !self.checking
+            && (self.state().may_check() || matches!(self.state(), UpdateState::Checking))
+    }
+
+    fn schedule_is_due(&self, now: Instant) -> bool {
+        self.schedule
+            .as_ref()
+            .is_some_and(|schedule| now >= schedule.next_at())
+    }
+
+    fn prepare_check_attempt(&mut self, manual: bool, quitting: bool) -> bool {
+        if quitting {
+            self.recheck_requested = false;
+            if !self.checking && matches!(self.state(), UpdateState::Checking) {
+                self.check_manual = false;
+                self.state = Some(self.pre_check_state.take().unwrap_or(UpdateState::Idle));
+            }
+            return false;
+        }
+        if self.checking {
+            if manual && !self.state().may_restart() {
+                self.check_manual = true;
+                self.state = Some(UpdateState::Checking);
+            }
+            return false;
+        }
+        if !self.can_begin_check() {
+            // A concurrent transition moved into a non-checkable state such as
+            // Downloading; drop the stale recheck flag so the scheduler stays idle.
+            self.recheck_requested = false;
+            return false;
+        }
+        if manual && self.state().may_restart() {
+            self.recheck_requested = false;
+            return false;
+        }
+        true
+    }
+
+    fn begin_check(
+        &mut self,
+        manual: bool,
+        only_if_needed: bool,
+        now: Instant,
+    ) -> Option<(u64, UpdateSource, tokio::sync::oneshot::Receiver<()>)> {
+        if self.checking {
+            if manual && !self.state().may_restart() {
+                self.check_manual = true;
+                self.state = Some(UpdateState::Checking);
+            }
+            return None;
+        }
+        if !self.can_begin_check() {
+            self.recheck_requested = false;
+            return None;
+        }
+        // A manual check of a prepared update opens its details immediately.
+        if manual && self.state().may_restart() {
+            self.recheck_requested = false;
+            return None;
+        }
+        if only_if_needed && !manual && !self.recheck_requested && !self.schedule_is_due(now) {
+            return None;
+        }
+        let effective_manual = manual || self.check_manual;
+        self.check_manual = effective_manual;
+        let previous = match &self.pre_check_state {
+            Some(saved) => saved.clone(),
+            None => {
+                let current_state = self.state();
+                let prev = if matches!(current_state, UpdateState::Checking) {
+                    UpdateState::Idle
+                } else {
+                    current_state
+                };
+                self.pre_check_state = Some(prev.clone());
+                prev
+            }
+        };
+        self.checking = true;
+        self.recheck_requested = false;
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+        self.check_cancel = Some(cancel_tx);
+        if effective_manual
+            || matches!(
+                previous,
+                UpdateState::Idle
+                    | UpdateState::Failed {
+                        stage: FailureStage::Check,
+                        ..
+                    }
+            )
+        {
+            self.state = Some(UpdateState::Checking);
+        }
+        Some((self.generation, self.source, cancel_rx))
+    }
+
+    fn finish_check(
+        &mut self,
+        generation: u64,
+        manual: bool,
+        checked: Result<Option<Update>, ()>,
+        cached: Option<CachedPackage>,
+        abort_for_quit: bool,
+        now: Instant,
+    ) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        let effective_manual = std::mem::take(&mut self.check_manual) || manual;
+        let previous = self.pre_check_state.take().unwrap_or(UpdateState::Idle);
+        self.checking = false;
+        self.check_cancel = None;
+        if self.restart_after_install || abort_for_quit {
+            if matches!(self.state(), UpdateState::Checking) {
+                self.state = Some(previous);
+            }
+            return true;
+        }
+        if let Some(schedule) = &mut self.schedule {
+            schedule.record_check(now, effective_manual, checked.is_ok());
+        }
+        match checked {
+            Ok(Some(mut update)) if is_newer(&update.current_version, &update.version) => {
+                update.timeout = Some(DOWNLOAD_TIMEOUT);
+                let same = self
+                    .update
+                    .as_ref()
+                    .is_some_and(|old| same_update(old, &update));
+                let install_failed =
+                    self.install_failure.as_deref() == Some(update.version.as_str());
+                if !same {
+                    self.generation += 1;
+                    self.automatic.reset_attempts();
+                    self.package = None;
+                    self.download_manual = false;
+                    self.install_on_quit = false;
+                }
+                let details = release_details(&update);
+                self.state = Some(if install_failed {
+                    UpdateState::Failed {
+                        stage: FailureStage::Install,
+                        version: Some(update.version.clone()),
+                        details: Some(details),
+                    }
+                } else if same && self.package.is_some() && previous.may_restart() {
+                    previous
+                } else if self.automatic.is_paused(&update.version) {
+                    UpdateState::Available {
+                        version: update.version.clone(),
+                        details,
+                    }
+                } else if let Some(cached) = cached {
+                    self.package = Some(Arc::new(cached.bytes));
+                    self.download_manual = cached.manual;
+                    self.install_on_quit = cached.manual || self.automatic.enabled;
+                    UpdateState::Ready {
+                        version: update.version.clone(),
+                        details,
+                    }
+                } else if same
+                    && matches!(
+                        previous,
+                        UpdateState::Failed {
+                            stage: FailureStage::Download,
+                            ..
+                        }
+                    )
+                {
+                    previous
+                } else {
+                    UpdateState::Available {
+                        version: update.version.clone(),
+                        details,
+                    }
+                });
+                self.update = Some(update);
+            }
+            Ok(_) => {
+                // A withdrawn release must not remain armed for quit-time install.
+                self.generation += 1;
+                self.update = None;
+                self.pending_manual = false;
+                self.install_failure = None;
+                self.package = None;
+                self.install_on_quit = false;
+                self.automatic.reset_attempts();
+                self.state = Some(UpdateState::Idle);
+                if let Some(cache) = &self.cache {
+                    let _ = cache.clear();
+                }
+            }
+            Err(()) => {
+                let explicit = effective_manual || self.pending_manual;
+                self.pending_manual = false;
+                self.state = Some(if explicit {
+                    self.install_on_quit = false;
+                    UpdateState::Failed {
+                        stage: FailureStage::Check,
+                        version: None,
+                        details: None,
+                    }
+                } else if matches!(
+                    previous,
+                    UpdateState::Idle
+                        | UpdateState::Failed {
+                            stage: FailureStage::Check,
+                            ..
+                        }
+                ) {
+                    UpdateState::Idle
+                } else {
+                    previous
+                });
             }
         }
         true
@@ -179,6 +504,7 @@ impl Inner {
             self.pending_manual = false;
         }
         self.generation += 1;
+        self.recheck_requested = false;
         self.download_manual = manual;
         self.install_on_quit = false;
         self.state = Some(UpdateState::Downloading {
@@ -257,18 +583,114 @@ impl Inner {
     }
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct UpdaterState(
-    Arc<Mutex<Inner>>,
-    Arc<tokio::sync::Notify>,
-    Arc<tokio::sync::OnceCell<()>>,
-);
+#[derive(Default)]
+struct RouteSlotInner {
+    route: UpdaterRoute,
+    socks_bridges: Vec<(UpdaterProxy, Arc<SocksBridge>)>,
+}
 
-impl UpdaterState {
-    fn lock(&self) -> MutexGuard<'_, Inner> {
+/// Shared dynamic route holder read by `configure_client` on every check and
+/// cached `Update::download` attempt. Owns one loopback SOCKS5 bridge per
+/// distinct SOCKS5 endpoint in the active route and prunes dead or superseded
+/// bridges automatically.
+#[derive(Clone, Default)]
+pub(crate) struct UpdaterRouteSlot(Arc<Mutex<RouteSlotInner>>);
+
+impl UpdaterRouteSlot {
+    #[cfg(test)]
+    pub(crate) fn new(route: UpdaterRoute) -> Self {
+        Self(Arc::new(Mutex::new(RouteSlotInner {
+            route,
+            socks_bridges: Vec::new(),
+        })))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, RouteSlotInner> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn set(&self, route: UpdaterRoute) {
+        let mut inner = self.lock();
+        if inner.route != route {
+            inner.route = route;
+            inner.socks_bridges.clear();
+        }
+    }
+
+    fn snapshot_with_bridges(&self) -> (UpdaterRoute, Vec<(UpdaterProxy, reqwest::Url)>) {
+        let mut inner = self.lock();
+        let route = inner.route.clone();
+        let needed_socks = match &route {
+            UpdaterRoute::Custom(proxy) if proxy.kind == mailx_core::ProxyKind::Socks5 => {
+                if proxy.to_proxy_uri_string().is_some() {
+                    vec![proxy.clone()]
+                } else {
+                    Vec::new()
+                }
+            }
+            UpdaterRoute::System(snapshot) => snapshot.socks_proxies(),
+            _ => Vec::new(),
+        };
+        inner
+            .socks_bridges
+            .retain(|(proxy, bridge)| bridge.is_alive() && needed_socks.contains(proxy));
+        let mut bridge_urls = Vec::with_capacity(needed_socks.len());
+        for proxy in needed_socks {
+            if let Some((_, bridge)) = inner
+                .socks_bridges
+                .iter()
+                .find(|(cached_proxy, _)| cached_proxy == &proxy)
+            {
+                bridge_urls.push((proxy, bridge.proxy_url().clone()));
+                continue;
+            }
+            if let Some(bridge) = SocksBridge::spawn(&proxy) {
+                let url = bridge.proxy_url().clone();
+                inner.socks_bridges.push((proxy.clone(), bridge));
+                bridge_urls.push((proxy, url));
+            }
+        }
+        (route, bridge_urls)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_bridge_port(&self) -> Option<u16> {
+        self.lock()
+            .socks_bridges
+            .iter()
+            .find(|(_, bridge)| bridge.is_alive())
+            .map(|(_, bridge)| bridge.local_port())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stop_bridges_for_test(&self) {
+        for (_, bridge) in &self.lock().socks_bridges {
+            bridge.stop_for_test();
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct UpdaterState {
+    inner: Arc<Mutex<Inner>>,
+    notify: Arc<tokio::sync::Notify>,
+    check_done: Arc<tokio::sync::Notify>,
+    initialized: Arc<tokio::sync::OnceCell<()>>,
+    route_slot: UpdaterRouteSlot,
+    route_refresh: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl UpdaterState {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn set_route(&self, route: UpdaterRoute) {
+        self.route_slot.set(route);
     }
 
     pub(crate) fn snapshot(&self) -> UpdateState {
@@ -278,6 +700,22 @@ impl UpdaterState {
     fn report(&self, app: &AppHandle) -> Snapshot {
         snapshot(app, &self.lock())
     }
+}
+
+struct CheckDoneGuard<'a>(&'a tokio::sync::Notify);
+
+impl Drop for CheckDoneGuard<'_> {
+    fn drop(&mut self) {
+        self.0.notify_waiters();
+    }
+}
+
+fn snapshot_is_stale(current_revision: Option<u64>, snapshot_revision: u64) -> bool {
+    current_revision.is_some_and(|current| current > snapshot_revision)
+}
+
+pub(crate) fn should_refresh_on_e2ee_sync(changed: &E2eeSyncChanged) -> bool {
+    changed.applied_records > 0 || changed.settings_revision.is_some()
 }
 
 fn can_install(app: &AppHandle) -> bool {
@@ -328,21 +766,94 @@ pub(crate) fn settings_changed(app: &AppHandle, settings: &SettingsSnapshot) {
     let Some(state) = app.try_state::<UpdaterState>() else {
         return;
     };
-    if !state.lock().apply_settings(
-        settings.revision,
-        settings.settings.general.auto_update,
-        settings.settings.general.update_source,
-        Instant::now(),
-    ) {
+    let (general_changed, route_changed) = {
+        let mut inner = state.lock();
+        let previous_route = inner.network_route_setting.clone();
+        let general_changed = inner.apply_settings(
+            settings.revision,
+            settings.settings.general.auto_update,
+            settings.settings.general.update_source,
+            Instant::now(),
+        );
+        let route_changed = previous_route
+            .as_ref()
+            .is_none_or(|current| general_changed && current != &settings.settings.network.route);
+        if general_changed || previous_route.is_none() {
+            inner.network_route_setting = Some(settings.settings.network.route.clone());
+        }
+        (general_changed, route_changed)
+    };
+    if general_changed {
+        emit(app, &state);
+        state.notify.notify_one();
+    }
+    if route_changed {
+        refresh_route_in_background(app);
+    }
+}
+
+async fn load_monotonic_settings_and_route(
+    app: &AppHandle,
+    state: &UpdaterState,
+) -> Result<(SettingsSnapshot, UpdaterRoute), ()> {
+    for _ in 0..3 {
+        let (snapshot, route) = app
+            .state::<DesktopState>()
+            .updater_settings_and_route()
+            .await
+            .map_err(|_| ())?;
+        let current_revision = state.lock().settings_revision;
+        if !snapshot_is_stale(current_revision, snapshot.revision) {
+            return Ok((snapshot, route));
+        }
+    }
+    Err(())
+}
+
+/// Refreshes the resolved global proxy route (including `SecretStore`
+/// credentials and OS static proxy detection) in the background and aborts any
+/// active non-ready transfer on the superseded route.
+pub(crate) fn refresh_route_in_background(app: &AppHandle) {
+    if app.try_state::<UpdaterState>().is_none() {
         return;
     }
-    emit(app, &state);
-    state.1.notify_one();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Some(state) = app.try_state::<UpdaterState>() else {
+            return;
+        };
+        let _guard = state.route_refresh.lock().await;
+        let Ok((snapshot, route)) = load_monotonic_settings_and_route(&app, &state).await else {
+            return;
+        };
+        state.set_route(route.clone());
+        let (general_changed, plan) = {
+            let mut inner = state.lock();
+            let general_changed = inner.apply_settings(
+                snapshot.revision,
+                snapshot.settings.general.auto_update,
+                snapshot.settings.general.update_source,
+                Instant::now(),
+            );
+            if general_changed || inner.network_route_setting.is_none() {
+                inner.network_route_setting = Some(snapshot.settings.network.route.clone());
+            }
+            let plan = inner.apply_updater_route(route, Instant::now());
+            (general_changed, plan)
+        };
+        if let Some(manual) = plan.restart_download {
+            start_download(&app, &state, manual);
+        }
+        if general_changed || plan.notify_scheduler {
+            emit(&app, &state);
+            state.notify.notify_one();
+        }
+    });
 }
 
 async fn initialize(app: &AppHandle, state: &UpdaterState) {
     state
-        .2
+        .initialized
         .get_or_init(|| async {
             let cache = state.lock().cache.clone();
             let current = app.package_info().version.to_string();
@@ -381,14 +892,167 @@ async fn initialize(app: &AppHandle, state: &UpdaterState) {
         .await;
 }
 
-async fn refresh_settings(app: &AppHandle) {
-    if let Ok(settings) = app
-        .state::<DesktopState>()
-        .settings(|store| store.get())
-        .await
-    {
-        settings_changed(app, &settings);
+async fn sync_settings_and_route_for_transfer(
+    app: &AppHandle,
+    state: &UpdaterState,
+    for_download_generation: Option<u64>,
+) -> UpdaterRoute {
+    let _guard = state.route_refresh.lock().await;
+    match load_monotonic_settings_and_route(app, state).await {
+        Ok((snapshot, route)) => {
+            let (general_changed, plan, effective_route) = {
+                let mut inner = state.lock();
+                if let Some(generation) = for_download_generation
+                    && inner.generation != generation
+                {
+                    return inner.resolved_route.clone().unwrap_or(route);
+                }
+                state.set_route(route.clone());
+                let general_changed = inner.apply_settings(
+                    snapshot.revision,
+                    snapshot.settings.general.auto_update,
+                    snapshot.settings.general.update_source,
+                    Instant::now(),
+                );
+                if general_changed || inner.network_route_setting.is_none() {
+                    inner.network_route_setting = Some(snapshot.settings.network.route.clone());
+                }
+                let plan = if for_download_generation.is_some() {
+                    inner.resolved_route = Some(route.clone());
+                    RouteChangePlan {
+                        restart_download: None,
+                        notify_scheduler: false,
+                    }
+                } else {
+                    inner.apply_updater_route(route.clone(), Instant::now())
+                };
+                (general_changed, plan, route)
+            };
+            if let Some(manual) = plan.restart_download {
+                start_download(app, state, manual);
+            }
+            if general_changed || plan.notify_scheduler {
+                emit(app, state);
+                state.notify.notify_one();
+            }
+            effective_route
+        }
+        Err(()) => {
+            let blocked = UpdaterRoute::Blocked;
+            let plan = {
+                let mut inner = state.lock();
+                if let Some(generation) = for_download_generation
+                    && inner.generation != generation
+                {
+                    return inner.resolved_route.clone().unwrap_or(blocked);
+                }
+                state.set_route(blocked.clone());
+                if for_download_generation.is_some() {
+                    inner.resolved_route = Some(blocked.clone());
+                    RouteChangePlan {
+                        restart_download: None,
+                        notify_scheduler: false,
+                    }
+                } else {
+                    inner.apply_updater_route(blocked.clone(), Instant::now())
+                }
+            };
+            if let Some(manual) = plan.restart_download {
+                start_download(app, state, manual);
+            }
+            if plan.notify_scheduler {
+                emit(app, state);
+                state.notify.notify_one();
+            }
+            blocked
+        }
     }
+}
+
+fn fail_closed_proxy_url() -> reqwest::Url {
+    // Port 0 fails immediately inside the OS socket layer without routing to
+    // any loopback service (unlike `0.0.0.0:1`, which hits `127.0.0.1:1` on Unix).
+    reqwest::Url::parse("http://127.0.0.1:0").expect("valid fail-closed URL")
+}
+
+fn fail_closed_client(client: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    // An invalid header value forces `ClientBuilder::build()` to fail before
+    // opening any socket and without embedding any proxy credential text.
+    client.no_proxy().user_agent("\0")
+}
+
+// WARNING: Never debug-log `ClientBuilder`, `Client`, or `reqwest::Proxy`
+// values constructed here: they can carry proxy credentials or the local
+// `SocksBridge` authentication token.
+pub(crate) fn apply_route_to_client(
+    client: reqwest::ClientBuilder,
+    route_slot: &UpdaterRouteSlot,
+) -> reqwest::ClientBuilder {
+    let (route, bridge_urls) = route_slot.snapshot_with_bridges();
+    let find_bridge = move |proxy: &UpdaterProxy| -> Option<reqwest::Url> {
+        bridge_urls
+            .iter()
+            .find(|(cached, _)| cached == proxy)
+            .map(|(_, url)| url.clone())
+    };
+    match route {
+        UpdaterRoute::Blocked => fail_closed_client(client),
+        UpdaterRoute::Direct => client.no_proxy(),
+        UpdaterRoute::Custom(proxy) => {
+            let client = client.no_proxy();
+            if proxy.kind == mailx_core::ProxyKind::Socks5 {
+                let Some(bridge_url) = find_bridge(&proxy) else {
+                    return fail_closed_client(client);
+                };
+                return match reqwest::Proxy::all(bridge_url.as_str()) {
+                    Ok(proxy) => client.proxy(proxy),
+                    Err(_) => fail_closed_client(client),
+                };
+            }
+            let Some(uri) = proxy.to_proxy_uri_string() else {
+                return fail_closed_client(client);
+            };
+            match reqwest::Proxy::all(uri.as_str()) {
+                Ok(proxy) => client.proxy(proxy),
+                Err(_) => fail_closed_client(client),
+            }
+        }
+        UpdaterRoute::System(snapshot) => {
+            let client = client.no_proxy();
+            if snapshot.is_empty() {
+                return client;
+            }
+            let proxy = reqwest::Proxy::custom(move |url| match snapshot.resolve_for_url(url) {
+                UpdaterTargetRoute::Direct => None,
+                UpdaterTargetRoute::Proxy(proxy) if proxy.kind == mailx_core::ProxyKind::Socks5 => {
+                    Some(find_bridge(&proxy).unwrap_or_else(fail_closed_proxy_url))
+                }
+                UpdaterTargetRoute::Proxy(proxy) => proxy
+                    .to_proxy_uri_string()
+                    .and_then(|uri| reqwest::Url::parse(uri.as_str()).ok())
+                    .or_else(|| Some(fail_closed_proxy_url())),
+                UpdaterTargetRoute::Blocked => Some(fail_closed_proxy_url()),
+            });
+            client.proxy(proxy)
+        }
+    }
+}
+
+fn build_updater(
+    app: &AppHandle,
+    endpoint: tauri::Url,
+    timeout: Duration,
+    route_slot: UpdaterRouteSlot,
+) -> tauri_plugin_updater::Result<tauri_plugin_updater::Updater> {
+    // Never pass credentials via `UpdaterBuilder::proxy(...)`: upstream logs
+    // that URL with `log::debug!("using proxy {proxy}")`. Always disable
+    // upstream proxy handling and inject `reqwest::Proxy` via `configure_client`.
+    app.updater_builder()
+        .endpoints(vec![endpoint])?
+        .timeout(timeout)
+        .no_proxy()
+        .configure_client(move |client| apply_route_to_client(client, &route_slot))
+        .build()
 }
 
 fn same_update(a: &Update, b: &Update) -> bool {
@@ -397,16 +1061,16 @@ fn same_update(a: &Update, b: &Update) -> bool {
         && a.signature == b.signature
 }
 
-async fn check_with_fallback(app: &AppHandle, source: UpdateSource) -> Result<Option<Update>, ()> {
+async fn check_with_fallback(
+    app: &AppHandle,
+    source: UpdateSource,
+    route_slot: &UpdaterRouteSlot,
+) -> Result<Option<Update>, ()> {
     for endpoint in check_endpoints(source) {
         let Ok(url) = tauri::Url::parse(endpoint) else {
             continue;
         };
-        let Ok(updater) = app
-            .updater_builder()
-            .endpoints(vec![url])
-            .and_then(|builder| builder.timeout(CHECK_ATTEMPT_TIMEOUT).build())
-        else {
+        let Ok(updater) = build_updater(app, url, CHECK_ATTEMPT_TIMEOUT, route_slot.clone()) else {
             continue;
         };
         if let Ok(result) = updater.check().await {
@@ -437,191 +1101,166 @@ where
     }
 }
 
-async fn run_check(app: &AppHandle, state: &UpdaterState, manual: bool) {
-    initialize(app, state).await;
-    refresh_settings(app).await;
-    let (generation, previous, source, cancel_rx) = {
-        let mut inner = state.lock();
-        let may_start = inner.state().may_check()
-            || (inner.recheck_requested && matches!(inner.state(), UpdateState::Checking));
-        if inner.checking || !may_start || crate::compose::is_quitting(app) {
-            return;
-        }
-        // A manual check of a prepared update opens its details immediately.
-        if manual && inner.state().may_restart() {
-            return;
-        }
-        inner.checking = true;
-        inner.recheck_requested = false;
-        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
-        inner.check_cancel = Some(cancel_tx);
-        let current_state = inner.state();
-        let previous = if matches!(current_state, UpdateState::Checking) {
-            UpdateState::Idle
-        } else {
-            current_state
-        };
-        if manual
-            || matches!(
-                previous,
-                UpdateState::Idle
-                    | UpdateState::Failed {
-                        stage: FailureStage::Check,
-                        ..
-                    }
-            )
+#[allow(clippy::too_many_arguments)]
+async fn run_check_with<
+    IsQuitting,
+    SyncRoute,
+    SyncRouteFut,
+    Check,
+    CheckFut,
+    LoadCache,
+    LoadCacheFut,
+    OnFinish,
+>(
+    state: &UpdaterState,
+    manual: bool,
+    only_if_needed: bool,
+    is_quitting: IsQuitting,
+    mut sync_route: SyncRoute,
+    mut check: Check,
+    mut load_cache: LoadCache,
+    mut on_finish: OnFinish,
+) where
+    IsQuitting: Fn() -> bool,
+    SyncRoute: FnMut() -> SyncRouteFut,
+    SyncRouteFut: Future<Output = UpdaterRoute>,
+    Check: FnMut(UpdateSource) -> CheckFut,
+    CheckFut: Future<Output = Result<Option<Update>, ()>>,
+    LoadCache: FnMut(Option<Update>) -> LoadCacheFut,
+    LoadCacheFut: Future<Output = Option<CachedPackage>>,
+    OnFinish: FnMut(),
+{
+    let _done_guard = CheckDoneGuard(&state.check_done);
+    let mut current_manual = manual;
+    let mut current_only_if_needed = only_if_needed;
+    loop {
+        if !state
+            .lock()
+            .prepare_check_attempt(current_manual, is_quitting())
         {
-            inner.state = Some(UpdateState::Checking);
+            return;
         }
-        (inner.generation, previous, inner.source, cancel_rx)
-    };
-    emit(app, state);
-    let Some(checked) = (tokio::select! {
-        result = check_with_fallback(app, source) => Some(result),
-        _ = cancel_rx => None,
-    }) else {
+        let route = sync_route().await;
+        if is_quitting() {
+            state.lock().prepare_check_attempt(current_manual, true);
+            return;
+        }
+        let Some((generation, source, cancel_rx)) =
+            state
+                .lock()
+                .begin_check(current_manual, current_only_if_needed, Instant::now())
+        else {
+            return;
+        };
+        on_finish();
+        let Some(checked) = (if route.is_blocked() {
+            Some(Err(()))
+        } else {
+            tokio::select! {
+                result = check(source) => Some(result),
+                _ = cancel_rx => None,
+            }
+        }) else {
+            if is_quitting() {
+                state.lock().prepare_check_attempt(current_manual, true);
+                return;
+            }
+            let recheck = state.lock().recheck_requested;
+            if recheck {
+                current_manual = false;
+                current_only_if_needed = true;
+                continue;
+            }
+            return;
+        };
+        let cached = load_cache(checked.as_ref().ok().and_then(Clone::clone)).await;
+        let applied = state.lock().finish_check(
+            generation,
+            current_manual,
+            checked,
+            cached,
+            is_quitting(),
+            Instant::now(),
+        );
+        if !applied {
+            if is_quitting() {
+                state.lock().prepare_check_attempt(current_manual, true);
+                return;
+            }
+            let recheck = state.lock().recheck_requested;
+            if recheck {
+                current_manual = false;
+                current_only_if_needed = true;
+                continue;
+            }
+            return;
+        }
+        on_finish();
+        state.notify.notify_one();
         return;
-    };
-    let cached = if can_install(app) {
-        match &checked {
-            Ok(Some(update)) => {
+    }
+}
+
+async fn wait_for_pending_check<IsQuitting>(state: &UpdaterState, is_quitting: IsQuitting)
+where
+    IsQuitting: Fn() -> bool,
+{
+    while !is_quitting() {
+        let done = state.check_done.notified();
+        let mut done = pin!(done);
+        done.as_mut().enable();
+        let pending = {
+            let inner = state.lock();
+            inner.checking || inner.recheck_requested
+        };
+        if !pending {
+            break;
+        }
+        done.await;
+    }
+}
+
+async fn run_check(app: &AppHandle, state: &UpdaterState, manual: bool, only_if_needed: bool) {
+    initialize(app, state).await;
+    let route_slot = state.route_slot.clone();
+    run_check_with(
+        state,
+        manual,
+        only_if_needed,
+        || crate::compose::is_quitting(app),
+        || sync_settings_and_route_for_transfer(app, state, None),
+        |source| check_with_fallback(app, source, &route_slot),
+        |update| async move {
+            if can_install(app)
+                && let Some(update) = update
+            {
                 let cache = state.lock().cache.clone();
-                let update = update.clone();
-                tauri::async_runtime::spawn_blocking(move || {
+                return tauri::async_runtime::spawn_blocking(move || {
                     cache.and_then(|cache| cache.load(&update).ok().flatten())
                 })
                 .await
                 .ok()
-                .flatten()
+                .flatten();
             }
-            _ => None,
-        }
-    } else {
-        None
-    };
-    {
-        let mut inner = state.lock();
-        if inner.generation != generation {
-            return;
-        }
-        inner.checking = false;
-        inner.check_cancel = None;
-        if inner.restart_after_install || crate::compose::is_quitting(app) {
-            if matches!(inner.state(), UpdateState::Checking) {
-                inner.state = Some(previous);
+            None
+        },
+        || {
+            // Skip emitting Available just before an automatic download starts.
+            if !state.lock().checking {
+                maybe_download(app, state);
             }
-            return;
-        }
-        if let Some(schedule) = &mut inner.schedule {
-            schedule.record_check(Instant::now(), manual, checked.is_ok());
-        }
-        match checked {
-            Ok(Some(mut update)) if is_newer(&update.current_version, &update.version) => {
-                update.timeout = Some(DOWNLOAD_TIMEOUT);
-                let same = inner
-                    .update
-                    .as_ref()
-                    .is_some_and(|old| same_update(old, &update));
-                let install_failed =
-                    inner.install_failure.as_deref() == Some(update.version.as_str());
-                if !same {
-                    inner.generation += 1;
-                    inner.automatic.reset_attempts();
-                    inner.package = None;
-                    inner.download_manual = false;
-                    inner.install_on_quit = false;
-                }
-                let details = release_details(&update);
-                inner.state = Some(if install_failed {
-                    UpdateState::Failed {
-                        stage: FailureStage::Install,
-                        version: Some(update.version.clone()),
-                        details: Some(details),
-                    }
-                } else if same && inner.package.is_some() && previous.may_restart() {
-                    previous
-                } else if inner.automatic.is_paused(&update.version) {
-                    UpdateState::Available {
-                        version: update.version.clone(),
-                        details,
-                    }
-                } else if let Some(cached) = cached {
-                    inner.package = Some(Arc::new(cached.bytes));
-                    inner.download_manual = cached.manual;
-                    inner.install_on_quit = cached.manual || inner.automatic.enabled;
-                    UpdateState::Ready {
-                        version: update.version.clone(),
-                        details,
-                    }
-                } else if same
-                    && matches!(
-                        previous,
-                        UpdateState::Failed {
-                            stage: FailureStage::Download,
-                            ..
-                        }
-                    )
-                {
-                    previous
-                } else {
-                    UpdateState::Available {
-                        version: update.version.clone(),
-                        details,
-                    }
-                });
-                inner.update = Some(update);
-            }
-            Ok(_) => {
-                // A withdrawn release must not remain armed for quit-time install.
-                inner.generation += 1;
-                inner.update = None;
-                inner.pending_manual = false;
-                inner.install_failure = None;
-                inner.package = None;
-                inner.install_on_quit = false;
-                inner.automatic.reset_attempts();
-                inner.state = Some(UpdateState::Idle);
-                if let Some(cache) = &inner.cache {
-                    let _ = cache.clear();
-                }
-            }
-            Err(()) => {
-                let explicit = manual || inner.pending_manual;
-                inner.pending_manual = false;
-                inner.state = Some(if explicit {
-                    inner.install_on_quit = false;
-                    UpdateState::Failed {
-                        stage: FailureStage::Check,
-                        version: None,
-                        details: None,
-                    }
-                } else if matches!(
-                    previous,
-                    UpdateState::Idle
-                        | UpdateState::Failed {
-                            stage: FailureStage::Check,
-                            ..
-                        }
-                ) {
-                    UpdateState::Idle
-                } else {
-                    previous
-                });
-            }
-        }
-    }
-    // Do not emit Available just before an automatic download: that would
-    // produce an unnecessary "new version" notification.
-    maybe_download(app, state);
-    emit(app, state);
-    state.1.notify_one();
+            emit(app, state);
+        },
+    )
+    .await;
 }
 
 fn retryable(error: &tauri_plugin_updater::Error) -> bool {
-    matches!(
-        error,
-        tauri_plugin_updater::Error::Reqwest(_) | tauri_plugin_updater::Error::Network(_)
-    )
+    match error {
+        tauri_plugin_updater::Error::Reqwest(err) => !err.is_builder(),
+        tauri_plugin_updater::Error::Network(_) => true,
+        _ => false,
+    }
 }
 
 enum DownloadResult {
@@ -662,61 +1301,28 @@ async fn run_download(
     let result = match cached {
         Some(cached) => DownloadResult::Completed(Box::new(update.clone()), cached.bytes),
         None => {
-            let candidates = download_candidates(source, update.download_url.as_str());
-            let mut outcome = DownloadResult::Failed { retryable: false };
-            let mut any_retryable = false;
-            for (attempt_index, candidate_url) in candidates.into_iter().enumerate() {
-                if state.lock().generation != generation {
-                    return;
-                }
-                if crate::compose::is_quitting(&app) {
-                    outcome = DownloadResult::PausedForQuit;
-                    break;
-                }
-                let Ok(parsed_url) = tauri::Url::parse(&candidate_url) else {
-                    continue;
-                };
-                if attempt_index > 0 {
-                    {
-                        let mut inner = state.lock();
-                        if inner.generation != generation {
-                            return;
-                        }
-                        inner.state = Some(UpdateState::Downloading {
-                            version: version.clone(),
-                            details: details.clone(),
-                            downloaded: 0,
-                            total: None,
-                        });
+            let route = sync_settings_and_route_for_transfer(&app, &state, Some(generation)).await;
+            if state.lock().generation != generation {
+                return;
+            }
+            if route.is_blocked() {
+                DownloadResult::Failed { retryable: false }
+            } else {
+                let candidates = download_candidates(source, update.download_url.as_str());
+                let mut outcome = DownloadResult::Failed { retryable: false };
+                let mut any_retryable = false;
+                for (attempt_index, candidate_url) in candidates.into_iter().enumerate() {
+                    if state.lock().generation != generation {
+                        return;
                     }
-                    emit(&app, &state);
-                }
-                let mut candidate = update.clone();
-                candidate.download_url = parsed_url;
-                candidate.timeout = Some(DOWNLOAD_TIMEOUT);
-                let (progress_tx, progress_rx) = tokio::sync::mpsc::channel::<()>(16);
-                let progress = {
-                    let app = app.clone();
-                    let state = state.clone();
-                    let version = version.clone();
-                    let details = details.clone();
-                    let mut downloaded = 0_u64;
-                    let mut last_emit = None;
-                    let mut last_percent = None;
-                    move |chunk: usize, total: Option<u64>| {
-                        if chunk > 0 {
-                            let _ = progress_tx.try_send(());
-                        }
-                        downloaded += chunk as u64;
-                        let percent = total
-                            .filter(|total| *total > 0)
-                            .map(|total| downloaded.saturating_mul(100) / total);
-                        let now = Instant::now();
-                        if !progress_due(last_emit, now, last_percent, percent) {
-                            return;
-                        }
-                        last_emit = Some(now);
-                        last_percent = percent;
+                    if crate::compose::is_quitting(&app) {
+                        outcome = DownloadResult::PausedForQuit;
+                        break;
+                    }
+                    let Ok(parsed_url) = tauri::Url::parse(&candidate_url) else {
+                        continue;
+                    };
+                    if attempt_index > 0 {
                         {
                             let mut inner = state.lock();
                             if inner.generation != generation {
@@ -725,37 +1331,78 @@ async fn run_download(
                             inner.state = Some(UpdateState::Downloading {
                                 version: version.clone(),
                                 details: details.clone(),
-                                downloaded,
-                                total,
+                                downloaded: 0,
+                                total: None,
                             });
                         }
                         emit(&app, &state);
                     }
-                };
-                match await_with_stall_timeout(
-                    candidate.download(progress, || {}),
-                    progress_rx,
-                    DOWNLOAD_STALL_TIMEOUT,
-                )
-                .await
-                {
-                    Some(Ok(bytes)) => {
-                        outcome = DownloadResult::Completed(Box::new(candidate), bytes);
-                        break;
-                    }
-                    Some(Err(error)) => {
-                        any_retryable |= retryable(&error);
-                        outcome = DownloadResult::Failed {
-                            retryable: any_retryable,
-                        };
-                    }
-                    None => {
-                        any_retryable = true;
-                        outcome = DownloadResult::Failed { retryable: true };
+                    let mut candidate = update.clone();
+                    candidate.download_url = parsed_url;
+                    candidate.timeout = Some(DOWNLOAD_TIMEOUT);
+                    let (progress_tx, progress_rx) = tokio::sync::mpsc::channel::<()>(16);
+                    let progress = {
+                        let app = app.clone();
+                        let state = state.clone();
+                        let version = version.clone();
+                        let details = details.clone();
+                        let mut downloaded = 0_u64;
+                        let mut last_emit = None;
+                        let mut last_percent = None;
+                        move |chunk: usize, total: Option<u64>| {
+                            if chunk > 0 {
+                                let _ = progress_tx.try_send(());
+                            }
+                            downloaded += chunk as u64;
+                            let percent = total
+                                .filter(|total| *total > 0)
+                                .map(|total| downloaded.saturating_mul(100) / total);
+                            let now = Instant::now();
+                            if !progress_due(last_emit, now, last_percent, percent) {
+                                return;
+                            }
+                            last_emit = Some(now);
+                            last_percent = percent;
+                            {
+                                let mut inner = state.lock();
+                                if inner.generation != generation {
+                                    return;
+                                }
+                                inner.state = Some(UpdateState::Downloading {
+                                    version: version.clone(),
+                                    details: details.clone(),
+                                    downloaded,
+                                    total,
+                                });
+                            }
+                            emit(&app, &state);
+                        }
+                    };
+                    match await_with_stall_timeout(
+                        candidate.download(progress, || {}),
+                        progress_rx,
+                        DOWNLOAD_STALL_TIMEOUT,
+                    )
+                    .await
+                    {
+                        Some(Ok(bytes)) => {
+                            outcome = DownloadResult::Completed(Box::new(candidate), bytes);
+                            break;
+                        }
+                        Some(Err(error)) => {
+                            any_retryable |= retryable(&error);
+                            outcome = DownloadResult::Failed {
+                                retryable: any_retryable,
+                            };
+                        }
+                        None => {
+                            any_retryable = true;
+                            outcome = DownloadResult::Failed { retryable: true };
+                        }
                     }
                 }
+                outcome
             }
-            outcome
         }
     };
     // Persist and publish as a single guarded completion. Cancellation cannot
@@ -818,7 +1465,7 @@ async fn run_download(
     })
     .await;
     emit(&app, &state);
-    state.1.notify_one();
+    state.notify.notify_one();
 }
 
 /// Returns true when a download was started (or a prepared package was armed).
@@ -868,7 +1515,7 @@ fn maybe_download(app: &AppHandle, state: &UpdaterState) {
 fn cancel_download(app: &AppHandle, state: &UpdaterState) {
     state.lock().cancel_download(true);
     emit(app, state);
-    state.1.notify_one();
+    state.notify.notify_one();
 }
 
 fn install_downloaded(state: &UpdaterState, force_relaunch: bool) -> Option<bool> {
@@ -915,7 +1562,7 @@ pub(crate) fn on_exit(app: &AppHandle, force_relaunch: bool, relaunch_env: Optio
 pub(crate) fn cancel_restart(app: &AppHandle) {
     if let Some(state) = app.try_state::<UpdaterState>() {
         state.lock().restart_after_install = false;
-        state.1.notify_one();
+        state.notify.notify_one();
     }
 }
 
@@ -931,7 +1578,7 @@ pub(crate) fn start_scheduler(app: &AppHandle) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        refresh_settings(&app).await;
+        let _ = sync_settings_and_route_for_transfer(&app, &state, None).await;
         initialize(&app, &state).await;
         emit(&app, &state);
         {
@@ -957,14 +1604,14 @@ pub(crate) fn start_scheduler(app: &AppHandle) {
             let wake_at = retry_at.map_or(next_check, |retry| retry.min(next_check));
             tokio::select! {
                 _ = tokio::time::sleep_until(wake_at.into()) => {},
-                _ = state.1.notified() => {},
+                _ = state.notify.notified() => {},
             }
-            let recheck = {
-                let mut inner = state.lock();
-                std::mem::take(&mut inner.recheck_requested)
-            };
+            // Observe `recheck_requested` without clearing it here; only
+            // `Inner::begin_check` consumes it atomically while setting
+            // `checking = true` so `wait_for_pending_check` never sees a gap.
+            let recheck = state.lock().recheck_requested;
             if recheck || Instant::now() >= next_check {
-                run_check(&app, &state, false).await;
+                run_check(&app, &state, false, true).await;
                 if let Some(schedule) = &mut state.lock().schedule {
                     schedule.advance_if_due(Instant::now());
                 }
@@ -1057,7 +1704,11 @@ pub(crate) async fn updater_check(
     let args = authorize(&window, "updater_check").and_then(|_| parse::<EmptyArgs>(request.body()));
     Ok(respond(match args {
         Ok(_) => {
-            run_check(window.app_handle(), &updater, true).await;
+            run_check(window.app_handle(), &updater, true, false).await;
+            wait_for_pending_check(&updater, || {
+                crate::compose::is_quitting(window.app_handle())
+            })
+            .await;
             Ok(updater.report(window.app_handle()))
         }
         Err(error) => Err(error),
@@ -1082,7 +1733,7 @@ pub(crate) async fn updater_download(
                 inner.pending_manual && !inner.checking
             };
             if needs_check {
-                run_check(window.app_handle(), &updater, true).await;
+                run_check(window.app_handle(), &updater, true, false).await;
             }
             emit(window.app_handle(), &updater);
             Ok(updater.report(window.app_handle()))

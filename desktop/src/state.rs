@@ -462,6 +462,31 @@ impl DesktopState {
             .map_err(|_| AppError::new(ErrorCode::Internal))?
     }
 
+    /// Reads the current settings snapshot and resolves the desktop updater's
+    /// effective global network route (including the global proxy password and
+    /// a fresh OS static proxy snapshot) on a blocking worker thread.
+    pub(crate) async fn updater_settings_and_route(
+        &self,
+    ) -> Result<
+        (
+            mailx_core::SettingsSnapshot,
+            mailx_core::updater::UpdaterRoute,
+        ),
+        AppError,
+    > {
+        let state = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let snapshot = state.settings_store()?.get()?;
+            let route = mailx_core::updater::resolve_updater_route(
+                &snapshot.settings.network.route,
+                state.0.secrets.as_ref(),
+            );
+            Ok((snapshot, route))
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?
+    }
+
     /// The current notification preferences, for code already off the async
     /// runtime. `None` when settings cannot be read: then nothing is shown.
     pub(crate) fn notification_settings(

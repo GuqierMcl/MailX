@@ -3057,7 +3057,7 @@ pub(crate) async fn e2ee_backup_import(
         })
         .await
         .map_err(|_| AppError::new(ErrorCode::Internal))??;
-        state
+        let outcome = state
             .run(move |core| {
                 core.e2ee_sync().import_backup(
                     &bytes,
@@ -3066,7 +3066,11 @@ pub(crate) async fn e2ee_backup_import(
                     req.strategy,
                 )
             })
-            .await
+            .await?;
+        if outcome.applied_records > 0 {
+            crate::updater::refresh_route_in_background(window.app_handle());
+        }
+        Ok(outcome)
     }
     .await;
     Ok(respond(result))

@@ -16,7 +16,7 @@ bun run tauri dev
 - `src/main.rs`：Tauri 程序入口与命令注册，经 `src/storage_location.rs` 取得 user-data-dir，并装配系统凭据库。
 - `src/storage_location.rs`：数据目录与凭据 service 以产品名 `MailX` 命名，不再由应用 identifier 推导；环境变量 `MAILX_DATA_DIR`（绝对路径）可改用独立目录，凭据 service 随之变为 `MailX.<目录名>`；目录位于 Tauri `app_data_dir()` 的同级（macOS 的 `~/Library/Application Support/MailX`，Windows 的 `%APPDATA%\MailX`，Linux 的 `~/.local/share/MailX`）。
 - `src/commands.rs`：启动状态与显式重试、账号与连接验证、同步、邮件列表与正文、标记 / 删除 / 本机归档、草稿与发送队列、设置等 IPC 适配。邮件业务在核心 Ready 前拒绝访问；命令核对窗口权限，返回结构化结果与脱敏错误，避免解析异常回显秘密。
-- `src/updater/`：应用内更新的宿主侧。`policy.rs` 是不依赖 Tauri 的状态机、版本比较、`latest.json` 解析与检查日程；`mod.rs` 负责经 `tauri-plugin-updater` 检查、下载（可取消）、验签安装，以及退出时安装与重启。它不走 `core` 的账号路由，也不读账号代理。设计见[应用内更新](../docs/architecture/updater.md)。
+- `src/updater/`：应用内更新的宿主侧。`policy.rs` 是不依赖 Tauri 的状态机、版本比较、`latest.json` 解析与检查日程；`mod.rs` 负责经 `tauri-plugin-updater` 检查、下载（可取消）、验签安装，以及退出时安装与重启。更新请求遵循应用全局默认网络路由 `AppSettings.network.route`（含 `mailx/network/proxy-password` 与 HTTP CONNECT / `socks5h://`），不走单账号路由也不读账号代理。设计见[应用内更新](../docs/architecture/updater.md)。
 - `src/state.rs`：宿主启动时在阻塞线程主动打开核心、执行迁移并恢复凭证 journal，使用 `Initializing` / `Ready` / `Failed` 状态和单飞重试，Ready 后启动后台任务。数据目录内为 `mailx.sqlite3`、`mailx.lock` 和邮件 blob 等缓存，不使用仓库目录。
 - `capabilities/main.json` / `composer.json`：分别为本地主窗口与写信窗口开放所需命令；没有通用文件系统、Shell、网络插件、`updater:*` 插件权限或远程来源授权。`build.rs` 生成命令权限，宿主同时校验调用窗口标签及来源 URL；写信窗口不能继承主窗口的账号管理或 MCP 开关权限。
 - `src/secret_store.rs`：使用 keyring 3.6 的原生后端，凭据 service 固定为 `MailX`（与 identifier 无关）；macOS 上经 `src/secret_vault.rs` 把所有密码合并为一个钥匙串条目，使启动时最多一次授权，旧的逐账号条目在首次读取时迁入、下次启动清理（设计见[凭据保险库](../docs/architecture/secret-vault.md)）；macOS 使用 apple-native，Windows 使用 windows-native，Linux 使用 sync-secret-service + crypto-rust。其他平台明确不支持，不使用 mock 或明文 fallback。适配代码存在不代表该平台已完成运行验证。
