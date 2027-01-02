@@ -2,7 +2,7 @@ import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react'
-import type { Account, ConnectionInput, ResolvedOAuthMailProtocol } from '@/generated/accounts'
+import type { Account, ConnectionInput, MicrosoftCloud, ResolvedOAuthMailProtocol } from '@/generated/accounts'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { DialogTitle } from '@/components/ui/dialog'
@@ -148,6 +148,7 @@ export function AddAccountFlow({
   const batchCreatedRef = useRef<Account[]>([])
   // One request id per opening, so retrying a create that may have landed is safe.
   const [pendingRequestId, setPendingRequestId] = useState<string | null>(null)
+  const [microsoftCloud, setMicrosoftCloud] = useState<MicrosoftCloud>('global')
 
   // Every fresh activation or resetKey bump starts over.
   const sessionToken = active ? `${resetKey}` : null
@@ -169,6 +170,7 @@ export function AddAccountFlow({
       setSaveError(null)
       guard.setDirty(false)
       setPendingRequestId(null)
+      setMicrosoftCloud('global')
     }
   }
 
@@ -295,50 +297,117 @@ export function AddAccountFlow({
     setFormVersion((version) => version + 1)
   }
 
-  const renderMicrosoftMethodSwitcher = (method: MailProvider, current: 'browser' | 'token') => {
-    if (!isMicrosoftProvider(method)) return null
+  const switchMicrosoftCloud = (cloud: MicrosoftCloud) => {
+    setVerificationResetVersion((version) => version + 1)
+    setVerified(false)
+    guard.setDirty(false)
+    setPendingRequestId(null)
+    setMicrosoftCloud(cloud)
+    setStep((current) => {
+      if (current.kind === 'signIn' || current.kind === 'microsoftToken') {
+        return { kind: current.kind, method: current.method }
+      }
+      if (current.kind === 'microsoftBatch') {
+        return { kind: 'microsoftBatch', method: current.method }
+      }
+      return current
+    })
+  }
+
+  const renderMicrosoftCloudSwitcher = (method: MailProvider) => {
+    if (method.id !== 'microsoft-work') return null
     return (
       <div className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-3 px-4 py-3.5')}>
-        <p className="text-sm font-medium">{t('accounts:signInMethodLabel')}</p>
+        <p className="text-sm font-medium">{t('accounts:msCloudLabel')}</p>
         <RadioGroup
-          value={current}
+          value={microsoftCloud}
           disabled={guard.busy}
           onValueChange={(value) => {
-            if (value === 'browser' || value === 'token') {
-              if (value !== current) switchMicrosoftMethod(method, value)
+            if ((value === 'global' || value === 'china21Vianet') && value !== microsoftCloud) {
+              switchMicrosoftCloud(value)
             }
           }}
-          aria-label={t('accounts:signInMethodLabel')}
+          aria-label={t('accounts:msCloudLabel')}
           className="grid gap-2.5 sm:grid-cols-2"
         >
           <label
-            htmlFor="ms-method-browser"
+            htmlFor="ms-cloud-global"
             className={cn(
               'flex cursor-pointer items-start gap-2.5 rounded-lg p-2.5 transition-colors hover:bg-foreground/[0.03]',
-              current === 'browser' ? 'bg-foreground/[0.05]' : 'bg-foreground/[0.015]',
+              microsoftCloud === 'global' ? 'bg-foreground/[0.05]' : 'bg-foreground/[0.015]',
             )}
           >
-            <RadioGroupItem id="ms-method-browser" value="browser" className="mt-0.5" />
+            <RadioGroupItem id="ms-cloud-global" value="global" className="mt-0.5" />
             <span className="flex flex-col gap-0.5">
-              <span className="text-sm leading-snug font-medium">{t('accounts:msSignInMethodBrowser')}</span>
-              <span className="text-xs leading-relaxed text-muted-foreground">{t('accounts:msSignInMethodBrowserHint')}</span>
+              <span className="text-sm leading-snug font-medium">{t('accounts:msCloudGlobal')}</span>
+              <span className="text-xs leading-relaxed text-muted-foreground">{t('accounts:msCloudGlobalHint')}</span>
             </span>
           </label>
           <label
-            htmlFor="ms-method-token"
+            htmlFor="ms-cloud-china"
             className={cn(
               'flex cursor-pointer items-start gap-2.5 rounded-lg p-2.5 transition-colors hover:bg-foreground/[0.03]',
-              current === 'token' ? 'bg-foreground/[0.05]' : 'bg-foreground/[0.015]',
+              microsoftCloud === 'china21Vianet' ? 'bg-foreground/[0.05]' : 'bg-foreground/[0.015]',
             )}
           >
-            <RadioGroupItem id="ms-method-token" value="token" className="mt-0.5" />
+            <RadioGroupItem id="ms-cloud-china" value="china21Vianet" className="mt-0.5" />
             <span className="flex flex-col gap-0.5">
-              <span className="text-sm leading-snug font-medium">{t('accounts:msSignInMethodToken')}</span>
-              <span className="text-xs leading-relaxed text-muted-foreground">{t('accounts:msSignInMethodTokenHint')}</span>
+              <span className="text-sm leading-snug font-medium">{t('accounts:msCloudChina21Vianet')}</span>
+              <span className="text-xs leading-relaxed text-muted-foreground">{t('accounts:msCloudChina21VianetHint')}</span>
             </span>
           </label>
         </RadioGroup>
       </div>
+    )
+  }
+
+  const renderMicrosoftMethodSwitcher = (method: MailProvider, current: 'browser' | 'token') => {
+    if (!isMicrosoftProvider(method)) return null
+    return (
+      <>
+        {renderMicrosoftCloudSwitcher(method)}
+        <div className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-3 px-4 py-3.5')}>
+          <p className="text-sm font-medium">{t('accounts:signInMethodLabel')}</p>
+          <RadioGroup
+            value={current}
+            disabled={guard.busy}
+            onValueChange={(value) => {
+              if (value === 'browser' || value === 'token') {
+                if (value !== current) switchMicrosoftMethod(method, value)
+              }
+            }}
+            aria-label={t('accounts:signInMethodLabel')}
+            className="grid gap-2.5 sm:grid-cols-2"
+          >
+            <label
+              htmlFor="ms-method-browser"
+              className={cn(
+                'flex cursor-pointer items-start gap-2.5 rounded-lg p-2.5 transition-colors hover:bg-foreground/[0.03]',
+                current === 'browser' ? 'bg-foreground/[0.05]' : 'bg-foreground/[0.015]',
+              )}
+            >
+              <RadioGroupItem id="ms-method-browser" value="browser" className="mt-0.5" />
+              <span className="flex flex-col gap-0.5">
+                <span className="text-sm leading-snug font-medium">{t('accounts:msSignInMethodBrowser')}</span>
+                <span className="text-xs leading-relaxed text-muted-foreground">{t('accounts:msSignInMethodBrowserHint')}</span>
+              </span>
+            </label>
+            <label
+              htmlFor="ms-method-token"
+              className={cn(
+                'flex cursor-pointer items-start gap-2.5 rounded-lg p-2.5 transition-colors hover:bg-foreground/[0.03]',
+                current === 'token' ? 'bg-foreground/[0.05]' : 'bg-foreground/[0.015]',
+              )}
+            >
+              <RadioGroupItem id="ms-method-token" value="token" className="mt-0.5" />
+              <span className="flex flex-col gap-0.5">
+                <span className="text-sm leading-snug font-medium">{t('accounts:msSignInMethodToken')}</span>
+                <span className="text-xs leading-relaxed text-muted-foreground">{t('accounts:msSignInMethodTokenHint')}</span>
+              </span>
+            </label>
+          </RadioGroup>
+        </div>
+      </>
     )
   }
 
@@ -396,6 +465,7 @@ export function AddAccountFlow({
         setDirection('back')
         setVerified(false)
         setPendingRequestId(null)
+        setMicrosoftCloud('global')
         setStep({ kind: 'method', selected: step.method })
       })
     } else if (step.kind === 'microsoftBatch') {
@@ -573,9 +643,10 @@ export function AddAccountFlow({
         {step.kind === 'signIn' && (
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
             <SignInStep
-              key={formVersion}
+              key={`${formVersion}:${step.method.id === 'microsoft-work' ? microsoftCloud : 'global'}`}
               client={client}
               provider={step.method}
+              microsoftCloud={step.method.id === 'microsoft-work' ? microsoftCloud : 'global'}
               headerSlot={isMicrosoftProvider(step.method)
                 ? renderMicrosoftMethodSwitcher(step.method, 'browser')
                 : renderMethodSwitcher(step.method, 'customOAuth')}
@@ -604,9 +675,10 @@ export function AddAccountFlow({
         {step.kind === 'microsoftToken' && (
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
             <MicrosoftTokenStep
-              key={formVersion}
+              key={`${formVersion}:${step.method.id === 'microsoft-work' ? microsoftCloud : 'global'}`}
               client={client}
               provider={step.method}
+              microsoftCloud={step.method.id === 'microsoft-work' ? microsoftCloud : 'global'}
               headerSlot={renderMicrosoftMethodSwitcher(step.method, 'token')}
               initialTokenDraft={step.resume}
               initialError={step.error}
@@ -653,9 +725,11 @@ export function AddAccountFlow({
         {step.kind === 'microsoftBatch' && (
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
             <MicrosoftBatchImportStep
-              key={formVersion}
+              key={`${formVersion}:${step.method.id === 'microsoft-work' ? microsoftCloud : 'global'}`}
               client={client}
               provider={step.method}
+              microsoftCloud={step.method.id === 'microsoft-work' ? microsoftCloud : 'global'}
+              headerSlot={renderMicrosoftCloudSwitcher(step.method)}
               accounts={accounts}
               initialText={step.initialText}
               onBack={back}

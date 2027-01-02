@@ -723,7 +723,7 @@ impl Storage {
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        let profiles: Vec<AuthRecord> = records
+        let mut profiles: Vec<AuthRecord> = records
             .into_iter()
             .map(|(id, generation, secret_ref, trust, oauth)| {
                 Ok(AuthRecord {
@@ -815,22 +815,50 @@ impl Storage {
                 )
             }
             MailBackend::Graph => {
-                let (base_url, auth_id): (String, String) = self.db.query_row(
+                let (stored_base_url, auth_id): (String, String) = self.db.query_row(
                     "SELECT base_url, auth_profile_id FROM graph_connections WHERE account_id=?1",
                     [id],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )?;
-                let parsed_url = url::Url::parse(&base_url)
+                let _stored_parsed = url::Url::parse(&stored_base_url)
                     .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
                 let profile = profiles
-                    .iter()
+                    .iter_mut()
                     .find(|p| p.id == auth_id && p.oauth.is_some())
                     .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+                let authoritative_url = profile
+                    .oauth
+                    .as_ref()
+                    .and_then(crate::providers::oauth::authoritative_graph_base_url);
+                let base_url = if stored_base_url == crate::providers::microsoft::GRAPH_BASE_URL {
+                    authoritative_url.clone().unwrap_or(stored_base_url)
+                } else {
+                    stored_base_url
+                };
+                let parsed_url = url::Url::parse(&base_url)
+                    .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
+                let endpoint = TrustEndpoint::graph(&parsed_url, &basic.2);
+                if authoritative_url.as_deref() == Some(base_url.as_str())
+                    && base_url != crate::providers::microsoft::GRAPH_BASE_URL
+                {
+                    let global_default_url =
+                        url::Url::parse(crate::providers::microsoft::GRAPH_BASE_URL)
+                            .expect("static Microsoft Graph base URL");
+                    let stale_global_endpoint = TrustEndpoint::graph(&global_default_url, &basic.2);
+                    if profile.trusted_endpoints.contains(&stale_global_endpoint)
+                        && !profile.trusted_endpoints.contains(&endpoint)
+                    {
+                        for ep in &mut profile.trusted_endpoints {
+                            if *ep == stale_global_endpoint {
+                                *ep = endpoint.clone();
+                            }
+                        }
+                    }
+                }
                 let binding = profile
                     .oauth
                     .as_ref()
                     .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
-                let endpoint = TrustEndpoint::graph(&parsed_url, &basic.2);
                 let proto = profile.protocol_summary(&endpoint);
                 let grant_caps = crate::providers::oauth::grant_capabilities_for(
                     &binding.provider_id,
@@ -1506,10 +1534,20 @@ impl Storage {
                     Storage::ensure_pop3_folders(&tx, &account.id, &account.mailbox_source_id)?;
                 }
                 MailConnection::Graph { .. } => {
-                    let base_url = snapshot
-                        .graph_base_url
-                        .as_deref()
-                        .unwrap_or(crate::providers::microsoft::GRAPH_BASE_URL);
+                    let authoritative_base_url = snapshot
+                        .profiles
+                        .iter()
+                        .find_map(|p| p.oauth.as_ref())
+                        .and_then(crate::providers::oauth::authoritative_graph_base_url);
+                    let base_url = match snapshot.graph_base_url.as_deref() {
+                        Some(stored) if stored != crate::providers::microsoft::GRAPH_BASE_URL => {
+                            stored
+                        }
+                        stored => authoritative_base_url
+                            .as_deref()
+                            .or(stored)
+                            .unwrap_or(crate::providers::microsoft::GRAPH_BASE_URL),
+                    };
                     tx.execute(
                         "INSERT INTO graph_connections(account_id,base_url,auth_profile_id) VALUES (?1,?2,?3)",
                         params![account.id, base_url, account.authentication.receive().id],

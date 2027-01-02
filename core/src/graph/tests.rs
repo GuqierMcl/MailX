@@ -165,20 +165,113 @@ fn test_plan(base_url: Url) -> GraphPlan {
 
 #[test]
 fn upload_url_validation_allows_trusted_microsoft_https_and_rejects_untrusted() {
-    assert!(
-        validate_upload_url("https://outlook.office.com/api/v2.0/me/messages/1/upload?sig=abc")
-            .is_ok()
-    );
-    assert!(validate_upload_url("https://graph.microsoft.com/upload/session").is_ok());
-    assert!(validate_upload_url("https://storage.live.com/upload/session").is_ok());
-    assert!(validate_upload_url("https://upload.office365.com/session").is_ok());
-    assert!(validate_upload_url("http://127.0.0.1:8080/upload").is_ok());
+    let global_base = Url::parse("https://graph.microsoft.com/v1.0").unwrap();
+    let china_base = Url::parse("https://microsoftgraph.chinacloudapi.cn/v1.0").unwrap();
 
-    assert!(validate_upload_url("http://outlook.office.com/upload").is_err());
-    assert!(validate_upload_url("https://outlook.office.com:8443/upload").is_err());
-    assert!(validate_upload_url("https://evil.example.com/upload").is_err());
-    assert!(validate_upload_url("https://microsoft.com.evil.example/upload").is_err());
-    assert!(validate_upload_url("https://user:pass@graph.microsoft.com/upload").is_err());
+    // Global Graph allows global Microsoft upload hosts.
+    assert!(
+        validate_upload_url(
+            "https://outlook.office.com/api/v2.0/me/messages/1/upload?sig=abc",
+            &global_base,
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_upload_url("https://graph.microsoft.com/upload/session", &global_base).is_ok()
+    );
+    assert!(validate_upload_url("https://storage.live.com/upload/session", &global_base).is_ok());
+    assert!(validate_upload_url("https://upload.office365.com/session", &global_base).is_ok());
+    assert!(validate_upload_url("http://127.0.0.1:8080/upload", &global_base).is_ok());
+
+    // Global Graph strictly rejects 21Vianet China Cloud upload hosts.
+    assert!(
+        validate_upload_url(
+            "https://microsoftgraph.chinacloudapi.cn/upload/session",
+            &global_base,
+        )
+        .is_err()
+    );
+    assert!(
+        validate_upload_url("https://partner.outlook.cn/upload/session", &global_base).is_err()
+    );
+
+    // China 21Vianet Graph allows reviewed 21Vianet upload hosts and rejects global hosts.
+    assert!(
+        validate_upload_url(
+            "https://microsoftgraph.chinacloudapi.cn/upload/session",
+            &china_base,
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_upload_url(
+            "https://partner.outlook.cn/api/v2.0/me/messages/1/upload?sig=abc",
+            &china_base,
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_upload_url(
+            "https://upload.partner.microsoftonline.cn/session",
+            &china_base,
+        )
+        .is_ok()
+    );
+    assert!(validate_upload_url("https://outlook.office.com/upload/session", &china_base).is_err());
+    assert!(
+        validate_upload_url("https://graph.microsoft.com/upload/session", &china_base).is_err()
+    );
+    assert!(validate_upload_url("https://upload.office365.com/session", &china_base).is_err());
+    assert!(
+        validate_upload_url("https://chinacloudapi.cn.evil.example/upload", &china_base).is_err()
+    );
+    // Label-boundary checks: suffix without dot separator must be rejected.
+    assert!(
+        validate_upload_url("https://evilchinacloudapi.cn/upload/session", &china_base).is_err()
+    );
+    assert!(validate_upload_url("https://xoutlook.cn/upload/session", &china_base).is_err());
+    assert!(
+        validate_upload_url(
+            "https://evilpartner.microsoftonline.cn/upload/session",
+            &china_base,
+        )
+        .is_err()
+    );
+    assert!(validate_upload_url("https://evilmicrosoft.com/upload/session", &global_base).is_err());
+    assert!(validate_upload_url("https://eviloffice.com/upload/session", &global_base).is_err());
+    assert!(validate_upload_url("https://eviloffice365.com/upload/session", &global_base).is_err());
+    assert!(validate_upload_url("https://evillive.com/upload/session", &global_base).is_err());
+    let evil_china_base = Url::parse("https://evilchinacloudapi.cn/v1.0").unwrap();
+    let evil_global_base = Url::parse("https://evilmicrosoft.com/v1.0").unwrap();
+    assert!(
+        validate_upload_url(
+            "https://microsoftgraph.chinacloudapi.cn/upload/session",
+            &evil_china_base,
+        )
+        .is_err()
+    );
+    assert!(
+        validate_upload_url(
+            "https://graph.microsoft.com/upload/session",
+            &evil_global_base
+        )
+        .is_err()
+    );
+
+    // Malformed / unencrypted / non-443 / unknown-base URLs are rejected.
+    assert!(validate_upload_url("http://outlook.office.com/upload", &global_base).is_err());
+    assert!(validate_upload_url("https://outlook.office.com:8443/upload", &global_base).is_err());
+    assert!(validate_upload_url("https://evil.example.com/upload", &global_base).is_err());
+    assert!(
+        validate_upload_url("https://microsoft.com.evil.example/upload", &global_base).is_err()
+    );
+    assert!(
+        validate_upload_url("https://user:pass@graph.microsoft.com/upload", &global_base).is_err()
+    );
+    let unknown_base = Url::parse("https://untrusted.example.com/v1.0").unwrap();
+    assert!(
+        validate_upload_url("https://graph.microsoft.com/upload/session", &unknown_base).is_err()
+    );
 }
 
 #[test]

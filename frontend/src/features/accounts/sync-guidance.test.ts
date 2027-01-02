@@ -105,6 +105,30 @@ describe('provider-neutral sync failure guidance', () => {
     })
     expect(syncFailureHintText(graphHint!)).not.toContain('993')
 
+    const chinaGraphAccount: Account = {
+      ...omitImapSmtp(exampleAccount({ emailAddress: 'lin@contoso.partner.onmschina.cn', providerId: 'microsoft-work' })),
+      backend: 'graph',
+      authentication: {
+        kind: 'oauth2',
+        state: 'connected',
+        configuration: {
+          providerId: 'microsoft-work',
+          issuer: 'https://login.partner.microsoftonline.cn/11111111-2222-3333-4444-555555555555/v2.0',
+          clientRegistrationId: 'ms-cn-byo-v1:pub:organizations:0123456789abcdef',
+          customClientId: '11111111-2222-3333-4444-555555555555',
+          authorizationSubject: '11111111-2222-3333-4444-555555555555/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+          targetMailboxResource: 'lin@contoso.partner.onmschina.cn',
+        },
+        imap: oauthEndpoint,
+        smtp: oauthEndpoint,
+      },
+    } as unknown as Account
+    expect(syncFailureHint(failure('tls'), { ...chinaGraphAccount, route: socks })).toEqual({
+      key: 'accounts:syncGuidanceHttpsProxy',
+      proxy: 'SOCKS5 127.0.0.1:7897',
+      target: 'microsoftgraph.chinacloudapi.cn',
+    })
+
     expect(syncFailureHint(failure('proxy'), { ...ewsAccount, route: socks })).toEqual({
       key: 'accounts:syncGuidanceHttpsProxy',
       proxy: 'SOCKS5 127.0.0.1:7897',

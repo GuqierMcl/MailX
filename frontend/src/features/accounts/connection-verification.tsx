@@ -7,6 +7,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { ProviderAuthHelp } from './provider-auth-help'
 import { CertificateAction } from './connection-security'
 import type { MailProtocol } from './connection-trust'
+import { GLOBAL_GRAPH_HOST } from './microsoft-cloud'
 import { failureText, verificationReport, type ConnectionVerificationHandle, type VerificationState } from './use-connection-verification'
 
 type Protocol = 'imap' | 'smtp' | 'ews' | 'graph'
@@ -98,7 +99,7 @@ export function ConnectionVerificationReport({ report, client, providerId, hosts
   client: MailxClient
   providerId: string | null
   /** The servers checked, to explain a certificate issued for another name. */
-  hosts?: Partial<Record<MailProtocol, string>>
+  hosts?: Partial<Record<MailProtocol | 'graph', string>>
   /** Offers to trust a refused certificate; omitted where that is not possible. */
   onTrustCertificate?: (protocol: MailProtocol, sha256: string) => void
 }) {
@@ -109,7 +110,7 @@ export function ConnectionVerificationReport({ report, client, providerId, hosts
     {passed && <p className="text-xs text-muted-foreground">{t(single ? 'accounts:ewsVerificationSucceeded' : 'accounts:verificationSucceeded')}</p>}
     <div className="flex flex-col gap-2">
       {report.ews ? <ReportRow result={report.ews} label={t('accounts:ewsConnection')}
-        host={hosts?.ews} onTrust={onTrustCertificate && ((sha256) => onTrustCertificate('ews', sha256))} /> : report.graph ? <ReportRow result={report.graph} label={t('accounts:graphConnection')} host="graph.microsoft.com" /> : (['imap', 'smtp'] as const).map((protocol) => <ReportRow key={protocol} result={report[protocol]}
+        host={hosts?.ews} onTrust={onTrustCertificate && ((sha256) => onTrustCertificate('ews', sha256))} /> : report.graph ? <ReportRow result={report.graph} label={t('accounts:graphConnection')} host={hosts?.graph ?? GLOBAL_GRAPH_HOST} /> : (['imap', 'smtp'] as const).map((protocol) => <ReportRow key={protocol} result={report[protocol]}
         label={t(protocol === 'imap' ? 'accounts:verificationIncoming' : 'accounts:verificationOutgoing')}
         host={hosts?.[protocol]} onTrust={onTrustCertificate && ((sha256) => onTrustCertificate(protocol, sha256))} />)}
     </div>

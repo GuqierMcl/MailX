@@ -2291,3 +2291,786 @@ async fn microsoft_imported_token_lifecycle_capabilities_reauth_and_e2ee_restore
         crate::ErrorCode::IdempotencyConflict
     );
 }
+
+#[test]
+fn v0_10_1_synced_china_21vianet_graph_accounts_heal_on_load_reauth_and_profile_sync() {
+    use crate::accounts::types::{
+        AccountAuthenticationSummary, CredentialTrust, MailConnection, RouteConfig,
+    };
+    use crate::auth::{GrantBinding, TokenSet, VerifiedAuthorization};
+    use crate::providers::microsoft::{
+        CHINA_GRAPH_BASE_URL, GRAPH_BASE_URL, china_byo_graph_registration,
+        token_import::{MicrosoftTokenScopeProfile, custom_token_registration_for_cloud},
+    };
+    use crate::secrets::SecretValue;
+    use crate::storage::e2ee_sync::SyncedAccountPayload;
+
+    let client_id = "11111111-2222-3333-4444-555555555555";
+    let secret_val = "cn-byo-secret-upgrade-test";
+    let byo_pub_reg =
+        china_byo_graph_registration(client_id, Some("contoso.partner.onmschina.cn"), false)
+            .unwrap();
+    let byo_sec_reg =
+        china_byo_graph_registration(client_id, Some("contoso.partner.onmschina.cn"), true)
+            .unwrap();
+    let token_reg = custom_token_registration_for_cloud(
+        crate::MicrosoftCloud::China21Vianet,
+        "microsoft-work",
+        MicrosoftTokenScopeProfile::GraphReadWriteSend,
+        false,
+        "contoso.partner.onmschina.cn",
+        client_id,
+    )
+    .unwrap();
+
+    let global_url = url::Url::parse(GRAPH_BASE_URL).unwrap();
+    let china_url = url::Url::parse(CHINA_GRAPH_BASE_URL).unwrap();
+
+    let poison_like_v0_10_1 = |service: &AccountService, account_id: &str, email: &str| {
+        let stale_trust =
+            crate::storage::encode(&vec![TrustEndpoint::graph(&global_url, email)]).unwrap();
+        service
+            .storage
+            .db
+            .execute(
+                "UPDATE graph_connections SET base_url=?1 WHERE account_id=?2",
+                rusqlite::params![GRAPH_BASE_URL, account_id],
+            )
+            .unwrap();
+        service
+            .storage
+            .db
+            .execute(
+                "UPDATE auth_profiles SET trusted_endpoints_json=?1 WHERE account_id=?2",
+                rusqlite::params![stale_trust, account_id],
+            )
+            .unwrap();
+    };
+
+    let raw_graph_row = |service: &AccountService, account_id: &str| {
+        let base_url: String = service
+            .storage
+            .db
+            .query_row(
+                "SELECT base_url FROM graph_connections WHERE account_id=?1",
+                [account_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let trust_json: String = service
+            .storage
+            .db
+            .query_row(
+                "SELECT trusted_endpoints_json FROM auth_profiles WHERE account_id=?1",
+                [account_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let trust: Vec<TrustEndpoint> = serde_json::from_str(&trust_json).unwrap();
+        (base_url, trust)
+    };
+
+    let make_payload =
+        |id: &str, display_name: &str, email: &str, binding: GrantBinding| SyncedAccountPayload {
+            id: id.into(),
+            display_name: display_name.into(),
+            color: None,
+            sender_name: None,
+            use_provider_icon: true,
+            icon: None,
+            icon_blob_size: None,
+            sync_window: None,
+            sync_interval: None,
+            email_address: email.into(),
+            provider_id: Some("microsoft-work".into()),
+            reply_to: None,
+            bcc: vec![],
+            connection: MailConnection::Graph {
+                backend: crate::accounts::types::GraphBackend::Graph,
+            },
+            shared_password: true,
+            oauth_binding: Some(binding),
+            route: RouteConfig::Direct,
+            has_dangerous_connection: false,
+            certificate_pins_synced: true,
+        };
+
+    let byo_pub_binding = GrantBinding {
+        provider_id: "microsoft-work".into(),
+        issuer:
+            "https://login.partner.microsoftonline.cn/11111111-2222-3333-4444-555555555555/v2.0"
+                .into(),
+        client_registration_id: byo_pub_reg.registration_id.clone(),
+        client_id: client_id.into(),
+        subject: "11111111-2222-3333-4444-555555555555/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".into(),
+        mailbox: "pub@contoso.partner.onmschina.cn".into(),
+        grant_id: uuid::Uuid::new_v4().to_string(),
+        generation: 1,
+        resource: None,
+        scopes: byo_pub_reg.scopes.clone(),
+    };
+    let byo_sec_binding = GrantBinding {
+        provider_id: "microsoft-work".into(),
+        issuer:
+            "https://login.partner.microsoftonline.cn/11111111-2222-3333-4444-555555555555/v2.0"
+                .into(),
+        client_registration_id: byo_sec_reg.registration_id.clone(),
+        client_id: client_id.into(),
+        subject: "11111111-2222-3333-4444-555555555555/bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee".into(),
+        mailbox: "sec@contoso.partner.onmschina.cn".into(),
+        grant_id: uuid::Uuid::new_v4().to_string(),
+        generation: 1,
+        resource: None,
+        scopes: byo_sec_reg.scopes.clone(),
+    };
+    let token_binding = GrantBinding {
+        provider_id: "microsoft-work".into(),
+        issuer: "https://login.partner.microsoftonline.cn/organizations/v2.0".into(),
+        client_registration_id: token_reg.registration_id.clone(),
+        client_id: client_id.into(),
+        subject: "graph-inbox:CN-V0101-INBOX".into(),
+        mailbox: "ops@contoso.partner.onmschina.cn".into(),
+        grant_id: uuid::Uuid::new_v4().to_string(),
+        generation: 1,
+        resource: None,
+        scopes: token_reg.scopes.clone(),
+    };
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let secrets = Arc::new(MemorySecrets::default());
+    let mut service = AccountService::open(dir.path(), secrets.clone()).unwrap();
+
+    let pub_payload = make_payload(
+        "10000000-0000-4000-8000-000000000001",
+        "China BYO Pub",
+        "pub@contoso.partner.onmschina.cn",
+        byo_pub_binding.clone(),
+    );
+    let sec_payload = make_payload(
+        "10000000-0000-4000-8000-000000000002",
+        "China BYO Sec",
+        "sec@contoso.partner.onmschina.cn",
+        byo_sec_binding.clone(),
+    );
+    let tok_payload = make_payload(
+        "10000000-0000-4000-8000-000000000003",
+        "China Token",
+        "ops@contoso.partner.onmschina.cn",
+        token_binding.clone(),
+    );
+    for p in [&pub_payload, &sec_payload, &tok_payload] {
+        service
+            .storage
+            .apply_synced_account(p, "2027-01-01T00:00:00.000Z")
+            .unwrap();
+        poison_like_v0_10_1(&service, &p.id, &p.email_address);
+    }
+    drop(service);
+
+    // Reopen (simulating upgrade from v0.10.1 -> HEAD).
+    let mut service = AccountService::open(dir.path(), secrets.clone()).unwrap();
+
+    // 1. Storage::load immediately heals in-memory graph_base_url & CredentialTrust::Trusted.
+    for p in [&pub_payload, &sec_payload, &tok_payload] {
+        let snap = service.storage.load(&p.id).unwrap();
+        assert_eq!(snap.graph_base_url.as_deref(), Some(CHINA_GRAPH_BASE_URL));
+        let AccountAuthenticationSummary::OAuth2(ref auth) = snap.account.authentication else {
+            panic!("expected oauth2 summary");
+        };
+        assert_eq!(auth.imap.trust, CredentialTrust::Trusted);
+        assert_eq!(auth.smtp.trust, CredentialTrust::Trusted);
+    }
+
+    // 2. Profile-only E2EE sync preserves mailbox_source_id (no spurious server_changed)
+    //    and permanently heals SQLite graph_connections.base_url + trusted_endpoints_json.
+    let mut pub_profile_edit = pub_payload.clone();
+    pub_profile_edit.display_name = "China BYO Pub Renamed".into();
+    pub_profile_edit.color = Some("#0284c7".into());
+    let pub_source_before = service
+        .storage
+        .load(&pub_payload.id)
+        .unwrap()
+        .account
+        .mailbox_source_id;
+    service
+        .storage
+        .apply_synced_account(&pub_profile_edit, "2027-01-02T00:00:00.000Z")
+        .unwrap();
+    let pub_after_sync = service.storage.load(&pub_payload.id).unwrap();
+    assert_eq!(pub_after_sync.account.mailbox_source_id, pub_source_before);
+    let (pub_base, pub_trust) = raw_graph_row(&service, &pub_payload.id);
+    assert_eq!(pub_base, CHINA_GRAPH_BASE_URL);
+    assert_eq!(
+        pub_trust,
+        vec![TrustEndpoint::graph(&china_url, &pub_payload.email_address)]
+    );
+
+    // 3. Without any E2EE resync, SignInAgain (reauthorize_oauth) on poisoned v0.10.1
+    //    ms-cn-byo-v1:sec:* succeeds, heals SQLite permanently, and graph_plan() passes.
+    let sec_before = service.storage.load(&sec_payload.id).unwrap();
+    let sec_reauth = VerifiedAuthorization {
+        binding: byo_sec_binding,
+        tokens: TokenSet {
+            access_token: SecretValue::new("cn-sec-access".into()),
+            refresh_token: Some(SecretValue::new("cn-sec-refresh".into())),
+            expires_at: u64::MAX / 2,
+            target: None,
+            scopes: byo_sec_reg.scopes.clone(),
+            client_secret: Some(SecretValue::new(secret_val.into())),
+        },
+    };
+    let sec_updated = service
+        .reauthorize_oauth(
+            &sec_payload.id,
+            sec_before.account.revision,
+            sec_reauth,
+            byo_sec_reg.clone(),
+        )
+        .expect("reauthorize_oauth must heal poisoned v0.10.1 China BYO account");
+    assert_eq!(
+        sec_updated.mailbox_source_id,
+        sec_before.account.mailbox_source_id
+    );
+    let (sec_base, sec_trust) = raw_graph_row(&service, &sec_payload.id);
+    assert_eq!(sec_base, CHINA_GRAPH_BASE_URL);
+    assert_eq!(
+        sec_trust,
+        vec![TrustEndpoint::graph(&china_url, &sec_payload.email_address)]
+    );
+    let sec_plan = service
+        .graph_plan(&sec_payload.id)
+        .expect("graph_plan must succeed after healing")
+        .expect("expected GraphPlan");
+    assert_eq!(sec_plan.base_url.as_str(), CHINA_GRAPH_BASE_URL);
+
+    // 4. Without any E2EE resync, UpdateToken (reauthorize_imported_token) on poisoned v0.10.1
+    //    ms-token-cn-v1:work:g-rws:* succeeds, heals SQLite permanently, and graph_plan() passes.
+    let tok_before = service.storage.load(&tok_payload.id).unwrap();
+    let tok_reauth = VerifiedAuthorization {
+        binding: token_binding,
+        tokens: TokenSet {
+            access_token: SecretValue::new("cn-tok-access".into()),
+            refresh_token: Some(SecretValue::new("cn-tok-refresh".into())),
+            expires_at: u64::MAX / 2,
+            target: None,
+            scopes: token_reg.scopes.clone(),
+            client_secret: None,
+        },
+    };
+    let tok_updated = service
+        .reauthorize_imported_token(
+            &tok_payload.id,
+            tok_before.account.revision,
+            tok_reauth,
+            token_reg.clone(),
+        )
+        .expect("reauthorize_imported_token must heal poisoned v0.10.1 China token account");
+    assert_eq!(
+        tok_updated.mailbox_source_id,
+        tok_before.account.mailbox_source_id
+    );
+    let (tok_base, tok_trust) = raw_graph_row(&service, &tok_payload.id);
+    assert_eq!(tok_base, CHINA_GRAPH_BASE_URL);
+    assert_eq!(
+        tok_trust,
+        vec![TrustEndpoint::graph(&china_url, &tok_payload.email_address)]
+    );
+    let tok_plan = service
+        .graph_plan(&tok_payload.id)
+        .expect("graph_plan must succeed after healing")
+        .expect("expected GraphPlan");
+    assert_eq!(tok_plan.base_url.as_str(), CHINA_GRAPH_BASE_URL);
+
+    // 5. Re-poison pub with attacker URL (not v0.10.1 global fallback) and ensure fail-closed!
+    let attacker_url = "https://attacker.invalid/v1.0";
+    let attacker_parsed = url::Url::parse(attacker_url).unwrap();
+    let attacker_trust = crate::storage::encode(&vec![TrustEndpoint::graph(
+        &attacker_parsed,
+        &pub_payload.email_address,
+    )])
+    .unwrap();
+    service
+        .storage
+        .db
+        .execute(
+            "UPDATE graph_connections SET base_url=?1 WHERE account_id=?2",
+            rusqlite::params![attacker_url, pub_payload.id],
+        )
+        .unwrap();
+    service
+        .storage
+        .db
+        .execute(
+            "UPDATE auth_profiles SET trusted_endpoints_json=?1 WHERE account_id=?2",
+            rusqlite::params![attacker_trust, pub_payload.id],
+        )
+        .unwrap();
+    assert_eq!(
+        service
+            .storage
+            .load(&pub_payload.id)
+            .unwrap()
+            .graph_base_url
+            .as_deref(),
+        Some(attacker_url)
+    );
+    assert!(matches!(
+        service.graph_plan(&pub_payload.id),
+        Err(crate::accounts::sync_plan::PlanError::CredentialUntrusted)
+    ));
+}
+
+#[tokio::test]
+async fn china_21vianet_device_code_create_and_reauthorize_rotates_keep_clear_and_replace() {
+    use crate::OAuthClientSecretUpdate;
+    use crate::accounts::types::{AccountAuthenticationSummary, OAuthAuthenticationState};
+    use crate::auth::id_token::fixture_token;
+    use crate::providers::microsoft::{MicrosoftGraphVerifier, china_byo_graph_registration};
+    use crate::secrets::{SecretStore, SecretValue};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let client_id = "11111111-2222-3333-4444-555555555555";
+    let tenant_id = "11111111-1111-1111-1111-111111111111";
+    let object_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let secret_a = "cn-dc-e2e-secret-alpha";
+    let secret_b = "cn-dc-e2e-secret-beta";
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base_url = url::Url::parse(&format!("http://127.0.0.1:{port}/v1.0")).unwrap();
+    let device_url = url::Url::parse(&format!("http://127.0.0.1:{port}/devicecode")).unwrap();
+    let token_url = url::Url::parse(&format!("http://127.0.0.1:{port}/token")).unwrap();
+
+    let override_endpoints = |mut reg: crate::auth::ProviderRegistration| {
+        reg.device_authorization_endpoint = Some(device_url.clone());
+        reg.token_endpoint = token_url.clone();
+        reg.mail_policy = crate::auth::MailEndpointPolicy::Graph {
+            graph_base_url: base_url.clone(),
+        };
+        reg
+    };
+    let sec_reg = override_endpoints(
+        china_byo_graph_registration(client_id, Some("contoso.partner.onmschina.cn"), true)
+            .unwrap(),
+    );
+    let pub_reg = override_endpoints(
+        china_byo_graph_registration(client_id, Some("contoso.partner.onmschina.cn"), false)
+            .unwrap(),
+    );
+
+    let id_token = fixture_token(serde_json::json!({
+        "iss": format!("https://login.partner.microsoftonline.cn/{tenant_id}/v2.0"),
+        "sub": "pairwise-cn-e2e",
+        "aud": client_id,
+        "exp": u64::MAX / 4,
+        "tid": tenant_id,
+        "oid": object_id,
+        "email": "lin@contoso.partner.onmschina.cn"
+    }));
+    let scope_str = sec_reg.scopes.join(" ");
+    let device_ok = serde_json::json!({
+        "device_code": "dc-e2e",
+        "user_code": "E2EC-5678",
+        "verification_uri": format!("http://127.0.0.1:{port}/link"),
+        "expires_in": 300,
+        "interval": 2
+    })
+    .to_string();
+    let token_ok = serde_json::json!({
+        "access_token": "cn-e2e-access",
+        "refresh_token": "cn-e2e-refresh",
+        "token_type": "Bearer",
+        "expires_in": 3600,
+        "scope": scope_str,
+        "id_token": id_token.expose_secret(),
+    })
+    .to_string();
+    let me_ok = r#"{"mail":"lin@contoso.partner.onmschina.cn","userPrincipalName":"lin@contoso.partner.onmschina.cn"}"#.to_owned();
+    let inbox_ok = r#"{"id":"inbox-cn-e2e"}"#.to_owned();
+
+    let token_bodies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let recorded_tokens = token_bodies.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let recorded_tokens = recorded_tokens.clone();
+            let device_ok = device_ok.clone();
+            let token_ok = token_ok.clone();
+            let me_ok = me_ok.clone();
+            let inbox_ok = inbox_ok.clone();
+            tokio::spawn(async move {
+                let mut bytes = Vec::new();
+                let mut chunk = [0u8; 2048];
+                let (method, path, body) = loop {
+                    let Ok(n) = stream.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    bytes.extend_from_slice(&chunk[..n]);
+                    if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&bytes[..end]).to_string();
+                        let first = head.lines().next().unwrap_or("");
+                        let mut parts = first.split(' ');
+                        let method = parts.next().unwrap_or("").to_owned();
+                        let path = parts.next().unwrap_or("").to_owned();
+                        let len: usize = head
+                            .to_lowercase()
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length: "))
+                            .unwrap_or("0")
+                            .trim()
+                            .parse()
+                            .unwrap_or(0);
+                        if bytes.len() >= end + 4 + len {
+                            let body = String::from_utf8(bytes[end + 4..end + 4 + len].to_vec())
+                                .unwrap_or_default();
+                            break (method, path, body);
+                        }
+                    }
+                };
+                let (status, resp_body) = match (method.as_str(), path.as_str()) {
+                    ("POST", "/devicecode") => ("200 OK", device_ok),
+                    ("POST", "/token") => {
+                        recorded_tokens.lock().unwrap().push(body);
+                        ("200 OK", token_ok)
+                    }
+                    ("GET", p) if p.starts_with("/v1.0/me?") => ("200 OK", me_ok),
+                    ("GET", p) if p.starts_with("/v1.0/me/mailFolders/inbox") => {
+                        ("200 OK", inbox_ok)
+                    }
+                    _ => ("404 Not Found", "{}".into()),
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let secrets = Arc::new(MemorySecrets::default());
+    let mut service = AccountService::open(dir.path(), secrets.clone()).unwrap();
+    let verifier = Arc::new(MicrosoftGraphVerifier {
+        graph_base_url: base_url,
+        cloud: crate::MicrosoftCloud::China21Vianet,
+    });
+    let coordinator = Arc::new(oauth_sessions::SessionCoordinator::default());
+
+    let wait_verified = |session_id: String| {
+        let coordinator = coordinator.clone();
+        async move {
+            for _ in 0..50 {
+                if let Some(state) = coordinator
+                    .poll_finish(&session_id, Duration::from_millis(50))
+                    .await
+                    .unwrap()
+                {
+                    return state;
+                }
+            }
+            panic!("device-code session did not complete in time");
+        }
+    };
+
+    // 1. Create confidential (`sec`) China BYO account via device-code flow.
+    let start_create = coordinator
+        .begin_device_with_secret(
+            sec_reg.clone(),
+            verifier.clone(),
+            Some(SecretValue::new(secret_a.into())),
+            NetRoute::default(),
+            RouteInput::Direct,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_verified(start_create.session_id.clone()).await,
+        oauth_sessions::SignInState::Verified("lin@contoso.partner.onmschina.cn".into())
+    );
+    let pending = coordinator.begin_create(&start_create.session_id).unwrap();
+    let req = super::oauth::create_request(
+        &pending.registration,
+        &pending.authorization.binding.mailbox,
+        pending.route,
+        uuid::Uuid::new_v4().to_string(),
+        AccountProfileInput {
+            display_name: "China DC Sec".into(),
+            color: None,
+            sender_name: None,
+            use_provider_icon: true,
+            sync_window: None,
+            sync_interval: None,
+            offline_window: None,
+        },
+    );
+    let account = service
+        .create_oauth(req, pending.authorization, pending.registration)
+        .unwrap();
+    coordinator.created(&start_create.session_id);
+    let original_source_id = account.mailbox_source_id.clone();
+
+    let account_json = serde_json::to_string(&account).unwrap();
+    assert!(!account_json.contains(secret_a));
+    let reg_json: String = service
+        .storage
+        .db
+        .query_row(
+            "SELECT configuration_json FROM oauth_client_registrations WHERE id=?1",
+            [&sec_reg.registration_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!reg_json.contains(secret_a));
+    let AccountAuthenticationSummary::OAuth2(ref auth_summary) = account.authentication else {
+        panic!("expected oauth2");
+    };
+    assert_eq!(auth_summary.state, OAuthAuthenticationState::Connected);
+    assert!(auth_summary.imap.credential_configured);
+    assert!(
+        auth_summary
+            .configuration
+            .client_registration_id
+            .starts_with("ms-cn-byo-v1:sec:")
+    );
+
+    // Helper for running device-code reauthorization using the selected secret update mode.
+    let run_reauth = |service: &mut AccountService,
+                      current: &Account,
+                      mode: OAuthClientSecretUpdate,
+                      target_reg: crate::auth::ProviderRegistration| {
+        let coordinator = coordinator.clone();
+        let verifier = verifier.clone();
+        let (reauth_req, route, _old_binding, stored_secret) = service
+            .prepare_oauth_reauthorization(&current.id, current.revision)
+            .unwrap();
+        let effective_secret = match mode {
+            OAuthClientSecretUpdate::Keep => {
+                if target_reg.requires_client_secret {
+                    Some(stored_secret.expect("stored secret for Keep"))
+                } else {
+                    None
+                }
+            }
+            OAuthClientSecretUpdate::Clear => None,
+            OAuthClientSecretUpdate::Replace { value } => Some(value),
+        };
+        let account_id = current.id.clone();
+        let revision = current.revision;
+        async move {
+            let start = coordinator
+                .begin_reauthorization_device_with_secret(
+                    target_reg,
+                    verifier,
+                    effective_secret,
+                    route,
+                    reauth_req,
+                    account_id,
+                    revision,
+                )
+                .await
+                .unwrap();
+            coordinator
+                .finish_reauthorization(&start.session_id)
+                .await
+                .unwrap()
+        }
+    };
+
+    // 2. Keep (`sec` -> `sec`): reuses stored secret_a on poll and preserves `sec` registration ID.
+    service.trust_test_oauth_policy(&sec_reg);
+    let kept_done = run_reauth(
+        &mut service,
+        &account,
+        OAuthClientSecretUpdate::Keep,
+        sec_reg.clone(),
+    )
+    .await;
+    let kept = service
+        .reauthorize_oauth(
+            &account.id,
+            account.revision,
+            kept_done.authorization,
+            kept_done.registration,
+        )
+        .unwrap();
+    assert_eq!(kept.mailbox_source_id, original_source_id);
+    let kept_sref = service.storage.load(&kept.id).unwrap().profiles[0]
+        .secret_ref
+        .clone();
+    assert_eq!(
+        TokenSet::decode_secret(&secrets.get(&kept_sref).unwrap().unwrap())
+            .unwrap()
+            .client_secret
+            .as_ref()
+            .map(SecretValue::expose_secret),
+        Some(secret_a)
+    );
+
+    // 3. Clear (`sec` -> `pub`): drops secret from poll body & SecretStore, rotates to `ms-cn-byo-v1:pub:*`.
+    service.trust_test_oauth_policy(&pub_reg);
+    let cleared_done = run_reauth(
+        &mut service,
+        &kept,
+        OAuthClientSecretUpdate::Clear,
+        pub_reg.clone(),
+    )
+    .await;
+    let cleared = service
+        .reauthorize_oauth(
+            &kept.id,
+            kept.revision,
+            cleared_done.authorization,
+            cleared_done.registration,
+        )
+        .unwrap();
+    assert_eq!(cleared.id, account.id);
+    assert_eq!(cleared.mailbox_source_id, original_source_id);
+    let AccountAuthenticationSummary::OAuth2(ref cleared_auth) = cleared.authentication else {
+        panic!("expected oauth2");
+    };
+    assert_eq!(cleared_auth.state, OAuthAuthenticationState::Connected);
+    assert!(cleared_auth.imap.credential_configured);
+    assert!(
+        cleared_auth
+            .configuration
+            .client_registration_id
+            .starts_with("ms-cn-byo-v1:pub:")
+    );
+    let cleared_sref = service.storage.load(&cleared.id).unwrap().profiles[0]
+        .secret_ref
+        .clone();
+    assert!(
+        TokenSet::decode_secret(&secrets.get(&cleared_sref).unwrap().unwrap())
+            .unwrap()
+            .client_secret
+            .is_none()
+    );
+
+    // 4. Replace (`pub` -> `sec`): sends secret_b on poll, persists secret_b, rotates back to `ms-cn-byo-v1:sec:*`.
+    service.trust_test_oauth_policy(&sec_reg);
+    let replaced_done = run_reauth(
+        &mut service,
+        &cleared,
+        OAuthClientSecretUpdate::Replace {
+            value: SecretValue::new(secret_b.into()),
+        },
+        sec_reg.clone(),
+    )
+    .await;
+    let replaced = service
+        .reauthorize_oauth(
+            &cleared.id,
+            cleared.revision,
+            replaced_done.authorization,
+            replaced_done.registration,
+        )
+        .unwrap();
+    assert_eq!(replaced.id, account.id);
+    assert_eq!(replaced.mailbox_source_id, original_source_id);
+    let AccountAuthenticationSummary::OAuth2(ref replaced_auth) = replaced.authentication else {
+        panic!("expected oauth2");
+    };
+    assert_eq!(replaced_auth.state, OAuthAuthenticationState::Connected);
+    assert!(replaced_auth.imap.credential_configured);
+    assert!(
+        replaced_auth
+            .configuration
+            .client_registration_id
+            .starts_with("ms-cn-byo-v1:sec:")
+    );
+    let replaced_sref = service.storage.load(&replaced.id).unwrap().profiles[0]
+        .secret_ref
+        .clone();
+    assert_eq!(
+        TokenSet::decode_secret(&secrets.get(&replaced_sref).unwrap().unwrap())
+            .unwrap()
+            .client_secret
+            .as_ref()
+            .map(SecretValue::expose_secret),
+        Some(secret_b)
+    );
+
+    // 5. Verify recorded /token poll bodies match create(secret_a), Keep(secret_a), Clear(none), Replace(secret_b).
+    let bodies = token_bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 4, "expected 4 /token poll calls: {bodies:?}");
+    assert!(bodies[0].contains(&format!("client_secret={secret_a}")));
+    assert!(bodies[1].contains(&format!("client_secret={secret_a}")));
+    assert!(!bodies[2].contains("client_secret="));
+    assert!(bodies[3].contains(&format!("client_secret={secret_b}")));
+
+    // 6. Verify MailxCore::begin_oauth_reauthorization_device with Keep fails early with SecretMissing
+    //    when SecretStore lacks the secret (synced Device B on self-hosted Web).
+    let dir_core = tempfile::TempDir::new().unwrap();
+    let secrets_core = Arc::new(MemorySecrets::default());
+    let core = crate::MailxCore::open(
+        dir_core.path(),
+        secrets_core,
+        tokio::runtime::Handle::current(),
+        Arc::new(|_: &crate::CoreEvent| {}),
+    )
+    .unwrap();
+    let synced_sec = crate::storage::e2ee_sync::SyncedAccountPayload {
+        id: uuid::Uuid::new_v4().to_string(),
+        display_name: "Synced China Sec".into(),
+        color: None,
+        sender_name: None,
+        use_provider_icon: true,
+        icon: None,
+        icon_blob_size: None,
+        sync_window: None,
+        sync_interval: None,
+        email_address: "sec@contoso.partner.onmschina.cn".into(),
+        provider_id: Some("microsoft-work".into()),
+        reply_to: None,
+        bcc: vec![],
+        connection: crate::accounts::types::MailConnection::Graph {
+            backend: crate::accounts::types::GraphBackend::Graph,
+        },
+        shared_password: true,
+        oauth_binding: Some(crate::auth::GrantBinding {
+            provider_id: "microsoft-work".into(),
+            issuer: format!("https://login.partner.microsoftonline.cn/{tenant_id}/v2.0"),
+            client_registration_id: sec_reg.registration_id.clone(),
+            client_id: client_id.into(),
+            subject: format!("{tenant_id}/{object_id}"),
+            mailbox: "sec@contoso.partner.onmschina.cn".into(),
+            grant_id: uuid::Uuid::new_v4().to_string(),
+            generation: 1,
+            resource: None,
+            scopes: sec_reg.scopes.clone(),
+        }),
+        route: crate::accounts::types::RouteConfig::Direct,
+        has_dangerous_connection: false,
+        certificate_pins_synced: true,
+    };
+    let synced_sec_id = synced_sec.id.clone();
+    core.accounts()
+        .unwrap()
+        .storage_mut()
+        .apply_synced_account(&synced_sec, "2027-01-02T00:00:00.000Z")
+        .unwrap();
+    let synced_loaded = core.get_account(&synced_sec_id).unwrap();
+    let keep_err = core
+        .begin_oauth_reauthorization_device(crate::BeginOAuthReauthorization {
+            provider_id: "microsoft-work".into(),
+            account_id: synced_sec_id,
+            expected_revision: synced_loaded.revision,
+            custom_client: None,
+            client_id: None,
+            tenant: None,
+            client_secret: Some(OAuthClientSecretUpdate::Keep),
+        })
+        .await
+        .err()
+        .expect("device-code reauth Keep without stored secret must fail early");
+    assert_eq!(keep_err.code, crate::ErrorCode::SecretMissing);
+    core.settle_oauth_authorizations().await.unwrap();
+
+    server.abort();
+}

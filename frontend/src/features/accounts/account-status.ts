@@ -1,5 +1,6 @@
 import type { Account, AccountSyncState } from '@/generated/accounts'
 import { t } from '@/i18n'
+import { isMicrosoftChina21VianetAccount } from './microsoft-cloud'
 import { providerOf } from './providers'
 import { signInNeeded } from './sign-in-state'
 import { visibleSyncFailure } from './sync-quiet'
@@ -60,9 +61,16 @@ export function connectionMethod(account: Account): string {
   if (account.authentication.kind === 'pop3') return t(account.authentication.smtp ? 'accounts:methodPop3Smtp' : 'accounts:methodPop3')
   if (account.authentication.kind === 'oauth2') {
     const isImportedToken = account.authentication.configuration.reauthorization === 'importedToken'
+    const baseName = providerOf(account.providerId).name
+    const name = isMicrosoftChina21VianetAccount(account)
+      ? t('accounts:msProviderWithCloud', {
+          provider: baseName,
+          cloud: t('accounts:msCloudChina21VianetShort'),
+        })
+      : baseName
     return t(
       isImportedToken ? 'accounts:msTokenSignInMethod' : 'accounts:browserSignInMethod',
-      { name: providerOf(account.providerId).name },
+      { name },
     )
   }
   return t('accounts:methodImapSmtp')

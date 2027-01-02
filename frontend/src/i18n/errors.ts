@@ -3,7 +3,7 @@ import { RandomSourceUnavailable } from '@/lib/uuid'
 import { t } from './index'
 import messages from '../../../locales/zh-CN/errors.json'
 
-export type ErrorContext = 'account' | { emailAddress?: string; providerId?: string | null }
+export type ErrorContext = 'account' | { emailAddress?: string; providerId?: string | null; cloud?: 'global' | 'china21Vianet' }
 
 export function errorText(error: unknown, context?: ErrorContext): string {
   return errorDetail(error, context) ?? t('errors:internal')
@@ -47,10 +47,15 @@ export function errorDetail(error: unknown, context?: ErrorContext): string | un
       if (field === 'targetGrant') return t('accounts:ewsDiscoveryExpired')
       if (field === 'customClient.clientId') return t('accounts:oauthClientIdInvalid')
       if (field === 'customClient.clientSecret') return t('accounts:oauthClientSecretRequired')
+      if (field === 'cloud') return t('accounts:msCloudInvalid')
       if (field === 'clientId') return t('accounts:msTokenClientIdInvalid')
       if (field === 'refreshToken') return t('accounts:msTokenRefreshTokenRequired')
       if (field === 'clientSecret') return t('accounts:msTokenClientSecretRequired')
-      if (field === 'tenant') return t('accounts:msTokenTenantInvalid')
+      if (field === 'tenant') {
+        return typeof context === 'object' && context.cloud === 'china21Vianet'
+          ? t('accounts:msChina21VianetTenantInvalid')
+          : t('accounts:msTokenTenantInvalid')
+      }
       if (/\.port$|^proxyPort$/.test(field)) return t('accounts:invalidPort')
       if (/\.host$|^proxyHost$/.test(field)) return t('accounts:invalidHost')
       if (/\.username$/.test(field)) return t('accounts:loginRequired')

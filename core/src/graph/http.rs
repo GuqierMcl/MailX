@@ -107,6 +107,10 @@ impl GraphClient {
         &self.route
     }
 
+    pub(crate) fn base_url(&self) -> &Url {
+        &self.base_url
+    }
+
     /// Joins a Graph API path (starting with `/`) onto `base_url`.
     pub(crate) fn endpoint(&self, suffix: &str) -> Result<Url, GraphError> {
         let trimmed = self.base_url.as_str().trim_end_matches('/');

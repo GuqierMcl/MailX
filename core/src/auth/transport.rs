@@ -346,16 +346,22 @@ pub(super) async fn poll_device_token(
     route: &NetRoute,
     endpoint: &Url,
     client_id: &str,
+    client_secret: Option<&SecretValue>,
     device_code: &SecretValue,
     required_scopes: &[String],
 ) -> Result<DeviceTokenPoll, OAuthError> {
-    let body = url::form_urlencoded::Serializer::new(String::new())
-        .extend_pairs([
+    let body = {
+        let mut form = url::form_urlencoded::Serializer::new(String::new());
+        if let Some(secret) = client_secret {
+            form.append_pair("client_secret", secret.expose_secret());
+        }
+        form.extend_pairs([
             ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
             ("client_id", client_id),
             ("device_code", device_code.expose_secret()),
         ])
-        .finish();
+        .finish()
+    };
     let (status, bytes) = post_form_raw(route, endpoint, body).await?;
     if !status.is_success() {
         let json: serde_json::Value =

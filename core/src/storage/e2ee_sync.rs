@@ -589,15 +589,17 @@ fn merge_legacy_local_pins(
     }
 }
 
+fn graph_host_for_oauth_binding(oauth_binding: Option<&GrantBinding>) -> Option<String> {
+    let binding = oauth_binding?;
+    let url_str = crate::providers::oauth::authoritative_graph_base_url(binding)?;
+    url::Url::parse(&url_str)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+}
+
 /// Returns `(email_lower, backend, receive_host_lower)` for duplicate-account detection.
 pub(crate) fn account_dedup_key(payload: &SyncedAccountPayload) -> (String, MailBackend, String) {
-    let host = match &payload.connection {
-        MailConnection::ImapSmtp { imap, .. } => imap.host.trim().to_ascii_lowercase(),
-        MailConnection::Ews { ews, .. } => ews.url.trim().to_ascii_lowercase(),
-        MailConnection::Pop3 { pop3, .. } => pop3.host.trim().to_ascii_lowercase(),
-        MailConnection::Graph { .. } => "graph.microsoft.com".to_owned(),
-        MailConnection::Local { .. } => String::new(),
-    };
+    let host = connection_primary_host(&payload.connection, payload.oauth_binding.as_ref(), None);
     (
         payload.email_address.trim().to_ascii_lowercase(),
         payload.connection.backend(),
@@ -629,12 +631,27 @@ pub(crate) fn account_secret_refs_from_snapshot(snap: &Snapshot) -> AccountSecre
     (receive_ref, submit_ref, proxy_ref)
 }
 
-fn connection_primary_host(conn: &MailConnection) -> String {
+fn connection_primary_host(
+    conn: &MailConnection,
+    oauth_binding: Option<&GrantBinding>,
+    stored_graph_base_url: Option<&str>,
+) -> String {
     match conn {
         MailConnection::ImapSmtp { imap, .. } => imap.host.trim().to_ascii_lowercase(),
         MailConnection::Ews { ews, .. } => ews.url.trim().to_ascii_lowercase(),
         MailConnection::Pop3 { pop3, .. } => pop3.host.trim().to_ascii_lowercase(),
-        MailConnection::Graph { .. } => "graph.microsoft.com".to_owned(),
+        MailConnection::Graph { .. } => {
+            if let Some(host) = graph_host_for_oauth_binding(oauth_binding) {
+                return host;
+            }
+            if let Some(raw_url) = stored_graph_base_url
+                && let Ok(parsed) = url::Url::parse(raw_url)
+                && let Some(host) = parsed.host_str()
+            {
+                return host.to_ascii_lowercase();
+            }
+            "graph.microsoft.com".to_owned()
+        }
         MailConnection::Local { .. } => String::new(),
     }
 }
@@ -1563,9 +1580,17 @@ impl Storage {
         };
 
         let server_changed = existing.as_ref().is_some_and(|ex| {
+            let ex_oauth = ex.profiles.iter().find_map(|p| p.oauth.as_ref());
             ex.account.connection.backend() != backend
-                || connection_primary_host(&ex.account.connection)
-                    != connection_primary_host(&payload.connection)
+                || connection_primary_host(
+                    &ex.account.connection,
+                    ex_oauth,
+                    ex.graph_base_url.as_deref(),
+                ) != connection_primary_host(
+                    &payload.connection,
+                    payload.oauth_binding.as_ref(),
+                    None,
+                )
         });
         let existing_source_id = existing
             .as_ref()
@@ -1942,16 +1967,8 @@ impl Storage {
                         .oauth_binding
                         .as_ref()
                         .ok_or_else(|| AppError::new(ErrorCode::SyncCorruptData))?;
-                    let base_url_str = crate::providers::oauth::reconstruct_trusted_registration(
-                        &oauth.provider_id,
-                        &oauth.client_registration_id,
-                        &oauth.client_id,
-                    )
-                    .ok()
-                    .and_then(|registration| {
-                        registration.graph_base_url().map(|u| u.as_str().to_owned())
-                    })
-                    .unwrap_or_else(|| crate::providers::microsoft::GRAPH_BASE_URL.to_owned());
+                    let base_url_str = crate::providers::oauth::authoritative_graph_base_url(oauth)
+                        .unwrap_or_else(|| crate::providers::microsoft::GRAPH_BASE_URL.to_owned());
                     let parsed_url = url::Url::parse(&base_url_str)
                         .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
                     let trust = vec![TrustEndpoint::graph(&parsed_url, &payload.email_address)];
@@ -4752,5 +4769,151 @@ mod contact_sync_tests {
         assert_eq!(synced.cc[0].address, "boss@example.test");
         assert_eq!(synced.bcc.len(), 1);
         assert_eq!(synced.bcc[0].address, "audit@example.test");
+    }
+
+    #[test]
+    fn synced_china_21vianet_graph_accounts_preserve_v0_10_0_wire_shape_and_restore_china_graph_host()
+     {
+        let (_directory, mut storage) = open();
+        let client_id = "11111111-2222-3333-4444-555555555555";
+        let china_byo_reg = crate::providers::microsoft::china_byo_graph_registration(
+            client_id,
+            Some("contoso.partner.onmschina.cn"),
+            false,
+        )
+        .unwrap();
+        let china_token_reg =
+            crate::providers::microsoft::token_import::custom_token_registration_for_cloud(
+                crate::accounts::types::MicrosoftCloud::China21Vianet,
+                "microsoft-work",
+                crate::providers::microsoft::token_import::MicrosoftTokenScopeProfile::GraphReadWriteSend,
+                false,
+                "organizations",
+                client_id,
+            )
+            .unwrap();
+
+        let byo_payload = SyncedAccountPayload {
+            id: "aaaaaaaa-1111-4111-8111-111111111111".into(),
+            display_name: "China BYO".into(),
+            color: None,
+            sender_name: None,
+            use_provider_icon: true,
+            icon: None,
+            icon_blob_size: None,
+            sync_window: None,
+            sync_interval: None,
+            email_address: "lin@contoso.partner.onmschina.cn".into(),
+            provider_id: Some("microsoft-work".into()),
+            reply_to: None,
+            bcc: vec![],
+            connection: MailConnection::Graph {
+                backend: crate::accounts::types::GraphBackend::Graph,
+            },
+            shared_password: true,
+            oauth_binding: Some(GrantBinding {
+                provider_id: "microsoft-work".into(),
+                issuer: "https://login.partner.microsoftonline.cn/11111111-2222-3333-4444-555555555555/v2.0".into(),
+                client_registration_id: china_byo_reg.registration_id.clone(),
+                client_id: client_id.into(),
+                subject: "11111111-2222-3333-4444-555555555555/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".into(),
+                mailbox: "lin@contoso.partner.onmschina.cn".into(),
+                grant_id: "bbbbbbbb-1111-4111-8111-111111111111".into(),
+                generation: 1,
+                resource: None,
+                scopes: china_byo_reg.scopes.clone(),
+            }),
+            route: RouteConfig::Direct,
+            has_dangerous_connection: false,
+            certificate_pins_synced: true,
+        };
+
+        // 1. `MailConnection::Graph` wire JSON MUST remain strictly `{"backend":"graph"}` for v0.10.0/v0.10.1 E2EE peers!
+        let wire_json = serde_json::to_value(&byo_payload).unwrap();
+        assert_eq!(
+            wire_json["connection"],
+            serde_json::json!({ "backend": "graph" })
+        );
+
+        // 2. `account_dedup_key` distinguishes China 21Vianet Graph (`microsoftgraph.chinacloudapi.cn`) from Global Graph (`graph.microsoft.com`).
+        let mut global_payload = byo_payload.clone();
+        global_payload.id = "cccccccc-1111-4111-8111-111111111111".into();
+        let global_reg = crate::providers::oauth::lookup("microsoft-work")
+            .unwrap()
+            .registration();
+        global_payload.oauth_binding = Some(GrantBinding {
+            provider_id: "microsoft-work".into(),
+            issuer: "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0"
+                .into(),
+            client_registration_id: global_reg.registration_id.clone(),
+            client_id: global_reg.client_id.clone(),
+            subject: "11111111-2222-3333-4444-555555555555/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+                .into(),
+            mailbox: "lin@contoso.partner.onmschina.cn".into(),
+            grant_id: "dddddddd-1111-4111-8111-111111111111".into(),
+            generation: 1,
+            resource: None,
+            scopes: global_reg.scopes.clone(),
+        });
+        assert_eq!(
+            account_dedup_key(&byo_payload),
+            (
+                "lin@contoso.partner.onmschina.cn".into(),
+                MailBackend::Graph,
+                "microsoftgraph.chinacloudapi.cn".into()
+            )
+        );
+        assert_eq!(
+            account_dedup_key(&global_payload),
+            (
+                "lin@contoso.partner.onmschina.cn".into(),
+                MailBackend::Graph,
+                "graph.microsoft.com".into()
+            )
+        );
+
+        // 3. Importing both China BYO and China token-imported Graph payloads persists `https://microsoftgraph.chinacloudapi.cn/v1.0` in `graph_connections.base_url`.
+        storage
+            .apply_synced_account(&byo_payload, "2027-01-02T00:00:00.000Z")
+            .unwrap();
+        let loaded_byo = storage.load(&byo_payload.id).unwrap();
+        assert_eq!(
+            loaded_byo.graph_base_url.as_deref(),
+            Some("https://microsoftgraph.chinacloudapi.cn/v1.0")
+        );
+
+        let mut token_payload = byo_payload.clone();
+        token_payload.id = "eeeeeeee-1111-4111-8111-111111111111".into();
+        token_payload.email_address = "ops@contoso.partner.onmschina.cn".into();
+        token_payload.oauth_binding = Some(GrantBinding {
+            provider_id: "microsoft-work".into(),
+            issuer: "https://login.partner.microsoftonline.cn/organizations/v2.0".into(),
+            client_registration_id: china_token_reg.registration_id.clone(),
+            client_id: client_id.into(),
+            subject: "graph-inbox:CN-INBOX-99".into(),
+            mailbox: "ops@contoso.partner.onmschina.cn".into(),
+            grant_id: "ffffffff-1111-4111-8111-111111111111".into(),
+            generation: 1,
+            resource: None,
+            scopes: china_token_reg.scopes.clone(),
+        });
+        storage
+            .apply_synced_account(&token_payload, "2027-01-02T00:00:00.000Z")
+            .unwrap();
+        let loaded_token = storage.load(&token_payload.id).unwrap();
+        assert_eq!(
+            loaded_token.graph_base_url.as_deref(),
+            Some("https://microsoftgraph.chinacloudapi.cn/v1.0")
+        );
+
+        // Re-applying the same China BYO payload preserves `mailbox_source_id` (`server_changed == false`).
+        storage
+            .apply_synced_account(&byo_payload, "2027-01-02T01:00:00.000Z")
+            .unwrap();
+        let reloaded_byo = storage.load(&byo_payload.id).unwrap();
+        assert_eq!(
+            reloaded_byo.account.mailbox_source_id,
+            loaded_byo.account.mailbox_source_id
+        );
     }
 }

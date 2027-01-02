@@ -29,8 +29,28 @@ pub(crate) fn summary_with_graph(
             let url = match graph_base_url {
                 Some(url) => url,
                 None => {
-                    parsed = url::Url::parse(crate::providers::microsoft::GRAPH_BASE_URL)
-                        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                    let reconstructed = crate::providers::oauth::reconstruct_trusted_registration(
+                        &binding.provider_id,
+                        &binding.client_registration_id,
+                        &binding.client_id,
+                    )
+                    .ok()
+                    .and_then(|reg| reg.graph_base_url().cloned());
+                    parsed = match reconstructed {
+                        Some(url) => url,
+                        None => url::Url::parse(
+                            if binding
+                                .issuer
+                                .to_ascii_lowercase()
+                                .starts_with("https://login.partner.microsoftonline.cn/")
+                            {
+                                crate::providers::microsoft::CHINA_GRAPH_BASE_URL
+                            } else {
+                                crate::providers::microsoft::GRAPH_BASE_URL
+                            },
+                        )
+                        .map_err(|_| AppError::new(ErrorCode::Internal))?,
+                    };
                     &parsed
                 }
             };
@@ -707,11 +727,18 @@ impl AccountService {
     ) -> Result<Account, AppError> {
         let mut snapshot = old.clone();
         let mut writes = Vec::new();
+        let graph_base_url = registration.graph_base_url().cloned();
         for profile in &mut snapshot.profiles {
             if profile.oauth.is_some() {
                 profile.generation = next_version(profile.generation)?;
                 profile.secret_ref = secret_key(account_id);
                 profile.oauth = Some(binding.clone());
+                if let Some(ref base_url) = graph_base_url {
+                    profile.trusted_endpoints = vec![TrustEndpoint::graph(
+                        base_url,
+                        &snapshot.account.email_address,
+                    )];
+                }
                 writes.push((
                     profile.secret_ref.clone(),
                     tokens
@@ -719,6 +746,9 @@ impl AccountService {
                         .map_err(|_| AppError::new(ErrorCode::Internal))?,
                 ));
             }
+        }
+        if let Some(ref base_url) = graph_base_url {
+            snapshot.graph_base_url = Some(base_url.as_str().to_owned());
         }
         snapshot.account.revision = next_version(expected_revision)?;
         snapshot.account.updated_at = now();

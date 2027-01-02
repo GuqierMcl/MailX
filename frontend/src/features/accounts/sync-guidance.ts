@@ -1,6 +1,7 @@
 import { t } from '@/i18n'
 import type { Account, DefaultNetworkRoute, SyncFailure } from '@/generated/accounts'
 import { isGraphAccount } from './account-status'
+import { graphHostOfAccount } from './microsoft-cloud'
 
 export type SyncFailureHint = {
   key:
@@ -44,7 +45,7 @@ function proxyLabel(route: { proxyKind: 'socks5' | 'httpConnect'; host: string; 
 function accountPrimaryEndpoint(account: Account): PrimaryEndpoint | null {
   if (account.authentication.kind === 'local') return null
   if (isGraphAccount(account)) {
-    return { kind: 'https', target: 'graph.microsoft.com' }
+    return { kind: 'https', target: graphHostOfAccount(account) }
   }
   if ('ews' in account) {
     const raw = account.ews.url.trim()

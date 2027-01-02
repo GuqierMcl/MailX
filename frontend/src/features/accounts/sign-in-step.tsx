@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
+import type { MicrosoftCloud } from '@/generated/accounts'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldError, FieldLabel, FieldSet } from '@/components/ui/field'
@@ -16,12 +17,16 @@ import { writeClipboardText } from '@/lib/clipboard'
 import { changeDraft, draftToRoute, initialDraft, type AccountDraft } from './account-draft'
 import { RouteFields, TextField } from './connection-form'
 import { isValidGoogleClientId, isValidGoogleClientSecret, MAX_GOOGLE_CLIENT_JSON_BYTES, parseGoogleOAuthClientJson } from './google-oauth-client-json'
+import { isValidChina21VianetTenantInput } from './microsoft-cloud'
+import { isValidMicrosoftClientId } from './microsoft-oauth-token-parser'
 import type { MailProvider } from './providers'
 
 type SignInStepProps = {
   client: MailxClient
   /** A provider that signs in in the browser (`signIn` or `customOAuth` is set). */
   provider: MailProvider
+  /** Selected cloud environment for `microsoft-work` (`global` default vs `china21Vianet`). */
+  microsoftCloud?: MicrosoftCloud
   /** Optional header slot rendered above the intro card (e.g. sign-in method switch). */
   headerSlot?: ReactNode
   /** Network settings to come back to, e.g. after the last step sent the user back here. */
@@ -69,12 +74,13 @@ function openVerificationUrl(rawUrl: string): void {
  * and then it reuses the sign-in it already has instead of opening the browser
  * again.
  */
-export function SignInStep({ client, provider, headerSlot, initialDraft: resume, initialError = null, onSignedIn, onBack, onBusyChange, onDirtyChange }: SignInStepProps) {
+export function SignInStep({ client, provider, microsoftCloud = 'global', headerSlot, initialDraft: resume, initialError = null, onSignedIn, onBack, onBusyChange, onDirtyChange }: SignInStepProps) {
   useTranslation()
   const customOAuth = provider.customOAuth
   const setup = provider.signIn ?? customOAuth?.signIn
   const isGmail = provider.id === 'gmail'
-  const errorContext = { providerId: provider.id }
+  const isChina21Vianet = provider.id === 'microsoft-work' && microsoftCloud === 'china21Vianet'
+  const errorContext = { providerId: provider.id, cloud: isChina21Vianet ? ('china21Vianet' as const) : ('global' as const) }
   const [draft, setDraft] = useState(() => resume ?? initialDraft(null, provider))
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [address, setAddress] = useState('')
@@ -169,7 +175,7 @@ export function SignInStep({ client, provider, headerSlot, initialDraft: resume,
     onBusyChange(false)
     setPhase({ kind: 'idle' })
     setError(failure)
-    if (OAUTH_ROUTE_ERROR_CODES.has(failure.code)) setAdvanced(true)
+    if (OAUTH_ROUTE_ERROR_CODES.has(failure.code) || failure.field === 'clientSecret') setAdvanced(true)
     if (failure.field) requestAnimationFrame(() => document.getElementById(failure.field!)?.focus())
   }
 
@@ -178,6 +184,7 @@ export function SignInStep({ client, provider, headerSlot, initialDraft: resume,
     setError(null)
     setJsonError(null)
     let customClient: { clientId: string; clientSecret: string } | undefined
+    let chinaByo: { cloud: 'china21Vianet'; clientId: string; tenant?: string; clientSecret?: string } | undefined
     if (customOAuth) {
       const clientId = draft.oauthClientId.trim()
       const clientSecret = draft.oauthClientSecret.trim()
@@ -190,6 +197,24 @@ export function SignInStep({ client, provider, headerSlot, initialDraft: resume,
         return
       }
       customClient = { clientId, clientSecret }
+    } else if (isChina21Vianet) {
+      const clientId = draft.oauthClientId.trim()
+      const tenant = draft.oauthTenant.trim()
+      const clientSecret = draft.oauthClientSecret.trim()
+      if (!isValidMicrosoftClientId(clientId)) {
+        fail(new MailxClientError({ code: 'validation', field: 'clientId', message: '' }))
+        return
+      }
+      if (!isValidChina21VianetTenantInput(tenant)) {
+        fail(new MailxClientError({ code: 'validation', field: 'tenant', message: '' }))
+        return
+      }
+      chinaByo = {
+        cloud: 'china21Vianet',
+        clientId,
+        ...(tenant ? { tenant } : {}),
+        ...(clientSecret ? { clientSecret } : {}),
+      }
     }
     let route
     try {
@@ -208,6 +233,7 @@ export function SignInStep({ client, provider, headerSlot, initialDraft: resume,
         providerId: provider.id ?? '',
         route,
         ...(customClient ? { customClient } : {}),
+        ...(chinaByo ?? {}),
       })
       mine.id = handle.sessionId
       // Canceled while the page was still opening.
@@ -273,9 +299,18 @@ export function SignInStep({ client, provider, headerSlot, initialDraft: resume,
   const askingAddress = phase.kind === 'needsMailbox' || phase.kind === 'checking'
   const checking = phase.kind === 'checking'
   const addressError = askingAddress && error?.code === 'oauthMailboxRefused' ? { ...error, field: 'emailAddress' } as ClientFailure : null
-  const fieldError = error?.field === 'customClient.clientId' || error?.field === 'customClient.clientSecret'
+  const fieldError = error?.field === 'customClient.clientId'
+    || error?.field === 'customClient.clientSecret'
+    || (isChina21Vianet && (error?.field === 'clientId' || error?.field === 'tenant' || error?.field === 'clientSecret'))
   const clientSecretInvalid = error?.field === 'customClient.clientSecret'
-  const browserSignInNote = t(isGmail ? 'accounts:gmailBrowserSignInNote' : 'accounts:browserSignInNote')
+  const chinaClientSecretInvalid = isChina21Vianet && error?.field === 'clientSecret'
+  const browserSignInNote = t(
+    isGmail
+      ? 'accounts:gmailBrowserSignInNote'
+      : isChina21Vianet
+        ? 'accounts:msChina21VianetBrowserSignInNote'
+        : 'accounts:browserSignInNote',
+  )
 
   async function copyDeviceCode(code: string) {
     const copied = await writeClipboardText(code)
@@ -315,8 +350,51 @@ export function SignInStep({ client, provider, headerSlot, initialDraft: resume,
       {phase.kind === 'idle' && headerSlot}
       <div role="status" className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-1 px-4 py-3.5')}>
         <p className="text-sm font-medium">{setup?.title}</p>
-        <p className="text-xs leading-relaxed text-muted-foreground">{setup?.description}</p>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {isChina21Vianet ? t('accounts:msChina21VianetSignInDescription') : setup?.description}
+        </p>
       </div>
+      {phase.kind === 'idle' && isChina21Vianet && (
+        <div className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-4 p-4')}>
+          <div className="flex flex-col gap-0.5">
+            <p className="text-sm font-medium">{t('accounts:msChina21VianetAppCardTitle')}</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">{t('accounts:msChina21VianetAppCardDescription')}</p>
+          </div>
+          <FieldSet className="gap-4">
+            <TextField
+              id="clientId"
+              label={t('accounts:msChina21VianetClientIdLabel')}
+              value={draft.oauthClientId}
+              onChange={(value) => change('oauthClientId', value)}
+              placeholder="00000000-0000-0000-0000-000000000000"
+              error={error?.field === 'clientId' ? error : null}
+              errorContext={errorContext}
+            />
+            <TextField
+              id="tenant"
+              label={t('accounts:msChina21VianetTenantLabel')}
+              description={t('accounts:msChina21VianetTenantHint')}
+              value={draft.oauthTenant}
+              onChange={(value) => change('oauthTenant', value)}
+              placeholder="contoso.partner.onmschina.cn"
+              error={error?.field === 'tenant' ? error : null}
+              errorContext={errorContext}
+            />
+          </FieldSet>
+          <details className="group/guide rounded-lg bg-foreground/[0.025] px-3 py-2.5 text-xs">
+            <summary className="flex cursor-pointer list-none items-center gap-2 font-medium text-foreground outline-none [&::-webkit-details-marker]:hidden">
+              <span>{t('accounts:msChina21VianetGuideSummary')}</span>
+              <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} aria-hidden
+                className="ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform group-open/guide:rotate-90" />
+            </summary>
+            <div className="mt-2 flex flex-col gap-1.5 leading-relaxed text-muted-foreground">
+              <p>{t('accounts:msChina21VianetGuideStep1')}</p>
+              <p>{t('accounts:msChina21VianetGuideStep2')}</p>
+              <p>{t('accounts:msChina21VianetGuideStep3')}</p>
+            </div>
+          </details>
+        </div>
+      )}
       {phase.kind === 'idle' && customOAuth && (
         <div className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-4 p-4')}>
           <div className="flex flex-wrap items-start justify-between gap-2">
@@ -436,6 +514,33 @@ export function SignInStep({ client, provider, headerSlot, initialDraft: resume,
                 className="ml-auto size-4 shrink-0 text-muted-foreground transition-transform group-open/advanced:rotate-90" />
             </summary>
             <div className="flex flex-col gap-5 pt-4">
+              {isChina21Vianet && (
+                <div className={cn(SETTINGS_CARD_CLASS, 'p-4')}>
+                  <Field data-invalid={chinaClientSecretInvalid}>
+                    <FieldLabel htmlFor="clientSecret" className="text-sm leading-snug font-medium">
+                      {t('accounts:msTokenClientSecretOptionalLabel')}
+                    </FieldLabel>
+                    <Input
+                      id="clientSecret"
+                      type="password"
+                      value={draft.oauthClientSecret}
+                      onChange={(event) => change('oauthClientSecret', event.target.value)}
+                      placeholder={t('accounts:msTokenClientSecretOptionalPlaceholder')}
+                      autoComplete="new-password"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      data-gramm="false"
+                      aria-invalid={chinaClientSecretInvalid}
+                      aria-describedby={chinaClientSecretInvalid ? 'clientSecret-error' : undefined}
+                      className="h-8"
+                    />
+                    {chinaClientSecretInvalid && (
+                      <FieldError id="clientSecret-error">{errorText(error, errorContext)}</FieldError>
+                    )}
+                  </Field>
+                </div>
+              )}
               <RouteFields draft={draft} change={change} error={error} oldProxyAuth={null} />
             </div>
           </details>

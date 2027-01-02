@@ -434,20 +434,26 @@ async fn upload_all_attachments(
             .upload_url
             .filter(|u| !u.trim().is_empty())
             .ok_or(GraphError::Protocol)?;
-        let upload_url = validate_upload_url(&upload_url_raw)?;
+        let upload_url = validate_upload_url(&upload_url_raw, client.base_url())?;
         upload_chunks(client, &upload_url, &attachment.bytes).await?;
     }
     Ok(())
 }
 
 /// Validates that a pre-authenticated `uploadUrl` belongs to a trusted Microsoft
-/// HTTPS host on port 443 (or loopback `127.0.0.1` in unit tests).
-pub(crate) fn validate_upload_url(raw: &str) -> Result<Url, GraphError> {
+/// HTTPS host on port 443 scoped to the active `graph_base_url` cloud environment
+/// (or loopback `127.0.0.1` in unit tests). Never cross-trusts between Global
+/// Microsoft Graph and China 21Vianet Graph.
+pub(crate) fn validate_upload_url(raw: &str, graph_base_url: &Url) -> Result<Url, GraphError> {
     let url = Url::parse(raw).map_err(|_| GraphError::Protocol)?;
     if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
         return Err(GraphError::Protocol);
     }
     let host = url
+        .host_str()
+        .ok_or(GraphError::Protocol)?
+        .to_ascii_lowercase();
+    let base_host = graph_base_url
         .host_str()
         .ok_or(GraphError::Protocol)?
         .to_ascii_lowercase();
@@ -458,7 +464,22 @@ pub(crate) fn validate_upload_url(raw: &str) -> Result<Url, GraphError> {
     if url.scheme() != "https" || url.port().is_some_and(|port| port != 443) {
         return Err(GraphError::Protocol);
     }
-    let trusted_suffix = ["microsoft.com", "office.com", "office365.com", "live.com"]
+    const GLOBAL_SUFFIXES: &[&str] = &["microsoft.com", "office.com", "office365.com", "live.com"];
+    const CHINA_21VIANET_SUFFIXES: &[&str] = &[
+        "chinacloudapi.cn",
+        "outlook.cn",
+        "partner.microsoftonline.cn",
+    ];
+    let allowed_suffixes: &[&str] = if base_host == "microsoftgraph.chinacloudapi.cn"
+        || base_host.ends_with(".chinacloudapi.cn")
+    {
+        CHINA_21VIANET_SUFFIXES
+    } else if base_host == "graph.microsoft.com" || base_host.ends_with(".microsoft.com") {
+        GLOBAL_SUFFIXES
+    } else {
+        return Err(GraphError::Protocol);
+    };
+    let trusted_suffix = allowed_suffixes
         .iter()
         .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")));
     if !trusted_suffix {

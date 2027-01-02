@@ -607,7 +607,7 @@ export const MICROSOFT_WORK_PROVIDER: MailProvider = {
   get name() { return t('accounts:microsoftWorkProviderName') },
   get domain() { return t('accounts:microsoftWorkDomain') },
   get description() { return t('accounts:microsoftWorkProviderDescription') },
-  searchAliases: ['Exchange', 'Office 365', 'Microsoft 365', 'Microsoft', '微软', '企业邮箱'],
+  searchAliases: ['Exchange', 'Office 365', 'Microsoft 365', 'Microsoft', '微软', '企业邮箱', '世纪互联', '21Vianet', '中国版', 'partner.outlook.cn', 'chinacloudapi'],
   logo: microsoftLogo,
   icon: Mail01Icon,
   get signIn(): SignInSetup {
