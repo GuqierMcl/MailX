@@ -41,6 +41,9 @@ function useWindowInactive() {
  */
 function useUserIdle(enabled: boolean) {
   const [idle, setIdle] = useState(false)
+  if (!enabled && idle) {
+    setIdle(false)
+  }
   useEffect(() => {
     if (!enabled) return
     let lastInput = performance.now()
@@ -59,7 +62,7 @@ function useUserIdle(enabled: boolean) {
     }
     // Engines may repeat a move for a resting pointer when the layout under it changes.
     const onPointerMove = (event: PointerEvent) => {
-      const position = `${event.screenX},${event.screenY}`
+      const position = `${event.screenX},${event.screenY},${event.clientX},${event.clientY}`
       if (position === pointer) return
       pointer = position
       onInput()
@@ -141,7 +144,7 @@ export function NowAmbient({
   }, [previous])
 
   const animate = mode === 'full' && !reduced
-  const idle = useUserIdle(animate)
+  const idle = useUserIdle(animate && !inactive && !dimmed)
   const paused = !animate || inactive || idle || dimmed
 
   if (mode === 'off') {

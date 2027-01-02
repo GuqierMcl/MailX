@@ -284,5 +284,70 @@ describe('NowAmbient lifecycle', () => {
       move()
       expect(host()).toHaveAttribute('data-paused', 'true')
     })
+
+    it('resets idle state when animation mode is toggled off and back on', () => {
+      vi.useFakeTimers()
+      const ctx = buildAmbientContext(new Date('2026-01-20T04:00:00Z'), 'zh-CN', 'Asia/Shanghai')
+      const { container, rerender } = render(<NowAmbient context={ctx} scene="peaks" mode="full" />)
+      const host = () => container.querySelector('[data-slot="now-ambient"]')
+
+      wait(AMBIENT_IDLE_MS)
+      expect(host()).toHaveAttribute('data-paused', 'true')
+
+      rerender(<NowAmbient context={ctx} scene="peaks" mode="static" />)
+      expect(host()).toHaveAttribute('data-paused', 'true')
+
+      rerender(<NowAmbient context={ctx} scene="peaks" mode="full" />)
+      expect(host()).not.toHaveAttribute('data-paused')
+
+      wait(AMBIENT_IDLE_MS - 1000)
+      fireEvent.keyDown(window, { key: 'j' })
+      wait(AMBIENT_IDLE_MS - 1000)
+      expect(host()).not.toHaveAttribute('data-paused')
+
+      wait(1000)
+      expect(host()).toHaveAttribute('data-paused', 'true')
+    })
+
+    it('resumes when returning from a hidden document without a focus event', () => {
+      let hidden = false
+      const descriptor = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+      try {
+        const host = renderPlaying()
+        wait(AMBIENT_IDLE_MS)
+        expect(host()).toHaveAttribute('data-paused', 'true')
+
+        hidden = true
+        act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+        wait(AMBIENT_IDLE_MS)
+        expect(host()).toHaveAttribute('data-paused', 'true')
+
+        hidden = false
+        act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+        expect(host()).not.toHaveAttribute('data-paused')
+
+        wait(AMBIENT_IDLE_MS)
+        expect(host()).toHaveAttribute('data-paused', 'true')
+      } finally {
+        descriptor.mockRestore()
+      }
+    })
+
+    it('resumes on clientX/clientY pointer moves while ignoring repeated stationary coordinates', () => {
+      const host = renderPlaying()
+      const move = () => fireEvent(window, new MouseEvent('pointermove', { clientX: 12, clientY: 24 }))
+
+      wait(AMBIENT_IDLE_MS)
+      expect(host()).toHaveAttribute('data-paused', 'true')
+
+      move()
+      expect(host()).not.toHaveAttribute('data-paused')
+
+      wait(AMBIENT_IDLE_MS)
+      expect(host()).toHaveAttribute('data-paused', 'true')
+
+      move()
+      expect(host()).toHaveAttribute('data-paused', 'true')
+    })
   })
 })
