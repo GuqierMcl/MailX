@@ -491,9 +491,9 @@ fn sanitize_unknown_pref_enum_strings(
     match kind {
         record_kinds::PREF_GENERAL => {
             if let Some(serde_json::Value::String(lang)) = obj.get("language")
-                && !matches!(lang.as_str(), "system" | "zh-CN" | "en")
+                && !crate::settings::valid_language(lang)
             {
-                let fb = if matches!(current.general.language.as_str(), "system" | "zh-CN" | "en") {
+                let fb = if crate::settings::valid_language(&current.general.language) {
                     current.general.language.clone()
                 } else {
                     "system".to_owned()
@@ -5689,5 +5689,31 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn decode_pref_general_preserves_zh_tw_and_ja_and_falls_back_unknown_language() {
+        let mut current = AppSettings::default();
+        current.general.language = "ja".to_owned();
+
+        for code in ["zh-TW", "ja", "zh-CN", "en", "system"] {
+            let payload = format!(r#"{{"language":"{code}"}}"#);
+            let (parsed, _) = decode_generic_pref::<GeneralSettings>(
+                record_kinds::PREF_GENERAL,
+                payload.as_bytes(),
+                &current,
+            )
+            .unwrap();
+            assert_eq!(parsed.language, code);
+        }
+
+        let future_lang = br#"{"language":"ko"}"#;
+        let (parsed_future, _) = decode_generic_pref::<GeneralSettings>(
+            record_kinds::PREF_GENERAL,
+            future_lang,
+            &current,
+        )
+        .unwrap();
+        assert_eq!(parsed_future.language, "ja");
     }
 }
