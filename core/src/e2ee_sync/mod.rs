@@ -11383,20 +11383,21 @@ mod integration_tests {
             &env.ciphertext_b64,
         )
         .unwrap();
-        let raw_json: serde_json::Value = serde_json::from_slice(&plain).unwrap();
-        assert_eq!(
-            raw_json["foldQuotedReplies"], "conversationOnly",
-            "ConversationOnly must emit native v0.10.0 string without downgrading v0.10.0 peers"
-        );
+        let beta1_conv: Beta1AppearanceSettings = serde_json::from_slice(&plain).unwrap();
         assert!(
-            raw_json.get("quoteFoldMode").is_none(),
-            "3-gen hybrid encoding must not emit a duplicate quoteFoldMode mirror key"
+            beta1_conv.fold_quoted_replies,
+            "ConversationOnly must serialize foldQuotedReplies as bool(true) so mobile-v0.1.0-beta.1 never fails"
         );
+        let raw_json: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+        assert_eq!(raw_json["foldQuotedReplies"], serde_json::Value::Bool(true));
+        assert_eq!(raw_json["quoteFoldMode"], "conversationOnly");
 
-        // Verify Always -> bool(true) and Never -> bool(false) decode cleanly on mobile-v0.1.0-beta.1
-        // without emitting `quoteFoldMode`.
-        for (mode, expected_bool) in [(QuoteFoldMode::Always, true), (QuoteFoldMode::Never, false)]
-        {
+        // Verify Always -> bool(true) + quoteFoldMode:"always" and Never -> bool(false) (no quoteFoldMode)
+        // both decode cleanly on mobile-v0.1.0-beta.1.
+        for (mode, expected_bool, expected_quote_fold_mode) in [
+            (QuoteFoldMode::Always, true, Some("always")),
+            (QuoteFoldMode::Never, false, None),
+        ] {
             let mode_patch = SettingsPatch {
                 appearance: Some(AppearanceSettings {
                     fold_quoted_replies: mode,
@@ -11433,7 +11434,10 @@ mod integration_tests {
                 serde_json::from_slice(&plain_mode).unwrap();
             assert_eq!(beta1_decoded.fold_quoted_replies, expected_bool);
             let mode_json: serde_json::Value = serde_json::from_slice(&plain_mode).unwrap();
-            assert!(mode_json.get("quoteFoldMode").is_none());
+            assert_eq!(
+                mode_json.get("quoteFoldMode").and_then(|v| v.as_str()),
+                expected_quote_fold_mode
+            );
         }
 
         // Restore local ConversationOnly before testing mobile-v0.1.0-beta.1 write preservation.
@@ -11584,6 +11588,52 @@ mod integration_tests {
         assert_eq!(
             hlc_after_round1, hlc_after_round2,
             "post-apply payload_hash must match collection byte-for-byte with zero HLC churn"
+        );
+
+        // Verify an explicit `ConversationOnly -> Always` change on a second v0.10.1+ peer
+        // carries `quoteFoldMode: "always"` and propagates `Always` back to `core_a`
+        // (unlike a legacy beta.1 `{ foldQuotedReplies: true }` write without `quoteFoldMode`).
+        let dir_b = TempDir::new().unwrap();
+        let core_b = crate::MailxCore::open(
+            dir_b.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop,
+        )
+        .unwrap();
+        core_b.e2ee_sync().save_config(make_cfg()).unwrap();
+        core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("compat-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+        let b_always = SettingsPatch {
+            appearance: Some(AppearanceSettings {
+                fold_quoted_replies: QuoteFoldMode::Always,
+                theme: ThemeMode::Dark,
+                list_density: ListDensity::Compact,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        core_b
+            .e2ee_sync()
+            .settings_store()
+            .patch(b_always.clone())
+            .unwrap();
+        core_b.notify_settings_patch_dirty(&b_always);
+        core_b.e2ee_sync().run_now().await.unwrap();
+
+        core_a.e2ee_sync().run_now().await.unwrap();
+        let snap_after_b = core_a.e2ee_sync().settings_store().get().unwrap().settings;
+        assert_eq!(
+            snap_after_b.appearance.fold_quoted_replies,
+            QuoteFoldMode::Always,
+            "explicit Always with quoteFoldMode='always' from v0.10.1+ must update ConversationOnly peer"
         );
 
         server_task.abort();
@@ -13332,12 +13382,9 @@ mod integration_tests {
             .unwrap()
         };
         let app_bytes = decrypt("pref_appearance:singleton");
-        let v010_app_bytes = serde_json::to_vec(&cur_settings.appearance).unwrap();
-        assert_eq!(
-            app_bytes.as_slice(),
-            v010_app_bytes.as_slice(),
-            "ConversationOnly pref_appearance must match v0.10.0 struct-order bytes identically"
-        );
+        let app_json: serde_json::Value = serde_json::from_slice(&app_bytes).unwrap();
+        assert_eq!(app_json["foldQuotedReplies"], serde_json::Value::Bool(true));
+        assert_eq!(app_json["quoteFoldMode"], "conversationOnly");
         let mail_bytes = decrypt("pref_mail:singleton");
         let mut v010_mail = cur_settings.mail.clone();
         v010_mail.offline_window = crate::settings::OfflineWindow::Off;
@@ -13354,67 +13401,69 @@ mod integration_tests {
         );
 
         // 2. Simulate an existing v0.10.0 device upgrading to v0.10.1+ whose `pref_appearance`
-        //    has `QuoteFoldMode::Always` and whose stored `payload_hash` was computed from
-        //    v0.10.0's `"foldQuotedReplies":"always"` bytes: `run_now()` MUST produce ZERO
-        //    HLC ticks and ZERO PUT requests!
-        let always_patch = SettingsPatch {
-            appearance: Some(AppearanceSettings {
-                fold_quoted_replies: QuoteFoldMode::Always,
+        //    stored `payload_hash` was computed from v0.10.0's string bytes (both
+        //    `ConversationOnly` and `Always`): `run_now()` MUST produce ZERO HLC ticks and
+        //    ZERO PUT requests!
+        for mode in [QuoteFoldMode::ConversationOnly, QuoteFoldMode::Always] {
+            let mode_patch = SettingsPatch {
+                appearance: Some(AppearanceSettings {
+                    fold_quoted_replies: mode,
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            ..Default::default()
-        };
-        core.e2ee_sync()
-            .settings_store()
-            .patch(always_patch.clone())
-            .unwrap();
-        core.notify_settings_patch_dirty(&always_patch);
-        core.e2ee_sync().run_now().await.unwrap();
-
-        let (hlc_before, legacy_hash) = {
-            let s_after = core.e2ee_sync().settings_store().get().unwrap().settings;
-            let legacy = crypto::sha256_hex(&serde_json::to_vec(&s_after.appearance).unwrap());
-            let svc_arc = core.e2ee_sync().service.upgrade().unwrap();
-            let svc = lock_service(&svc_arc);
-            let mut row = svc
-                .storage()
-                .list_e2ee_sync_records()
-                .unwrap()
-                .into_iter()
-                .find(|r| r.record_key == "pref_appearance:singleton")
+            };
+            core.e2ee_sync()
+                .settings_store()
+                .patch(mode_patch.clone())
                 .unwrap();
-            let hlc = row.hlc.clone();
-            row.payload_hash = Some(legacy.clone());
-            row.dirty = false;
-            svc.storage().upsert_e2ee_sync_record(&row).unwrap();
-            (hlc, legacy)
-        };
-        let puts_before = *put_count.lock().unwrap();
-        core.e2ee_sync().run_now().await.unwrap();
-        let puts_after = *put_count.lock().unwrap();
-        assert_eq!(
-            puts_after, puts_before,
-            "upgrading from v0.10.0 stored struct-order hashes must trigger ZERO PUT requests"
-        );
-        let row_after = {
-            let svc_arc = core.e2ee_sync().service.upgrade().unwrap();
-            let svc = lock_service(&svc_arc);
-            svc.storage()
-                .list_e2ee_sync_records()
-                .unwrap()
-                .into_iter()
-                .find(|r| r.record_key == "pref_appearance:singleton")
-                .unwrap()
-        };
-        assert_eq!(
-            row_after.hlc, hlc_before,
-            "upgrading from v0.10.0 legacy appearance hash must not tick HLC"
-        );
-        assert_ne!(
-            row_after.payload_hash.as_deref(),
-            Some(legacy_hash.as_str()),
-            "post-sync stored hash should advance cleanly to canonical v0.10.1+ hash"
-        );
+            core.notify_settings_patch_dirty(&mode_patch);
+            core.e2ee_sync().run_now().await.unwrap();
+
+            let (hlc_before, legacy_hash) = {
+                let s_after = core.e2ee_sync().settings_store().get().unwrap().settings;
+                let legacy = crypto::sha256_hex(&serde_json::to_vec(&s_after.appearance).unwrap());
+                let svc_arc = core.e2ee_sync().service.upgrade().unwrap();
+                let svc = lock_service(&svc_arc);
+                let mut row = svc
+                    .storage()
+                    .list_e2ee_sync_records()
+                    .unwrap()
+                    .into_iter()
+                    .find(|r| r.record_key == "pref_appearance:singleton")
+                    .unwrap();
+                let hlc = row.hlc.clone();
+                row.payload_hash = Some(legacy.clone());
+                row.dirty = false;
+                svc.storage().upsert_e2ee_sync_record(&row).unwrap();
+                (hlc, legacy)
+            };
+            let puts_before = *put_count.lock().unwrap();
+            core.e2ee_sync().run_now().await.unwrap();
+            let puts_after = *put_count.lock().unwrap();
+            assert_eq!(
+                puts_after, puts_before,
+                "upgrading from v0.10.0 stored struct-order hash ({mode:?}) must trigger ZERO PUT requests"
+            );
+            let row_after = {
+                let svc_arc = core.e2ee_sync().service.upgrade().unwrap();
+                let svc = lock_service(&svc_arc);
+                svc.storage()
+                    .list_e2ee_sync_records()
+                    .unwrap()
+                    .into_iter()
+                    .find(|r| r.record_key == "pref_appearance:singleton")
+                    .unwrap()
+            };
+            assert_eq!(
+                row_after.hlc, hlc_before,
+                "upgrading from v0.10.0 legacy appearance hash ({mode:?}) must not tick HLC"
+            );
+            assert_ne!(
+                row_after.payload_hash.as_deref(),
+                Some(legacy_hash.as_str()),
+                "post-sync stored hash ({mode:?}) should advance cleanly to canonical v0.10.1+ hash"
+            );
+        }
 
         server_task.abort();
     }

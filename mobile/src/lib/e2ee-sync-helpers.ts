@@ -582,6 +582,8 @@ export interface MobileOAuthAttentionCounts {
  * Prefers exact account IDs (`accountsNeedingOauthIds`) and falls back to matching
  * legacy display labels (`accountsNeedingOauth`) by ID, email address, or
  * `"DisplayName (email)"` when older backends do not populate the ID list.
+ * IDs or labels that do not match any loaded local account are ignored so
+ * transient list refreshes or stale entries never misreport Microsoft accounts.
  */
 export function classifyAccountsNeedingOauth(
   accounts: readonly Pick<Account, "id" | "providerId" | "emailAddress" | "displayName">[],
@@ -603,7 +605,10 @@ export function classifyAccountsNeedingOauth(
   if (ids) {
     for (const accountId of ids) {
       const matched = byId.get(accountId);
-      if (!matched || isMobileOAuthProviderId(matched.providerId)) {
+      if (!matched) {
+        continue;
+      }
+      if (isMobileOAuthProviderId(matched.providerId)) {
         reauthMobileOauthCount += 1;
       } else {
         unsupportedCustomOauthCount += 1;
@@ -645,7 +650,10 @@ export function classifyAccountsNeedingOauth(
       byEmailLower.get(normalized) ??
       byFormattedLabel.get(normalized) ??
       byDisplayNameLower.get(normalized);
-    if (!matched || isMobileOAuthProviderId(matched.providerId)) {
+    if (!matched) {
+      continue;
+    }
+    if (isMobileOAuthProviderId(matched.providerId)) {
       reauthMobileOauthCount += 1;
     } else {
       unsupportedCustomOauthCount += 1;

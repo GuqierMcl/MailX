@@ -286,20 +286,21 @@ struct WireQuoteFoldMode(QuoteFoldMode);
 
 impl Serialize for WireQuoteFoldMode {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self.0 {
-            QuoteFoldMode::Always | QuoteFoldMode::Invalid => serializer.serialize_bool(true),
-            QuoteFoldMode::Never => serializer.serialize_bool(false),
-            QuoteFoldMode::ConversationOnly => serializer.serialize_str("conversationOnly"),
-        }
+        // Always emit a boolean on `foldQuotedReplies` so released `mobile-v0.1.0-beta.1`
+        // (`fold_quoted_replies: bool`) deserializes all 3 modes without failing sync.
+        serializer.serialize_bool(!matches!(self.0, QuoteFoldMode::Never))
     }
 }
 
 /// Struct-field-order wire projection for `AppearanceSettings`, matching the exact
-/// field declaration order of `AppearanceSettings` in `v0.10.0` so:
-/// - `ConversationOnly` produces bytes 100% identical to `v0.10.0` (zero HLC echo).
-/// - `Always` (`true`) and `Never` (`false`) decode cleanly on `mobile-v0.1.0-beta.1`,
-///   `desktop v0.10.0`, and `v0.10.1+`.
-/// - Never emits a duplicate `quoteFoldMode` key on write.
+/// field declaration order of `AppearanceSettings` in `v0.10.0` while keeping
+/// `foldQuotedReplies` strictly boolean on the wire:
+/// - `Always` (`true` + `quoteFoldMode: "always"`), `ConversationOnly` (`true` +
+///   `quoteFoldMode: "conversationOnly"`), and `Never` (`false`, no `quoteFoldMode`)
+///   all decode cleanly on `mobile-v0.1.0-beta.1`, `desktop v0.10.0`, and `v0.10.1+`.
+/// - Emitting `quoteFoldMode: "always"` for `Always` lets `v0.10.1+` peers distinguish
+///   an explicit `ConversationOnly -> Always` change from a legacy `mobile-v0.1.0-beta.1`
+///   `{ foldQuotedReplies: true }` write (which omits `quoteFoldMode`).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SyncedAppearanceWire<'a> {
@@ -325,6 +326,8 @@ struct SyncedAppearanceWire<'a> {
     thread_expand: ThreadExpand,
     collapse_long_threads: bool,
     fold_quoted_replies: WireQuoteFoldMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quote_fold_mode: Option<&'static str>,
     group_by_date: bool,
     week_starts_on: WeekStartsOn,
     sidebar_motion: SidebarMotion,
@@ -356,6 +359,11 @@ impl<'a> From<&'a AppearanceSettings> for SyncedAppearanceWire<'a> {
             thread_expand: a.thread_expand,
             collapse_long_threads: a.collapse_long_threads,
             fold_quoted_replies: WireQuoteFoldMode(a.fold_quoted_replies),
+            quote_fold_mode: match a.fold_quoted_replies {
+                QuoteFoldMode::Always | QuoteFoldMode::Invalid => Some("always"),
+                QuoteFoldMode::ConversationOnly => Some("conversationOnly"),
+                QuoteFoldMode::Never => None,
+            },
             group_by_date: a.group_by_date,
             week_starts_on: a.week_starts_on,
             sidebar_motion: a.sidebar_motion,
@@ -2935,6 +2943,7 @@ pub(super) fn collect_local_records(
 
     // 4. Preferences, opt-in Network Routes / Offline Cache & AI/Translation/Proxy secrets
     let mut legacy_v010_appearance_hash: Option<String> = None;
+    let mut current_settings_for_appearance: Option<AppSettings> = None;
     if categories.preferences
         || categories.secrets
         || categories.network_routes
@@ -2950,10 +2959,13 @@ pub(super) fn collect_local_records(
                 None
             }
         };
-        if categories.preferences && opaque_for(record_kinds::PREF_APPEARANCE).is_none() {
-            legacy_v010_appearance_hash = serde_json::to_vec(&s.appearance)
-                .ok()
-                .map(|b| sha256_hex(&b));
+        if categories.preferences {
+            current_settings_for_appearance = Some(s.clone());
+            if opaque_for(record_kinds::PREF_APPEARANCE).is_none() {
+                legacy_v010_appearance_hash = serde_json::to_vec(&s.appearance)
+                    .ok()
+                    .map(|b| sha256_hex(&b));
+            }
         }
         let ai_opaque_ref = matches!(transfer, ProfileTransfer::Cloud(_))
             .then_some(state_row.config.ai_opaque.as_ref())
@@ -3358,6 +3370,40 @@ pub(super) fn collect_local_records(
             && !remote_env.deleted
             && remote_env.schema_version <= CURRENT_SCHEMA_VERSION
             && row.hlc == remote_env.hlc
+        {
+            records.insert(record_key, remote_env.clone());
+            continue;
+        }
+
+        // Cross-version semantic envelope reuse for `pref_appearance`: if a remote peer
+        // (e.g. `mobile-v0.1.0-beta.1` or `desktop v0.10.0`) encoded identical appearance
+        // settings using an older wire format, preserve the remote envelope verbatim on
+        // clean/first-join syncs instead of ticking HLC and pushing a re-encoded copy.
+        if matches!(transfer, ProfileTransfer::Cloud(_))
+            && kind == record_kinds::PREF_APPEARANCE
+            && !hash_matches
+            && !existing_rows.get(&record_key).is_some_and(|r| r.dirty)
+            && let Some(ref cur_s) = current_settings_for_appearance
+            && let Some(remote_env) = transfer.manifest().and_then(|m| m.get(&record_key))
+            && !remote_env.deleted
+            && remote_env.schema_version <= CURRENT_SCHEMA_VERSION
+            && let Ok(remote_plain) = decrypt_record(
+                dek,
+                vault_id,
+                &record_key,
+                &remote_env.kind,
+                &remote_env.id,
+                &remote_env.hlc,
+                false,
+                remote_env.schema_version,
+                &remote_env.nonce_b64,
+                &remote_env.ciphertext_b64,
+            )
+            && let (Ok(local_decoded), Ok(remote_decoded)) = (
+                decode_synced_appearance(plaintext.as_slice(), cur_s),
+                decode_synced_appearance(remote_plain.as_slice(), cur_s),
+            )
+            && local_decoded == remote_decoded
         {
             records.insert(record_key, remote_env.clone());
             continue;

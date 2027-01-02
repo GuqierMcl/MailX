@@ -450,5 +450,40 @@ describe("e2ee-sync-helpers", () => {
       reauthMobileOauthCount: 0,
       unsupportedCustomOauthCount: 0,
     });
+
+    // Unmatched account IDs and stale legacy labels are ignored instead of
+    // falsely reporting synced Microsoft accounts.
+    expect(
+      classifyAccountsNeedingOauth(
+        accounts,
+        ["Unknown", "stale@example.com"],
+        ["acc-missing", "acc-stale"],
+      ),
+    ).toEqual({
+      reauthMobileOauthCount: 0,
+      unsupportedCustomOauthCount: 0,
+    });
+
+    expect(
+      classifyAccountsNeedingOauth(
+        accounts,
+        ["Personal", "Unknown", "Work"],
+        ["acc-ms", "acc-missing", "acc-gmail"],
+      ),
+    ).toEqual({
+      reauthMobileOauthCount: 1,
+      unsupportedCustomOauthCount: 1,
+    });
+
+    expect(
+      classifyAccountsNeedingOauth(
+        accounts,
+        ["Outlook", "missing@example.com", ""],
+        [],
+      ),
+    ).toEqual({
+      reauthMobileOauthCount: 0,
+      unsupportedCustomOauthCount: 0,
+    });
   });
 });
