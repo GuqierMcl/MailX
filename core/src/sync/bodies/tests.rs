@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Duration, timeout};
 
 mod graph;
+mod originals;
 
 pub(crate) struct Fixture {
     pub(crate) _directory: TempDir,

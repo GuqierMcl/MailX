@@ -23,6 +23,7 @@ fn rewritten(uid: u32, original: &str) -> MessageRecord {
     );
     crate::sync::headers::parse_header(
         &crate::imap::RemoteHeader {
+            provider_identity: None,
             uid,
             flags: vec![],
             internal_date: None,
@@ -665,4 +666,393 @@ fn a_sent_folder_round_does_not_reconcile_another_folders_cached_copy() {
         Some(1)
     );
     assert!(matched(&f, 1));
+}
+
+fn legacy_watch(db: &Connection, account: &str, source: &str) {
+    db.execute(
+        "INSERT INTO message_reply_watches(account_id, mailbox_source_id, archive_key, watched_at, due_at)
+         VALUES(?1,?2,'m:local-1@mailx.test','2026-11-04T05:00:00.000Z','2026-11-05T05:00:00.000Z')",
+        params![account, source],
+    ).unwrap();
+}
+
+#[test]
+fn legacy_watch_follows_mark_sent_after_the_v93_repair_finished() {
+    use crate::storage::migrations::{MIGRATIONS, apply};
+    let directory = TempDir::new().unwrap();
+    let mut db = Connection::open(directory.path().join("mailx.sqlite3")).unwrap();
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+    apply(&mut db, &MIGRATIONS[..93]).unwrap();
+    db.execute_batch("INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
+        VALUES('a',1,'Work','me@example.test','src','t','t');").unwrap();
+    let blob = crate::storage::bodies::BlobStore::open(directory.path())
+        .unwrap()
+        .put(&sent_mime("Legacy", 0))
+        .unwrap();
+    db.execute(
+        "INSERT INTO outbox(id,account_id,client_mutation_id,queue_canonical,message_id,
+            snapshot_hash,snapshot_size,envelope,subject,recipients_preview,recipient_count,
+            state,not_before,first_queued_at,created_at,updated_at,preview,attachment_count)
+         VALUES(?1,'a',?2,'{}','<local-1@mailx.test>',?3,?4,
+            json_object('from','me@example.test','recipients',json_array('you@example.test')),
+            'Legacy',json_array('you@example.test'),1,'unknown','t','t','t','t','Legacy',0)",
+        params![
+            local_id(1),
+            local_id(2),
+            blob.sha256,
+            i64::try_from(blob.size).unwrap()
+        ],
+    )
+    .unwrap();
+    legacy_watch(&db, "a", "src");
+    drop(db);
+    let mut store = Storage::open(directory.path()).unwrap();
+    while store
+        .repair_organization(std::time::Duration::MAX)
+        .unwrap()
+        .is_some()
+    {}
+    store
+        .mark_sent(&local_id(1), &local_id(3), chrono::Utc::now())
+        .unwrap();
+    let now = "2099-02-01T00:00:00.000Z";
+    let (items, _, _) = store.wake_and_collect_due_reminders(now).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].email_id, format!("local-sent:{}", local_id(1)));
+    drop(store);
+    let mut reopened = Storage::open(directory.path()).unwrap();
+    assert!(
+        reopened
+            .wake_and_collect_due_reminders(now)
+            .unwrap()
+            .0
+            .is_empty()
+    );
+}
+
+fn legacy_tag(f: &mut Fixture) -> String {
+    let tag = f
+        .service
+        .create_mail_tag(&crate::mail::CreateMailTagRequest {
+            name: "Old".into(),
+            color: "#2563eb".into(),
+        })
+        .unwrap();
+    f.db.execute(
+        "INSERT INTO message_tags VALUES(?1,?2,'m:local-1@mailx.test',?3,'then')",
+        params![f.account.id, f.account.mailbox_source_id, tag.id],
+    )
+    .unwrap();
+    tag.id
+}
+
+#[test]
+fn legacy_watch_and_tag_follow_rewritten_sent_copy_on_startup() {
+    let mut f = setup();
+    qq_account(&f);
+    put_sent(&mut f, &[rewritten(1, "local-1@mailx.test")]);
+    let id = message_id(&f, 1);
+    copy(&f, 1);
+    legacy_watch(&f.db, &f.account.id, &f.account.mailbox_source_id);
+    let tag_id = legacy_tag(&mut f);
+    drop(f.service);
+    f.service = AccountService::open(f.directory.path(), f.secrets.clone()).unwrap();
+    assert!(matched(&f, 1));
+    finish_repair(&mut f);
+    let summary = f.service.get_email(&id).unwrap().summary;
+    assert_eq!(summary.tag_ids, [tag_id]);
+    assert_eq!(
+        summary.watch_reply_until.as_deref(),
+        Some("2026-11-05T05:00:00.000Z")
+    );
+}
+
+fn finish_repair(f: &mut Fixture) {
+    while f
+        .service
+        .storage_mut()
+        .repair_organization(std::time::Duration::MAX)
+        .unwrap()
+        .is_some()
+    {}
+}
+
+fn watch_keys(f: &Fixture) -> Vec<String> {
+    f.db.prepare("SELECT archive_key FROM message_reply_watches ORDER BY archive_key")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn legacy_watch_rechecks_only_the_confirmed_native_copy_after_acceptance() {
+    for (duplicate, unwatch) in [(false, false), (true, false), (false, true)] {
+        let mut f = setup();
+        awaiting(&f, 1, "sending");
+        legacy_watch(&f.db, &f.account.id, &f.account.mailbox_source_id);
+        let mut records = vec![sent_copy("local-1@mailx.test", 1)];
+        if duplicate {
+            records.push(sent_copy("local-1@mailx.test", 2));
+        }
+        put_sent(&mut f, &records);
+        finish_repair(&mut f);
+        assert_eq!(watch_keys(&f), ["m:local-1@mailx.test"]);
+        if unwatch {
+            f.service
+                .change_reply_watch(&[format!("local-sent:{}", local_id(1))], None, false)
+                .unwrap();
+        }
+        accept(&f, 1);
+        assert_eq!(matched(&f, 1), !duplicate);
+        if duplicate {
+            assert_eq!(watch_keys(&f), ["m:local-1@mailx.test"]);
+        } else if unwatch {
+            assert!(watch_keys(&f).is_empty());
+        } else {
+            assert_eq!(watch_keys(&f), [format!("i:{}", message_id(&f, 1))]);
+        }
+    }
+}
+
+#[test]
+fn legacy_watch_never_overrides_an_explicit_choice_on_the_server_copy() {
+    for due in [None, Some("2026-12-01T00:00:00.000Z")] {
+        let mut f = setup();
+        qq_account(&f);
+        awaiting(&f, 1, "sending");
+        legacy_watch(&f.db, &f.account.id, &f.account.mailbox_source_id);
+        put_sent(&mut f, &[rewritten(1, "local-1@mailx.test")]);
+        let id = message_id(&f, 1);
+        f.service
+            .storage_mut()
+            .change_reply_watch(
+                std::slice::from_ref(&id),
+                due,
+                false,
+                "2026-11-05T00:00:00.000Z",
+            )
+            .unwrap();
+        accept(&f, 1);
+        finish_repair(&mut f);
+        assert_eq!(
+            f.service
+                .get_email(&id)
+                .unwrap()
+                .summary
+                .watch_reply_until
+                .as_deref(),
+            due
+        );
+    }
+}
+
+#[test]
+fn resend_and_retry_keep_one_watch_until_delivery_or_cancellation() {
+    for exact in [false, true] {
+        for cancel in [false, true] {
+            let mut f = setup();
+            awaiting(&f, 1, "sending");
+            legacy_watch(&f.db, &f.account.id, &f.account.mailbox_source_id);
+            let tag_id = legacy_tag(&mut f);
+            if exact {
+                finish_repair(&mut f);
+                assert_eq!(watch_keys(&f), [format!("o:{}", local_id(1))]);
+            }
+            f.db.execute(
+                "UPDATE outbox SET state='unknown' WHERE id=?1",
+                [local_id(1)],
+            )
+            .unwrap();
+            finish_repair(&mut f);
+            let now = chrono::Utc::now();
+            let store = f.service.storage_mut();
+            store
+                .resend_unknown(&local_id(1), &local_id(3), &local_id(2), "{}", now)
+                .unwrap();
+            store.retry_now(&local_id(2), now).unwrap();
+            assert_eq!(watch_keys(&f), [format!("o:{}", local_id(2))]);
+            if cancel {
+                f.service
+                    .storage_mut()
+                    .cancel_queued(&local_id(2), now)
+                    .unwrap();
+                assert!(watch_keys(&f).is_empty());
+            } else {
+                f.db.execute(
+                    "UPDATE outbox SET state='sending' WHERE id=?1",
+                    [local_id(2)],
+                )
+                .unwrap();
+                accept(&f, 2);
+                assert_eq!(
+                    f.service
+                        .get_email(&format!("local-sent:{}", local_id(2)))
+                        .unwrap()
+                        .summary
+                        .tag_ids,
+                    [tag_id]
+                );
+                let store = f.service.storage_mut();
+                let stamp = "2099-02-01T00:00:00.000Z";
+                let (due, _, _) = store.wake_and_collect_due_reminders(stamp).unwrap();
+                assert_eq!(due.len(), 1);
+                assert_eq!(due[0].email_id, format!("local-sent:{}", local_id(2)));
+                assert!(
+                    store
+                        .wake_and_collect_due_reminders(stamp)
+                        .unwrap()
+                        .0
+                        .is_empty()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn legacy_watch_cancellation_before_repair_preserves_competing_deliveries() {
+    for duplicate in [false, true] {
+        let mut f = setup();
+        awaiting(&f, 1, "queued");
+        legacy_watch(&f.db, &f.account.id, &f.account.mailbox_source_id);
+        if duplicate {
+            put_sent(&mut f, &[sent_copy("local-1@mailx.test", 1)]);
+        }
+        f.service
+            .storage_mut()
+            .cancel_queued(&local_id(1), chrono::Utc::now())
+            .unwrap();
+        if duplicate {
+            assert_eq!(watch_keys(&f), ["m:local-1@mailx.test"]);
+        } else {
+            assert!(watch_keys(&f).is_empty());
+        }
+    }
+}
+
+#[test]
+fn legacy_watch_on_native_and_rewritten_copies_is_delivered_once() {
+    let mut f = setup();
+    qq_account(&f);
+    awaiting(&f, 1, "sending");
+    legacy_watch(&f.db, &f.account.id, &f.account.mailbox_source_id);
+    let header = "local-1@mailx.test";
+    put_sent(&mut f, &[sent_copy(header, 1), rewritten(2, header)]);
+    finish_repair(&mut f);
+    accept(&f, 1);
+    assert_eq!(watch_keys(&f), [format!("i:{}", message_id(&f, 1))]);
+}
+
+#[test]
+fn repaired_watch_is_not_assigned_to_an_arbitrary_sent_delivery() {
+    for alias in [false, true] {
+        let mut f = setup();
+        qq_account(&f);
+        awaiting(&f, 1, "sending");
+        legacy_watch(&f.db, &f.account.id, &f.account.mailbox_source_id);
+        finish_repair(&mut f);
+        let owner = format!("o:{}", local_id(1));
+        assert_eq!(watch_keys(&f), std::slice::from_ref(&owner));
+        let header = "local-1@mailx.test";
+        let records = if alias {
+            [rewritten(1, header), rewritten(2, header)]
+        } else {
+            [sent_copy(header, 1), sent_copy(header, 2)]
+        };
+        put_sent(&mut f, &records);
+        accept(&f, 1);
+        assert_eq!(watch_keys(&f), [owner]);
+        assert!(!matched(&f, 1));
+        assert!(snapshot_of(&f, &local_id(1)).0.is_some());
+        let sent = target_for(&f, "Sent", 10);
+        assert_eq!(
+            f.service
+                .reconcile_sent_folder(&sent.account_id, &sent.mailbox_source_id, &sent.folder_id)
+                .unwrap(),
+            Some(0)
+        );
+        let (due, _, _) = f
+            .service
+            .wake_and_collect_due_reminders("2099-02-01T00:00:00.000Z")
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].email_id, format!("local-sent:{}", local_id(1)));
+        // An exact APPENDUID can settle the same ambiguity later. The watch
+        // follows that position and must keep its previous notification.
+        f.db.execute(
+            "UPDATE outbox SET copy_status='written',copy_folder_id=?1,copy_source_id=?2,
+             copy_uid_validity=10,copy_uid=2 WHERE id=?3",
+            params![sent.folder_id, sent.mailbox_source_id, local_id(1)],
+        )
+        .unwrap();
+        assert_eq!(
+            f.service
+                .reconcile_sent_folder(&sent.account_id, &sent.mailbox_source_id, &sent.folder_id)
+                .unwrap(),
+            Some(1)
+        );
+        assert!(matched(&f, 1));
+        assert_eq!(watch_keys(&f), [format!("i:{}", message_id(&f, 2))]);
+        assert!(
+            f.service
+                .wake_and_collect_due_reminders("2099-02-01T00:00:00.000Z")
+                .unwrap()
+                .0
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn legacy_watch_can_resolve_before_background_repair_only_for_a_newer_unique_reply() {
+    for (duplicate, newer) in [(false, true), (true, true), (false, false)] {
+        let mut f = setup();
+        let header = "local-1@mailx.test";
+        let mut records = vec![sent_copy(header, 1)];
+        if duplicate {
+            records.push(sent_copy(header, 2));
+        }
+        put_sent(&mut f, &records);
+        legacy_watch(&f.db, &f.account.id, &f.account.mailbox_source_id);
+        let mut reply = record(3);
+        reply.in_reply_to = Some(format!("<{header}>"));
+        if newer {
+            reply.received_at = "2026-11-05T00:00:00.000Z".into();
+        }
+        put(&mut f, &[reply]);
+        finish_repair(&mut f);
+        if duplicate {
+            assert_eq!(watch_keys(&f), ["m:local-1@mailx.test"]);
+        } else if newer {
+            assert!(watch_keys(&f).is_empty());
+        } else {
+            assert_eq!(watch_keys(&f), [format!("i:{}", message_id(&f, 1))]);
+        }
+    }
+}
+
+#[test]
+fn reconciled_alias_blocks_legacy_watch_from_landing_on_unrelated_inbox_mail() {
+    let mut f = setup();
+    qq_account(&f);
+    let header = "local-1@mailx.test";
+    awaiting(&f, 1, "sending");
+    legacy_watch(&f.db, &f.account.id, &f.account.mailbox_source_id);
+    put(&mut f, &[sent_copy(header, 2)]);
+    put_sent(&mut f, &[rewritten(1, header)]);
+    accept(&f, 1);
+    assert!(!matched(&f, 1));
+    assert!(snapshot_of(&f, &local_id(1)).0.is_some());
+    // 0093 may already have matched and released the snapshot. Its marker
+    // contains the original header, never the server record's internal id.
+    f.db.execute(
+        "UPDATE outbox SET server_copy_message_id=message_id,snapshot_hash=NULL,
+        snapshot_size=NULL,snapshot_released_at='t' WHERE id=?1",
+        [local_id(1)],
+    )
+    .unwrap();
+    finish_repair(&mut f);
+    assert_eq!(watch_keys(&f), ["m:local-1@mailx.test"]);
 }
