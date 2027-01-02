@@ -716,7 +716,7 @@
   "networkModeCustom": "カスタムプロキシ",
   "networkModeSystemDesc": "OS の静的プロキシと除外一覧に従い、静的プロキシが無効な場合は直接接続します。ネットワークが PAC スクリプトのみに依存している場合はカスタムプロキシを使用してください。",
   "networkModeDirectDesc": "OS のプロキシを使用せずに直接接続します。OS レベルの TUN や仮想ネットワークアダプターは引き続きシステムレベルで通信を処理します。",
-  "networkModeCustomDesc": "アプリの既定に従うすべてのメールアカウント、翻訳、AI サービスがこのプロキシを使用します。プロキシ接続に失敗しても、MailX は直接接続に切り替わりません。",
+  "networkModeCustomDesc": "アプリの既定に従うすべてのメールアカウント、翻訳、AI サービス、およびデスクトップ版のアプリ更新がこのプロキシを使用します。プロキシ接続に失敗しても、MailX は直接接続に切り替わりません。",
   "networkImageProxyLabel": "このプロキシ経由でリモート画像を読み込む",
   "networkImageProxyDesc": "メールのプライバシー設定でリモート画像が許可されている場合、このプロキシがリモートの HTTPS/HTTP 画像を名前解決して取得します。",
   "networkFeaturesTitle": "機能ごとのネットワーク経路",

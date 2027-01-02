@@ -157,7 +157,23 @@ pub(crate) async fn invoke_shared(
                 state.clone(),
                 protocol.clone(),
             );
-            Box::pin(mailx_host_rpc::dispatch(&ctx, scope, command, payload)).await
+            let dispatched =
+                Box::pin(mailx_host_rpc::dispatch(&ctx, scope, command, payload)).await;
+            if dispatched.is_ok()
+                && matches!(
+                    command,
+                    "network_set_proxy_password"
+                        | "network_remove_proxy_password"
+                        | "e2ee_sync_setup_or_unlock"
+                        | "e2ee_sync_reset_passphrase"
+                        | "e2ee_sync_save_config"
+                        | "e2ee_sync_restore_from_remote"
+                        | "e2ee_sync_run_now"
+                )
+            {
+                crate::updater::refresh_route_in_background(window.app_handle());
+            }
+            dispatched
         }
         Err(error) => Err(error),
     };

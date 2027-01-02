@@ -53,14 +53,14 @@
 
 ## 5. 网络路径
 
-- 更新请求由桌面宿主发出，走应用自己的 HTTP 客户端（`tauri-plugin-updater` 内置），**不经过核心的账号路由，也不读取任何账号的代理设置**。账号代理只服务该账号的邮件协议连接。
-- 应遵循系统代理；TUN 在网络层生效，无需处理。**对锁定版本源码的核实结论**（`tauri-plugin-updater` 2.14.0、`reqwest` 0.13.5、`hyper-util` 0.1.21，源码在 `~/.cargo/registry/src/*/` 下）：**macOS 与 Windows 默认读取系统代理，无需额外配置**。
-  - `tauri-plugin-updater-2.14.0/Cargo.toml` 的默认特性含 `system-proxy`，它打开 `reqwest/system-proxy`；`desktop/Cargo.toml` 使用默认特性，未关闭。
-  - `tauri-plugin-updater-2.14.0/src/updater.rs:584`、`:842`：用 `ClientBuilder::new()` 建客户端，只有显式配置 `no_proxy` / `proxy` 才改变行为（`:35-41`），本应用不配置。
-  - `reqwest-0.13.5/src/async_impl/client.rs:310`：`auto_sys_proxy` 默认 `true`；`:417-418`：为真时追加 `ProxyMatcher::system()`。
-  - `hyper-util-0.1.21/src/client/proxy/matcher.rs:238-247`（`from_system`）：先读环境变量（`HTTPS_PROXY` / `NO_PROXY` 等），再按平台读系统设置——macOS 走 `mac::with_system`（SystemConfiguration 的代理设置），Windows 走 `win::with_system`（注册表 Internet Settings）。
-  - **Linux 只读环境变量**，不读桌面环境（GNOME / KDE）的代理设置；Linux 用户需要代理时应通过 `HTTPS_PROXY` 启动应用。这是结论，不是已验证的行为（本机未在 Linux 上运行）。
-  - 宿主不使用 `core/src/net`，也不读任何账号的代理；自定义账号代理失败“不得回退直连”的规则只约束邮件协议连接，与更新请求无关。
+- 更新请求由桌面宿主发出，走应用自己的 HTTP 客户端（`tauri-plugin-updater` 内置的 `reqwest`），**统一遵循应用全局默认网络路由 `AppSettings.network.route`，不经过单账号路由，也不读取任何账号代理**。账号代理只服务该账号的邮件协议连接。
+- 三种全局模式的行为与「设置 → 网络 → 连通性测试」保持一致：
+  - **`system`（默认）**：由 `mailx_core::updater::resolve_updater_route` 复用 `core/src/net/system_proxy.rs` 的跨平台解析逻辑，在 Windows、macOS 与 Linux 上均支持标准代理环境变量（大小写均兼容）与操作系统静态代理（Windows 注册表含 `http=...;https=...;socks=...` 分协议格式、macOS `scutil --proxy` 含 SOCKS 代理与 `ExceptionsList`、Linux GNOME `gsettings`）。解析按目标协议独立选择：`https://` 目标严格按 `HTTPS_PROXY` → `ALL_PROXY` → OS `https` 槽位 → OS `socks` 槽位匹配（绝不回退 `HTTP_PROXY` 或 OS `http` 槽位）；`http://` 目标按 `HTTP_PROXY` → `ALL_PROXY` → OS `http` 槽位 → OS `socks` 槽位匹配；显式 `https://` 代理 URI 保留 `proxy_tls = true`（走 `reqwest` 内置 `rustls` 外层 TLS，绝不降级为明文 `http://`），而裸 `host:port`（如 Windows `https=127.0.0.1:7890`）保持 `proxy_tls = false`。`NO_PROXY` 优先于环境代理且同样适用于 OS 静态代理绕过，回环目标始终直连；损坏或不支持的槽位仅在目标实际命中该槽位时按 fail-closed 拦截，不会连坐封锁被绕过或走其他槽位的请求。
+  - **`direct`（保持直连）**：强制调用 `no_proxy()`，忽略环境变量和操作系统静态代理。
+  - **`custom`（自定义代理）**：读取全局代理配置与 `SecretStore` 中的 `mailx/network/proxy-password`（HTTP CONNECT 使用 `http://`，SOCKS5 经回环桥接并由远端代理解析目标域名，无需启用 `reqwest/socks` feature）。裸 IPv6 主机自动包裹方括号，非 ASCII 国际化域名经 IDNA Punycode 规范化，用户名与密码按百分号编码并保留与 `core` 一致的用户名空白与密码字符边界。
+- **SOCKS5 协议对齐与多槽位回环桥接**：因当前锁定的 `hyper-util 0.1.21` 内置 SOCKS5 客户端存在固定 262 字节发送缓冲溢出（合法 RFC 1929 长账密 + 重定向长域名必现）且仅发送 `[0x05, 0x01, 0x02]` 导致本地免密 SOCKS5 服务端握手失败，桌面端 `desktop/src/updater/socks_bridge.rs` 为更新器实际命中的每个唯一 SOCKS5 端点（覆盖自定义代理、`HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` 以及 Windows `https=socks5://...` / OS `socks` 等全部槽位）按 `UpdaterProxy` 缓存并启动带随机一次性 `Proxy-Authorization` 校验的本机 `127.0.0.1:0` HTTP CONNECT 回环桥接器，按与 `core/src/net/probe.rs` 一致的 `[0x05, 0x02, 0x00, 0x02]` 协商、完整 255+255 字节 RFC 1929 缓冲及远端域名（`ATYP = 0x03`）透传连接真实 SOCKS5 代理。桥接器隔离未认证连接并发上限（`MAX_ACTIVE_CLIENTS = 16`，超限淘汰最旧未认证连接）与已认证连接信号量、忽略瞬态 `accept()` 错误并通过 `is_alive()` 原子状态标记在失活后由 `UpdaterRouteSlot` 自动重建；路由切换或销毁时立即关闭并中止旧隧道。
+- **Fail-closed 与凭据脱敏**：代理不可达、认证失败、SOCKS5 凭据超 RFC 1929 255 字节上限，或自定义代理配置了非空（含纯空白）用户名但 `SecretStore` 中密码缺失、为空、含 NUL/CR/LF 或读取失败时，更新检查/下载直接失败，**绝不无认证发送，也不回退直连**。宿主禁止使用 `UpdaterBuilder::proxy(url)`（避免 `tauri-plugin-updater` 在 `log::debug!` 中输出明文代理 URL），统一经 `UpdaterBuilder::no_proxy().configure_client(...)` 从共享动态路由槽位注入 `reqwest::Proxy`；`System` 兜底阻塞地址使用 `http://127.0.0.1:0`（不触达回环服务）；底层错误文本不进入界面或诊断日志。
+- **运行期热切换、云同步/备份联动与重试**：每次检查和下载开始前都会按单调 `settings_revision` 刷新最新设置与代理密码快照；运行期修改 `network.route`、更新/移除全局代理密码，或经 E2EE 云同步（手动同步、首次解锁、重设口令、配置回放、后台定时同步）及 `.mailxbak` 离线备份导入变更配置时，均会联动刷新更新器（若无已验签就绪包则取消旧路由在途检查/下载并切换到新路由，在途手动检查被取消重跑时保留 `manual` 与检查前状态，自动更新被关闭时会取消已就绪自动包的退出安装安排）。手动下载因先保存用户名、暂未保存密码而处于 `Blocked` 失败后，补存密码会自动恢复该次手动下载；其他下载失败后点击“重试”也直接复用已缓存的 `Update` 并走新代理，无需重启或重新检查。
 - 只请求 `github.com` 与 `cnb.cool` 的 Release 下载地址（含各自重定向目标，如 `objects.githubusercontent.com`、`asset.cnb.cool`）；不新增其他域名。
 
 ## 6. 检查与自动更新设置

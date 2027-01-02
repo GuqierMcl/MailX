@@ -84,20 +84,29 @@ impl SystemProxyConfig {
     }
 
     fn is_bypassed(&self, host: &str, port: u16) -> bool {
-        let host = clean_host(host);
-        if host.is_empty() {
-            return false;
-        }
-        if self.bypass_simple_hostnames && !host.contains('.') && host.parse::<IpAddr>().is_err() {
+        is_target_bypassed(&self.bypass, self.bypass_simple_hostnames, host, port)
+    }
+}
+
+pub(crate) fn is_target_bypassed(
+    bypass: &[String],
+    bypass_simple_hostnames: bool,
+    host: &str,
+    port: u16,
+) -> bool {
+    let host = clean_host(host);
+    if host.is_empty() {
+        return false;
+    }
+    if bypass_simple_hostnames && !host.contains('.') && host.parse::<IpAddr>().is_err() {
+        return true;
+    }
+    for rule in bypass {
+        if matches_bypass_rule(rule, host, port) {
             return true;
         }
-        for rule in &self.bypass {
-            if matches_bypass_rule(rule, host, port) {
-                return true;
-            }
-        }
-        false
     }
+    false
 }
 
 /// Returns `true` for loopback hostnames and IP literals (`localhost`,
@@ -123,6 +132,82 @@ pub(crate) fn resolve_for_target(host: &str, port: u16) -> Option<ProxyRoute> {
     }
     let config = current_config()?;
     config.resolve_for_target(host, port)
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ParsedRawProxy {
+    pub kind: ProxyKind,
+    pub proxy_tls: bool,
+    pub host: String,
+    pub port: u16,
+    pub auth: Option<(String, SecretValue)>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RawEnvProxies {
+    pub https: Option<String>,
+    pub http: Option<String>,
+    pub all: Option<String>,
+    pub no_proxy: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OsProxySlots {
+    pub https: Option<Result<ParsedRawProxy, ()>>,
+    pub http: Option<Result<ParsedRawProxy, ()>>,
+    pub socks: Option<Result<ParsedRawProxy, ()>>,
+    pub bypass: Vec<String>,
+    pub bypass_simple_hostnames: bool,
+}
+
+/// Reads proxy environment variables (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`,
+/// `NO_PROXY`, case-insensitive) without dropping non-empty malformed values so
+/// callers can fail closed strictly on the slot matched by a request.
+pub(crate) fn read_raw_env_proxies() -> RawEnvProxies {
+    RawEnvProxies {
+        https: read_env_var("HTTPS_PROXY", "https_proxy"),
+        http: read_env_var("HTTP_PROXY", "http_proxy"),
+        all: read_env_var("ALL_PROXY", "all_proxy"),
+        no_proxy: read_env_var("NO_PROXY", "no_proxy"),
+    }
+}
+
+pub(crate) fn parse_no_proxy_list(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Clears any short-lived OS proxy cache and reads static OS proxy slots for
+/// the desktop updater across Windows, macOS, and Linux (GNOME `gsettings`).
+/// Environment variables are layered separately by `SystemProxySnapshot`.
+pub(crate) fn detect_updater_os_slots() -> OsProxySlots {
+    invalidate_cache();
+    #[cfg(target_os = "windows")]
+    {
+        detect_windows_updater_os()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        detect_macos_updater_os()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        detect_gnome_updater_os()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        OsProxySlots::default()
+    }
+}
+
+fn read_env_var(upper: &str, lower: &str) -> Option<String> {
+    std::env::var(upper)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| std::env::var(lower).ok().filter(|v| !v.trim().is_empty()))
 }
 
 fn current_config() -> Option<SystemProxyConfig> {
@@ -160,7 +245,7 @@ fn cached_detect(fetch: fn() -> Option<SystemProxyConfig>) -> Option<SystemProxy
 }
 
 #[cfg(target_os = "windows")]
-fn detect_windows() -> Option<SystemProxyConfig> {
+fn read_windows_registry_proxy() -> Option<(String, Option<String>)> {
     use winreg::RegKey;
     use winreg::enums::HKEY_CURRENT_USER;
 
@@ -174,7 +259,103 @@ fn detect_windows() -> Option<SystemProxyConfig> {
     }
     let server: String = key.get_value("ProxyServer").ok()?;
     let override_list: Option<String> = key.get_value("ProxyOverride").ok();
+    Some((server, override_list))
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows() -> Option<SystemProxyConfig> {
+    let (server, override_list) = read_windows_registry_proxy()?;
     parse_windows_proxy(&server, override_list.as_deref())
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows_updater_os() -> OsProxySlots {
+    let Some((server, override_list)) = read_windows_registry_proxy() else {
+        return OsProxySlots::default();
+    };
+    parse_windows_updater_os(&server, override_list.as_deref())
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn is_windows_per_scheme_list(trimmed: &str) -> bool {
+    trimmed
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .any(|part| {
+            part.split_once('=').is_some_and(|(scheme, _)| {
+                !scheme.is_empty()
+                    && scheme
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        })
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn parse_windows_updater_os(server: &str, override_list: Option<&str>) -> OsProxySlots {
+    let trimmed = server.trim();
+    if trimmed.is_empty() {
+        return OsProxySlots::default();
+    }
+    let mut slots = OsProxySlots::default();
+
+    if is_windows_per_scheme_list(trimmed) {
+        for part in trimmed.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            let Some((scheme, value)) = part.split_once('=') else {
+                continue;
+            };
+            if value.trim().is_empty() {
+                continue;
+            }
+            let scheme = scheme.trim().to_ascii_lowercase();
+            match scheme.as_str() {
+                "socks" | "socks5" | "socks5h" => {
+                    slots.socks =
+                        Some(parse_proxy_spec_detailed(value, ProxyKind::Socks5).ok_or(()));
+                }
+                "https" => {
+                    slots.https =
+                        Some(parse_proxy_spec_detailed(value, ProxyKind::HttpConnect).ok_or(()));
+                }
+                "http" => {
+                    slots.http =
+                        Some(parse_proxy_spec_detailed(value, ProxyKind::HttpConnect).ok_or(()));
+                }
+                _ => {}
+            }
+        }
+    } else {
+        match parse_proxy_spec_detailed(trimmed, ProxyKind::HttpConnect) {
+            Some(parsed) if parsed.kind == ProxyKind::Socks5 => {
+                slots.socks = Some(Ok(parsed));
+            }
+            Some(parsed) => {
+                slots.https = Some(Ok(parsed.clone()));
+                slots.http = Some(Ok(parsed));
+            }
+            None => {
+                slots.https = Some(Err(()));
+                slots.http = Some(Err(()));
+            }
+        }
+    }
+
+    if let Some(raw_override) = override_list {
+        for item in raw_override
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if item.eq_ignore_ascii_case("<local>") {
+                slots.bypass_simple_hostnames = true;
+            } else {
+                slots.bypass.push(item.to_owned());
+            }
+        }
+    }
+
+    slots
 }
 
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
@@ -242,7 +423,7 @@ fn parse_windows_proxy(server: &str, override_list: Option<&str>) -> Option<Syst
 }
 
 #[cfg(target_os = "macos")]
-fn detect_macos() -> Option<SystemProxyConfig> {
+fn read_macos_scutil_output() -> Option<String> {
     let output = std::process::Command::new("/usr/sbin/scutil")
         .arg("--proxy")
         .output()
@@ -250,8 +431,44 @@ fn detect_macos() -> Option<SystemProxyConfig> {
     if !output.status.success() {
         return None;
     }
-    let text = String::from_utf8_lossy(&output.stdout);
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn detect_macos() -> Option<SystemProxyConfig> {
+    let text = read_macos_scutil_output()?;
     parse_macos_scutil(&text)
+}
+
+#[cfg(target_os = "macos")]
+fn detect_macos_updater_os() -> OsProxySlots {
+    let Some(text) = read_macos_scutil_output() else {
+        return OsProxySlots::default();
+    };
+    parse_macos_updater_os(&text)
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn parse_macos_updater_os(output: &str) -> OsProxySlots {
+    let Some(config) = parse_macos_scutil(output) else {
+        return OsProxySlots::default();
+    };
+    let to_slot = |entry: SystemProxyEntry| {
+        Ok(ParsedRawProxy {
+            kind: entry.kind,
+            proxy_tls: false,
+            host: entry.host,
+            port: entry.port,
+            auth: entry.auth,
+        })
+    };
+    OsProxySlots {
+        https: config.https.map(to_slot),
+        http: config.http.map(to_slot),
+        socks: config.socks.map(to_slot),
+        bypass: config.bypass,
+        bypass_simple_hostnames: config.bypass_simple_hostnames,
+    }
 }
 
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
@@ -346,16 +563,10 @@ fn parse_macos_scutil(output: &str) -> Option<SystemProxyConfig> {
 
 #[cfg(target_os = "linux")]
 fn detect_linux() -> Option<SystemProxyConfig> {
-    let env_var = |upper: &str, lower: &str| {
-        std::env::var(upper)
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .or_else(|| std::env::var(lower).ok().filter(|v| !v.trim().is_empty()))
-    };
-    let all = env_var("ALL_PROXY", "all_proxy");
-    let https = env_var("HTTPS_PROXY", "https_proxy");
-    let http = env_var("HTTP_PROXY", "http_proxy");
-    let no_proxy = env_var("NO_PROXY", "no_proxy");
+    let all = read_env_var("ALL_PROXY", "all_proxy");
+    let https = read_env_var("HTTPS_PROXY", "https_proxy");
+    let http = read_env_var("HTTP_PROXY", "http_proxy");
+    let no_proxy = read_env_var("NO_PROXY", "no_proxy");
     if let Some(config) = parse_linux_env(
         all.as_deref(),
         https.as_deref(),
@@ -549,6 +760,147 @@ fn parse_gnome_gsettings(
     }
 
     Some(config)
+}
+
+#[cfg(target_os = "linux")]
+fn detect_gnome_updater_os() -> OsProxySlots {
+    let Some(config) = detect_gnome_gsettings() else {
+        return OsProxySlots::default();
+    };
+    let to_slot = |entry: SystemProxyEntry| {
+        Ok(ParsedRawProxy {
+            kind: entry.kind,
+            proxy_tls: false,
+            host: entry.host,
+            port: entry.port,
+            auth: entry.auth,
+        })
+    };
+    OsProxySlots {
+        https: config.https.map(to_slot),
+        http: config.http.map(to_slot),
+        socks: config.socks.map(to_slot),
+        bypass: config.bypass,
+        bypass_simple_hostnames: config.bypass_simple_hostnames,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parse_gnome_updater_os(
+    socks_host: Option<&str>,
+    socks_port: Option<u16>,
+    https_host: Option<&str>,
+    https_port: Option<u16>,
+    http_enabled: bool,
+    http_host: Option<&str>,
+    http_port: Option<u16>,
+    ignore_hosts: Option<&str>,
+) -> OsProxySlots {
+    let Some(config) = parse_gnome_gsettings(
+        socks_host,
+        socks_port,
+        https_host,
+        https_port,
+        http_enabled,
+        http_host,
+        http_port,
+        ignore_hosts,
+    ) else {
+        return OsProxySlots::default();
+    };
+    let to_slot = |entry: SystemProxyEntry| {
+        Ok(ParsedRawProxy {
+            kind: entry.kind,
+            proxy_tls: false,
+            host: entry.host,
+            port: entry.port,
+            auth: entry.auth,
+        })
+    };
+    OsProxySlots {
+        https: config.https.map(to_slot),
+        http: config.http.map(to_slot),
+        socks: config.socks.map(to_slot),
+        bypass: config.bypass,
+        bypass_simple_hostnames: config.bypass_simple_hostnames,
+    }
+}
+
+/// Parses a proxy specification while preserving whether an explicit `https://`
+/// scheme requests outer TLS to the proxy itself (`proxy_tls = true`). Bare
+/// `host:port` values (such as Windows `https=127.0.0.1:7890`) keep
+/// `proxy_tls = false` because they denote plaintext HTTP CONNECT tunnels.
+pub(crate) fn parse_proxy_spec_detailed(
+    raw: &str,
+    default_kind: ProxyKind,
+) -> Option<ParsedRawProxy> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let (kind, proxy_tls, url_str) = if let Some((scheme, _)) = trimmed.split_once("://") {
+        let scheme = scheme.to_ascii_lowercase();
+        let (kind, proxy_tls) = match scheme.as_str() {
+            "socks" | "socks5" | "socks5h" => (ProxyKind::Socks5, false),
+            "http" => (ProxyKind::HttpConnect, false),
+            "https" => (ProxyKind::HttpConnect, true),
+            _ => return None,
+        };
+        (kind, proxy_tls, trimmed.to_owned())
+    } else {
+        let default_scheme = match default_kind {
+            ProxyKind::HttpConnect => "http",
+            ProxyKind::Socks5 => "socks5h",
+        };
+        (default_kind, false, format!("{default_scheme}://{trimmed}"))
+    };
+
+    let parsed = url::Url::parse(&url_str).ok()?;
+    if parsed.query().is_some() || parsed.fragment().is_some() || !matches!(parsed.path(), "" | "/")
+    {
+        return None;
+    }
+    let host = parsed.host_str()?.trim_matches(['[', ']']).to_owned();
+    if host.is_empty() {
+        return None;
+    }
+    let port = parsed.port().or_else(|| match parsed.scheme() {
+        "http" => Some(80),
+        "https" => Some(443),
+        "socks" | "socks5" | "socks5h" => Some(1080),
+        _ => None,
+    })?;
+    if port == 0 {
+        return None;
+    }
+    let username = percent_encoding::percent_decode_str(parsed.username())
+        .decode_utf8_lossy()
+        .into_owned();
+    let auth = if username.is_empty() {
+        if parsed.password().is_some() {
+            return None;
+        }
+        None
+    } else {
+        let password = parsed
+            .password()
+            .map(|p| {
+                percent_encoding::percent_decode_str(p)
+                    .decode_utf8_lossy()
+                    .into_owned()
+            })
+            .unwrap_or_default();
+        Some((username, SecretValue::new(password)))
+    };
+
+    Some(ParsedRawProxy {
+        kind,
+        proxy_tls,
+        host,
+        port,
+        auth,
+    })
 }
 
 /// Parses a proxy specification such as `127.0.0.1:7890`, `http://127.0.0.1:7890`,

@@ -716,7 +716,7 @@
   "networkModeCustom": "自訂代理",
   "networkModeSystemDesc": "自動遵循作業系統的靜態系統代理與繞過清單；未開啟系統代理時直接連線。僅使用 PAC 自動設定指令碼時請改用自訂代理。",
   "networkModeDirectDesc": "忽略作業系統代理直接連線；系統層級 TUN / 虛擬網路卡仍由作業系統接管。",
-  "networkModeCustomDesc": "所有跟隨應用程式預設的信箱帳號、翻譯與 AI 服務統一走此代理；代理連線失敗不會回退直連。",
+  "networkModeCustomDesc": "所有跟隨應用程式預設的信箱帳號、翻譯、AI 服務及桌面端應用程式更新統一走此代理；代理連線失敗不會回退直連。",
   "networkImageProxyLabel": "透過此代理載入遠端圖片",
   "networkImageProxyDesc": "在郵件隱私設定允許後，由此代理解析並載入遠端 HTTPS 與 HTTP 圖片。",
   "networkFeaturesTitle": "各功能網路路由",

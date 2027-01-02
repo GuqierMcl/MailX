@@ -405,6 +405,9 @@ fn main() {
                                 app_icon::refresh_from_store(&icon_app).await;
                             });
                         }
+                        if updater::should_refresh_on_e2ee_sync(changed) {
+                            updater::refresh_route_in_background(&handle);
+                        }
                     }
                 });
             let late_diagnostics: LateDiagnostics = Arc::new(Mutex::new(None));

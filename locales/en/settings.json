@@ -718,7 +718,7 @@
   "networkModeCustom": "Custom proxy",
   "networkModeSystemDesc": "Follows your operating system’s static proxy and bypass list, connecting directly when no static proxy is enabled. Use Custom proxy if your network relies only on a PAC script.",
   "networkModeDirectDesc": "Ignores the operating system’s proxy and connects directly. OS-level TUN or virtual network adapters still handle traffic at the system level.",
-  "networkModeCustomDesc": "All mail accounts, translation, and AI services set to follow the app default use this proxy. MailX never falls back to a direct connection if the proxy fails.",
+  "networkModeCustomDesc": "All mail accounts, translation, and AI services set to follow the app default, along with desktop app updates, use this proxy. MailX never falls back to a direct connection if the proxy fails.",
   "networkImageProxyLabel": "Load remote images through this proxy",
   "networkImageProxyDesc": "When remote images are allowed by mail privacy settings, this proxy resolves and fetches remote HTTPS and HTTP images.",
   "networkFeaturesTitle": "Feature network routes",
