@@ -427,6 +427,11 @@ jobs:
         run: bun run types:check
       - run: bun run rust:clippy
         if: runner.os != 'macOS' || needs.changes.outputs.desktop_matrix == 'true'
+      # Verify the MCP bridge builds in isolation without workspace / dev-dependency feature unification,
+      # matching `scripts/mcp-sidecar.mjs` during `tauri build`.
+      - name: Check standalone MCP bridge build
+        if: runner.os != 'macOS' || needs.changes.outputs.desktop_matrix == 'true'
+        run: cargo clippy -p mailx-mcp-bridge --locked --bins -- -D warnings
       - name: Check desktop portable build
         if: runner.os != 'macOS' || needs.changes.outputs.desktop_matrix == 'true'
         run: |
