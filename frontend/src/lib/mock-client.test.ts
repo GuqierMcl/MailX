@@ -13,6 +13,10 @@ describe('mock account preferences, removal and verification', () => {
   beforeEach(() => localStorage.clear())
   afterEach(() => localStorage.clear())
 
+  it('does not advertise the server backup service in the browser preview', () => {
+    expect(createMockClient().backups).toBeUndefined()
+  })
+
   it('merges layout saves, validates account order and resolves default sender', async () => {
     const main = createMockClient()
     const otherWindow = createMockClient()

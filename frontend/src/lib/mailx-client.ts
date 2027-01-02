@@ -445,6 +445,7 @@ export interface StorageLocationSnapshot {
 }
 
 export interface MailxClient {
+  readonly backups?: import('./mail-backup').MailBackupClient
   readonly available: boolean
   getStartupStatus(): Promise<StartupStatus>
   retryStartup(): Promise<StartupStatus>
@@ -486,7 +487,7 @@ export interface MailxClient {
   /** Waits for the browser of a sign-in again and returns the renewed account. */
   finishOAuthReauthorization(sessionId: string): Promise<Account>
   /** Replaces the connection; the account's sync restarts with it right away. */
-  updateConnection(request: UpdateConnectionRequest): Promise<Account>
+  updateConnection(request: UpdateConnectionRequest, backupConfirmation?: string): Promise<Account>
   /** Renames or recolors the account; sync keeps running. */
   updateProfile(request: UpdateProfileRequest): Promise<Account>
   /** Sets or clears an account's custom icon (preset, emoji, or normalized upload). */
@@ -496,7 +497,7 @@ export interface MailxClient {
   /** Replaces only the account's network route (works for OAuth2, IMAP/SMTP, POP3 and EWS). */
   updateAccountRoute(request: UpdateAccountRouteRequest): Promise<Account>
   /** Removes local data only. A sending item blocks removal; retries return the same receipt. */
-  removeAccount(request: RemoveAccountRequest): Promise<AccountRemoval>
+  removeAccount(request: RemoveAccountRequest, backupConfirmation?: string): Promise<AccountRemoval>
   /** Main and composer windows refresh accounts and retire the exact removed drafts. */
   onAccountRemoved(listener: (removal: AccountRemoval) => void): () => void
   listFolders(accountId: string): Promise<Folder[]>

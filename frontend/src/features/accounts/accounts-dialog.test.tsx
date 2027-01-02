@@ -181,6 +181,62 @@ describe('accounts dialog', () => {
     await waitFor(() => expect(client.getAccount).toHaveBeenCalledWith(second.id))
   })
 
+  it('keeps the connection draft on cancel and sends a fresh backup confirmation on acceptance', async () => {
+    const account = exampleAccount()
+    const client = testClient([account])
+    const impact = vi.fn().mockResolvedValue({ originals: 5, protected: 2, uncertain: 1, unprotected: 1, unfinished: 1, inScopeProtected: 2, inScopeUnprotected: 2, outsideProtected: 0, outsideUnprotected: 1, confirmation: 'fresh' })
+    Object.assign(client, { backups: { impact } })
+    const challenge = new MailxClientError({ code: 'confirmationRequired', field: 'backupConfirmation', message: '' })
+    client.updateConnection.mockRejectedValueOnce(challenge).mockRejectedValueOnce(challenge).mockResolvedValueOnce(account)
+    const { dialog, onAccountsChanged } = renderDialog([account], {}, client)
+    await userEvent.click(await within(dialog).findByRole('button', { name: '修改连接' }))
+    const form = await screen.findByRole('dialog', { name: '修改连接' })
+    const host = await within(form).findByLabelText('IMAP 主机')
+    fireEvent.change(host, { target: { value: 'imap.moved.example' } })
+    const save = within(form).getByRole('button', { name: '保存并重新连接' })
+    await userEvent.click(save)
+    const warning = await screen.findByRole('alertdialog')
+    expect(within(warning).getByText(/已保护 2，未完成 1，待核验 1，未保护 1/)).toBeVisible()
+    expect(within(warning).getByText(/范围外已保护 0，尚未确认保护 1/)).toBeVisible()
+    expect(impact).toHaveBeenCalledWith(account.id, 'replace')
+    await userEvent.click(within(warning).getByRole('button', { name: '继续编辑' }))
+    expect(host).toHaveValue('imap.moved.example')
+    expect(client.updateConnection).toHaveBeenCalledOnce()
+    expect(onAccountsChanged).not.toHaveBeenCalled()
+    await userEvent.click(save)
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '保存并重新连接' }))
+    expect(impact).toHaveBeenCalledTimes(2)
+    expect(client.updateConnection).toHaveBeenLastCalledWith(client.updateConnection.mock.calls[1][0], 'fresh')
+  })
+
+  it('pairs a keyboard selection to keep POP3 folders with the matching confirmation', async () => {
+    const user = userEvent.setup()
+    const account = examplePop3Account()
+    const client = testClient([account])
+    const base = { originals: 5, protected: 2, uncertain: 1, unprotected: 1, unfinished: 1, inScopeProtected: 2,
+      inScopeUnprotected: 2, outsideProtected: 0, outsideUnprotected: 1, confirmation: 'replace' }
+    const impact = vi.fn(async (_id: string, action: string) => action === 'replaceKeepingLocalFolders'
+      ? { ...base, originals: 3, protected: 0, inScopeProtected: 0, confirmation: 'keep' } : base)
+    Object.assign(client, { backups: { impact } })
+    client.updateConnection.mockRejectedValueOnce(new MailxClientError({
+      code: 'authoritativeDestroyConfirmationRequired', field: null, affectedCount: 5, message: '',
+    })).mockResolvedValueOnce(account)
+    const { dialog } = renderDialog([account], {}, client)
+    await user.click(await within(dialog).findByRole('button', { name: '修改连接' }))
+    const form = await screen.findByRole('dialog', { name: '修改连接' })
+    fireEvent.change(await within(form).findByLabelText('POP3 主机'), { target: { value: 'pop3.moved.example' } })
+    await user.click(within(form).getByRole('button', { name: '保存并重新连接' }))
+    const warning = within(await screen.findByRole('alertdialog'))
+    const keep = warning.getByRole('checkbox')
+    expect(keep).not.toBeChecked()
+    keep.focus()
+    await user.keyboard(' ')
+    expect(keep).toBeChecked()
+    await user.click(warning.getByRole('button', { name: '保存并重新连接' }))
+    expect(client.updateConnection).toHaveBeenLastCalledWith({ ...client.updateConnection.mock.calls[0][0],
+      confirmAuthoritativeDestroy: true, localFolderSourcePolicy: 'migrateLocalFolders' }, 'keep')
+  })
+
   it('edits the connection in its own dialog and saves it through the connection request', async () => {
     const { client, dialog, onAccountsChanged } = renderDialog()
     await within(dialog).findByLabelText('账号名称')

@@ -1,6 +1,10 @@
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { useEffect, useRef, useState } from 'react'
+import { Checkbox } from '@/components/ui/checkbox'
+import { ConnectionBackup } from '@/features/mail-backup/connection-backup'
+import { Impact } from '@/features/mail-backup/manual'
+import type { BackupImpact } from '@/lib/mail-backup'
 import { moveImpact } from '@/features/mail/move-history'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -35,18 +39,21 @@ export function ConnectionDialog({ client, accountId, onClose, onSaved }: Connec
   useTranslation()
   const guard = useLeaveGuard()
   const { account, error, version, reload } = useAccount(client, accountId)
-  const [warning, setWarning] = useState<{ accountId: string; count: number; moves: Awaited<ReturnType<typeof moveImpact>> } | null>(null)
-  const pending = useRef<((confirmed: boolean) => void) | null>(null)
+  const [changed, setChanged] = useState<{ current: Account; recovered: boolean }>()
+  const [migrate, setMigrate] = useState(false)
+  const [warning, setWarning] = useState<{ accountId: string; count: number; impact?: BackupImpact; kept?: BackupImpact; moves: Awaited<ReturnType<typeof moveImpact>> } | null>(null)
+  const pending = useRef<((decision: false | { keep: boolean }) => void) | null>(null)
   const generation = useRef(0)
   useEffect(() => () => {
     generation.current++
+    setChanged(undefined)
     pending.current?.(false)
     pending.current = null
     setWarning(null)
   }, [accountId, client])
 
   function decide(confirmed: boolean) {
-    pending.current?.(confirmed)
+    pending.current?.(confirmed && { keep: migrate })
     pending.current = null
     setWarning(null)
   }
@@ -55,33 +62,67 @@ export function ConnectionDialog({ client, accountId, onClose, onSaved }: Connec
     if (!account) return false
     const current = generation.current
     const request = { accountId: account.id, expectedRevision: account.revision, connection }
+    let recovered = false
     let saved: Account
     try {
       saved = await client.updateConnection(request)
     } catch (error) {
       const failure = clientFailure(error)
-      if (failure.code !== 'authoritativeDestroyConfirmationRequired') throw error
-      const moves = await moveImpact(client, account.id)
+      const local = failure.code === 'authoritativeDestroyConfirmationRequired'
+      if (!local && !(client.backups && failure.code === 'confirmationRequired' && failure.field === 'backupConfirmation')) throw error
+      const [moves, impact, kept] = await Promise.all([
+        'pop3' in account ? { remaining: 0, pinned: 0, complete: 0 } : moveImpact(client, account.id),
+        client.backups?.impact(account.id, 'replace'),
+        'pop3' in account ? client.backups?.impact(account.id, 'replaceKeepingLocalFolders') : undefined,
+      ])
       if (generation.current !== current) return false
-      const confirmed = await new Promise<boolean>((resolve) => {
+      setMigrate(false)
+      const confirmed = await new Promise<false | { keep: boolean }>((resolve) => {
         pending.current = resolve
-        setWarning({ accountId: account.id, count: failure.affectedCount ?? 0, moves })
+        setWarning({ accountId: account.id, count: local ? failure.affectedCount ?? 0 : 0, moves, impact, kept })
       })
       if (!confirmed || generation.current !== current) return false
-      saved = await client.updateConnection({ ...request, confirmAuthoritativeDestroy: true })
+      const confirmedRequest = { ...request, ...(local ? { confirmAuthoritativeDestroy: true } : {}),
+        ...(confirmed.keep ? { localFolderSourcePolicy: 'migrateLocalFolders' as const } : {}) }
+      const check = confirmed.keep ? kept : impact
+      try {
+        saved = check ? await client.updateConnection(confirmedRequest, check.confirmation) : await client.updateConnection(confirmedRequest)
+      } catch (cause) {
+        // Reopening the connection can fail after the account transaction commits.
+        if (!client.backups || !['transport', 'storageUnavailable', 'network'].includes(clientFailure(cause).code)) throw cause
+        saved = await client.getAccount(account.id)
+        if (saved.revision !== account.revision + 1 || saved.mailboxSourceId === account.mailboxSourceId) throw cause
+        recovered = true
+      }
     }
-    if (generation.current === current) onSaved(saved)
+    if (generation.current !== current) return false
+    if (client.backups && saved.mailboxSourceId !== account.mailboxSourceId) {
+      const scope = await client.backups.scope(saved.id).catch(() => null)
+      if (generation.current !== current) return false
+      if (!scope || scope.destinations?.previousSourceId) {
+        guard.setDirty(false)
+        guard.setBusy(false)
+        setChanged({ current: saved, recovered })
+        return
+      }
+    }
+    onSaved(saved)
   }
+
+  const done = () => changed ? onSaved(changed.current) : onClose()
+  const selectedImpact = migrate ? warning?.kept : warning?.impact
+  const affected = warning && migrate && warning.kept && warning.impact
+    ? Math.max(0, warning.count - (warning.impact.originals - warning.kept.originals)) : warning?.count ?? 0
 
   return (
     <>
-      <Dialog open={accountId !== null} onOpenChange={(open) => !open && guard.leave(onClose)}>
+      <Dialog open={accountId !== null} onOpenChange={(open) => !open && guard.leave(done)}>
         <DialogContent className="flex h-[min(680px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden rounded-2xl bg-(--settings-canvas) p-0 md:max-w-[660px]">
           <DialogDescription className="sr-only">{t('accounts:editConnectionDescription')}</DialogDescription>
           <header className="flex shrink-0 items-center gap-2 px-6 pt-5 pb-3 pr-12">
             <DialogTitle className="text-lg font-semibold tracking-tight">{t('accounts:editConnection')}</DialogTitle>
             {account && <span className="min-w-0 truncate text-sm text-muted-foreground">{account.displayName}</span>}
-            {account && <ProviderBadge providerId={account.providerId} className="ml-auto shrink-0" />}
+            {account && changed && 'pop3' in account ? <span className="ml-auto shrink-0 text-xs">POP3</span> : account && <ProviderBadge providerId={account.providerId} className="ml-auto shrink-0" />}
           </header>
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
             {error ? (
@@ -96,6 +137,8 @@ export function ConnectionDialog({ client, accountId, onClose, onSaved }: Connec
                   </div>
                 </Delayed>
               </SettingsPage>
+            ) : changed && client.backups ? (
+              <ConnectionBackup client={client} api={client.backups} previous={account} current={changed.current} recovered={changed.recovered} done={done} />
             ) : 'ews' in account ? (
               <EwsConnectionForm key={version} client={client} account={account}
                 submitLabel={t('accounts:saveAndReconnect')} submittingLabel={t('accounts:savingEllipsis')}
@@ -105,7 +148,7 @@ export function ConnectionDialog({ client, accountId, onClose, onSaved }: Connec
               <Pop3ConnectionForm key={version} client={client} account={account}
                 submitLabel={t('accounts:saveAndReconnect')} submittingLabel={t('accounts:savingEllipsis')}
                 onBusyChange={guard.setBusy} onDirtyChange={guard.setDirty} onReload={() => { guard.setDirty(false); void reload() }}
-                onSubmit={async (connection, _draft, options) => {
+                onSubmit={client.backups ? save : async (connection, _draft, options) => {
                   const saved = await client.updateConnection({
                     accountId: account.id, expectedRevision: account.revision, connection,
                     ...(options?.confirmAuthoritativeDestroy ? { confirmAuthoritativeDestroy: true } : {}),
@@ -143,10 +186,15 @@ export function ConnectionDialog({ client, accountId, onClose, onSaved }: Connec
           <AlertDialogHeader>
             <AlertDialogTitle>{t('mail:moveConfirmSource')}</AlertDialogTitle>
             <AlertDialogDescription>
-              {t('mail:moveDestroy', { count: warning.count })}
+              {warning.kept && <span className="block">{t('mail:backup.popSwitch')}</span>}
+              {affected > 0 && t('mail:moveDestroy', { count: affected })}
+              {selectedImpact && <Impact value={selectedImpact} />}
               {warning.moves.remaining > 0 && <span className="mt-2 block">{t('mail:moveImpact', warning.moves)}</span>}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {warning.kept && warning.impact && warning.impact.originals > warning.kept.originals && <label className="flex items-center gap-2 text-sm">
+            <Checkbox checked={migrate} onCheckedChange={setMigrate} aria-label={t('mail:backup.migrateLocal')} />{t('mail:backup.migrateLocal')}
+          </label>}
           <AlertDialogFooter>
             <AlertDialogCancel>{t('accounts:continueEditing')}</AlertDialogCancel>
             <AlertDialogAction onClick={() => decide(true)}>{t('accounts:saveAndReconnect')}</AlertDialogAction>

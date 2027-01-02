@@ -2672,5 +2672,6 @@
   "sidebarShowTagsSection": "顯示「標籤」分組",
   "sidebarShowTagsSectionHint": "在左側邊欄展示本機標籤分組；關閉後仍可在設定或搜尋中使用標籤。",
   "sidebarSectionsOrderLabel": "側邊欄分組順序",
-  "sidebarSectionsOrderHint": "調整「已釘選」「標籤」「信箱」「本機資料夾」在側邊欄中的上下順序。"
+  "sidebarSectionsOrderHint": "調整「已釘選」「標籤」「信箱」「本機資料夾」在側邊欄中的上下順序。",
+  "mailStorageNav": "郵件儲存與備份"
 }

@@ -1,4 +1,4 @@
-import { useContext, useState, type ReactNode } from 'react'
+import { useContext, useState, type ReactNode, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorNotice } from '@/components/error-notice'
 import { errorDetail } from '@/i18n/errors'
@@ -150,9 +150,10 @@ export function SettingsDisclosure({ title, summary, open: controlled, onOpenCha
  * should name itself (e.g. a labelled radio group); without a control the row
  * is purely informational.
  */
-export function SettingsRow({ label, description, htmlFor, stack = false, wideControl = false, anchor, children }: {
+export function SettingsRow({ ref, label, description, htmlFor, stack = false, wideControl = false, anchor, children }: {
   label: ReactNode
   description?: ReactNode
+  ref?: Ref<HTMLDivElement>
   htmlFor?: string
   /** Always stack the control full-width below the label (for multi-button, pill-list, or wide pickers). */
   stack?: boolean
@@ -172,7 +173,7 @@ export function SettingsRow({ label, description, htmlFor, stack = false, wideCo
     ? 'flex w-full min-w-0 flex-wrap items-center gap-2'
     : 'flex min-w-0 max-w-full shrink-0 items-center gap-2'
   return (
-    <Field data-settings-row="" data-settings-anchor={anchor} orientation={orientation} className={fieldClass}>
+    <Field ref={ref} data-settings-row="" data-settings-anchor={anchor} orientation={orientation} className={fieldClass}>
       <FieldContent className="gap-1">
         {htmlFor
           ? <FieldLabel htmlFor={htmlFor} className="text-sm leading-snug font-medium">{label}</FieldLabel>

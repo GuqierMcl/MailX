@@ -116,6 +116,27 @@ describe('settings search matching', () => {
 })
 
 describe('settings search documents', () => {
+  it('uses the host navigation title for every search language', async () => {
+    const entries = SETTINGS_SEARCH_ENTRIES.filter(entry => entry.id === 'offlineStorage.total')
+    const [desktop] = buildSettingsSearchDocuments(entries, 'zh-CN')
+    const [web] = buildSettingsSearchDocuments(entries, 'zh-CN', true)
+    expect(desktop.category).toBe('离线存储')
+    expect(desktop.alternateShort).toContain('Offline storage')
+    expect(web.category).toBe('邮件存储与备份')
+    expect(web.alternateShort).toContain('Mail storage and backup')
+    expect(buildSettingsSearchDocuments(entries, 'en', true)[0].category).toBe('Mail storage and backup')
+    for (const [language, localTitle, backupTitle] of [
+      ['zh-TW', '離線儲存', '郵件儲存與備份'],
+      ['ja', 'オフラインストレージ', 'メールの保存とバックアップ'],
+    ] as const) {
+      await ensureLocaleLoaded(language)
+      expect(buildSettingsSearchDocuments(entries, language)[0].category).toBe(localTitle)
+      const [doc] = buildSettingsSearchDocuments(entries, language, true)
+      expect(doc.category).toBe(backupTitle)
+      expect(doc.alternateShort).toEqual(expect.arrayContaining(['邮件存储与备份', 'Mail storage and backup']))
+    }
+  })
+
   it('builds localized text from the same keys the panes render, with the other language as alternates', () => {
     const entries = SETTINGS_SEARCH_ENTRIES.filter((entry) => entry.id === 'appearance.theme')
     const [zh] = buildSettingsSearchDocuments(entries, 'zh-CN')

@@ -1,3 +1,4 @@
+import { requestSettings } from '@/features/settings/settings-requests'
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
@@ -216,6 +217,10 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
                       profiles={profiles}
                       onSaved={onAccountsChanged}
                       onEditConnection={() => setEditingConnection(activeId)}
+                      onBackup={() => {
+                        onClose()
+                        requestSettings({ section: 'offlineStorage', backup: { accountId: activeId } })
+                      }}
                       onRemoved={removed}
                       onRemovingChange={(busy) => setRemovingId((current) => busy ? activeId : current === activeId ? null : current)}
                     />
@@ -267,12 +272,13 @@ type AccountDetailProps = {
   profiles?: MailProfilesManager
   onSaved: () => void
   onEditConnection: () => void
+  onBackup: () => void
   onRemoved: (result: AccountRemoval) => void
   onRemovingChange: (busy: boolean) => void
 }
 
 /** Loads one account; remounted per account and after its connection changes. */
-function AccountDetail({ client, accountId, sync, profiles, onSaved, onEditConnection, onRemoved, onRemovingChange }: AccountDetailProps) {
+function AccountDetail({ client, accountId, sync, profiles, onSaved, onEditConnection, onBackup, onRemoved, onRemovingChange }: AccountDetailProps) {
   useTranslation()
   const { account, error, reload, replace } = useAccount(client, accountId)
   const edits = useRef<RemovalBarrier>({ removed: false, wait: Promise.resolve() })
@@ -313,7 +319,7 @@ function AccountDetail({ client, accountId, sync, profiles, onSaved, onEditConne
     )
   }
   return <LoadedAccount client={client} account={account} sync={sync} profiles={profiles} edits={edits} holdEdits={holdEdits} dropEdits={dropEdits} reload={reload} replace={replace}
-    onSaved={onSaved} onEditConnection={onEditConnection} onRemoved={onRemoved} onRemovingChange={onRemovingChange} />
+    onSaved={onSaved} onEditConnection={onEditConnection} onBackup={onBackup} onRemoved={onRemoved} onRemovingChange={onRemovingChange} />
 }
 
 /**
@@ -321,7 +327,7 @@ function AccountDetail({ client, accountId, sync, profiles, onSaved, onEditConne
  * the page; events (a failed save, a sign-in) are toasts. The risky action sits
  * on the left of the fixed footer, the everyday ones on the right.
  */
-function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, dropEdits, reload, replace, onSaved, onEditConnection, onRemoved, onRemovingChange }: Omit<AccountDetailProps, 'accountId'> & {
+function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, dropEdits, reload, replace, onSaved, onEditConnection, onBackup, onRemoved, onRemovingChange }: Omit<AccountDetailProps, 'accountId'> & {
   account: Account
   edits: RefObject<RemovalBarrier>
   holdEdits: (busy: boolean) => void
@@ -469,6 +475,11 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
           onChanged={onSaved}
         />
       )}
+      {client.backups && isRemoteAccount && (
+        <SettingsGroup title={t('settings:mailStorageNav')}>
+          <Button variant="outline" size="sm" disabled={removing} onClick={onBackup}>{t('mail:backup.manage')}</Button>
+        </SettingsGroup>
+      )}
       {isRemoteAccount && (
         <div ref={routeSection}>
           <AccountRouteDisclosure
@@ -488,7 +499,7 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
       )}
       <section className={`${SETTINGS_CARD_CLASS} px-4`}>
         <div className="settings-group-body">
-          <SettingsRow label={t('accounts:removeAccount')} description={t('accounts:removeAccountDescription')}>
+          <SettingsRow label={t('accounts:removeAccount')} description={t(client.backups && isRemoteAccount ? 'mail:backup.remove' : 'accounts:removeAccountDescription')}>
             <Button variant="destructive" size="sm" disabled={removing || !client.available} onClick={() => setConfirming(true)}>
               {t('accounts:removeAccount')}
             </Button>
@@ -536,7 +547,7 @@ function ProfileEditor({ client, account, profiles, onSaved, onPreview, removal 
   const updateNotifications = useUpdateNotifications(client)
   const notifications = settings.data?.settings.notifications
   const isRemoteAccount = account.authentication.kind !== 'local'
-  const supportsOfflineWindow = isRemoteAccount && !('pop3' in account)
+  const supportsOfflineWindow = !client.backups && isRemoteAccount && !('pop3' in account)
   const notificationsOff = notifications ? !notifications.enabled : false
   const notificationsMuted = notifications ? notifications.mutedAccounts.includes(account.id) : false
   const setAccountNotifications = (enabled: boolean) => {

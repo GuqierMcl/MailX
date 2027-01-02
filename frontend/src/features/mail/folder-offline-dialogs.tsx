@@ -1,3 +1,4 @@
+import { supports } from '@/lib/host'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Folder, FolderOfflineEstimate } from '@/generated/accounts'
@@ -183,7 +184,7 @@ export function ClearFolderOfflineDialog({
         <DialogHeader>
           <DialogTitle>{t('mail:folderOfflineClearTitle', { name })}</DialogTitle>
           <DialogDescription>
-            {globalOfflineActive
+            {supports('mailBackups') ? t('mail:backup.clearFolderHint') : globalOfflineActive
               ? t('mail:folderOfflineClearDescriptionWithGlobal')
               : t('mail:folderOfflineClearDescription')}
             {' '}{t('mail:movePinsKept')}

@@ -1,3 +1,4 @@
+import type { BackupCopy } from '@/lib/mail-backup'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
@@ -9,8 +10,8 @@ import { randomUuid } from '@/lib/uuid'
 import { type Config, type Folder, exportErrorMessage, request, useExportKey } from './api'
 import { refreshExports } from './export-sync'
 
-export type Selection = { emailId: string; files: AttachmentSummary[]; config: Config }
-type Payload = { requestId: string; emailId: string; attachmentIds: string[]; revision: number; folders?: string[] }
+export type Selection = { backup?: BackupCopy; emailId: string; files: AttachmentSummary[]; config: Config }
+type Payload = { backup?: BackupCopy; requestId: string; emailId: string; attachmentIds: string[]; revision: number; folders?: string[] }
 type Attempt = { scope: string; payload: Payload; intent: string; labels: string[]; paths: string[] }
 type Queue = { scope: string; unresolved: Map<string, Attempt>; sending: boolean }
 type View = { scope: string; selection?: Selection; review?: Attempt; error?: unknown; isPending?: boolean }
@@ -99,7 +100,7 @@ export function useSubmission(state: ReturnType<typeof useSubmissionState>) {
       if (queue === current()) update({ isPending: false })
     }
   }
-  function submit({ emailId, files, config, folders }: Selection & { folders?: Folder[] }, dismiss?: () => void) {
+  function submit({ backup, emailId, files, config, folders }: Selection & { folders?: Folder[] }, dismiss?: () => void) {
     const queue = current()
     if (!queue || queue.sending) return
     const attachmentIds = files.map(file => file.id)
@@ -107,12 +108,12 @@ export function useSubmission(state: ReturnType<typeof useSubmissionState>) {
     // A revision can change without changing what or where the user saves.
     // Keep an explicit selection distinct from following the default folder.
     const target = destinations ? [...destinations].sort() : config.folder?.id
-    const intent = JSON.stringify([emailId, [...attachmentIds].sort(), target, config.independent])
+    const intent = JSON.stringify([backup, emailId, [...attachmentIds].sort(), target, config.independent])
     const prior = queue.unresolved.get(intent)
     if (prior) { dismiss?.(); show(prior); return }
     let requestId: string
     try { requestId = randomUuid() } catch { toast.error(t('exports.storage')); return }
-    void run({ scope, intent, payload: { requestId, emailId, attachmentIds, folders: destinations, revision: config.revision },
+    void run({ scope, intent, payload: { backup, requestId, emailId, attachmentIds, folders: destinations, revision: config.revision },
       labels: files.map(file => file.filename), paths: folders?.map(f => f.path) ?? [config.folder?.path ?? ''] }, false, dismiss)
   }
   return { submit, isPending, error, review, show, run }

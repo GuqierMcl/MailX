@@ -96,7 +96,7 @@ function Destination({ selection, close }: { selection: Selection; close: () => 
     </DialogContent>
   </Dialog>
 }
-type Props = { client: MailxClient; emailId: string; files: AttachmentSummary[]; selected?: boolean; mode?: 'menu' | 'icon' | 'bar' }
+type Props = { backup?: Selection['backup']; client: MailxClient; emailId: string; files: AttachmentSummary[]; selected?: boolean; mode?: 'menu' | 'icon' | 'bar' }
 export function ExportActions(props: Props) {
   const choose = useContext(Choose)
   if (!choose || !props.files.length || props.files.some(file => file.isInline)) return null
@@ -104,13 +104,13 @@ export function ExportActions(props: Props) {
     <Actions {...props} choose={choose} />
   </FailureBoundary>
 }
-function Actions({ emailId, files, selected, mode = 'bar', choose }: Props & { choose: (value: Selection) => void }) {
+function Actions({ backup, emailId, files, selected, mode = 'bar', choose }: Props & { choose: (value: Selection) => void }) {
   const { t } = useTranslation('settings')
   const query = useExportSettings()
   const submission = useSubmission(useContext(Submission)!)
   const data = query.data
   if (query.isError || !data?.mounted || data.problem || !data.settings.enabled || !data.settings.folder) return null
-  const selection = { emailId, files, config: data.settings }
+  const selection = { backup, emailId, files, config: data.settings }
   const label = selected ? t('exports.selectedFiles', { total: files.length }) : t(files.length > 1 ? 'exports.all' : 'exports.action')
   const title = label + ' · ' + data.settings.folder.path
   const direct = () => submission.submit(selection)

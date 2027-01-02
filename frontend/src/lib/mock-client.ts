@@ -6423,7 +6423,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (Reflect.has(target, prop)) {
         return Reflect.get(target, prop, receiver)
       }
-      if (typeof prop !== 'string' || prop === 'then' || prop === 'toJSON') {
+      // Optional service objects must stay absent when the host lacks them.
+      if (typeof prop !== 'string' || prop === 'then' || prop === 'toJSON' || prop === 'backups') {
         return undefined
       }
       if (/^on[A-Z]/.test(prop)) {

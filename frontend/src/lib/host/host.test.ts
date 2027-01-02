@@ -87,6 +87,7 @@ describe('host os detection', () => {
 describe('host capabilities', () => {
   it('leaves a browser talking to mailx-server with only what a page can do itself', async () => {
     const { capabilities, supports } = await loadCapabilities('browser', { VITE_MAILX_BACKEND: 'http' })
+    expect(supports('mailBackups')).toBe(true)
     expect(supports('nativeMenu')).toBe(false)
     expect(supports('downloadDirectory')).toBe(false)
     expect(supports('appLifecycle')).toBe(false)
@@ -113,11 +114,11 @@ describe('host capabilities', () => {
     expect(supports('linuxGraphicsCompatibility')).toBe(platform === 'Linux x86_64')
   })
 
-  it('excludes Linux graphics compatibility from macOS desktop capabilities', async () => {
+  it('excludes Linux graphics compatibility and server mail backups on macOS', async () => {
     vi.stubGlobal('navigator', { platform: 'MacIntel' })
     const { capabilities, supports } = await loadCapabilities('desktop', { VITE_MAILX_SEED: '', VITE_MAILX_BACKEND: '' })
     for (const name of Object.keys(capabilities) as Capability[]) {
-      expect(supports(name), name).toBe(name !== 'linuxGraphicsCompatibility')
+      expect(supports(name), name).toBe(name !== 'linuxGraphicsCompatibility' && name !== 'mailBackups')
     }
     expect(capabilities.nativeMenu).toBe('full')
     expect(capabilities.downloadDirectory).toBe('full')

@@ -731,6 +731,51 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
   const client: MailxClient = {
     available: true,
     ...core,
+    removeAccount: (request, backupConfirmation) => rpc('accounts_remove', { request, backupConfirmation }),
+    updateConnection: (request, backupConfirmation) => rpc('accounts_update_connection', { request, backupConfirmation }),
+    backups: {
+      retention: () => rpc('mail_backup_retention', {}),
+      previewRetention: choice => rpc('mail_backup_retention_preview', choice),
+      confirmRetention: request => rpc('mail_backup_retention_confirm', request),
+      previewCleanup: selection => rpc('mail_backup_cleanup_preview', selection),
+      confirmCleanup: decision => rpc('mail_backup_cleanup_confirm', decision),
+      batches: (before, id) => rpc('mail_backup_batches', { before, id }),
+      restore: request => rpc('mail_backup_restore', request),
+      choose: choice => rpc('mail_backup_choose', choice),
+      policy: accountId => rpc('mail_backup_policy', { accountId }),
+      updatePolicy: update => rpc('mail_backup_update_policy', update),
+      updateWindow: update => rpc('mail_backup_update_window', update),
+      readingCache: accountId => rpc('mail_backup_reading_cache', { accountId }),
+      retry: runId => rpc('mail_backup_retry', { runId }),
+      coverage: (selection, offset) => rpc('mail_backup_coverage', { selection, offset }),
+      searchRemoved: (query, cursor) => rpc('mail_backup_search_removed', { ...query, cursor }),
+      scope: accountId => rpc('mail_backup_scope', { accountId }),
+      impact: (accountId, change) => rpc('mail_backup_impact', { accountId, change }),
+      preview: selection => rpc('mail_backup_preview', selection),
+      start: (requestId, selection) => rpc('mail_backup_start', { requestId, selection }),
+      runs: (binding, before) => rpc('mail_backup_runs', { binding, before }),
+      run: runId => rpc('mail_backup_run', { runId }),
+      cancel: runId => rpc('mail_backup_cancel', { runId }),
+      failures: (runId, after) => rpc('mail_backup_failures', { runId, after }),
+      sources: () => rpc('mail_backup_sources'),
+      library: (query, cursor) => rpc('mail_backup_library', { ...query, cursor }),
+      read: (copy, decrypt) => rpc('mail_backup_read', { copy, decrypt }),
+      status: requestId => rpc('mail_backup_export_status', { requestId }),
+      subscribe: refresh => subscribe('mail-backup', refresh),
+      async download(selection) {
+        if (selection.kind === 'mbox') {
+          const { requestId } = await rpc<{ requestId: string }>('mail_backup_prepare_mbox', selection.query)
+          triggerBrowserStreamingDownload('/api/v1/mail-backups/mbox/' + encodeURIComponent(requestId), 'mail.mbox')
+          return requestId
+        }
+        const requestId = randomUuid()
+        const { blob, filename } = await requestBinary('/api/v1/mail-backups/download', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ selection, requestId }),
+        })
+        triggerBrowserDownload(blob, filename)
+        return requestId
+      },
+    },
 
     // --- Startup & GET Read Endpoints ---
     getStartupStatus: () => requestJson<StartupStatus>('/api/v1/startup'),

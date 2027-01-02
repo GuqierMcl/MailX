@@ -32,6 +32,7 @@ import { composeKeys, contactKeys, identityKeys, mailKeys, markMailStaleAfterSyn
 import { beginSettingsResync } from '@/lib/settings-cache'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { SwipeReaderAction } from './inbox-swipe'
+import { RemovedHits } from '@/features/mail-backup/removed-hits'
 import { EmailList, type ListFilter, type RevealRequest } from './email-list'
 import { escapeBelongsToSomethingElse } from './use-close-on-escape'
 import { CommandPalette } from './command-palette'
@@ -5284,8 +5285,10 @@ export function Workbench({ client }: { client: MailxClient }) {
             <div
               key={contactView ? `contact:${contactView.address.toLowerCase()}:${contactView.senderName?.toLowerCase() ?? ''}:${contactView.subject ?? ''}:${contactView.folderGroup ? 'folder' : ''}` : activeCategoryView ? `category:${activeCategoryView}` : 'base'}
               data-slot="list-pane"
-              className={cn('h-full min-h-0', slide && !reducedMotion && listSlideClass(slide))}
+              className={cn('h-full min-h-0', slide && !reducedMotion && listSlideClass(slide), client.backups && hasActiveSearch && 'flex flex-col')}
             >
+            {client.backups && hasActiveSearch && <RemovedHits client={client} api={client.backups} query={listQuery}
+              profileId={activeProfileId ?? 'all'} accounts={profileAccounts} folders={folders} />}
             <ReaderAddons slots={addons}>{({ verification }) => (
             <EmailList
               canDragEmails={!(activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'drafts')}

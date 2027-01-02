@@ -1,4 +1,7 @@
 import { t } from '@/i18n'
+import { supports } from '@/lib/host'
+import { BackupDialog } from '@/features/mail-backup/manager'
+import { requestSettings } from '@/features/settings/settings-requests'
 import { useTranslation } from 'react-i18next'
 import { errorText } from '@/i18n/errors'
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -185,7 +188,7 @@ import { TagDialog } from './tag-dialog'
 const EMPTY_ARCHIVED_PLACEMENT: ArchivedPlacementMap = {}
 
 /** What the right-click menu can do with a folder. */
-type FolderManageAction = 'import' | 'export' | 'backupToLocal' | 'newSubfolder' | 'rename' | 'delete' | 'empty'
+type FolderManageAction = 'import' | 'export' | 'backupNow' | 'backupToLocal' | 'newSubfolder' | 'rename' | 'delete' | 'empty'
 
 /** Local sidebar preference actions (pin/unpin, alias, hide/unhide, pause/resume sync). */
 type FolderPreferenceAction = 'pin' | 'unpin' | 'pinnedAlias' | 'hide' | 'unhide' | 'pauseSync' | 'resumeSync'
@@ -305,6 +308,12 @@ function FolderOfflineMenu({
   status?: FolderOfflineStatus
   onAction: (folder: Folder, action: FolderOfflineAction) => void
 }) {
+  if (supports('mailBackups')) return (
+    <ContextMenuItem onClick={() => onAction(folder, 'clear')}>
+      <HugeiconsIcon icon={Delete02Icon} />
+      {t('mail:backup.clearFolder')}
+    </ContextMenuItem>
+  )
   return (
     <ContextMenuSub>
       <ContextMenuSubTrigger>
@@ -411,6 +420,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
   const [aliasingFolder, setAliasingFolder] = useState<Folder | null>(null)
   const [offlineDialog, setOfflineDialog] = useState<{ folder: Folder; mode: 'keepOffline' | 'download'; estimate: FolderOfflineEstimate } | null>(null)
   const [clearingOfflineFolder, setClearingOfflineFolder] = useState<Folder | null>(null)
+  const [backupFolder, setBackupFolder] = useState<Folder | null>(null)
   const [transferRequest, setTransferRequest] = useState<FolderTransferRequest | null>(null)
   const internalOfflineStatuses = useOfflineDownload(externalOfflineStatuses ? undefined : client)
   const offlineStatuses = externalOfflineStatuses ?? internalOfflineStatuses
@@ -509,6 +519,10 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
     }
     if (action === 'empty') {
       setEmptyingFolder(folder)
+      return
+    }
+    if (action === 'backupNow') {
+      setBackupFolder(folder)
       return
     }
     if (action === 'backupToLocal') {
@@ -2491,6 +2505,9 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
       </AlertDialog>
       {client && historyAccount && <MoveRecoveryDialog key={historyAccount.mailboxSourceId} client={client} account={historyAccount}
         folders={folders} onClose={() => setHistoryId(null)} />}
+      {client?.backups && backupFolder && accountsById.has(backupFolder.accountId) && (
+        <BackupDialog client={client} api={client.backups} folder={backupFolder} account={accountsById.get(backupFolder.accountId)!} close={() => setBackupFolder(null)} />
+      )}
       {client && transferRequest && (
         <FolderTransferDialog
           key={`${transferRequest.kind}:${transferRequest.folder.id}`}
@@ -4363,7 +4380,11 @@ function FolderItem({
     const canSub = canManage && !folder.noInferiors
     const canEdit = canManage && folder.role === 'other' && !folder.systemProtected
     const canEmpty = canManage && folder.selectable && (folder.role === 'trash' || folder.role === 'junk')
-    const canExportOrBackup = folder.selectable && !folder.onDemandSync
+    const canExport = folder.selectable && !folder.onDemandSync
+    const independent = supports('mailBackups')
+    const canBackup = independent ? folder.selectable && !!account
+      && (!('pop3' in account) || folder.role === 'inbox') : canExport
+    const canExportOrBackup = canExport || canBackup
     const canAssignRole = Boolean(
       onAssignFolderRole
       && canManage
@@ -4386,14 +4407,18 @@ function FolderItem({
         {canExportOrBackup && (
           <>
             {canSub && <ContextMenuSeparator />}
-            <ContextMenuItem onClick={() => onFolderAction(folder, 'export')}>
+            {canExport && <ContextMenuItem onClick={() => onFolderAction(folder, 'export')}>
               <HugeiconsIcon icon={FolderExportIcon} />
               {t('mail:exportFolder')}
-            </ContextMenuItem>
-            <ContextMenuItem onClick={() => onFolderAction(folder, 'backupToLocal')}>
+            </ContextMenuItem>}
+            {canBackup && <ContextMenuItem onClick={() => onFolderAction(folder, independent ? 'backupNow' : 'backupToLocal')}>
               <HugeiconsIcon icon={FolderDownloadIcon} />
-              {t('mail:folderMenuBackupToLocal')}
-            </ContextMenuItem>
+              {independent ? t('mail:backup.now') : t('mail:folderMenuBackupToLocal')}
+            </ContextMenuItem>}
+            {independent && canBackup && <ContextMenuItem onClick={() => requestSettings({ section: 'offlineStorage', backup: { accountId: folder.accountId, folderId: folder.id } })}>
+              <HugeiconsIcon icon={FolderDownloadIcon} />
+              {t('mail:backup.manage')}
+            </ContextMenuItem>}
           </>
         )}
         {canEdit && (

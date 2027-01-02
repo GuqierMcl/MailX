@@ -35,7 +35,7 @@ type Props = {
    * for confirmation to destroy mail that exists only on this device, when a
    * saved account's receive server moves to a new source.
    */
-  onSubmit(connection: ConnectionInput, draft: AccountDraft, options?: UpdateOptions): Promise<void> | void
+  onSubmit(connection: ConnectionInput, draft: AccountDraft, options?: UpdateOptions): Promise<void | false> | void
   onBusyChange(busy: boolean): void
   onDirtyChange(dirty: boolean): void
   onBack?(): void
@@ -180,7 +180,7 @@ export function Pop3ConnectionForm({ client, account, provider, initialDraft: re
     onBusyChange(true)
     if (!confirmed) setDraft(clearSecrets)
     try {
-      await onSubmit(connection, submitted, confirmed ? { confirmAuthoritativeDestroy: true } : undefined)
+      if (await onSubmit(connection, submitted, confirmed ? { confirmAuthoritativeDestroy: true } : undefined) === false) return
       retryable.current = null
       setConfirmDestroy(null)
       onDirtyChange(false)
