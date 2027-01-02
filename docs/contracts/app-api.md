@@ -513,7 +513,7 @@ Webhook 向保存的地址发送 `POST`，使用 `Content-Type: application/json
 
 `event` 为 `newMail` 或 `test`。自动通知的 `count` 是本次投递的合格邮件数，范围为 1 到 500。测试固定为 2，标题前增加 `[Test] `。接收端应按 `deliveryId` 去重，处理后返回完整的 HTTP 2xx 响应，建议使用空正文的 204。MailX 不跟随重定向。每个目标的每次投递单独生成 UUID，同次自动重试沿用原 ID 和内容。仅在确定尚未发出或明确限流时重试，含首次最多三次，截止时间为到达后五分钟。响应超时、断开或服务端错误等结果未知的请求不自动重发。测试仅尝试一次。
 
-机器人和单设备目标沿用上述密文字段编辑协议。飞书为 `{kind:"feishu",url,signingKey}`，企业微信为 `{kind:"wecom",url}`，Telegram 为 `{kind:"telegram",token,chatId}`（十进制字符串），Bark 为 `{kind:"bark",url,deviceKey}`。更换聊天或网关时重新提供凭据。测试与自动请求共享机器人限额。平台返回的最短等待时间也约束后续批次和同一机器人的其他目标，等待不会延长投递期限。平台业务回执由对应适配器判定，聊天不匹配或回执不完整时结果为未知。
+机器人和单设备目标沿用上述密文字段编辑协议。飞书为 `{kind:"feishu",url,signingKey}`，企业微信为 `{kind:"wecom",url}`，Telegram 为 `{kind:"telegram",token,chatId}`（十进制字符串），Bark 为 `{kind:"bark",url,deviceKey}`。更换聊天或网关时重新提供凭据。测试与自动请求共享机器人限额。默认代理缺少密码时结果为 `proxyPassword`，出站策略不允许目标或自定义代理时为 `blocked`。平台返回的最短等待时间也约束后续批次和同一机器人的其他目标，等待不会延长投递期限。平台业务回执由对应适配器判定，聊天不匹配或回执不完整时结果为未知。
 
 ntfy 使用 `{kind:"ntfy",url,topic,token}`。更换服务时重新提供主题，更换服务或主题时重新提供或清除令牌。每个目标向服务根地址发布一次 JSON，响应的消息 ID、事件类型和主题共同确认接受。
 
@@ -530,7 +530,7 @@ Bark 按标准 APNs 通知整包 4096 字节校验，ntfy 按服务默认 JSON �
 | `instance_register_web_push` | 提交 `{proof,sources,keyVersion,subscription:{endpoint,p256dh,auth},expirationTime?}`，更新带原 `id,revision`。公钥和订阅密钥采用无填充 base64url。返回绑定 |
 | `instance_set_web_push_verification_mode` | 提交 `{id,revision,endpointHash,sources,mode,workerVersion?,proof?,revoke?}`，返回本机绑定。提升上限时提交一次本地证明，`code` 要求活动 Worker 确认版本 2。普通降低保留上限，`off` 配 `revoke:true` 同时清除上限 |
 | `instance_reduce_web_push_verification_mode` | 提交 `{id,revision,sources,mode}`，仅对其他绑定执行。限 `hint` 和 `off`，每个来源的当前模式和上限分别取原值与请求值的较低者。返回更新的远端绑定 |
-| `instance_test_web_push` | 提交 `{id,revision,proof}`，仅测试当前浏览器，返回 `{result}` |
+| `instance_test_web_push` | 提交 `{id,revision,proof}`，仅测试当前浏览器，返回 `{result}`。推送服务拒绝签名时为 `pushIdentity` |
 | `instance_revoke_web_push` | 提交 `{id,revision}`，撤销指定绑定，返回空对象 |
 | `instance_ack_web_push_focus` | 提交 `{displayId}`，返回 `{accepted}`，聚焦静默窗口严格小于 500 毫秒 |
 | `instance_claim_web_notice` | 提交 `{displayId}`，首次合格领取返回 `{count}`，失效时数量为空 |

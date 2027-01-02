@@ -64,6 +64,10 @@ Prefer HTTPS. HTTP destinations require explicit consent to send data in clear t
 3. Review the selected mailboxes and confirm registration with your local password and two-step code if enabled. Newly registered mailboxes show counts only.
 4. Select **Test push**, enter your local password again and use a fresh code if two-step verification is enabled. Select **Send test push**. Once the device displays the MailX sample, select **I saw the test notification**. If only the push service confirms receipt, select **I didn’t see it**. Check your notification center, browser permissions, Do Not Disturb and network connection. Wait at least 5 seconds between tests for the same subscription.
 
+The server includes the workspace’s main HTTPS address in the signature of each push request so the push service can contact the operator about problems. Apple’s service also checks this field. Set an HTTPS main address in **Settings → Server** first. Without one, MailX uses the HTTPS address where that browser registered. If the push service rejects the signature, check the main address, turn push off and register again.
+
+Push on iPhone and iPad has only been tested against a simulation of Apple’s published requirements, not on a real device. After registering, use **Test push** to check that the device receives it.
+
 Push can continue after you close the tab until the earlier of session and subscription expiry, shown under **Valid until**. Quitting the browser or using power saving can delay delivery. Register again after signing out, expiry, a password change or a change to two-step verification. Open **Manage** to select **Manage mailboxes**, **Refresh** or **Disable push**. To remove a different subscription, expand a device under **Other devices** and select **Revoke subscription** from its options menu. Messages already accepted by the push service may still arrive.
 
 #### Choose how verification codes appear
