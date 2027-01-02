@@ -82,11 +82,18 @@ import {
   countsUnread,
   partitionFolderTree,
 } from "@/lib/folder-tree";
+import { classifyAccountAttention } from "@/lib/e2ee-sync-helpers";
 import { formatMobileError } from "@/lib/errors";
 import {
   patchSidebarSettingsPreservingAll,
   resolveMobileAccountScopeSpec,
 } from "@/lib/sidebar-helpers";
+import {
+  createManualSyncSession,
+  isManualSyncSessionSettled,
+  nextManualSyncWakeDelayMs,
+  type ManualSyncSession,
+} from "@/lib/sync-status";
 import {
   collectSelectedMembers,
   getAccountInlineColors,
@@ -156,6 +163,7 @@ export default function InboxScreen() {
     initError,
     retryInit,
     accounts,
+    syncStates,
     settings,
     patchSettings,
     scope,
@@ -167,7 +175,13 @@ export default function InboxScreen() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [accountScopeSheetVisible, setAccountScopeSheetVisible] =
     useState(false);
-  const [refreshing, setRefreshing] = useState(false);
+  const [localRefreshing, setLocalRefreshing] = useState(false);
+  const [manualSyncSession, setManualSyncSession] =
+    useState<ManualSyncSession | null>(null);
+  const [manualSyncClock, setManualSyncClock] = useState(() => Date.now());
+  const refreshing = localRefreshing || manualSyncSession !== null;
+  const syncStatesRef = useRef(syncStates);
+  syncStatesRef.current = syncStates;
   const [listFilters, setListFilters] = useState<MailListFilters>(
     EMPTY_MAIL_LIST_FILTERS,
   );
@@ -213,6 +227,7 @@ export default function InboxScreen() {
     setListFilters(EMPTY_MAIL_LIST_FILTERS);
     setFilterSheetVisible(false);
     setAccountScopeSheetVisible(false);
+    setManualSyncSession(null);
   }, [scope]);
 
   const accountsById = useMemo(() => {
@@ -491,32 +506,6 @@ export default function InboxScreen() {
     ],
   );
 
-  const refreshAll = useCallback(async () => {
-    setRefreshing(true);
-    try {
-      if (scope.kind === "drafts") {
-        await queryClient.invalidateQueries({ queryKey: ["drafts"] });
-        return;
-      }
-      if (scope.kind === "outbox") {
-        await queryClient.invalidateQueries({ queryKey: ["outbox"] });
-        return;
-      }
-      const targetIds = scopeAccountId
-        ? [scopeAccountId]
-        : accounts.map((a) => a.id);
-      await Promise.allSettled(
-        targetIds.map((id) => mobileClient.accountsRefreshSync(id)),
-      );
-      await queryClient.invalidateQueries({ queryKey: ["emails"] });
-      await queryClient.invalidateQueries({ queryKey: ["folders"] });
-      await queryClient.invalidateQueries({ queryKey: ["tags"] });
-      await queryClient.invalidateQueries({ queryKey: ["outbox"] });
-    } finally {
-      setRefreshing(false);
-    }
-  }, [accounts, queryClient, scope.kind, scopeAccountId]);
-
   const invalidateMail = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ["emails"] });
     void queryClient.invalidateQueries({ queryKey: ["folders"] });
@@ -524,6 +513,82 @@ export default function InboxScreen() {
     void queryClient.invalidateQueries({ queryKey: ["drafts"] });
     void queryClient.invalidateQueries({ queryKey: ["outbox"] });
   }, [queryClient]);
+
+  // Keep native pull-to-refresh active until manually woken sync rounds settle
+  // (routine background / IDLE sync never sets `manualSyncSession`).
+  useEffect(() => {
+    if (!manualSyncSession) return;
+    const now = Date.now();
+    if (isManualSyncSessionSettled(manualSyncSession, syncStates, now)) {
+      setManualSyncSession(null);
+      invalidateMail();
+      return;
+    }
+    const delay = nextManualSyncWakeDelayMs(manualSyncSession, syncStates, now);
+    if (delay === null) {
+      setManualSyncSession(null);
+      invalidateMail();
+      return;
+    }
+    const timer = setTimeout(() => {
+      setManualSyncClock(Date.now());
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [invalidateMail, manualSyncClock, manualSyncSession, syncStates]);
+
+  const refreshAll = useCallback(async () => {
+    if (scope.kind === "drafts") {
+      setLocalRefreshing(true);
+      try {
+        await queryClient.invalidateQueries({ queryKey: ["drafts"] });
+      } finally {
+        setLocalRefreshing(false);
+      }
+      return;
+    }
+    if (scope.kind === "outbox") {
+      setLocalRefreshing(true);
+      try {
+        await queryClient.invalidateQueries({ queryKey: ["outbox"] });
+      } finally {
+        setLocalRefreshing(false);
+      }
+      return;
+    }
+
+    const candidates = scopeAccountId
+      ? [accountsById.get(scopeAccountId)].filter((acc): acc is NonNullable<typeof acc> => Boolean(acc))
+      : accounts;
+    const eligibleIds = candidates
+      .filter(
+        (acc) =>
+          acc.authentication.kind !== "local" &&
+          classifyAccountAttention(acc).kind === "ok",
+      )
+      .map((acc) => acc.id);
+
+    if (eligibleIds.length === 0) {
+      setLocalRefreshing(true);
+      try {
+        await queryClient.invalidateQueries({ queryKey: ["emails"] });
+        await queryClient.invalidateQueries({ queryKey: ["folders"] });
+        await queryClient.invalidateQueries({ queryKey: ["tags"] });
+        await queryClient.invalidateQueries({ queryKey: ["outbox"] });
+      } finally {
+        setLocalRefreshing(false);
+      }
+      return;
+    }
+
+    const now = Date.now();
+    setManualSyncClock(now);
+    setManualSyncSession(
+      createManualSyncSession(eligibleIds, syncStatesRef.current, now),
+    );
+    await Promise.allSettled(
+      eligibleIds.map((id) => mobileClient.accountsRefreshSync(id)),
+    );
+  }, [accounts, accountsById, queryClient, scope.kind, scopeAccountId]);
 
   const handleOpenCompose = useCallback(() => {
     if (Platform.OS === "ios") {
@@ -2769,7 +2834,21 @@ export default function InboxScreen() {
           />
         </View>
       ) : rows.length === 0 ? (
-        <View style={[styles.centered, styles.errorPad]}>
+        <ScrollView
+          style={styles.flexOne}
+          contentContainerStyle={[
+            styles.centered,
+            styles.errorPad,
+            styles.emptyScrollContent,
+          ]}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => void refreshAll()}
+              tintColor={palette.primary}
+            />
+          }
+        >
           <Ionicons
             name={activeFilterCount > 0 ? "filter-outline" : "file-tray-outline"}
             size={44}
@@ -2797,6 +2876,7 @@ export default function InboxScreen() {
           ) : (
             <GlassButton
               compact
+              disabled={refreshing}
               onPress={() => void refreshAll()}
               label={t("common:refresh", { defaultValue: "Refresh" })}
               accessibilityLabel={t("common:refresh", {
@@ -2804,7 +2884,7 @@ export default function InboxScreen() {
               })}
             />
           )}
-        </View>
+        </ScrollView>
       ) : (
         <FlashList
           data={rows}
@@ -3869,6 +3949,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 12,
+  },
+  emptyScrollContent: {
+    flexGrow: 1,
   },
   errorPad: {
     paddingHorizontal: 28,

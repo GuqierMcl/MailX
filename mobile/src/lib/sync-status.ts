@@ -201,3 +201,141 @@ export function resolveMobileAccountSyncDisplay(
   }
   return { kind: "idle" };
 }
+
+/**
+ * How long a manual pull-to-refresh waits for an idle/failed worker to
+ * transition into `"syncing"` after `accountsRefreshSync` is invoked.
+ * Prevents the spinner from hanging when a worker is offline or ignores wake.
+ */
+export const MANUAL_SYNC_START_GRACE_MS = 1_500;
+
+/**
+ * Upper bound for keeping native `RefreshControl` spinning during a manual
+ * pull-to-refresh so a slow server never traps the list spinner indefinitely.
+ */
+export const MANUAL_SYNC_MAX_WAIT_MS = 20_000;
+
+export interface ManualSyncAccountBaseline {
+  accountId: string;
+  mailboxSourceId: string | null;
+  generation: number;
+  sequence: number;
+  wasSyncing: boolean;
+}
+
+export interface ManualSyncSession {
+  startedAtMs: number;
+  targets: ManualSyncAccountBaseline[];
+}
+
+export function createManualSyncSession(
+  targetAccountIds: readonly string[],
+  states: Record<string, AccountSyncState>,
+  now = Date.now(),
+): ManualSyncSession {
+  const seen = new Set<string>();
+  const targets: ManualSyncAccountBaseline[] = [];
+  for (const accountId of targetAccountIds) {
+    if (!accountId || seen.has(accountId)) continue;
+    seen.add(accountId);
+    const current = states[accountId];
+    targets.push({
+      accountId,
+      mailboxSourceId: current?.mailboxSourceId ?? null,
+      generation: current?.generation ?? 0,
+      sequence: current?.sequence ?? 0,
+      wasSyncing: current?.phase === "syncing",
+    });
+  }
+  return { startedAtMs: now, targets };
+}
+
+function hasAdvancedPastBaseline(
+  baseline: ManualSyncAccountBaseline,
+  current: AccountSyncState,
+): boolean {
+  if (current.mailboxSourceId !== baseline.mailboxSourceId) {
+    return true;
+  }
+  return (
+    current.generation > baseline.generation ||
+    (current.generation === baseline.generation &&
+      current.sequence > baseline.sequence)
+  );
+}
+
+/**
+ * Whether one account targeted by a manual pull-to-refresh has completed its
+ * triggered sync round (or timed out safely).
+ */
+export function isManualSyncTargetSettled(
+  baseline: ManualSyncAccountBaseline,
+  current: AccountSyncState | undefined,
+  startedAtMs: number,
+  now = Date.now(),
+): boolean {
+  const elapsed = now - startedAtMs;
+  if (elapsed >= MANUAL_SYNC_MAX_WAIT_MS) return true;
+  if (!current) {
+    return elapsed >= MANUAL_SYNC_START_GRACE_MS;
+  }
+  if (current.phase === "syncing") {
+    return false;
+  }
+  if (baseline.wasSyncing) {
+    return true;
+  }
+  if (hasAdvancedPastBaseline(baseline, current)) {
+    return true;
+  }
+  return elapsed >= MANUAL_SYNC_START_GRACE_MS;
+}
+
+export function isManualSyncSessionSettled(
+  session: ManualSyncSession,
+  states: Record<string, AccountSyncState>,
+  now = Date.now(),
+): boolean {
+  if (session.targets.length === 0) return true;
+  return session.targets.every((target) =>
+    isManualSyncTargetSettled(
+      target,
+      states[target.accountId],
+      session.startedAtMs,
+      now,
+    ),
+  );
+}
+
+/**
+ * Next timer delay (ms) required to re-check manual pull-to-refresh settlement
+ * (start-grace deadline or max-wait ceiling), or `null` if already settled.
+ */
+export function nextManualSyncWakeDelayMs(
+  session: ManualSyncSession | null,
+  states: Record<string, AccountSyncState>,
+  now = Date.now(),
+): number | null {
+  if (!session || isManualSyncSessionSettled(session, states, now)) {
+    return null;
+  }
+  const elapsed = Math.max(0, now - session.startedAtMs);
+  const maxRemaining = Math.max(0, MANUAL_SYNC_MAX_WAIT_MS - elapsed);
+  let earliest = maxRemaining;
+
+  for (const target of session.targets) {
+    const current = states[target.accountId];
+    if (isManualSyncTargetSettled(target, current, session.startedAtMs, now)) {
+      continue;
+    }
+    const waitingToStart = !current || current.phase !== "syncing";
+    if (waitingToStart && elapsed < MANUAL_SYNC_START_GRACE_MS) {
+      const graceRemaining = MANUAL_SYNC_START_GRACE_MS - elapsed;
+      if (graceRemaining < earliest) {
+        earliest = graceRemaining;
+      }
+    }
+  }
+
+  return Math.max(25, Math.ceil(earliest));
+}
