@@ -384,6 +384,9 @@ pub struct SetEmailsCategoryRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviousEmailCategoryOverride {
+    #[serde(default)]
+    #[ts(optional)]
+    pub undo_version: Option<String>,
     pub email_id: String,
     pub category: Option<MailCategory>,
 }

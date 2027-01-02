@@ -2672,5 +2672,6 @@
   "sidebarShowTagsSection": "「タグ」セクションを表示",
   "sidebarShowTagsSectionHint": "サイドバーに「タグ」セクションを表示します。非表示にしてもタグは設定と検索で利用できます。",
   "sidebarSectionsOrderLabel": "サイドバーのセクション",
-  "sidebarSectionsOrderHint": "サイドバーの「固定」「タグ」「メールボックス」「ローカルフォルダー」の順序を変更します。"
+  "sidebarSectionsOrderHint": "サイドバーの「固定」「タグ」「メールボックス」「ローカルフォルダー」の順序を変更します。",
+  "mailStorageNav": "メールの保存とバックアップ"
 }

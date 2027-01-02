@@ -24,6 +24,7 @@ export type Capability =
   | 'osClipboardFiles'
   | 'dispatchCopyVerificationCode'
   | 'inAppUpdate'
+  | 'mailBackups'
   | 'localFolders'
   | 'nativeMcpAgentSetup'
   | 'githubCliAuth'
@@ -59,6 +60,7 @@ const DESKTOP: Record<Capability, CapabilityState> = {
   dispatchCopyVerificationCode: 'full',
   inAppUpdate: 'full',
   localFolders: 'full',
+  mailBackups: 'none',
   nativeMcpAgentSetup: 'full',
   githubCliAuth: 'full',
   diagnosticLogs: 'full',
@@ -89,6 +91,7 @@ const BROWSER: Record<Capability, CapabilityState> = {
   dispatchCopyVerificationCode: 'partial',
   inAppUpdate: 'none',
   localFolders: 'full',
+  mailBackups: 'full',
   nativeMcpAgentSetup: 'none',
   githubCliAuth: 'none',
   diagnosticLogs: 'none',

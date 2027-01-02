@@ -646,6 +646,89 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["accounts"],
         sql: include_str!("migrations/0093_account_offline_window.sql"),
     },
+    Migration {
+        version: 94,
+        description: "mail identity, writeback recovery and verified originals",
+        required_tables: &[
+            "flag_changes",
+            "message_moves",
+            "message_deletions",
+            "body_inflight",
+            "flag_operation_clock",
+            "message_versions",
+            "message_move_batches",
+            "message_move_resolutions",
+            "move_recovery_copies",
+            "message_provider_identities",
+            "message_content_pending",
+            "organization_local",
+            "organization_decisions",
+            "organization_repair",
+            "organization_source_changes",
+            "organization_unresolved",
+            "label_group_versions",
+            "move_content_evidence",
+            "exchange_observations",
+            "saved_copy_deletions",
+            "unverified_deletions",
+        ],
+        sql: include_str!("migrations/0094_mail_identity_and_content.sql"),
+    },
+    Migration {
+        version: 95,
+        description: "Mail backup library, scheduling, original retention and reversible cleanup",
+        required_tables: &[
+            "mail_backup_collections",
+            "mail_backup_sources",
+            "mail_backup_copies",
+            "mail_backup_memberships",
+            "mail_backup_deliveries",
+            "mail_backup_links",
+            "mail_backup_parts",
+            "mail_backup_search_fts",
+            "mail_backup_search_docs",
+            "mail_backup_blob_holds",
+            "blob_retirement_cursor",
+            "message_original_dates",
+            "pop3_skipped_deliveries",
+            "mail_backup_runs",
+            "mail_backup_run_folders",
+            "mail_backup_items",
+            "mail_backup_scan_changes",
+            "mail_backup_receipts",
+            "mail_backup_index_cursor",
+            "mail_backup_policies",
+            "mail_backup_policy_folders",
+            "mail_backup_policy_requests",
+            "mail_backup_gaps",
+            "mail_backup_skips",
+            "mail_backup_scheduler",
+            "mail_backup_limits",
+            "mail_backup_summaries",
+            "mail_backup_review_cursor",
+            "mail_backup_search_epoch",
+            "mail_backup_damaged_caches",
+            "mail_backup_choices",
+            "mail_backup_cleanups",
+            "mail_backup_cleanup_items",
+            "mail_backup_cleanup_order",
+            "mail_backup_fences",
+            "mail_backup_trash_links",
+            "mail_backup_restore_requests",
+            "mail_backup_retention",
+            "mail_backup_retention_previews",
+            "mail_backup_reclaims",
+            "mail_backup_expiry_evidence",
+            "mail_backup_move_conflicts",
+            "mail_backup_restore_moves",
+            "mail_backup_move_originals",
+            "mail_backup_held_positions",
+            "mail_backup_held_moves",
+            "mail_backup_batch_stats",
+            "mail_backup_batch_blobs",
+        ],
+        sql: include_str!("migrations/0095_mail_backup.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -713,7 +796,7 @@ pub(crate) fn apply_with(
             return Err(AppError::new(ErrorCode::StorageIncompatible));
         }
         verify_history(db, user_version, migrations)?;
-        verify_required_tables(db, user_version, migrations)?;
+        verify_required_schema(db, &migrations[..user_version as usize])?;
     }
 
     // These connection settings are part of the storage contract and are set
@@ -796,6 +879,11 @@ pub(crate) fn apply_with(
                 (migration.version, err, Some(cause), ext)
             })?;
         }
+        // Validate newly installed objects while rollback is still possible.
+        verify_required_schema(&tx, &pending).map_err(|err| {
+            let cause = crate::diagnostics::StorageDiagnosticCause::from_app_error(&err);
+            (latest, err, Some(cause), None)
+        })?;
         tx.commit().map_err(|err| {
             let (cause, ext) = crate::diagnostics::StorageDiagnosticCause::from_rusqlite(&err);
             (latest, AppError::from(err), Some(cause), ext)
@@ -946,12 +1034,8 @@ fn history_table_exists(db: &Connection) -> Result<bool, AppError> {
     .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))
 }
 
-fn verify_required_tables(
-    db: &Connection,
-    user_version: u32,
-    migrations: &[Migration],
-) -> Result<(), AppError> {
-    for migration in migrations.iter().take(user_version as usize) {
+fn verify_required_schema(db: &Connection, migrations: &[Migration]) -> Result<(), AppError> {
+    for migration in migrations {
         for table in migration.required_tables {
             let exists: bool = db
                 .query_row(
@@ -967,6 +1051,93 @@ fn verify_required_tables(
                 return Err(AppError::new(ErrorCode::StorageIncompatible));
             }
         }
+        if migration.version == 94 {
+            verify_mail_identity(db)?;
+        }
+    }
+    Ok(())
+}
+
+/// History alone cannot reveal an interrupted restore that lost a trigger.
+/// Resolve columns at prepare time and probe only schema metadata and the clock.
+fn verify_mail_identity(db: &Connection) -> Result<(), AppError> {
+    let incompatible = || AppError::new(ErrorCode::StorageIncompatible);
+    db.prepare(
+        "SELECT f.operation_version, v.position_version, v.content_version,
+                m.method, m.step, m.attempt_id, m.position_version, m.receipt_uid,
+                m.receipt_remote_id, m.receipt_change_key, d.selected_id, b.rebuilding,
+                t.move_retention, s.position_version, s.content_version, s.revision,
+                s.copy_id, s.target_id, s.sha256, s.size, u.message_id
+         FROM flag_changes f, message_versions v, message_moves m, message_deletions d,
+              body_inflight b, folders t, saved_copy_deletions s, unverified_deletions u
+         LIMIT 0",
+    )
+    .map_err(|_| incompatible())?;
+    let valid: bool = db.query_row(
+        "WITH required(kind, name) AS (VALUES
+                ('index','messages_by_message_id'),
+                ('index','messages_by_original_message_id'),
+                ('index','outbox_unreconciled_sent'),
+                ('index','message_moves_target'),
+                ('index','messages_unread_by_sender'),
+                ('index','message_tags_by_tag'),
+                ('trigger','message_position_changed'),
+                ('trigger','move_execution_finished'),
+                ('trigger','move_recovery_taken'),
+                ('trigger','move_recovery_exclusive'),
+                ('trigger','message_content_invalidated'),
+                ('trigger','graph_item_changed'),
+                ('trigger','graph_item_removed'),
+                ('trigger','ews_item_changed'),
+                ('trigger','ews_item_removed'),
+                ('view','live_object_positions'),
+                ('view','message_object_members'),
+                ('view','message_object_links'),
+                ('trigger','release_deletion_label'),
+                ('view','organization_objects'),
+                ('view','organization_keys'),
+                ('view','confirmed_move_targets'),
+                ('trigger','organization_source_changed'),
+                ('view','delivery_groups'),
+                ('view','label_display_links'),
+                ('view','grouped_label_positions'),
+                ('trigger','label_position_moving'),
+                ('trigger','label_position_settled'),
+                ('trigger','move_content_capture'),
+                ('trigger','move_content_graph_updated'),
+                ('trigger','move_content_graph_removed'),
+                ('trigger','move_content_ews_updated'),
+                ('trigger','move_content_ews_removed'),
+                ('view','label_membership_changes'),
+                ('view','label_header_barriers'),
+                ('trigger','label_position_leaving'),
+                ('trigger','label_position_entering'),
+                ('trigger','label_position_removed'),
+                ('trigger','label_position_isolated'),
+                ('trigger','label_position_released'),
+                ('trigger','label_position_hidden'),
+                ('trigger','label_position_restored'),
+                ('view','numbered_record_keys'),
+                ('trigger','pin_organization_decisions'),
+                ('trigger','pin_message_tags'),
+                ('trigger','pin_message_category_overrides'),
+                ('trigger','pin_message_assigned_categories'),
+                ('trigger','pin_message_snoozes'),
+                ('trigger','pin_message_reply_dismissals'),
+                ('trigger','pin_message_set_aside'),
+                ('trigger','pin_message_archives'),
+                ('trigger','pin_message_reply_watches'),
+                ('trigger','pin_mail_rule_applied'),
+                ('view','label_folder_effects'),
+                ('trigger','label_folder_changed'),
+                ('trigger','label_folder_hiding')
+         )
+         SELECT EXISTS(SELECT 1 FROM flag_operation_clock WHERE id=1 AND version>=0)
+            AND NOT EXISTS(SELECT kind, name FROM required EXCEPT SELECT type, name FROM sqlite_schema)",
+        [], |row| row.get(0),
+    ).map_err(|_| incompatible())?;
+    if !valid {
+        return Err(incompatible());
     }
     Ok(())
 }
@@ -1029,6 +1200,13 @@ fn verify_history(
 /// schema-compatible MailX database (`1 <= user_version <= latest`) with valid
 /// migration history and required tables.
 pub fn verify_existing_schema(db: &Connection) -> Result<(), AppError> {
+    let user_version = verify_existing_history(db)?;
+    verify_required_schema(db, &MIGRATIONS[..user_version as usize])
+}
+
+/// Clean rebuild can recover damaged tables, but must still establish which
+/// schema wrote them before copying rows into a freshly initialized database.
+pub(super) fn verify_existing_history(db: &Connection) -> Result<u32, AppError> {
     validate_manifest(MIGRATIONS)?;
     let user_version: u32 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -1044,8 +1222,7 @@ pub fn verify_existing_schema(db: &Connection) -> Result<(), AppError> {
         return Err(AppError::new(ErrorCode::StorageIncompatible));
     }
     verify_history(db, user_version, MIGRATIONS)?;
-    verify_required_tables(db, user_version, MIGRATIONS)?;
-    Ok(())
+    Ok(user_version)
 }
 
 fn execute_migration(
@@ -1075,7 +1252,7 @@ fn execute_migration(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use rusqlite::OptionalExtension;
     use tempfile::TempDir;
@@ -1674,7 +1851,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -2590,7 +2767,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            93
+            95
         );
     }
 
@@ -2766,7 +2943,7 @@ mod tests {
         .unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        // Second consecutive open/apply check (`verify_required_tables` on all migrations).
+        // Second consecutive open/apply check (`verify_required_schema` on all migrations).
         apply(&mut db, MIGRATIONS).unwrap();
 
         let protocol_kind: String = db
@@ -2817,7 +2994,7 @@ mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -3017,7 +3194,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(66)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         db.execute(
             "INSERT INTO openpgp_keys(fingerprint, public_key, imported_at, updated_at)
@@ -3062,7 +3239,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(60)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         db.execute(
             "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
              VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
@@ -3131,7 +3308,7 @@ mod tests {
         insert("m4", 4, "auth@service.example", "Your login code is 123456");
 
         apply(&mut db, &manifest_up_to(62)).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
 
         let fetch = |id: &str| -> (String, i64) {
             db.query_row(
@@ -3174,7 +3351,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(62)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         db.execute(
             "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
              VALUES ('11111111-1111-4111-8111-111111111111', 'To reply', '#d97706', 0, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
@@ -3198,7 +3375,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(63)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         let has_column: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'list_unsubscribe')",
@@ -3215,7 +3392,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(64)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         for table in [
             "e2ee_sync_state",
             "e2ee_sync_records",
@@ -3301,7 +3478,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         let preserved: (String, String, Option<String>, Option<String>, String) = db
             .query_row(
                 "SELECT address, sender_name_key, sender_name, custom_name, created_at
@@ -3388,7 +3565,7 @@ mod tests {
         .unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
 
         let direct_route: (u32, String) = db
             .query_row(
@@ -3491,7 +3668,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(69)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         let (not_null, default): (bool, String) = db
             .query_row(
                 "SELECT [notnull], dflt_value FROM pragma_table_info('message_bodies')
@@ -3598,7 +3775,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         db.execute(
             "INSERT INTO folder_preferences(folder_id, pinned_position, pinned_alias, hidden, sync_paused, sort_order, updated_at)
              VALUES ('f-72', 0, 'Tech', 1, 1, 2, '2026-12-16T00:00:00.000Z')",
@@ -3720,7 +3897,7 @@ mod tests {
         db.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
 
         // keep_offline defaults to 0, accepts 1, and rejects other values.
         db.execute(
@@ -3802,7 +3979,7 @@ mod tests {
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
 
         // Default local address book is seeded.
         let book_kind: String = db
@@ -3889,6 +4066,610 @@ mod tests {
     }
 
     #[test]
+    fn upstream_organization_repair_is_scheduled_only_once() {
+        let mut db = Connection::open_in_memory().unwrap();
+        apply(&mut db, &manifest_up_to(93)).unwrap();
+        let pending = |db: &Connection| {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM organization_repair WHERE table_index=0)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+        };
+        assert!(db.prepare("SELECT * FROM label_header_barriers").is_err());
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert!(pending(&db));
+        db.execute("DELETE FROM organization_repair", []).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert!(!pending(&db));
+    }
+
+    #[test]
+    fn mail_identity_upgrade_does_not_alter_strict_messages() {
+        // SQLite checks every existing row with pragma_quick_check even for
+        // ADD COLUMN ... DEFAULT 0 on a STRICT table. EQP misses this DDL.
+        for migration in MIGRATIONS.iter().filter(|m| (94..=95).contains(&m.version)) {
+            for sql in split_sql_statements(migration.sql) {
+                let tokens = tokenize_sql(sql);
+                let head: Vec<_> = tokens
+                    .iter()
+                    .take(3)
+                    .map(|t| {
+                        sql[t.start..t.end]
+                            .trim_matches(['"', '`', '[', ']'])
+                            .to_ascii_lowercase()
+                    })
+                    .collect();
+                assert_ne!(
+                    head,
+                    ["alter", "table", "messages"],
+                    "v{}: {sql}",
+                    migration.version
+                );
+            }
+        }
+    }
+
+    pub(in crate::storage) fn upstream_mailbox() -> (TempDir, Connection) {
+        let (dir, mut db) = open_db();
+        db.pragma_update(None, "foreign_keys", true).unwrap();
+        apply(&mut db, &manifest_up_to(93)).unwrap();
+        db.execute_batch(
+            "INSERT INTO accounts(id, revision, display_name, email_address, mailbox_source_id, created_at, updated_at)
+             VALUES ('a', 1, 'Work', 'work@example.invalid', 'src', 't', 't');
+             INSERT INTO folders(id, account_id, mailbox_source_id, remote_name, name, role, selectable,
+               attributes, unread_count, total_count, synced_at) VALUES
+               ('f', 'a', 'src', 'INBOX', 'Inbox', 'inbox', 1, '[]', 0, 2, 't'),
+               ('g', 'a', 'src', 'Work', 'Work', 'other', 1, '[]', 0, 0, 't');
+             INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+               subject, from_address, to_addresses, cc_addresses, reply_to_addresses,
+               received_at, is_read, is_flagged, flags, has_attachment, remote_state, updated_at)
+             SELECT 'm' || value, 'a', 'src', 'f', 7, value, 'Saved', 'work@example.invalid',
+               '[]', '[]', '[]', 't', 1, 1, '[]', 0, 'present', 't' FROM json_each('[1,2,3]');
+             INSERT INTO folder_sync_cursors(folder_id,uid_validity,window_start,window_capped,backfill_done,highest_uid,updated_at)
+             SELECT id,7,'2026-01-01',0,1,3,'t' FROM folders;",
+        ).unwrap();
+        (dir, db)
+    }
+
+    fn assert_upstream_retryable(dir: &TempDir) {
+        let mut db = Connection::open(dir.path().join("mailx.sqlite3")).unwrap();
+        db.pragma_update(None, "foreign_keys", true).unwrap();
+        verify_existing_schema(&db).unwrap();
+        assert!(
+            db.query_row(
+                "SELECT (SELECT user_version FROM pragma_user_version)=93
+               AND (SELECT count(*) FROM schema_migrations)=93
+               AND (SELECT count(*) FROM messages)=3
+               AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='message_versions')
+               AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+        );
+        apply(&mut db, MIGRATIONS).unwrap();
+        verify_existing_schema(&db).unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
+    }
+
+    #[test]
+    fn upstream_upgrade_rolls_back_if_a_required_trigger_is_missing() {
+        let (dir, mut db) = upstream_mailbox();
+        let mut faulty = manifest_up_to(94);
+        faulty.last_mut().unwrap().sql = concat!(
+            include_str!("migrations/0094_mail_identity_and_content.sql"),
+            "\nDROP TRIGGER move_recovery_taken;"
+        );
+        assert_eq!(
+            apply(&mut db, &faulty).unwrap_err().code,
+            ErrorCode::StorageIncompatible
+        );
+        drop(db);
+        assert_upstream_retryable(&dir);
+    }
+
+    #[test]
+    fn upstream_upgrade_rejects_a_missing_index_required_by_label_views() {
+        let (_dir, mut db) = upstream_mailbox();
+        db.execute_batch("DROP INDEX messages_by_message_id")
+            .unwrap();
+        assert_eq!(
+            apply(&mut db, MIGRATIONS).unwrap_err().code,
+            ErrorCode::StorageIncompatible
+        );
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+                .unwrap(),
+            93
+        );
+        assert!(
+            db.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='message_versions')
+                AND (SELECT count(*) FROM schema_migrations)=93
+                AND (SELECT count(*) FROM messages)=3",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn upstream_upgrade_can_retry_after_sqlite_full() {
+        let (dir, mut db) = upstream_mailbox();
+        let pages: u32 = db
+            .pragma_query_value(None, "page_count", |r| r.get(0))
+            .unwrap();
+        db.pragma_update(None, "max_page_count", pages).unwrap();
+        let cause = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let captured = cause.clone();
+        let sink: crate::diagnostics::DiagnosticSink = std::sync::Arc::new(move |event| {
+            if let crate::diagnostics::DiagnosticEvent::MigrationFailed { cause: reason, .. } =
+                event
+            {
+                *captured.lock().unwrap() = reason;
+            }
+        });
+        assert!(apply_with(&mut db, MIGRATIONS, Some(&sink), None).is_err());
+        assert_eq!(
+            *cause.lock().unwrap(),
+            Some(crate::diagnostics::StorageDiagnosticCause::SqliteFull)
+        );
+        assert!(db.is_autocommit());
+        drop(db);
+        assert_upstream_retryable(&dir);
+    }
+
+    #[test]
+    fn recorded_mail_identity_rejects_missing_guards_on_read_only_and_normal_open() {
+        for damage in [
+            "DROP TRIGGER release_deletion_label",
+            "DROP VIEW message_object_links",
+            "DROP INDEX messages_by_message_id",
+            "DROP INDEX message_moves_target",
+            "ALTER TABLE body_inflight RENAME COLUMN rebuilding TO other",
+            "DELETE FROM flag_operation_clock",
+        ] {
+            let (dir, mut db) = upstream_mailbox();
+            apply(&mut db, MIGRATIONS).unwrap();
+            db.execute_batch(damage).unwrap();
+            drop(db);
+            let check = Connection::open_with_flags(
+                dir.path().join("mailx.sqlite3"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            assert_eq!(
+                verify_existing_schema(&check).unwrap_err().code,
+                ErrorCode::StorageIncompatible,
+                "{damage}"
+            );
+            drop(check);
+            assert_eq!(
+                crate::storage::Storage::open(dir.path())
+                    .err()
+                    .unwrap()
+                    .code,
+                ErrorCode::StorageIncompatible,
+                "{damage}"
+            );
+        }
+    }
+
+    #[test]
+    fn upstream_retry_time_does_not_override_a_later_user_selection_on_another_label() {
+        use crate::storage::{Storage, flag_changes};
+        let (dir, db) = upstream_mailbox();
+        db.execute_batch(
+            "UPDATE messages SET folder_id='g', is_flagged=0 WHERE id='m2';
+             INSERT INTO flag_changes(message_id,flag,wanted,attempts,created_at,updated_at)
+             VALUES ('m1','flagged',1,1,'08:00','08:02'),('m2','flagged',0,0,'07:00','08:01');",
+        )
+        .unwrap();
+        drop(db);
+        let mut store = Storage::open(dir.path()).unwrap();
+        let tx = store.db.transaction().unwrap();
+        tx.execute_batch(
+            "INSERT INTO message_provider_identities(message_id,account_id,mailbox_source_id,kind,value)
+             SELECT id,'a','src','gmail_message_id','42' FROM messages WHERE id IN ('m1','m2');",
+        ).unwrap();
+        flag_changes::reconcile_object_flags(&tx, &["m1", "m2"], "08:03").unwrap();
+        tx.commit().unwrap();
+        let pending = store.pending_changes("a", 10).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].message_id, "m2");
+        assert!(!pending[0].wanted);
+    }
+
+    #[test]
+    fn upstream_flag_queued_before_upgrade_cannot_supersede_a_newer_selection() {
+        use crate::storage::{Flag, Storage, flag_changes};
+        let (dir, db) = upstream_mailbox();
+        db.execute_batch(
+            "UPDATE messages SET folder_id='g' WHERE id='m2';
+             UPDATE messages SET message_id_header='shared' WHERE id IN ('m1','m2');
+             INSERT INTO flag_changes(message_id,flag,wanted,created_at,updated_at)
+             VALUES ('m1','flagged',1,'a','a'),('m3','seen',1,'b','b');",
+        )
+        .unwrap();
+        drop(db);
+        let mut store = Storage::open(dir.path()).unwrap();
+        store.set_message_flag("m2", Flag::Flagged, false).unwrap();
+        let before = store.pending_changes("a", 10).unwrap();
+        assert_eq!(before.len(), 3);
+        // IMAP writeback claims the flags before requesting missing object numbers.
+        let tx = store.db.transaction().unwrap();
+        tx.execute_batch(
+            "INSERT INTO message_provider_identities(message_id,account_id,mailbox_source_id,kind,value)
+             SELECT id,'a','src','gmail_message_id','42' FROM messages WHERE id IN ('m1','m2');",
+        ).unwrap();
+        flag_changes::reconcile_object_flags(&tx, &["m1", "m2"], "c").unwrap();
+        tx.commit().unwrap();
+        drop(store);
+        let store = Storage::open(dir.path()).unwrap();
+        let after = store.pending_changes("a", 10).unwrap();
+        assert_eq!(after.len(), 2);
+        let selection = after.iter().find(|c| c.flag == Flag::Flagged).unwrap();
+        assert_eq!(selection.message_id, "m2");
+        assert!(!selection.wanted);
+        let version = |id| {
+            before
+                .iter()
+                .find(|c| c.message_id == id)
+                .unwrap()
+                .operation_version
+        };
+        assert!(
+            0 < version("m1") && version("m1") < version("m3") && version("m3") < version("m2")
+        );
+        assert_eq!(
+            store
+                .db
+                .query_row(
+                    "SELECT sum(is_flagged) FROM messages WHERE id IN ('m1','m2')",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn backup_is_one_migration_from_the_last_mailbox_schema() {
+        let (_root, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(94)).unwrap();
+        let steps = std::cell::RefCell::new(Vec::new());
+        let track = |m: MigrationProgress| {
+            steps
+                .borrow_mut()
+                .push((m.from_version, m.to_version, m.current_version))
+        };
+        for _ in 0..2 {
+            apply_with(&mut db, &manifest_up_to(95), None, Some(&track)).unwrap();
+            verify_existing_schema(&db).unwrap();
+        }
+        assert_eq!(steps.into_inner(), [(94, 95, 95)]);
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM schema_migrations WHERE version>94",
+                [],
+                |r| r.get::<_, u32>(0)
+            )
+            .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn backup_upgrade_rejects_incompatible_history_and_missing_tables() {
+        let (_root, mut db) = open_db();
+        apply(&mut db, MIGRATIONS).unwrap();
+        for change in [
+            "PRAGMA user_version=111",
+            "PRAGMA user_version=131",
+            "UPDATE schema_migrations SET checksum='unknown' WHERE version=94",
+            "UPDATE schema_migrations SET checksum='unknown' WHERE version=95",
+            "DELETE FROM schema_migrations WHERE version=94",
+            "DROP TABLE mail_backup_held_moves",
+        ] {
+            db.execute_batch("SAVEPOINT test_change").unwrap();
+            db.execute_batch(change).unwrap();
+            assert_eq!(
+                verify_existing_schema(&db).unwrap_err().code,
+                ErrorCode::StorageIncompatible
+            );
+            assert_eq!(
+                apply(&mut db, MIGRATIONS).unwrap_err().code,
+                ErrorCode::StorageIncompatible
+            );
+            db.execute_batch("ROLLBACK TO test_change; RELEASE test_change")
+                .unwrap();
+        }
+        apply(&mut db, MIGRATIONS).unwrap();
+        verify_existing_schema(&db).unwrap();
+    }
+    #[test]
+    fn legacy_mailbox_keeps_ownership_across_direct_and_staged_upgrades() {
+        use crate::storage::bodies::BlobStore;
+        let (snapshot, old) = upstream_mailbox();
+        let raw = b"Subject: Saved\r\n\r\nSynthetic content\r\n";
+        let blob = BlobStore::open(snapshot.path()).unwrap().put(raw).unwrap();
+        old.execute_batch(
+            "INSERT INTO message_moves(message_id, batch_id, account_id, mailbox_source_id, folder_id,
+               uid_validity, uid, target_folder_id, due_at, started, created_at)
+             SELECT id, 'b', 'a', 'src', 'f', 7, uid, 'g', 'later', uid=1, 't' FROM messages WHERE uid<3;
+             UPDATE accounts SET offline_window='days7' WHERE id='a';
+             INSERT INTO folder_preferences(folder_id,keep_offline,updated_at) VALUES('f',1,'t');
+             INSERT INTO message_set_aside VALUES('a','src','i:m3','t');
+             UPDATE messages SET body_state='ready',body_retention='pinned' WHERE id='m3';
+             INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at,protocol_kind)
+             VALUES('local',1,'Local','local@example.invalid','disk','t','t','local');
+             INSERT INTO folders(id,account_id,mailbox_source_id,remote_name,name,role,selectable,
+                 attributes,unread_count,total_count,synced_at,origin)
+             VALUES('saved','local','disk','local:saved','Inbox','other',1,'[]',0,1,'t','local');
+             INSERT INTO messages(id,account_id,mailbox_source_id,folder_id,uid_validity,uid,
+                 subject,from_address,to_addresses,cc_addresses,reply_to_addresses,
+                 received_at,is_read,is_flagged,flags,has_attachment,remote_state,updated_at,
+                 sync_link_state,body_retention,body_state)
+             SELECT 'copy','local','disk','saved',1,1,subject,from_address,to_addresses,cc_addresses,
+                 reply_to_addresses,received_at,is_read,is_flagged,flags,has_attachment,remote_state,
+                 updated_at,'local_only','authoritative','ready' FROM messages WHERE id='m3';",
+        ).unwrap();
+        old.execute(
+            "INSERT INTO message_bodies(message_id,raw_sha256,raw_size,sanitizer_version,
+            links,remote_images_blocked,truncated,fetched_at)
+            SELECT id,?1,?2,1,'[]',0,0,'t' FROM messages WHERE id IN ('m3','copy')",
+            rusqlite::params![blob.sha256, i64::try_from(blob.size).unwrap()],
+        )
+        .unwrap();
+        drop(old);
+        for staged in [false, true] {
+            let root = TempDir::new().unwrap();
+            let path = root.path().join("mailx.sqlite3");
+            std::fs::copy(snapshot.path().join("mailx.sqlite3"), &path).unwrap();
+            let files = BlobStore::open(root.path()).unwrap();
+            files.put(raw).unwrap();
+            let mut db = Connection::open(&path).unwrap();
+            db.pragma_update(None, "foreign_keys", true).unwrap();
+            let baseline = if staged {
+                apply(&mut db, &manifest_up_to(94)).unwrap();
+                94
+            } else {
+                93
+            };
+            let mut broken = MIGRATIONS.to_vec();
+            broken.push(Migration {
+                version: MIGRATIONS.last().unwrap().version + 1,
+                description: "fail at end of upgrade",
+                required_tables: &[],
+                sql: "CREATE TABLE unfinished(id INTEGER); INVALID;",
+            });
+            assert!(apply(&mut db, &broken).is_err());
+            assert!(db.prepare("SELECT * FROM unfinished").is_err());
+            assert_eq!(
+                db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
+                    .unwrap(),
+                baseline
+            );
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM schema_migrations", [], |r| r
+                    .get::<_, i32>(0))
+                    .unwrap(),
+                baseline
+            );
+            assert_eq!(files.read(&blob).unwrap(), raw);
+            drop(db);
+            for _ in 0..2 {
+                let mut db = Connection::open(&path).unwrap();
+                db.pragma_update(None, "foreign_keys", true).unwrap();
+                apply(&mut db, MIGRATIONS).unwrap();
+                verify_existing_schema(&db).unwrap();
+                // Reopening an upgraded volume with either previous binary
+                // must fail before touching the migration log or any files.
+                assert_eq!(
+                    apply(&mut db, &manifest_up_to(baseline as u32))
+                        .unwrap_err()
+                        .code,
+                    ErrorCode::StorageIncompatible
+                );
+                assert!(db.query_row("SELECT
+                    (SELECT count(*) FROM message_moves)=2
+                    AND EXISTS(SELECT 1 FROM message_moves WHERE message_id='m1' AND step='unknown')
+                    AND EXISTS(SELECT 1 FROM message_moves WHERE message_id='m2' AND step='unsent')
+                    AND EXISTS(SELECT 1 FROM message_set_aside WHERE archive_key='i:m3')
+                    AND EXISTS(SELECT 1 FROM folder_preferences WHERE folder_id='f' AND keep_offline)
+                    AND EXISTS(SELECT 1 FROM accounts WHERE id='a' AND offline_window='days7')
+                    AND (SELECT count(*) FROM messages m JOIN message_bodies b ON b.message_id=m.id
+                         WHERE b.raw_sha256=?1 AND b.raw_size=?2 AND m.body_state='ready'
+                         AND ((m.id='copy' AND m.body_retention='authoritative' AND m.folder_id='saved')
+                         OR (m.id='m3' AND m.body_retention='pinned' AND m.folder_id='f')))=2
+                    AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+                    rusqlite::params![blob.sha256, i64::try_from(blob.size).unwrap()], |r| r.get::<_,bool>(0)).unwrap());
+                assert_eq!(files.read(&blob).unwrap(), raw);
+            }
+        }
+    }
+
+    #[test]
+    fn move_receipt_upgrade_preserves_claims_and_counts_only_surviving_work() {
+        let (dir, mut db) = upstream_mailbox();
+        db.execute_batch(
+            "INSERT INTO message_moves(message_id, batch_id, account_id, mailbox_source_id, folder_id,
+               uid_validity, uid, target_folder_id, due_at, started, created_at)
+             SELECT id, 'b', 'a', 'src', 'f', 7, uid, 'g', 'later', uid=1, 't' FROM messages WHERE uid<3;",
+        ).unwrap();
+        // A later failure rolls back the entire mail upgrade.
+        let mut broken = manifest_up_to(94);
+        broken.push(Migration {
+            version: 95,
+            description: "fault",
+            required_tables: &[],
+            sql: "INVALID;",
+        });
+        assert!(apply(&mut db, &broken).is_err());
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
+                .unwrap(),
+            93
+        );
+        assert!(db.prepare("SELECT * FROM message_move_batches").is_err());
+        drop(db);
+        for _ in 0..2 {
+            let mut db = Connection::open(dir.path().join("mailx.sqlite3")).unwrap();
+            apply(&mut db, MIGRATIONS).unwrap();
+            let valid: bool = db.query_row(
+                "SELECT (SELECT count(*) FROM message_move_batches) = 1
+                  AND EXISTS(SELECT 1 FROM message_move_batches WHERE batch_id='b' AND executing=2 AND total=2 AND result_version=1)
+                  AND EXISTS(SELECT 1 FROM message_moves WHERE message_id='m1' AND started=1 AND step='unknown' AND attempt_id IS NULL)
+                  AND EXISTS(SELECT 1 FROM message_moves WHERE message_id='m2' AND started=0 AND step='unsent' AND due_at='later')
+                  AND NOT EXISTS(SELECT 1 FROM message_move_resolutions)
+                  AND NOT EXISTS(SELECT 1 FROM message_versions)
+                  AND NOT EXISTS(SELECT 1 FROM message_content_pending)
+                  AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)", [], |r| r.get(0),
+            ).unwrap();
+            assert!(valid);
+            assert!(
+                db.execute("UPDATE message_move_batches SET confirmed=1", [])
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn deletion_proof_upgrade_rolls_back_and_never_invents_old_authorization() {
+        let (_dir, mut db) = upstream_mailbox();
+        db.execute("INSERT INTO message_deletions(message_id,batch_id,account_id,mailbox_source_id,folder_id,uid_validity,uid,permanent,due_at,created_at)
+            VALUES('m3','batch','a','src','f',7,3,1,'due','created')",[]).unwrap();
+        let mut faulty = manifest_up_to(94);
+        faulty.push(Migration {
+            version: 95,
+            description: "fault",
+            required_tables: &[],
+            sql: "INVALID;",
+        });
+        assert!(apply(&mut db, &faulty).is_err());
+        for table in [
+            "numbered_record_keys",
+            "exchange_observations",
+            "saved_copy_deletions",
+            "unverified_deletions",
+        ] {
+            assert!(db.prepare(&format!("SELECT * FROM {table}")).is_err());
+        }
+        apply(&mut db, MIGRATIONS).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(
+            db.query_row("SELECT message_id FROM unverified_deletions", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap(),
+            "m3"
+        );
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM saved_copy_deletions", [], |r| r
+                .get::<_, u32>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn upstream_deletion_batch_cannot_resume_on_another_account_after_restart() {
+        use crate::storage::Storage;
+        use chrono::Utc;
+        let (dir, db) = upstream_mailbox();
+        db.execute_batch(
+            "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at,protocol_kind)
+             VALUES('b',1,'Personal','personal@example.invalid','other','t','t','pop3');
+             UPDATE folders SET account_id='b',mailbox_source_id='other' WHERE id='g';
+             UPDATE messages SET account_id='b',mailbox_source_id='other',folder_id='g' WHERE id='m2';
+             INSERT INTO message_deletions(message_id,batch_id,account_id,mailbox_source_id,
+               folder_id,uid_validity,uid,permanent,due_at,created_at)
+             SELECT id,'both',account_id,mailbox_source_id,folder_id,uid_validity,uid,1,
+               '2020-01-01T00:00:00Z','2020-01-01T00:00:00Z' FROM messages WHERE id IN ('m1','m2');",
+        ).unwrap();
+        drop(db);
+        let mut store = Storage::open(dir.path()).unwrap();
+        let (claimed, returned) = store.claim_due_deletions("a", Utc::now()).unwrap();
+        assert!(claimed.is_empty());
+        assert_eq!(returned, 1);
+        drop(store);
+        let mut store = Storage::open(dir.path()).unwrap();
+        let report = store.execute_local_deletions("b", Utc::now()).unwrap();
+        assert_eq!(
+            (report.deleted, report.moved_to_trash, report.abandoned),
+            (0, 0, 1)
+        );
+        assert!(
+            store
+                .db
+                .query_row(
+                    "SELECT (SELECT count(*) FROM messages WHERE remote_state='present')=3
+               AND NOT EXISTS(SELECT 1 FROM message_deletions)
+               AND NOT EXISTS(SELECT 1 FROM unverified_deletions)
+               AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                )
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn upstream_deletions_can_be_undone_but_never_claimed_even_with_a_trash_receipt() {
+        use crate::storage::Storage;
+        use chrono::Utc;
+        for pop3 in [false, true] {
+            let (dir, db) = upstream_mailbox();
+            if pop3 {
+                db.execute("UPDATE accounts SET protocol_kind='pop3'", [])
+                    .unwrap();
+            }
+            db.execute_batch(
+                "UPDATE folders SET role='trash' WHERE id='g';
+                 INSERT INTO message_deletions(message_id,batch_id,account_id,mailbox_source_id,
+                   folder_id,uid_validity,uid,target_folder_id,permanent,due_at,created_at,started,trash_copy)
+                 SELECT id,id,account_id,mailbox_source_id,folder_id,uid_validity,uid,'g',0,
+                   '2020-01-01T00:00:00Z','2020-01-01T00:00:00Z',uid>1,uid-1 FROM messages;",
+            ).unwrap();
+            drop(db);
+            let mut store = Storage::open(dir.path()).unwrap();
+            assert_eq!(store.cancel_deletion("m1").unwrap(), ["a"]);
+            assert!(store.cancel_deletion("m2").is_err());
+            assert_eq!(store.db.query_row(
+                "SELECT count(*) FROM unverified_deletions u JOIN message_deletions d USING(message_id)
+                 WHERE d.started=1 AND d.trash_copy IN (1,2)", [], |r| r.get::<_, u32>(0),
+            ).unwrap(), 2);
+            drop(store);
+            let mut store = Storage::open(dir.path()).unwrap();
+            if pop3 {
+                let report = store.execute_local_deletions("a", Utc::now()).unwrap();
+                assert_eq!(
+                    (report.deleted, report.moved_to_trash, report.abandoned),
+                    (0, 0, 2)
+                );
+            } else {
+                let (claims, returned) = store.claim_due_deletions("a", Utc::now()).unwrap();
+                assert!(claims.is_empty());
+                assert_eq!(returned, 2);
+            }
+            assert!(store.db.query_row(
+                "SELECT (SELECT count(*) FROM messages WHERE remote_state='present' AND folder_id='f')=3
+                   AND NOT EXISTS(SELECT 1 FROM message_deletions)
+                   AND NOT EXISTS(SELECT 1 FROM unverified_deletions)
+                   AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)", [], |r| r.get::<_, bool>(0),
+            ).unwrap());
+        }
+    }
+
+    #[test]
     fn trash_copy_migration_keeps_waiting_deletions_unsent() {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(74)).unwrap();
@@ -3908,7 +4689,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         let (trash_copy, attempts): (i64, i64) = db
             .query_row(
                 "SELECT trash_copy, attempts FROM message_deletions WHERE message_id = 'm-73'",
@@ -3943,7 +4724,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         db.execute(
             "INSERT INTO message_reply_dismissals(account_id, mailbox_source_id, archive_key, dismissed_at)
              VALUES ('acct-77', 'src-77', 'm:abc@example.test', '2026-12-20T01:00:00.000Z')",
@@ -4000,7 +4781,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
         let (to, cc, bcc): (String, String, String) = db
             .query_row(
                 "SELECT to_addresses, cc_addresses, bcc_addresses FROM templates WHERE id = ?1",
@@ -4217,7 +4998,7 @@ mod tests {
         .unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 95);
 
         let flags_of = |id: &str| -> (bool, bool) {
             db.query_row(
@@ -5443,7 +6224,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 95);
         let preview_version: i64 = db
             .query_row(
                 "SELECT preview_version FROM messages WHERE id = 'm1'",
@@ -5509,7 +6290,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 95);
         let interval: Option<String> = db
             .query_row(
                 "SELECT sync_interval FROM accounts WHERE id = 'a1'",
@@ -5550,7 +6331,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 95);
         let (state_version, done, cursor): (i64, i64, String) = db
             .query_row(
                 "SELECT version, done, cursor FROM category_backfill_state WHERE id = 1",
@@ -5590,7 +6371,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 95);
 
         db.execute(
             "INSERT INTO signature_reply_default(id,mode,signature_id) VALUES (1,'specific','s2')",
@@ -5638,7 +6419,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 95);
 
         let cols: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('accounts')")
@@ -5679,7 +6460,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 95);
 
         let active_notified: Option<String> = db
             .query_row(
@@ -5730,7 +6511,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 95);
 
         let has_index: Option<i64> = db
             .query_row(
@@ -5788,7 +6569,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 95);
 
         // Built-in categories seeded with expected defaults.
         let seeded: Vec<(String, i64, i64, i64)> = {
@@ -5896,7 +6677,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 95);
 
         let (custom_name, group_by_subject, exempt): (Option<String>, i64, i64) = db
             .query_row(
@@ -5940,7 +6721,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 95);
 
         let initial: Option<String> = db
             .query_row(

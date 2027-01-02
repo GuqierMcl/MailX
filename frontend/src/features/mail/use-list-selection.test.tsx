@@ -111,6 +111,34 @@ describe('list selection', () => {
     expect(result.current.count).toBe(0)
   })
 
+  it('ignores late select-all and unread results after regrouping an explicit selection', async () => {
+    const { result } = setup()
+    act(() => result.current.enter())
+    act(() => result.current.toggle(list[0]))
+    const load = async () => ({ items: list.slice(0, 2), truncated: false })
+    await act(async () => {
+      const pending = result.current.selectAll(load)
+      const unread = result.current.selectUnread(load)
+      result.current.keep([])
+      await Promise.all([pending, unread])
+    })
+    expect(result.current.active).toBe(true)
+    expect(ids(result)).toEqual([])
+  })
+
+  it('restores only original member IDs after suspension, including unloaded picks', async () => {
+    const { result, rerender } = renderHook(({ emails, suspended }) => useListSelection(emails, 'one', suspended), {
+      initialProps: { emails: list, suspended: false },
+    })
+    await act(() => result.current.selectAll(async () => ({ items: [...list, email('unloaded')], truncated: false })))
+    rerender({ emails: list.slice(0, 1), suspended: true })
+    expect(ids(result)).toEqual([])
+    const group = email('fresh', { threadGroup: { conversationId: 'one', total: 3, unread: 0, participants: [], participantCount: 0, members: [email('fresh'), list[3], email('unloaded')] } })
+    rerender({ emails: [group], suspended: false })
+    expect(ids(result)).toEqual(['d', 'unloaded'])
+    expect(result.current.allSelected).toBe(false)
+  })
+
   it('ignores a select-all answer that arrives after the scope changed', async () => {
     const { result, rerender } = setup()
     act(() => result.current.enter())

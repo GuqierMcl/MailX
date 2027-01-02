@@ -12,6 +12,12 @@ CREATE TABLE IF NOT EXISTS attachment_export_jobs (
     migration INTEGER NOT NULL, finished INTEGER
 );
 CREATE INDEX IF NOT EXISTS export_jobs_created ON attachment_export_jobs(created);
+-- Only historical-copy jobs have a row here. The existing email and
+-- attachment columns remain display keys, never a fallback read location.
+CREATE TABLE IF NOT EXISTS attachment_export_backups (
+    job TEXT PRIMARY KEY REFERENCES attachment_export_jobs(id) ON DELETE CASCADE,
+    copy_ref TEXT NOT NULL CHECK(json_valid(copy_ref))
+);
 CREATE TABLE IF NOT EXISTS attachment_export_items (
     id INTEGER PRIMARY KEY, job TEXT NOT NULL REFERENCES attachment_export_jobs(id) ON DELETE CASCADE,
     account TEXT NOT NULL, email TEXT NOT NULL, attachment TEXT NOT NULL, base TEXT NOT NULL,

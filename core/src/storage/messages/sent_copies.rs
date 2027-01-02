@@ -59,7 +59,7 @@ impl Storage {
              JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                AND f.mailbox_source_id = m.mailbox_source_id
              WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2 AND m.folder_id = ?3
-               AND f.selectable = 1 AND m.remote_state = 'present'
+               AND f.selectable = 1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                AND m.sent_identity_policy <> ?4
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
              ORDER BY m.uid DESC LIMIT 200",
@@ -76,7 +76,7 @@ impl Storage {
                 .prepare_cached(
                     "SELECT EXISTS (
                          SELECT 1 FROM messages m INDEXED BY messages_by_folder
-                         WHERE m.folder_id = ?1 AND m.remote_state = 'present'
+                         WHERE m.folder_id = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                            AND m.account_id = ?2 AND m.mailbox_source_id = ?3
                            AND m.sent_identity_policy <> ?4
                      )",
@@ -110,6 +110,16 @@ impl Storage {
         }
         let timestamp = now();
         let mut changed = 0;
+        let overlapping =
+            super::super::folders::account_uses_overlapping_label_folders(&tx, &target.account_id)?;
+        let grouping = super::label_groups::Snapshot::capture(
+            &tx,
+            target,
+            overlapping,
+            requested.iter().copied(),
+            records,
+            std::iter::empty(),
+        )?;
         for uid in requested {
             if let Some(record) = records.iter().find(|record| record.uid == *uid) {
                 if record.sent_identity_policy != policy {
@@ -119,7 +129,7 @@ impl Storage {
                     .prepare_cached(
                         "UPDATE messages SET message_id_header = ?4, original_message_id = ?5,
                          sent_identity_policy = ?6, in_reply_to = ?7, references_header = ?8
-                         WHERE folder_id = ?1 AND uid_validity = ?2 AND uid = ?3 AND remote_state = 'present'",
+                         WHERE folder_id = ?1 AND uid_validity = ?2 AND uid = ?3 AND remote_state = 'present' AND id NOT IN (SELECT message_id FROM message_move_resolutions)",
                     )?
                     .execute(params![
                         target.folder_id,
@@ -141,6 +151,9 @@ impl Storage {
                         })
                         .optional()?
                 {
+                    if let Some(value) = &record.provider_identity {
+                        super::provider::observe(&tx, target, &msg_id, value, true)?;
+                    }
                     super::super::conversations::sync_message_thread_refs_in_tx(
                         &tx,
                         &target.account_id,
@@ -153,7 +166,7 @@ impl Storage {
             } else {
                 changed += tx.execute(
                     "UPDATE messages SET remote_state = 'deleted', updated_at = ?4
-                     WHERE folder_id = ?1 AND uid_validity = ?2 AND uid = ?3 AND remote_state = 'present'",
+                     WHERE folder_id = ?1 AND uid_validity = ?2 AND uid = ?3 AND remote_state = 'present' AND id NOT IN (SELECT message_id FROM message_move_resolutions)",
                     params![target.folder_id, target.uid_validity, uid, timestamp],
                 )?;
                 super::super::search_index::refresh_by_uid(
@@ -163,6 +176,9 @@ impl Storage {
                     *uid,
                 )?;
             }
+        }
+        if let Some(grouping) = grouping {
+            grouping.finish(&tx, target)?;
         }
         changed += super::super::outbox::reconcile_sent_copies(
             &tx,

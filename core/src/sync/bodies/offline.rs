@@ -2,11 +2,13 @@
 //! pipeline. Pending work is derived from message state on every scan, so
 //! crashes, offline periods, and restarts resume without a task table.
 
+mod window;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
+pub(super) use window::WindowSlot;
 
 use uuid::Uuid;
 
@@ -34,7 +36,7 @@ enum OfflineDownloadOutcome {
     Ready,
     Permanent,
     Quarantined(BodyFailureCode),
-    Transient(BodyFailureCode),
+    Transient(BodyFailureCode, Option<u32>),
     Preempted,
     Skipped,
 }
@@ -153,6 +155,9 @@ fn build_folder_status(
         failed: metrics.failed,
         bytes: metrics.bytes,
         estimated_bytes: metrics.estimated_bytes,
+        fetch_positions: metrics.fetch_positions,
+        network_requests: metrics.network_requests,
+        unknown_size_requests: metrics.unknown_size_requests,
         failure_reasons: metrics.failure_reasons,
     }
 }
@@ -193,6 +198,10 @@ impl BodyManager {
     }
 
     pub(crate) fn notify_offline(self: &Arc<Self>, account_id: &str) {
+        if let Some(wake) = &self.shared.managed_wake {
+            wake.notify_one();
+            return;
+        }
         self.install_offline_wake_hook();
         let existing = self.shared.flights.lock().ok().and_then(|flights| {
             flights.offline_workers.get(account_id).map(|w| {
@@ -211,6 +220,10 @@ impl BodyManager {
     /// only when the account actually has an offline folder or one-shot
     /// download, so accounts without offline folders pay no cost per sync.
     pub(crate) fn wake_offline(self: &Arc<Self>, account_id: &str) {
+        if let Some(wake) = &self.shared.managed_wake {
+            wake.notify_one();
+            return;
+        }
         let has_memory_work = match self.shared.flights.lock() {
             Ok(flights) => {
                 if let Some(worker) = flights.offline_workers.get(account_id) {
@@ -340,6 +353,9 @@ impl BodyManager {
     }
 
     fn start_offline_worker(self: &Arc<Self>, account_id: String) {
+        if self.shared.managed_storage {
+            return;
+        }
         let Ok(mut flights) = self.shared.flights.lock() else {
             return;
         };
@@ -553,6 +569,9 @@ impl BodyManager {
     }
 
     fn record_offline_cached_id(&self, account_id: &str, message_id: &str) {
+        if self.shared.managed_storage {
+            return;
+        }
         if let Ok(mut map) = self.shared.offline_cached_ids.lock() {
             let list = map.entry(account_id.to_owned()).or_default();
             if !list.iter().any(|existing| existing == message_id) {
@@ -596,21 +615,32 @@ impl BodyManager {
                     }
                 }
             }
-            let fold_quarantined = |spec: &OfflineFolderSpec,
-                                    metrics: &mut OfflineFolderMetrics|
+            let mut requests = crate::storage::offline::NetworkScope::default();
+            let mut fold_quarantined = |spec: &OfflineFolderSpec,
+                                        metrics: &mut OfflineFolderMetrics|
              -> Result<(), AppError> {
-                let Some(entries) = snapshot.quarantined.get(&spec.account_id) else {
+                let entries = snapshot.quarantined.get(&spec.account_id);
+                requests.count(
+                    &service.storage().db,
+                    &spec.folder_id,
+                    spec.cutoff_after(),
+                    metrics,
+                    |id| entries.is_some_and(|q| q.contains_key(id)),
+                )?;
+                let Some(entries) = entries else {
                     return Ok(());
                 };
                 let mut extra: HashMap<BodyFailureCode, u32> = HashMap::new();
-                let mut extra_bytes = 0u64;
+
                 for (message_id, (folder_id, code)) in entries {
                     if folder_id != &spec.folder_id {
                         continue;
                     }
-                    if let Some(size) = service.offline_pending_message_size_in(spec, message_id)? {
+                    if service
+                        .offline_pending_message_size_in(spec, message_id)?
+                        .is_some()
+                    {
                         *extra.entry(*code).or_insert(0) += 1;
-                        extra_bytes = extra_bytes.saturating_add(size);
                     }
                 }
                 if extra.is_empty() {
@@ -631,7 +661,7 @@ impl BodyManager {
                 }
                 metrics.failure_reasons.sort_by_key(|r| r.code.as_db_str());
                 metrics.failed = metrics.failed.saturating_add(extra_total);
-                metrics.estimated_bytes = metrics.estimated_bytes.saturating_sub(extra_bytes);
+
                 Ok(())
             };
             let mut statuses = Vec::with_capacity(folders.len());
@@ -707,6 +737,10 @@ impl BodyManager {
     }
 
     pub(super) fn emit_offline_status_async(self: &Arc<Self>, account_id: String) {
+        if let Some(wake) = &self.shared.managed_wake {
+            wake.notify_one();
+            return;
+        }
         let manager = self.clone();
         self.runtime.spawn(async move {
             manager.emit_offline_status_now(&account_id).await;
@@ -893,6 +927,13 @@ impl BodyManager {
                 if !queued {
                     return Ok(false);
                 }
+                let current = service.body_identity(&id)?;
+                if current.account_id != account
+                    || current.folder_id != folder
+                    || !service.body_current(&current)?
+                {
+                    return Ok(false);
+                }
                 service.offline_mark_pinned(&id)
             })
             .await
@@ -908,8 +949,10 @@ impl BodyManager {
             ErrorCode::StorageUnavailable
             | ErrorCode::StorageCorrupt
             | ErrorCode::StorageIncompatible
-            | ErrorCode::Internal => OfflineDownloadOutcome::Transient(BodyFailureCode::Storage),
-            _ => OfflineDownloadOutcome::Transient(BodyFailureCode::Protocol),
+            | ErrorCode::Internal => {
+                OfflineDownloadOutcome::Transient(BodyFailureCode::Storage, None)
+            }
+            _ => OfflineDownloadOutcome::Transient(BodyFailureCode::Protocol, None),
         }
     }
 
@@ -960,16 +1003,16 @@ impl BodyManager {
                     }
                 }
             }
-            FlightOutcome::RecordedFailure(code) => {
+            FlightOutcome::RecordedFailure(code, revision) => {
                 if code.is_retryable() {
-                    OfflineDownloadOutcome::Transient(code)
+                    OfflineDownloadOutcome::Transient(code, Some(revision))
                 } else {
                     OfflineDownloadOutcome::Permanent
                 }
             }
-            FlightOutcome::PreservedFailure(code) => {
+            FlightOutcome::PreservedFailure(code, revision) => {
                 if code.is_retryable() {
-                    OfflineDownloadOutcome::Transient(code)
+                    OfflineDownloadOutcome::Transient(code, Some(revision))
                 } else if matches!(
                     code,
                     BodyFailureCode::TooLarge | BodyFailureCode::Corrupt | BodyFailureCode::Stale
@@ -1144,7 +1187,7 @@ impl BodyManager {
                                     .await;
                                 continue;
                             }
-                            OfflineDownloadOutcome::Transient(BodyFailureCode::Protocol) => {
+                            OfflineDownloadOutcome::Transient(BodyFailureCode::Protocol, _) => {
                                 // Isolate single-message protocol failures so one bad UID never
                                 // starves healthy messages/folders, while tripping an account-wide
                                 // pause when >= 3 distinct messages fail consecutively (outage).
@@ -1195,7 +1238,7 @@ impl BodyManager {
                                     .await;
                                 continue;
                             }
-                            OfflineDownloadOutcome::Transient(BodyFailureCode::Storage) => {
+                            OfflineDownloadOutcome::Transient(BodyFailureCode::Storage, _) => {
                                 // Isolate single-message storage failures (for example Windows
                                 // Defender quarantining one old spam attachment) so healthy
                                 // messages and other folders keep progressing, while tripping
@@ -1245,7 +1288,7 @@ impl BodyManager {
                                     .await;
                                 continue;
                             }
-                            OfflineDownloadOutcome::Transient(code) => {
+                            OfflineDownloadOutcome::Transient(code, _) => {
                                 let reason = pause_reason_for(code);
                                 let delay = offline_backoff(failures, reason);
                                 failures = failures.saturating_add(1);
@@ -1393,7 +1436,7 @@ impl BodyManager {
                             .send_replace(Some(FlightOutcome::Err(AppError::new(
                                 ErrorCode::Conflict,
                             ))));
-                        service.body_reset(&flight.token.identity)?;
+                        flight.release_claim(&mut service, &flight.token.identity)?;
                     }
                 }
                 for set in flights.offline_one_shot.values_mut() {
@@ -1425,7 +1468,7 @@ impl BodyManager {
     /// flights and workers first, returning `(summary, reset_account_ids)`.
     pub(crate) async fn clear_all_offline_cache(
         self: &Arc<Self>,
-    ) -> Result<(OfflineStorageSummary, Vec<String>), AppError> {
+    ) -> Result<(Result<OfflineStorageSummary, AppError>, Vec<String>), AppError> {
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
         let shared = self.shared.clone();
         let (summary, accounts, reset_account_ids) = self
@@ -1465,7 +1508,7 @@ impl BodyManager {
                             .send_replace(Some(FlightOutcome::Err(AppError::new(
                                 ErrorCode::Conflict,
                             ))));
-                        service.body_reset(&flight.token.identity)?;
+                        flight.release_claim(&mut service, &flight.token.identity)?;
                     }
                 }
                 for (_, worker) in flights.offline_workers.drain() {
@@ -1492,8 +1535,11 @@ impl BodyManager {
                 flights
                     .account_offline_windows
                     .retain(|_, window| !window.is_enabled());
-                service.offline_clear_all()?;
-                let summary = service.offline_storage_summary()?;
+                // Account overrides have already committed. Return them even if
+                // cache cleanup fails so the host can publish those changes.
+                let summary = service
+                    .offline_clear_all()
+                    .and_then(|_| service.offline_storage_summary());
                 Ok::<_, AppError>((summary, accounts, reset_account_ids))
             })
             .await
@@ -2308,6 +2354,7 @@ mod tests {
         assert_eq!(summary.total_messages, 1);
         assert!(summary.total_bytes > 0);
         let (cleared, _) = fixture.manager.clear_all_offline_cache().await.unwrap();
+        let cleared = cleared.unwrap();
         assert_eq!(cleared.total_messages, 0);
         assert_eq!(cleared.total_bytes, 0);
         let (after_zero, _, _, _) = message_flags(&fixture, 0);
@@ -2671,6 +2718,8 @@ mod tests {
                         uid: 1,
                         message_id_header: Some(format!("{tag}@example.test")),
                         original_message_id: None,
+                        provider_identity: None,
+                        server_received_at: false,
                         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
                         in_reply_to: None,
                         references_header: None,
@@ -3056,7 +3105,8 @@ mod tests {
         //    BodyManager while preserving explicit Some(Off) overrides.
         set_acct_window(&acct_a, Some(OfflineWindow::All));
         set_acct_window(&acct_b, Some(OfflineWindow::Off));
-        let (_, reset_ids) = fixture.manager.clear_all_offline_cache().await.unwrap();
+        let (cleared, reset_ids) = fixture.manager.clear_all_offline_cache().await.unwrap();
+        cleared.unwrap();
         assert_eq!(reset_ids, vec![acct_a.clone()]);
         {
             let service = fixture.service.lock().unwrap();

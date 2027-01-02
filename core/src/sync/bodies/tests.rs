@@ -16,6 +16,8 @@ use tokio::task::JoinHandle;
 use tokio::time::{Duration, timeout};
 
 mod graph;
+mod originals;
+mod retention;
 
 pub(crate) struct Fixture {
     pub(crate) _directory: TempDir,
@@ -30,7 +32,11 @@ pub(crate) struct Fixture {
 }
 
 pub(crate) fn create_account(service: &mut AccountService, label: &str) -> Account {
+    create_account_at(service, label, "imap.example.com")
+}
+fn create_account_at(service: &mut AccountService, label: &str, host: &str) -> Account {
     let mut value = config(json!({"kind":"direct"}));
+    value["imap"]["host"] = json!(host);
     value["emailAddress"] = json!(format!("{label}@example.test"));
     value["imap"]["username"] = json!(label);
     service
@@ -108,6 +114,8 @@ fn seed_messages(
             uid: index as u32 + 1,
             message_id_header: Some(format!("fixture-{index}@example.test")),
             original_message_id: None,
+            provider_identity: None,
+            server_received_at: false,
             sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
             in_reply_to: None,
             references_header: None,
@@ -152,10 +160,13 @@ fn seed_messages(
 }
 
 pub(crate) fn fixture(sizes: &[Option<u32>]) -> Fixture {
+    fixture_at(sizes, "imap.example.com")
+}
+fn fixture_at(sizes: &[Option<u32>], host: &str) -> Fixture {
     let directory = TempDir::new().unwrap();
     let mut service =
         AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap();
-    let account = create_account(&mut service, "first");
+    let account = create_account_at(&mut service, "first", host);
     let (target, messages) = seed(&mut service, &account, sizes);
     let service = Arc::new(Mutex::new(service));
     let diagnostics = Arc::new(Mutex::new(Vec::new()));
@@ -216,7 +227,7 @@ async fn session_with_updates(
     uid: u32,
     validity: u32,
     stored: u32,
-    raw: &'static [u8],
+    raw: impl AsRef<[u8]> + Send + 'static,
     updates: &'static str,
 ) -> (imap::Session, oneshot::Sender<()>, JoinHandle<()>) {
     let (client, server) = tokio::io::duplex(16 * 1024);
@@ -255,6 +266,7 @@ async fn session_with_updates(
         if released.await.is_err() {
             return;
         }
+        let raw = raw.as_ref();
         let mut reply =
             format!("{updates}* 1 FETCH (UID {uid} BODY[] {{{}}}\r\n", raw.len()).into_bytes();
         reply.extend_from_slice(raw);
@@ -441,7 +453,15 @@ async fn account_removal_settles_pending_bodies_and_rejects_late_completion() {
     let mut fixture = fixture(&[None]);
     let pending = fetch(&fixture, 0);
     let request = connection(&mut fixture).await;
-    let token = fixture.manager.shared.flights.lock().unwrap().messages[&fixture.messages[0]]
+    let token = fixture
+        .manager
+        .shared
+        .flights
+        .lock()
+        .unwrap()
+        .messages
+        .get(&fixture.messages[0])
+        .unwrap()
         .token
         .clone();
     {
@@ -491,7 +511,15 @@ async fn restart_settles_waiters_and_old_completion_cannot_replace_new_body() {
     let request = connection(&mut fixture).await;
     let (old_session, old_release, old_server) = session(1, 7, RAW).await;
     assert!(request.send(Ok(old_session)).is_ok());
-    let token = fixture.manager.shared.flights.lock().unwrap().messages[&fixture.messages[0]]
+    let token = fixture
+        .manager
+        .shared
+        .flights
+        .lock()
+        .unwrap()
+        .messages
+        .get(&fixture.messages[0])
+        .unwrap()
         .token
         .clone();
     {
@@ -534,16 +562,64 @@ async fn restart_settles_waiters_and_old_completion_cannot_replace_new_body() {
 /// attachment as a stub instead of downloading (and refusing) the whole MIME.
 #[tokio::test]
 async fn oversize_message_is_read_through_a_body_structure_partial_plan() {
+    let mut fixture = fixture(&[Some(u32::try_from(MAX_MESSAGE_BYTES + 1).unwrap())]);
+    read_large_text(&mut fixture).await;
+}
+
+#[tokio::test]
+async fn foreground_partial_read_preempts_full_offline_and_allows_it_to_resume() {
+    let mut f = fixture(&[Some(300 * 1024)]);
+    f.service
+        .lock()
+        .unwrap()
+        .set_folder_preferences(&crate::mail::FolderPreferencePatch {
+            folder_id: f.target.folder_id.clone(),
+            keep_offline: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    let offline = || ReadMode::Offline { pin: true };
+    let (first, _) = f
+        .manager
+        .register(f.messages[0].clone(), offline(), Instant::now())
+        .await
+        .unwrap()
+        .unwrap();
+    let interrupted = connection(&mut f).await;
+    read_large_text(&mut f).await;
+    assert!(interrupted.is_closed());
+    assert!(
+        matches!(wait_for_body(first).await,FlightOutcome::Err(e) if e.code == ErrorCode::Conflict)
+    );
+    let (resume, _) = f
+        .manager
+        .register(f.messages[0].clone(), offline(), Instant::now())
+        .await
+        .unwrap()
+        .unwrap();
+    let request = connection(&mut f).await;
+    let (client, release, server) = session(1, 7, RAW).await;
+    assert!(request.send(Ok(client)).is_ok());
+    release.send(()).unwrap();
+    assert!(matches!(wait_for_body(resume).await, FlightOutcome::Ready));
+    server.await.unwrap();
+    let service = f.service.lock().unwrap();
+    assert!(
+        !service
+            .body_is_partial(&service.body_identity(&f.messages[0]).unwrap())
+            .unwrap()
+    );
+}
+
+async fn read_large_text(fixture: &mut Fixture) {
     // Above the 100 MiB bound on its own: the full MIME can never be downloaded.
     const ATTACHMENT_OCTETS: u64 = 150 * 1024 * 1024;
     const HEADER: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <oversize@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n";
     let structure = format!(
         "((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"8BIT\" 13 1 NIL NIL NIL)(\"APPLICATION\" \"PDF\" (\"NAME\" \"big.pdf\") NIL NIL \"BASE64\" {ATTACHMENT_OCTETS} NIL (\"ATTACHMENT\" (\"FILENAME\" \"big.pdf\")) NIL)\"MIXED\" (\"BOUNDARY\" \"outer\") NIL NIL)"
     );
-    let oversize = u32::try_from(MAX_MESSAGE_BYTES + 1).unwrap();
-    let mut fixture = fixture(&[Some(oversize)]);
-    let job = fetch(&fixture, 0);
-    let request = connection(&mut fixture).await;
+    let job = fetch(fixture, 0);
+    let request = connection(fixture).await;
 
     let (client, server) = tokio::io::duplex(32 * 1024);
     let peer = tokio::spawn(async move {
@@ -1534,7 +1610,15 @@ async fn account_revision_change_restarts_old_work_without_reusing_its_session()
     let mut fixture = fixture(&[None]);
     let first = fetch(&fixture, 0);
     let old_request = connection(&mut fixture).await;
-    let old_token = fixture.manager.shared.flights.lock().unwrap().messages[&fixture.messages[0]]
+    let old_token = fixture
+        .manager
+        .shared
+        .flights
+        .lock()
+        .unwrap()
+        .messages
+        .get(&fixture.messages[0])
+        .unwrap()
         .token
         .clone();
     let updated = {
@@ -2119,6 +2203,13 @@ async fn refetch_can_recover_linked_message_previously_marked_stale() {
 async fn reusable_session(
     events: mpsc::UnboundedSender<String>,
 ) -> (imap::Session, JoinHandle<()>) {
+    reusable_session_with_raw(events, RAW).await
+}
+
+async fn reusable_session_with_raw(
+    events: mpsc::UnboundedSender<String>,
+    raw: &'static [u8],
+) -> (imap::Session, JoinHandle<()>) {
     let (client, server) = tokio::io::duplex(16 * 1024);
     let server = tokio::spawn(async move {
         let mut server = BufReader::new(server);
@@ -2168,8 +2259,8 @@ async fn reusable_session(
                     .unwrap();
                 events.send(format!("FETCH {uid}")).unwrap();
                 let mut reply =
-                    format!("* 1 FETCH (UID {uid} BODY[] {{{}}}\r\n", RAW.len()).into_bytes();
-                reply.extend_from_slice(RAW);
+                    format!("* 1 FETCH (UID {uid} BODY[] {{{}}}\r\n", raw.len()).into_bytes();
+                reply.extend_from_slice(raw);
                 reply.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
                 server.get_mut().write_all(&reply).await.unwrap();
             } else {
@@ -4119,5 +4210,163 @@ async fn opening_a_message_is_not_repeated_while_the_server_limits_sign_ins() {
         let detail = opening.await.unwrap().unwrap();
         assert_eq!(detail.body_failure, Some(BodyFailureCode::Network));
         assert!(fixture.connections.try_recv().is_err());
+    }
+}
+#[tokio::test]
+async fn cancelled_refresh_leaves_pending_download_and_new_reader_intact() {
+    let mut f = fixture(&[None]);
+    let id = f.messages[0].clone();
+    let reader = fetch(&f, 0);
+    let request = connection(&mut f).await;
+    let (s, release, server) = session(1, 7, RAW).await;
+    assert!(request.send(Ok(s)).is_ok());
+    let mgr = f.manager.clone();
+    let reload = tokio::spawn(async move { mgr.refetch(id).await });
+    wait_until(|| {
+        f.manager
+            .shared
+            .flights
+            .lock()
+            .unwrap()
+            .messages
+            .values()
+            .count()
+            == 2
+    })
+    .await;
+    let before = state(&f, 0);
+    reload.abort();
+    let _ = reload.await;
+    wait_until(|| {
+        f.manager
+            .shared
+            .flights
+            .lock()
+            .unwrap()
+            .messages
+            .values()
+            .count()
+            == 1
+    })
+    .await;
+    assert_eq!(before, BodyState::Fetching);
+    assert_eq!(state(&f, 0), before);
+    let joined = fetch(&f, 0);
+    release.send(()).unwrap();
+    let result = finished(reader).await;
+    assert_ready(&finished(joined).await.unwrap());
+    let _ = server.await;
+    assert_ready(&result.unwrap());
+}
+async fn cancel_local_reader(retention: &str, restart: bool) {
+    let mut f = fixture(&[None]);
+    let job = fetch(&f, 0);
+    let request = connection(&mut f).await;
+    let (s, release, server) = session(1, 7, RAW).await;
+    assert!(request.send(Ok(s)).is_ok());
+    release.send(()).unwrap();
+    assert_ready(&finished(job).await.unwrap());
+    server.await.unwrap();
+    let db = rusqlite::Connection::open(f._directory.path().join("mailx.sqlite3")).unwrap();
+    db.execute("UPDATE messages SET body_retention=?1", [retention])
+        .unwrap();
+    db.execute("UPDATE message_bodies SET sanitizer_version=0", [])
+        .unwrap();
+    let gate = f.manager.shared.rebuild_gate.clone();
+    let guard = gate
+        .acquire_many(LOCAL_REBUILD_CONCURRENCY as u32)
+        .await
+        .unwrap();
+    let mgr = f.manager.clone();
+    let id = f.messages[0].clone();
+    let task = tokio::spawn(async move { mgr.refresh(id).await });
+    wait_until(|| f.manager.has_cached_rebuild_in_flight(&f.messages[0])).await;
+    task.abort();
+    let _ = task.await;
+    if restart {
+        let mut svc = crate::accounts::lock_service(&f.service);
+        f.manager.restart(&f.account.id, &mut svc).unwrap();
+    }
+    drop(guard);
+    wait_until(|| f.manager.shared.flights.lock().unwrap().messages.is_empty()).await;
+    let (s,active,raw):(String,i64,i64)=db.query_row("SELECT body_state,(SELECT COUNT(*) FROM body_inflight WHERE rebuilding=1),(SELECT COUNT(*) FROM message_bodies WHERE raw_size>0) FROM messages",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    let retry = f.manager.refresh(f.messages[0].clone()).await;
+    assert_eq!((s.as_str(), active, raw), ("ready", 0, 1));
+    assert!(retry.is_ok());
+}
+#[tokio::test]
+async fn cancelled_authoritative_reader_finishes_rebuild_offline() {
+    cancel_local_reader("authoritative", false).await
+}
+#[tokio::test]
+async fn cancelled_pinned_reader_finishes_rebuild_offline() {
+    cancel_local_reader("pinned", false).await
+}
+
+#[tokio::test]
+async fn interrupted_rebuild_can_be_retried_after_restart() {
+    for retention in ["pinned", "authoritative"] {
+        cancel_local_reader(retention, true).await;
+    }
+}
+
+#[tokio::test]
+async fn cancelled_refresh_after_takeover_only_releases_its_own_download() {
+    for succeeded in [false, true] {
+        let mut f = fixture(&[None]);
+        let reader = fetch(&f, 0);
+        let request = connection(&mut f).await;
+        let manager = f.manager.clone();
+        let id = f.messages[0].clone();
+        let reload = tokio::spawn(async move { manager.refetch(id).await });
+        wait_until(|| {
+            f.manager
+                .shared
+                .flights
+                .lock()
+                .unwrap()
+                .messages
+                .values()
+                .count()
+                == 2
+        })
+        .await;
+        if succeeded {
+            let (session, release, server) = session(1, 7, RAW).await;
+            assert!(request.send(Ok(session)).is_ok());
+            release.send(()).unwrap();
+            server.await.unwrap();
+        } else {
+            assert!(
+                request
+                    .send(Err(ImapError::Authentication("fixture".into())))
+                    .is_ok()
+            );
+        }
+        let next = connection(&mut f).await;
+        assert_eq!(
+            state(&f, 0),
+            if succeeded {
+                BodyState::Ready
+            } else {
+                BodyState::Fetching
+            }
+        );
+        reload.abort();
+        let _ = reload.await;
+        wait_until(|| f.manager.shared.flights.lock().unwrap().messages.is_empty()).await;
+        drop(next);
+        let _ = finished(reader).await;
+        assert_eq!(
+            state(&f, 0),
+            if succeeded {
+                BodyState::Ready
+            } else {
+                BodyState::Missing
+            }
+        );
+        if succeeded {
+            assert_ready(&finished(fetch(&f, 0)).await.unwrap());
+        }
     }
 }

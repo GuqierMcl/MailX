@@ -6,13 +6,17 @@
 //! into Trash or expunges them, and then turns each message into a `deleted`
 //! tombstone. A deletion that cannot be done gives the message back.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
-use super::{Storage, search_index};
+use super::{
+    Storage,
+    bodies::{BlobStore, StoredBlob},
+    search_index,
+};
 use crate::error::{AppError, ErrorCode};
 
 /// The most messages one request may delete.
@@ -34,6 +38,7 @@ pub(crate) struct ScheduledDeletion {
 /// A due deletion as the write-back worker needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PendingDeletion {
+    pub(crate) batch_id: String,
     pub(crate) message_id: String,
     pub(crate) folder_id: String,
     pub(crate) folder_remote_name: String,
@@ -123,7 +128,270 @@ fn adjust_unread(
     Ok(())
 }
 
+pub(super) const REBUILD_SELECTIONS: &str =
+    "SELECT d.message_id,d.folder_id,m.sync_link_state<>'linked'
+    FROM message_deletions d CROSS JOIN messages m ON m.id=d.message_id
+    JOIN accounts a ON a.id=d.account_id AND a.mailbox_source_id=d.mailbox_source_id
+    WHERE d.selected_id IS NULL AND m.is_read=0 AND m.remote_state='present'
+      AND m.account_id=d.account_id AND m.mailbox_source_id=d.mailbox_source_id
+      AND m.folder_id=d.folder_id AND m.uid=d.uid AND m.uid_validity=d.uid_validity
+      AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
+      AND m.id NOT IN (SELECT message_id FROM message_moves)";
+
+/// A salvaged deletion without its proof is indistinguishable from an ordinary
+/// deletion. Give every selection back before the rebuilt database goes live,
+/// including claimed work. Never replay a partially completed Trash copy.
+pub(super) fn give_back_after_rebuild(tx: &Transaction<'_>, partial: bool) -> Result<(), AppError> {
+    let mut owned = HashMap::new();
+    let mut accounts = tx.prepare(
+        "SELECT id FROM accounts a WHERE ?1
+         OR EXISTS (SELECT 1 FROM message_deletions WHERE account_id=a.id)",
+    )?;
+    let mut folders = tx.prepare(
+        "SELECT id,synced_at FROM folders WHERE account_id=?1 AND (origin='local' OR ?2)
+         AND (?3 OR id IN (SELECT folder_id FROM message_deletions WHERE account_id=?1))",
+    )?;
+    for account in accounts.query_map([partial], |r| r.get::<_, String>(0))? {
+        let account = account?;
+        let capabilities = Storage::account_backend_in(tx, &account)?.capabilities;
+        let mut rows = folders.query(params![
+            account,
+            !capabilities.supports_server_delete,
+            partial
+        ])?;
+        while let Some(row) = rows.next()? {
+            owned.insert(row.get::<_, String>(0)?, row.get::<_, String>(1)?);
+        }
+    }
+
+    // Only the selected position took a primary count. The cascade releases
+    // sibling labels through release_deletion_label exactly once.
+    let mut selected = tx.prepare(REBUILD_SELECTIONS)?;
+    let mut rows = selected.query([])?;
+    while let Some(row) = rows.next()? {
+        if !owned.contains_key(&row.get::<_, String>(1)?) {
+            adjust_unread(tx, &row.get::<_, String>(0)?, 1, row.get(2)?)?;
+        }
+    }
+    tx.execute("DELETE FROM message_deletions", [])?;
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM message_deletions)
+             OR EXISTS(SELECT 1 FROM saved_copy_deletions)
+             OR EXISTS(SELECT 1 FROM unverified_deletions)",
+        [],
+        |r| r.get(0),
+    )? {
+        return Err(AppError::new(ErrorCode::StorageCorrupt));
+    }
+    // A local delivery may already have excluded pending deletions from both
+    // totals. Recount affected local/POP3 folders, or all if rows were lost.
+    // Remote mirrors may have only a partial window and must wait for sync.
+    for (folder, synced_at) in owned {
+        super::sequenced::recount_folder(tx, &folder, &synced_at)?;
+    }
+    Ok(())
+}
+
+// The guard is owned by the deletion. A missing source, file or copy must
+// not turn the LEFT JOIN into an apparently unguarded operation.
+pub(super) const SAVED_PROOF: &str = "SELECT g.sha256,g.size,
+    a.revision=g.revision AND a.mailbox_source_id=d.mailbox_source_id
+    AND m.id=d.message_id AND m.account_id=d.account_id AND m.mailbox_source_id=d.mailbox_source_id
+    AND m.folder_id=d.folder_id AND m.uid=d.uid AND m.uid_validity=d.uid_validity AND m.remote_state='present'
+    AND src.selectable=1 AND src.account_id=d.account_id AND src.mailbox_source_id=d.mailbox_source_id
+    AND (src.origin='local' OR m.sync_link_state<>'linked' OR a.protocol_kind IN ('pop3','local')
+        OR EXISTS(SELECT 1 FROM folder_sync_cursors cur WHERE cur.folder_id=d.folder_id AND cur.uid_validity=d.uid_validity))
+    AND (d.permanent=1 OR EXISTS(SELECT 1 FROM folders t WHERE t.id=d.target_folder_id
+        AND t.account_id=d.account_id AND t.mailbox_source_id=d.mailbox_source_id AND t.selectable=1 AND t.role='trash'))
+    AND coalesce(v.position_version,0)=g.position_version AND coalesce(v.content_version,0)=g.content_version
+    AND m.body_state='ready' AND b.is_partial=0 AND b.raw_sha256=g.sha256 AND b.raw_size=g.size
+    AND m.id NOT IN (SELECT message_id FROM message_moves)
+    AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
+    AND m.id NOT IN (SELECT message_id FROM message_content_pending),
+    g.message_id NOT IN (SELECT message_id FROM unverified_deletions)
+    AND c.folder_id=g.target_id AND c.sync_link_state='local_only' AND c.body_retention='authoritative'
+    AND c.remote_state='present' AND c.body_state='ready' AND f.selectable=1 AND f.role='other' AND f.origin='local'
+    AND cb.raw_sha256=g.sha256 AND cb.raw_size=g.size AND cb.is_partial=0
+    AND c.id NOT IN (SELECT message_id FROM message_deletions)
+    AND c.id NOT IN (SELECT message_id FROM message_content_pending)
+    AND c.id NOT IN (SELECT message_id FROM message_move_resolutions)
+    FROM saved_copy_deletions g LEFT JOIN message_deletions d ON d.message_id=g.message_id
+    LEFT JOIN folders src ON src.id=d.folder_id
+    LEFT JOIN messages m ON m.id=g.message_id LEFT JOIN accounts a ON a.id=m.account_id
+    LEFT JOIN message_versions v ON v.message_id=m.id LEFT JOIN message_bodies b ON b.message_id=m.id
+    LEFT JOIN messages c ON c.id=g.copy_id LEFT JOIN folders f ON f.id=c.folder_id AND f.account_id=c.account_id
+    LEFT JOIN message_bodies cb ON cb.message_id=c.id WHERE g.message_id=?1
+    UNION ALL SELECT '',0,0,0 FROM unverified_deletions WHERE message_id=?1
+    AND NOT EXISTS(SELECT 1 FROM saved_copy_deletions WHERE message_id=?1)";
+
+pub(super) const BATCH_MEMBERS: &str = "SELECT d.message_id FROM message_deletions d
+    WHERE d.batch_id=?1 AND d.selected_id IS NULL";
+
+// Only inspect due batches, not a mailbox. A worker for one account must
+// check all still-pending sources, including local or other-account members.
+pub(super) const BATCH_FILES: &str = "SELECT g.sha256,g.size FROM message_deletions d
+    CROSS JOIN saved_copy_deletions g ON g.message_id=d.message_id
+    WHERE d.batch_id IN (SELECT batch_id FROM message_deletions WHERE account_id=?1
+        AND selected_id IS NULL AND (started=1 OR due_at<=?2))";
+
+pub(crate) struct PendingFiles {
+    store: BlobStore,
+    blobs: HashSet<(String, u32)>,
+}
+
+#[derive(Default)]
+pub(crate) struct VerifiedFiles(HashSet<(String, u32)>);
+
+impl PendingFiles {
+    // No application service or database lock is needed while hashing.
+    pub(crate) fn verify(self) -> Result<VerifiedFiles, AppError> {
+        let mut valid = VerifiedFiles::default();
+        for (sha256, size) in self.blobs {
+            let blob = StoredBlob {
+                sha256,
+                size: size.into(),
+            };
+            if self.store.verify_for_use(&blob)? {
+                valid.0.insert((blob.sha256, size));
+            }
+        }
+        Ok(valid)
+    }
+}
+
+fn proof_valid(
+    db: &rusqlite::Connection,
+    files: &BlobStore,
+    id: &str,
+    verified: Option<&VerifiedFiles>,
+) -> Result<bool, AppError> {
+    let proof = db
+        .prepare_cached(SAVED_PROOF)?
+        .query_row([id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, u32>(1)?,
+                r.get::<_, Option<bool>>(2)?.unwrap_or(false),
+                r.get::<_, Option<bool>>(3)?.unwrap_or(false),
+            ))
+        })
+        .optional()?;
+    let Some((sha256, size, source_valid, copy_valid)) = proof else {
+        return Ok(true);
+    };
+    // Unverified legacy rows have no source proof. A new batch losing a
+    // copy blocks dispatch, but does not invalidate an in-flight receipt
+    // for a source whose identity and version are still proven.
+    let Some(verified) = verified else {
+        return Ok(source_valid);
+    };
+    if !source_valid || !copy_valid || !verified.0.contains(&(sha256.clone(), size)) {
+        return Ok(false);
+    }
+    let blob = StoredBlob {
+        sha256,
+        size: size.into(),
+    };
+    Ok(files.require_live(&blob).is_ok())
+}
+
+fn invalid_saved_batches<'a>(
+    db: &rusqlite::Connection,
+    files: &BlobStore,
+    verified: &VerifiedFiles,
+    batches: impl Iterator<Item = &'a String>,
+) -> Result<HashSet<String>, AppError> {
+    let mut invalid = HashSet::new();
+    let mut members = db.prepare_cached(BATCH_MEMBERS)?;
+    for batch in batches.collect::<HashSet<_>>() {
+        let mut ids = members.query([batch])?;
+        while let Some(row) = ids.next()? {
+            if !proof_valid(db, files, &row.get::<_, String>(0)?, Some(verified))? {
+                invalid.insert(batch.clone());
+                break;
+            }
+        }
+    }
+    // Remember a failed preflight across independent account workers, even
+    // after the failing row itself has been released and its proof cascaded.
+    for batch in &invalid {
+        db.prepare_cached(
+            "INSERT OR IGNORE INTO unverified_deletions
+            SELECT message_id FROM message_deletions WHERE batch_id=?1 AND selected_id IS NULL",
+        )?
+        .execute([batch])?;
+    }
+    Ok(invalid)
+}
+
 impl Storage {
+    pub(crate) fn due_files(
+        &self,
+        account: &str,
+        now: DateTime<Utc>,
+    ) -> Result<PendingFiles, AppError> {
+        let blobs = self
+            .db
+            .prepare_cached(BATCH_FILES)?
+            .query_map(params![account, timestamp(now)], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(PendingFiles {
+            store: self.blobs.clone(),
+            blobs,
+        })
+    }
+
+    pub(crate) fn dispatch_files(&self, ids: &[String]) -> Result<Option<PendingFiles>, AppError> {
+        let mut blobs = HashSet::new();
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT sha256,size FROM saved_copy_deletions WHERE message_id=?1")?;
+        for id in ids {
+            if let Some(blob) = stmt
+                .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?
+            {
+                blobs.insert(blob);
+            }
+        }
+        Ok((!blobs.is_empty()).then(|| PendingFiles {
+            store: self.blobs.clone(),
+            blobs,
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deletion_current(&self, id: &str, batch: &str) -> Result<bool, AppError> {
+        let verified = self
+            .dispatch_files(&[id.to_owned()])?
+            .map(PendingFiles::verify)
+            .transpose()?
+            .unwrap_or_default();
+        self.deletion_authorized(id, batch, Some(&verified))
+    }
+
+    pub(crate) fn deletion_authorized(
+        &self,
+        id: &str,
+        batch: &str,
+        verified: Option<&VerifiedFiles>,
+    ) -> Result<bool, AppError> {
+        let owned: bool = self.db.prepare_cached("SELECT EXISTS(SELECT 1 FROM message_deletions d
+            JOIN messages m ON m.id=d.message_id AND m.account_id=d.account_id AND m.mailbox_source_id=d.mailbox_source_id
+            JOIN accounts a ON a.id=d.account_id AND a.mailbox_source_id=d.mailbox_source_id
+            JOIN folders f ON f.id=d.folder_id AND f.selectable=1
+            JOIN folder_sync_cursors c ON c.folder_id=f.id AND c.uid_validity=d.uid_validity
+            WHERE d.message_id=?1 AND d.batch_id=?2 AND d.started=1 AND d.selected_id IS NULL
+            AND m.folder_id=d.folder_id AND m.uid_validity=d.uid_validity AND m.uid=d.uid
+            AND (d.permanent=1 OR EXISTS(SELECT 1 FROM folders t WHERE t.id=d.target_folder_id
+                AND t.mailbox_source_id=d.mailbox_source_id AND t.account_id=d.account_id AND t.selectable=1 AND t.role='trash'))
+            AND m.sync_link_state='linked' AND m.remote_state='present'
+            AND m.id NOT IN (SELECT message_id FROM message_move_resolutions))")?.query_row(params![id,batch],|r|r.get(0))?;
+        Ok(owned && proof_valid(&self.db, &self.blobs, id, verified)?)
+    }
+
     /// Hides the messages and schedules their deletion for `due_at`.
     ///
     /// A message outside Trash goes to the account's Trash folder. One already
@@ -164,6 +432,25 @@ impl Storage {
         now: DateTime<Utc>,
         delay: Duration,
     ) -> Result<ScheduledDeletion, AppError> {
+        self.schedule_checked_deletion(
+            message_ids,
+            confirmed_permanent,
+            partial,
+            mark_read_on_trash,
+            (now, delay),
+            None,
+        )
+    }
+
+    pub(crate) fn schedule_checked_deletion(
+        &mut self,
+        message_ids: &[String],
+        confirmed_permanent: bool,
+        partial: bool,
+        mark_read_on_trash: bool,
+        (now, delay): (DateTime<Utc>, Duration),
+        copies: Option<super::local::SavedCopies<'_>>,
+    ) -> Result<ScheduledDeletion, AppError> {
         let mut seen: HashSet<&str> = HashSet::with_capacity(message_ids.len());
         let mut ids: Vec<&str> = Vec::with_capacity(message_ids.len());
         for id in message_ids {
@@ -176,12 +463,31 @@ impl Storage {
         }
         let backends = self.account_backend_map()?;
         let tx = self.db.transaction()?;
+        if let Some(copies) = &copies {
+            copies.check(&tx, &self.blobs, message_ids)?;
+        }
         let batch_id = Uuid::new_v4().to_string();
         let due_at = now + delay;
         let mut permanent_any = false;
         let mut account_ids: Vec<String> = Vec::new();
         let mut skipped_ids: Vec<String> = Vec::new();
+        // A batch may explicitly include both Trash and another label. Only
+        // the confirmed Trash selection is allowed to subsume both requests.
+        if confirmed_permanent && ids.len() > 1 {
+            let trash_ids = tx
+                .prepare_cached(
+                    "SELECT m.id FROM json_each(?1) j CROSS JOIN messages m ON m.id=j.value
+               JOIN folders f ON f.id=m.folder_id WHERE f.role='trash'",
+                )?
+                .query_map([super::encode(&ids)?], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<HashSet<_>>>()?;
+            ids.sort_by_key(|id| !trash_ids.contains(*id));
+        }
+        let mut hidden = HashSet::new();
         for id in ids {
+            if hidden.contains(id) {
+                continue;
+            }
             // Only a message the user can see can be deleted; one already
             // waiting for deletion is hidden and so reads as missing too.
             type CandidateRow = (String, String, String, String, String, String, u32, u32);
@@ -193,7 +499,7 @@ impl Storage {
                      JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                      JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                           AND f.mailbox_source_id = m.mailbox_source_id
-                     WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
+                     WHERE m.id = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                        AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
                 )?
@@ -285,6 +591,24 @@ impl Storage {
                     &timestamp(now),
                 )?;
             }
+            // Without a Trash target, expunging a non-Trash UID only removes
+            // that label. A real trash operation hides confirmed labels, except
+            // for a copy already in Trash. Never adopt a pending move.
+            let labels = if needs_server && (!permanent || role == "trash") {
+                tx.prepare_cached("SELECT l.sibling_id FROM message_object_links l
+                    JOIN folders f ON f.id=l.sibling_folder_id
+                    WHERE l.message_id=?1 AND (?2 OR f.role<>'trash')
+                      AND NOT EXISTS(SELECT 1 FROM message_moves v WHERE v.message_id=l.sibling_id)")?
+                    .query_map(params![id,permanent],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+            } else {
+                Vec::new()
+            };
+            if self.managed_mail_storage {
+                super::backup::movement::freeze(&tx, id, None)?;
+                for sibling in &labels {
+                    super::backup::movement::freeze(&tx, sibling, None)?;
+                }
+            }
             tx.prepare_cached(
                 "INSERT INTO message_deletions (
                     message_id, batch_id, account_id, mailbox_source_id, folder_id,
@@ -304,6 +628,16 @@ impl Storage {
                 timestamp(due_at),
                 timestamp(now),
             ])?;
+            for label in labels {
+                tx.prepare_cached("INSERT INTO message_deletions(message_id,batch_id,account_id,mailbox_source_id,folder_id,
+                       uid_validity,uid,target_folder_id,permanent,due_at,created_at,selected_id)
+                    SELECT m.id,d.batch_id,d.account_id,d.mailbox_source_id,m.folder_id,m.uid_validity,m.uid,
+                           d.target_folder_id,d.permanent,d.due_at,d.created_at,d.message_id
+                    FROM messages m JOIN message_deletions d ON d.message_id=?1 WHERE m.id=?2")?
+                    .execute(params![id,label])?;
+                adjust_unread(&tx, &label, -1, false)?;
+                hidden.insert(label);
+            }
             let local_counts = !needs_server;
             adjust_unread(&tx, id, -1, local_counts)?;
             if !account_ids.contains(&account_id) {
@@ -313,6 +647,12 @@ impl Storage {
         if account_ids.is_empty() {
             // Everything was skipped: nothing to schedule or undo.
             return Err(AppError::new(ErrorCode::NotFound));
+        }
+        if let Some(batch) = &copies {
+            batch.bind(&tx, &batch_id)?;
+        }
+        if copies.is_some_and(|batch| (batch.cancelled)()) {
+            return Err(AppError::new(ErrorCode::Conflict));
         }
         tx.commit()?;
         Ok(ScheduledDeletion {
@@ -349,7 +689,7 @@ impl Storage {
                  FROM message_deletions d
                  LEFT JOIN folders f ON f.id = d.folder_id
                  LEFT JOIN messages m ON m.id = d.message_id
-                 WHERE d.batch_id = ?1",
+                 WHERE d.batch_id = ?1 AND d.selected_id IS NULL",
             )?;
             statement
                 .query_map([batch_id], |row| {
@@ -390,6 +730,16 @@ impl Storage {
         Ok((account_ids, restored_ids))
     }
 
+    #[cfg(test)]
+    pub(crate) fn claim_due_deletions(
+        &mut self,
+        account_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(Vec<PendingDeletion>, u32), AppError> {
+        let verified = self.due_files(account_id, now)?.verify()?;
+        self.claim_due_deletions_verified(account_id, now, &verified)
+    }
+
     /// Claims the account's deletions that are due, so undo can no longer race
     /// the server. Rows the worker claimed before (a failed earlier round) come
     /// back too. Rows whose folder, Trash or server generation changed since
@@ -399,10 +749,11 @@ impl Storage {
     /// returned so the write-back layer can give them back without touching the
     /// folder while recording `ImapDeletionGivenBack::CopyUnconfirmed` with the
     /// server's advertised capabilities.
-    pub(crate) fn claim_due_deletions(
+    pub(crate) fn claim_due_deletions_verified(
         &mut self,
         account_id: &str,
         now: DateTime<Utc>,
+        verified: &VerifiedFiles,
     ) -> Result<(Vec<PendingDeletion>, u32), AppError> {
         // A backend that never writes deletions back to a server has no
         // cursor to validate; its source and target folders are the whole
@@ -435,15 +786,18 @@ impl Storage {
             u32,
             u8,
             bool,
+            String,
         );
         let rows: Vec<Row> = {
             let mut statement = tx.prepare(&format!(
                 "SELECT d.message_id, d.folder_id, f.remote_name, d.uid_validity, d.uid, d.permanent,
                         t.remote_name, d.attempts, d.trash_copy,
                         (a.mailbox_source_id = d.mailbox_source_id AND f.selectable = 1
-                         AND {generation_check}
+                         AND m.folder_id=d.folder_id AND m.uid=d.uid AND m.uid_validity=d.uid_validity
+                         AND m.account_id=d.account_id AND m.mailbox_source_id=d.mailbox_source_id AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
+                         AND m.remote_state='present' AND {generation_check}
                          AND d.attempts < {MAX_DELETION_ATTEMPTS}
-                         AND (d.permanent = 1 OR (t.id IS NOT NULL AND t.selectable = 1))) AS usable
+                         AND (d.permanent = 1 OR (t.id IS NOT NULL AND t.selectable = 1 AND t.role='trash'))) AS usable, d.batch_id
                  FROM message_deletions d
                  JOIN accounts a ON a.id = d.account_id
                  LEFT JOIN folders f_any ON f_any.id = d.folder_id
@@ -453,7 +807,7 @@ impl Storage {
                  LEFT JOIN folders t ON t.id = d.target_folder_id AND t.account_id = d.account_id
                       AND t.mailbox_source_id = d.mailbox_source_id
                  LEFT JOIN messages m ON m.id = d.message_id
-                 WHERE d.account_id = ?1 AND (d.started = 1 OR d.due_at <= ?2)
+                 WHERE d.account_id = ?1 AND d.selected_id IS NULL AND (d.started = 1 OR d.due_at <= ?2)
                    {remote_filter}
                  ORDER BY d.due_at, d.folder_id, d.uid",
             ))?;
@@ -470,10 +824,13 @@ impl Storage {
                         row.get(7)?,
                         row.get(8)?,
                         row.get::<_, Option<bool>>(9)?.unwrap_or(false),
+                        row.get(10)?,
                     ))
                 })?
                 .collect::<Result<_, _>>()?
         };
+        let invalid =
+            invalid_saved_batches(&tx, &self.blobs, verified, rows.iter().map(|r| &r.10))?;
         let mut due = Vec::with_capacity(rows.len());
         let mut abandoned = 0;
         for (
@@ -487,9 +844,12 @@ impl Storage {
             attempts,
             trash_copy,
             usable,
+            batch_id,
         ) in rows
         {
-            let (true, Some(folder_remote_name)) = (usable, folder_name) else {
+            let (true, Some(folder_remote_name)) =
+                (usable && !invalid.contains(&batch_id), folder_name)
+            else {
                 adjust_unread(&tx, &message_id, 1, !supports_server_delete)?;
                 tx.prepare_cached("DELETE FROM message_deletions WHERE message_id = ?1")?
                     .execute([&message_id])?;
@@ -499,6 +859,7 @@ impl Storage {
             tx.prepare_cached("UPDATE message_deletions SET started = 1 WHERE message_id = ?1")?
                 .execute([&message_id])?;
             due.push(PendingDeletion {
+                batch_id,
                 message_id,
                 folder_id,
                 folder_remote_name,
@@ -513,6 +874,16 @@ impl Storage {
         Ok((due, abandoned))
     }
 
+    #[cfg(test)]
+    pub(crate) fn execute_local_deletions(
+        &mut self,
+        account_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<LocalDeletionReport, AppError> {
+        let verified = self.due_files(account_id, now)?.verify()?;
+        self.execute_local_deletions_verified(account_id, now, &verified)
+    }
+
     /// Executes due deletions for an account that never writes them back to a
     /// server. Everything happens in one transaction: moving to Trash keeps
     /// the message row and local id and allocates a fresh target UID, while an
@@ -524,10 +895,11 @@ impl Storage {
     /// detaches the row from the server and records `deleted_locally_at` on
     /// the ledger, so a `keepForever` account never fetches it back into Inbox;
     /// emptying Trash still never deletes the server's copy on its own.
-    pub(crate) fn execute_local_deletions(
+    pub(crate) fn execute_local_deletions_verified(
         &mut self,
         account_id: &str,
         now: DateTime<Utc>,
+        verified: &VerifiedFiles,
     ) -> Result<LocalDeletionReport, AppError> {
         let backend = self.account_backend(account_id)?.backend;
         let pop3 = backend == crate::accounts::backend::MailBackend::Pop3;
@@ -550,6 +922,7 @@ impl Storage {
             Option<bool>,
             bool,
             Option<String>,
+            String,
         );
         let local_filter = if supports_server_delete {
             "AND (COALESCE(f_any.origin, 'remote') = 'local'
@@ -563,7 +936,7 @@ impl Storage {
                         f.role, m.remote_state, m.is_read,
                         (a.mailbox_source_id = d.mailbox_source_id AND f.id IS NOT NULL
                          AND (d.permanent = 1 OR t.id IS NOT NULL)) AS usable,
-                        m.body_state
+                        m.body_state,d.batch_id
                  FROM message_deletions d
                  JOIN accounts a ON a.id = d.account_id
                  LEFT JOIN folders f_any ON f_any.id = d.folder_id
@@ -573,7 +946,7 @@ impl Storage {
                       AND t.mailbox_source_id = d.mailbox_source_id AND t.selectable = 1
                       {target_origin_guard}
                  LEFT JOIN messages m ON m.id = d.message_id
-                 WHERE d.account_id = ?1 AND (d.started = 1 OR d.due_at <= ?2)
+                 WHERE d.account_id = ?1 AND d.selected_id IS NULL AND (d.started = 1 OR d.due_at <= ?2)
                    {local_filter}
                  ORDER BY d.due_at, d.folder_id, d.uid"
             ))?;
@@ -589,10 +962,12 @@ impl Storage {
                         row.get(6)?,
                         row.get::<_, Option<bool>>(7)?.unwrap_or(false),
                         row.get(8)?,
+                        row.get(9)?,
                     ))
                 })?
                 .collect::<Result<_, _>>()?
         };
+        let invalid = invalid_saved_batches(&tx, &self.blobs, verified, rows.iter().map(|r| &r.9))?;
         let mut report = LocalDeletionReport::default();
         for (
             message_id,
@@ -604,9 +979,10 @@ impl Storage {
             is_read,
             usable,
             body_state,
+            batch_id,
         ) in rows
         {
-            if !usable {
+            if !usable || invalid.contains(&batch_id) {
                 adjust_unread(&tx, &message_id, 1, true)?;
                 tx.execute(
                     "DELETE FROM message_deletions WHERE message_id = ?1",
@@ -663,7 +1039,7 @@ impl Storage {
                 )?;
                 tx.execute(
                     "UPDATE messages SET remote_state = 'deleted', updated_at = ?2
-                     WHERE id = ?1 AND remote_state = 'present'",
+                     WHERE id = ?1 AND remote_state = 'present' AND id NOT IN (SELECT message_id FROM message_move_resolutions)",
                     params![message_id, stamp],
                 )?;
                 if pop3 {
@@ -771,7 +1147,7 @@ impl Storage {
         account_id: &str,
     ) -> Result<Option<DateTime<Utc>>, AppError> {
         let next: Option<String> = self.db.query_row(
-            "SELECT MIN(due_at) FROM message_deletions WHERE account_id = ?1 AND started = 0",
+            "SELECT MIN(due_at) FROM message_deletions WHERE account_id = ?1 AND selected_id IS NULL AND started = 0",
             [account_id],
             |row| row.get(0),
         )?;
@@ -785,74 +1161,45 @@ impl Storage {
         let tx = self.db.transaction()?;
         let stamp = timestamp(Utc::now());
         for id in message_ids {
-            let meta: Option<(String, String, Option<String>, Option<String>)> = tx
-                .prepare_cached(
-                    "SELECT m.account_id, m.mailbox_source_id, m.message_id_header, f.role
-                     FROM messages m
-                     LEFT JOIN folders f ON f.id = m.folder_id
-                     WHERE m.id = ?1",
-                )?
-                .query_row([id], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                })
-                .optional()?;
-            tx.prepare_cached(
-                "UPDATE messages SET remote_state = 'deleted', updated_at = ?2
-                 WHERE id = ?1 AND remote_state = 'present'",
-            )?
-            .execute(params![id, stamp])?;
-            search_index::refresh_message(&tx, id)?;
-            tx.prepare_cached("DELETE FROM flag_changes WHERE message_id = ?1")?
-                .execute([id])?;
-            tx.prepare_cached("DELETE FROM message_deletions WHERE message_id = ?1")?
-                .execute([id])?;
-
-            if let Some((account_id, source_id, Some(header), source_role)) = meta
-                && !header.is_empty()
-                && super::folders::account_uses_overlapping_label_folders(&tx, &account_id)?
-            {
-                let permanent_from_trash = source_role.as_deref() == Some("trash");
-                let siblings: Vec<(String, bool)> = {
-                    let query = if permanent_from_trash {
-                        "SELECT m.id, EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-                         FROM messages m
-                         WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                           AND m.message_id_header = ?3 AND m.id <> ?4
-                           AND m.remote_state = 'present'"
-                    } else {
-                        "SELECT m.id, EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-                         FROM messages m
-                         LEFT JOIN folders f ON f.id = m.folder_id
-                         WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                           AND m.message_id_header = ?3 AND m.id <> ?4
-                           AND m.remote_state = 'present'
-                           AND COALESCE(f.role, '') <> 'trash'"
-                    };
-                    let mut stmt = tx.prepare_cached(query)?;
-                    stmt.query_map(params![account_id, source_id, header, id], |row| {
-                        Ok((row.get(0)?, row.get(1)?))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?
-                };
-                for (sibling_id, already_deleting) in siblings {
-                    if !already_deleting {
-                        adjust_unread(&tx, &sibling_id, -1, false)?;
-                    }
+            // Only release this exact selection. Cascading the holds restores
+            // their counts before we recheck membership in the same transaction.
+            let labels = tx
+                .prepare_cached("SELECT message_id FROM message_deletions WHERE selected_id=?1")?
+                .query_map([id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if tx.prepare_cached("DELETE FROM message_deletions WHERE message_id=?1 AND selected_id IS NULL
+                AND EXISTS(SELECT 1 FROM messages m WHERE m.id=?1 AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
+                    AND m.folder_id=message_deletions.folder_id AND m.uid=message_deletions.uid
+                    AND m.uid_validity=message_deletions.uid_validity AND m.mailbox_source_id=message_deletions.mailbox_source_id)")?.execute([id])?==0 {continue;}
+            let mut confirmed = vec![id.clone()];
+            if !labels.is_empty() {
+                confirmed.extend(
                     tx.prepare_cached(
-                        "UPDATE messages SET remote_state = 'deleted', updated_at = ?2
-                         WHERE id = ?1 AND remote_state = 'present'",
+                        "SELECT sibling_id FROM message_object_links
+                    WHERE message_id=?1 AND sibling_id IN (SELECT value FROM json_each(?2))",
                     )?
-                    .execute(params![sibling_id, stamp])?;
-                    search_index::refresh_message(&tx, &sibling_id)?;
-                    tx.prepare_cached("DELETE FROM flag_changes WHERE message_id = ?1")?
-                        .execute([&sibling_id])?;
-                    tx.prepare_cached("DELETE FROM message_deletions WHERE message_id = ?1")?
-                        .execute([&sibling_id])?;
-                }
+                    .query_map(params![id, super::encode(&labels)?], |r| {
+                        r.get::<_, String>(0)
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?,
+                );
             }
-            super::snoozes::clear_orphaned_for_message(&tx, id)?;
-            super::set_aside::clear_orphaned_for_message(&tx, id)?;
-            super::reply_watches::clear_orphaned_for_message(&tx, id)?;
+            for member in confirmed {
+                if &member != id {
+                    adjust_unread(&tx, &member, -1, false)?;
+                }
+                tx.prepare_cached(
+                    "UPDATE messages SET remote_state='deleted',updated_at=?2
+                    WHERE id=?1 AND remote_state='present' AND id NOT IN (SELECT message_id FROM message_move_resolutions)",
+                )?
+                .execute(params![member, stamp])?;
+                search_index::refresh_message(&tx, &member)?;
+                tx.prepare_cached("DELETE FROM flag_changes WHERE message_id=?1")?
+                    .execute([&member])?;
+                super::snoozes::clear_orphaned_for_message(&tx, &member)?;
+                super::set_aside::clear_orphaned_for_message(&tx, &member)?;
+                super::reply_watches::clear_orphaned_for_message(&tx, &member)?;
+            }
         }
         tx.commit()?;
         Ok(())

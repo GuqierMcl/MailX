@@ -272,7 +272,15 @@ pub(super) fn delete_draft_and_dead_sends(
         "DELETE FROM outbox WHERE draft_id = ?1 AND state IN ('failed', 'canceled')",
         [draft_id],
     )?;
+    let source: Option<String> = tx
+        .prepare_cached("SELECT source_email_id FROM drafts WHERE id=?1")?
+        .query_row([draft_id], |r| r.get(0))
+        .optional()?
+        .flatten();
     let deleted = tx.execute("DELETE FROM drafts WHERE id = ?1", [draft_id])? == 1;
+    if deleted && let Some(message) = source {
+        super::moves::recovery::draft_removed(tx, &message, &retired_at)?;
+    }
     if deleted {
         super::bodies::retire_blob_hashes(
             tx,
@@ -384,7 +392,7 @@ pub(crate) fn reconcile_sent_copies(
            AND (?7 IS NULL OR ?7 = m.mailbox_source_id)
            AND (?8 IS NULL OR ?8 = f.remote_name)
            AND (?9 IS NULL OR ?9 = m.uid_validity)
-           AND m.remote_state = 'present'
+           AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
            AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
          LIMIT 1",
     )?;
@@ -403,9 +411,9 @@ pub(crate) fn reconcile_sent_copies(
            AND (?9 IS NULL OR ?9 = f.remote_name)
            AND (?10 IS NULL OR ?10 = m.uid_validity)
            AND (f.id = ?7 OR (?7 IS NULL AND ?6 = 'notNeeded' AND f.role = 'sent'))
-           AND m.remote_state = 'present'
+           AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
            AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-         LIMIT 1",
+         LIMIT 2",
     )?;
     // Probe 3: Indexed partial `(account_id, original_message_id)` lookup for provider-rewritten IDs.
     let mut probe_orig_id = tx.prepare_cached(
@@ -425,37 +433,40 @@ pub(crate) fn reconcile_sent_copies(
            AND (?11 IS NULL OR ?11 = f.remote_name)
            AND (?12 IS NULL OR ?12 = m.uid_validity)
            AND (f.id = ?9 OR (?9 IS NULL AND ?8 = 'notNeeded' AND f.role = 'sent'))
-           AND m.remote_state = 'present'
+           AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
            AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
            AND NOT EXISTS (SELECT 1 FROM outbox direct WHERE direct.account_id = m.account_id
                AND direct.message_id IN (m.message_id_header, '<' || m.message_id_header || '>'))
-         LIMIT 1",
+         LIMIT 2",
     )?;
 
-    type MatchedOutboxEntry = (PendingOutbox, String, String, Option<(String, String)>);
-    let mut matched_entries: Vec<MatchedOutboxEntry> = Vec::new();
+    let mut matched_entries = Vec::new();
     for row in pending_rows {
         let mut found: Option<(String, String)> = None;
-        let mut rewritten_extra: Option<(String, String)> = None;
+        let mut ambiguous_native = false;
         // Standard Message-ID match first (matches original precedence).
         if !row.trimmed_msg_id.is_empty() {
-            found = probe_msg_id
-                .query_row(
-                    params![
-                        account_id,
-                        row.trimmed_msg_id,
-                        account_source_id,
-                        folder_id,
-                        row.copy_source_id,
-                        row.copy_status,
-                        row.copy_folder_id,
-                        server_saves_sent,
-                        row.copy_remote_name,
-                        row.copy_target_uid_validity,
-                    ],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                )
-                .optional()?;
+            let mut native = probe_msg_id.query_map(
+                params![
+                    account_id,
+                    row.trimmed_msg_id,
+                    account_source_id,
+                    folder_id,
+                    row.copy_source_id,
+                    row.copy_status,
+                    row.copy_folder_id,
+                    server_saves_sent,
+                    row.copy_remote_name,
+                    row.copy_target_uid_validity,
+                ],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )?;
+            found = native.next().transpose()?;
+            if native.next().transpose()?.is_some() {
+                // Only an exact APPENDUID may disambiguate native deliveries.
+                found = None;
+                ambiguous_native = true;
+            }
         }
         if found.is_none()
             && row.copy_status == "written"
@@ -479,98 +490,81 @@ pub(crate) fn reconcile_sent_copies(
                 )
                 .optional()?;
         }
-        if !row.trimmed_msg_id.is_empty()
+        if found.is_none() && ambiguous_native {
+            continue;
+        }
+        if found.is_none()
+            && !row.trimmed_msg_id.is_empty()
             && let Some(ref from_lower) = row.from_lower
         {
-            let needs_orig_probe = match &found {
-                None => true,
-                // If an exact Message-ID copy matched, still check whether a
-                // provider-rewritten copy also exists so tags/watches carry over.
-                Some((_, hdr)) => hdr == &row.trimmed_msg_id,
-            };
-            if needs_orig_probe {
-                let orig = probe_orig_id
-                    .query_row(
-                        params![
-                            account_id,
-                            row.trimmed_msg_id,
-                            account_source_id,
-                            policy,
-                            from_lower,
-                            folder_id,
-                            row.copy_source_id,
-                            row.copy_status,
-                            row.copy_folder_id,
-                            server_saves_sent,
-                            row.copy_remote_name,
-                            row.copy_target_uid_validity,
-                        ],
-                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                    )
-                    .optional()?;
-                if found.is_none() {
-                    found = orig;
-                } else {
-                    rewritten_extra = orig;
-                }
+            // A provider alias is fallback evidence only. Carrying a watch
+            // to both a native delivery and an alias would notify twice.
+            let mut aliases = probe_orig_id.query_map(
+                params![
+                    account_id,
+                    row.trimmed_msg_id,
+                    account_source_id,
+                    policy,
+                    from_lower,
+                    folder_id,
+                    row.copy_source_id,
+                    row.copy_status,
+                    row.copy_folder_id,
+                    server_saves_sent,
+                    row.copy_remote_name,
+                    row.copy_target_uid_validity,
+                ],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )?;
+            found = aliases.next().transpose()?;
+            if aliases.next().transpose()?.is_some() {
+                continue;
             }
         }
         if let Some((msg_id, msg_hdr)) = found {
-            matched_entries.push((row, msg_id, msg_hdr, rewritten_extra));
+            let native = !ambiguous_native && msg_hdr == row.trimmed_msg_id;
+            matched_entries.push((row, msg_id, native));
         }
     }
     drop(probe_uid);
     drop(probe_msg_id);
     drop(probe_orig_id);
 
-    for (row, matched_msg_id, matched_msg_hdr, rewritten_extra) in &matched_entries {
-        let old_key = if !row.trimmed_msg_id.is_empty() {
-            format!("m:{}", row.trimmed_msg_id)
-        } else {
-            format!("o:{}", row.id)
-        };
-        let mut target_keys: Vec<String> = Vec::new();
-        let primary_key = if !matched_msg_hdr.is_empty() {
-            format!("m:{matched_msg_hdr}")
-        } else {
-            format!("i:{matched_msg_id}")
-        };
-        if primary_key != old_key {
-            target_keys.push(primary_key);
+    let mut reconciled = 0;
+    for (row, matched_msg_id, native) in &matched_entries {
+        let old_key = format!("o:{}", row.id);
+        let new_key = super::organization::key(tx, matched_msg_id)?;
+        if !super::organization::adopt_sent(
+            tx,
+            account_id,
+            &row.id,
+            &row.trimmed_msg_id,
+            native.then_some(new_key.as_str()),
+        )? {
+            // The local snapshot is still the only safe home for its bindings.
+            continue;
         }
-        if let Some((extra_id, extra_hdr)) = rewritten_extra {
-            let extra_key = if !extra_hdr.is_empty() {
-                format!("m:{extra_hdr}")
-            } else {
-                format!("i:{extra_id}")
-            };
-            if extra_key != old_key && !target_keys.contains(&extra_key) {
-                target_keys.push(extra_key);
-            }
-        }
-        let mut any_carried_watch = false;
-        for new_key in &target_keys {
-            tx.prepare_cached(
-                "INSERT OR IGNORE INTO message_tags (account_id, mailbox_source_id, archive_key, tag_id, created_at)
-                 SELECT account_id, mailbox_source_id, ?4, tag_id, created_at
-                 FROM message_tags
-                 WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
+        tx.prepare_cached(
+            "INSERT OR IGNORE INTO message_tags (account_id, mailbox_source_id, archive_key, tag_id, created_at)
+             SELECT account_id, mailbox_source_id, ?4, tag_id, created_at
+             FROM message_tags
+             WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3
+                AND NOT EXISTS(SELECT 1 FROM organization_decisions d WHERE d.account_id=?1 AND d.mailbox_source_id=?2
+                    AND d.archive_key=?4 AND d.item='tag:'||message_tags.tag_id AND d.removed=1)",
+        )?
+        .execute(params![account_id, account_source_id, old_key, new_key])?;
+        let carried_watch = tx
+            .prepare_cached(
+                "INSERT OR IGNORE INTO message_reply_watches
+                    (account_id, mailbox_source_id, archive_key, watched_at, due_at, overdue_at, notified_at, reminder_dismissed)
+                 SELECT account_id, mailbox_source_id, ?4, watched_at, due_at, overdue_at, notified_at, reminder_dismissed
+                 FROM message_reply_watches
+                 WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3
+                   AND NOT EXISTS(SELECT 1 FROM organization_decisions d WHERE d.account_id=?1 AND d.mailbox_source_id=?2
+                    AND d.archive_key=?4 AND d.item='watch')",
             )?
             .execute(params![account_id, account_source_id, old_key, new_key])?;
-            let carried_watch = tx
-                .prepare_cached(
-                    "INSERT OR IGNORE INTO message_reply_watches
-                        (account_id, mailbox_source_id, archive_key, watched_at, due_at, overdue_at, notified_at, reminder_dismissed)
-                     SELECT account_id, mailbox_source_id, ?4, watched_at, due_at, overdue_at, notified_at, reminder_dismissed
-                     FROM message_reply_watches
-                     WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
-                )?
-                .execute(params![account_id, account_source_id, old_key, new_key])?;
-            if carried_watch > 0 {
-                any_carried_watch = true;
-            }
-        }
-        if any_carried_watch {
+        if carried_watch > 0 {
             tx.prepare_cached(
                 "DELETE FROM message_reply_watches
                  WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
@@ -597,8 +591,9 @@ pub(crate) fn reconcile_sent_copies(
         )?
         .execute(params![row.id, now])?;
         super::search_index::remove_local(tx, &row.id)?;
+        reconciled += 1;
     }
-    Ok(matched_entries.len())
+    Ok(reconciled)
 }
 
 impl Storage {
@@ -1747,12 +1742,6 @@ impl Storage {
                 ErrorCode::Conflict
             }));
         }
-        super::reply_watches::clear_orphaned_for_outbox(
-            &tx,
-            &item.account_id,
-            &item.message_id,
-            &item.id,
-        )?;
         tx.commit()?;
         Ok(item)
     }
@@ -1879,6 +1868,19 @@ impl Storage {
                 superseded_by = ?3, updated_at = ?4 WHERE id = ?1",
             params![id, mutation_id, new_id, stamp_now],
         )?;
+        // A resend is the same frozen message. Move only its exact tags,
+        // notification history and explicit choices to its successor.
+        for table in [
+            "message_tags",
+            "message_reply_watches",
+            "organization_decisions",
+        ] {
+            tx.prepare_cached(&format!("UPDATE OR IGNORE {table} SET archive_key='o:'||?3
+                WHERE account_id=?1 AND mailbox_source_id=(SELECT mailbox_source_id FROM accounts WHERE id=?1)
+                  AND archive_key='o:'||?2"))?
+                .execute(params![old.account_id, id, new_id])?;
+        }
+        super::organization::adopt_sent(&tx, &old.account_id, new_id, &old.message_id, None)?;
         let item = item_in(&tx, new_id)?;
         tx.commit()?;
         Ok(Changed::plain(item, None))
@@ -1925,6 +1927,7 @@ fn accept_in(
     if rows == 0 {
         return Ok(None);
     }
+    super::organization::adopt_sent(tx, &before.account_id, id, &before.message_id, None)?;
     reconcile_sent_copies(tx, &before.account_id, None, &stamp_now)?;
     if let Ok((conv_id, in_reply_to, references_header)) = tx.query_row(
         "SELECT conversation_id, in_reply_to, references_header FROM outbox WHERE id = ?1",

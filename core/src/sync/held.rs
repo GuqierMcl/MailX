@@ -62,7 +62,10 @@ pub(super) async fn resume(
         return None;
     }
     let ready = tokio::time::timeout(ANSWER_TIMEOUT, held.session.resume()).await;
-    matches!(ready, Ok(Ok(()))).then_some(held.session)
+    ready.ok()?.ok()?;
+    // A failed identity extension probe disables it only for the current round.
+    held.session.identity_disabled = false;
+    Some(held.session)
 }
 
 /// Runs `wait` with the connection kept open, but no mailbox, for as long as
@@ -222,8 +225,12 @@ mod tests {
             let _ = peer.line().await;
         })
         .await;
-        let mut held = Some(HeldSession::new(session, Some(proxy(1080))));
-        assert!(resume(&mut held, Some(&proxy(1080))).await.is_some());
+        let mut connection = HeldSession::new(session, Some(proxy(1080)));
+        connection.session.identity_disabled = true;
+        let mut held = Some(connection);
+        let resumed = resume(&mut held, Some(&proxy(1080))).await.unwrap();
+        assert!(!resumed.identity_disabled);
+        drop(resumed);
 
         // A connection that died without notice costs a few seconds at most.
         let (session, _server) = scripted_session(UNSELECT, |mut peer| async move {

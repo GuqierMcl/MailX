@@ -775,7 +775,7 @@ impl Storage {
                   u AS MATERIALIZED (SELECT DISTINCT m.to_addresses AS to_list, m.cc_addresses AS cc_list
                                        FROM folders f
                                        CROSS JOIN messages m INDEXED BY messages_by_folder ON m.folder_id = f.id
-                                      WHERE f.role = 'sent' AND m.remote_state = 'present'{u_acct}),
+                                      WHERE f.role = 'sent' AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions){u_acct}),
                   t AS (SELECT to_list AS list FROM u UNION SELECT cc_list FROM u)
              SELECT lower(p.address) FROM p WHERE p.address <> '' AND ({})
              UNION

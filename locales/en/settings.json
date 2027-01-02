@@ -1,4 +1,5 @@
 {
+  "mailStorageNav": "Mail storage and backup",
   "exports": {
     "viewFailed": "Could not display attachment export settings.",
     "selectedFiles": "Export selected ({{total}})",

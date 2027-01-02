@@ -581,7 +581,12 @@ impl Storage {
             Some(&message.message_id),
             now,
         )?;
+        let registered =
+            super::backup::increment::receive(&tx, folder_id, PROXY_GENERATION.get(), &uids)?;
         tx.commit()?;
+        if registered {
+            self.backup_notify.notify_one();
+        }
         self.thread_stored(folder_id, PROXY_GENERATION.get(), &uids);
         Ok(uids)
     }
@@ -598,7 +603,18 @@ impl Storage {
     ) -> Result<(), AppError> {
         let tx = self.db.transaction()?;
         Self::write_ledger_row(&tx, account_id, source_id, &store, None, now)?;
+        tx.execute(
+            "INSERT INTO pop3_skipped_deliveries(ledger_id,account_id,mailbox_source_id)
+             SELECT id,account_id,mailbox_source_id FROM pop3_uidl_state
+             WHERE account_id=?1 AND mailbox_source_id=?2 AND uidl=?3 AND state='body_skipped'
+               AND message_id IS NULL ON CONFLICT DO NOTHING",
+            params![account_id, source_id, store.uidl],
+        )?;
+        let registered = super::backup::increment::skip(&tx, account_id, source_id, &store.uidl)?;
         tx.commit()?;
+        if registered {
+            self.backup_notify.notify_one();
+        }
         Ok(())
     }
 

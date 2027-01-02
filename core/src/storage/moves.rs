@@ -25,6 +25,16 @@ use crate::accounts::backend::MailBackend;
 use crate::error::{AppError, ErrorCode};
 use crate::mail::PROXY_GENERATION;
 
+pub(super) mod batches;
+pub(crate) mod checks;
+pub(crate) mod journal;
+pub(crate) mod recovery;
+mod retention;
+pub(crate) mod settlement;
+pub(super) mod transfer;
+pub(crate) use retention::FolderMoveChanges;
+pub(super) use retention::protect_folders;
+
 /// The most messages one request may move, as for deletions.
 pub(crate) const MAX_MOVE_BATCH: usize = 500;
 
@@ -73,6 +83,7 @@ pub(crate) struct ScheduledMove {
 /// A due move as the write-back worker needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PendingMove {
+    pub(crate) progress: journal::Progress,
     pub(crate) message_id: String,
     pub(crate) folder_id: String,
     pub(crate) folder_remote_name: String,
@@ -85,14 +96,6 @@ pub(crate) struct PendingMove {
     pub(crate) target_uid_next: Option<u32>,
     pub(crate) message_id_header: Option<String>,
     pub(crate) attempts: u32,
-}
-
-/// A message the server put at `uid` in the target generation `uid_validity`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MoveLanding {
-    pub(crate) message_id: String,
-    pub(crate) uid_validity: u32,
-    pub(crate) uid: u32,
 }
 
 fn timestamp(at: DateTime<Utc>) -> String {
@@ -131,8 +134,33 @@ fn shift_unread(
     Ok(())
 }
 
+enum MoveExit {
+    Confirmed,
+    Returned,
+    Cancelled,
+}
+
+// The exit code lives only within this transaction. The delete trigger counts
+// the transition once, including when a non-worker path removes the queue row.
+fn exit_execution(
+    tx: &Transaction<'_>,
+    message_id: &str,
+    outcome: MoveExit,
+) -> Result<(), AppError> {
+    let step = match outcome {
+        MoveExit::Confirmed => "confirmed",
+        MoveExit::Returned => "returned",
+        MoveExit::Cancelled => "cancelled",
+    };
+    tx.prepare_cached("UPDATE message_moves SET step = ?2 WHERE message_id = ?1")?
+        .execute(params![message_id, step])?;
+    tx.prepare_cached("DELETE FROM message_moves WHERE message_id = ?1")?
+        .execute([message_id])?;
+    Ok(())
+}
+
 /// Removes a move row and shows the message in its source folder again.
-fn give_back(tx: &Transaction<'_>, message_id: &str) -> Result<bool, AppError> {
+fn give_back(tx: &Transaction<'_>, message_id: &str, outcome: MoveExit) -> Result<bool, AppError> {
     let row: Option<(String, String)> = tx
         .prepare_cached(
             "SELECT folder_id, target_folder_id FROM message_moves WHERE message_id = ?1",
@@ -143,8 +171,7 @@ fn give_back(tx: &Transaction<'_>, message_id: &str) -> Result<bool, AppError> {
         return Ok(false);
     };
     shift_unread(tx, message_id, &target, &source)?;
-    tx.prepare_cached("DELETE FROM message_moves WHERE message_id = ?1")?
-        .execute([message_id])?;
+    exit_execution(tx, message_id, outcome)?;
     Ok(true)
 }
 
@@ -232,8 +259,7 @@ pub(super) fn clear_archive(tx: &Transaction<'_>, message_id: &str) -> Result<()
     tx.prepare_cached(
         "DELETE FROM message_archives WHERE (account_id, mailbox_source_id, archive_key) IN (
            SELECT m.account_id, m.mailbox_source_id,
-                  CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header
-                       ELSE 'i:' || m.id END
+                  (SELECT archive_key FROM organization_keys WHERE message_id=m.id)
            FROM messages m WHERE m.id = ?1)",
     )?
     .execute([message_id])?;
@@ -293,9 +319,91 @@ fn restore_into_pop3_inbox(
         on_server,
         stamp
     ])?;
+    super::backup::increment::receive(tx, target_folder_id, PROXY_GENERATION.get(), &[uid])?;
     // Back in the inbox, so it must show there and not as archived or snoozed.
     clear_archive(tx, message_id)?;
     Ok(!on_server)
+}
+
+struct QueuedMove {
+    source_ok: bool,
+    target_ok: bool,
+    pending: PendingMove,
+}
+
+fn read_moves(
+    tx: &Transaction<'_>,
+    account_id: &str,
+    filter: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<QueuedMove>, AppError> {
+    let sql = format!(
+        "SELECT v.message_id, v.folder_id, f.remote_name, v.uid_validity, v.uid,
+                        v.target_folder_id, t.remote_name,
+                        v.target_uid_validity, v.target_uid_next, m.message_id_header, v.attempts,
+                        (a.mailbox_source_id = v.mailbox_source_id AND f.selectable = 1
+                         AND c.uid_validity = v.uid_validity AND m.remote_state='present' AND m.sync_link_state='linked'
+                         AND m.mailbox_source_id = v.mailbox_source_id
+                         AND m.folder_id = v.folder_id AND m.uid_validity = v.uid_validity
+                         AND m.uid = v.uid AND coalesce((SELECT position_version FROM message_versions WHERE message_id=m.id),0) = v.position_version AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)) AS usable,
+                        v.batch_id, v.mailbox_source_id, a.revision, v.position_version, v.attempt_id,
+                        v.step, v.receipt_uid, v.receipt_remote_id, v.receipt_change_key, (t.selectable = 1 AND t.mailbox_source_id = v.mailbox_source_id)
+                 FROM message_moves v
+                 JOIN accounts a ON a.id = v.account_id
+                 JOIN messages m ON m.id = v.message_id
+                 LEFT JOIN folders f ON f.id = v.folder_id
+                 LEFT JOIN folder_sync_cursors c ON c.folder_id = v.folder_id
+                 LEFT JOIN folders t ON t.id = v.target_folder_id
+                 {filter}",
+    );
+    let mut statement = tx.prepare_cached(&sql)?;
+    let rows = statement
+        .query_map(args, |row| {
+            let step: String = row.get(17)?;
+            let source_ok = row.get::<_, Option<bool>>(11)?.unwrap_or(false);
+            Ok((
+                source_ok,
+                row.get::<_, Option<bool>>(21)?.unwrap_or(false),
+                step,
+                PendingMove {
+                    message_id: row.get(0)?,
+                    folder_id: row.get(1)?,
+                    folder_remote_name: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    uid_validity: row.get(3)?,
+                    uid: row.get(4)?,
+                    target_folder_id: row.get(5)?,
+                    target_remote_name: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                    target_uid_validity: row.get(7)?,
+                    target_uid_next: row.get(8)?,
+                    message_id_header: row.get(9)?,
+                    attempts: row.get(10)?,
+                    progress: journal::Progress {
+                        batch_id: row.get(12)?,
+                        account_id: account_id.to_owned(),
+                        source_id: row.get(13)?,
+                        revision: row.get(14)?,
+                        position: row.get(15)?,
+                        attempt: row.get(16)?,
+                        step: journal::Step::Unsent,
+                        receipt_uid: row.get(18)?,
+                        remote_id: row.get(19)?,
+                        change_key: row.get(20)?,
+                    },
+                },
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    rows.into_iter()
+        .map(|(source_ok, target_ok, step, mut pending)| {
+            pending.progress.step = journal::Step::parse(&step)?;
+            Ok(QueuedMove {
+                source_ok,
+                target_ok,
+                pending,
+            })
+        })
+        .collect()
 }
 
 impl Storage {
@@ -341,7 +449,7 @@ impl Storage {
                         f.origin
                  FROM folders f JOIN accounts a ON a.id = f.account_id
                       AND a.mailbox_source_id = f.mailbox_source_id
-                 WHERE f.id = ?1",
+                 WHERE f.id = ?1 AND f.move_retention=0",
                 [target_folder_id],
                 |row| {
                     Ok((
@@ -414,7 +522,7 @@ impl Storage {
                      JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                      JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                           AND f.mailbox_source_id = m.mailbox_source_id
-                     WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
+                     WHERE m.id = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                        AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
                 )?
@@ -508,8 +616,9 @@ impl Storage {
             tx.prepare_cached(
                 "INSERT INTO message_moves (
                     message_id, batch_id, account_id, mailbox_source_id, folder_id,
-                    uid_validity, uid, target_folder_id, due_at, created_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    uid_validity, uid, target_folder_id, due_at, created_at, position_version
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                           coalesce((SELECT position_version FROM message_versions WHERE message_id=?1),0))",
             )?
             .execute(params![
                 id,
@@ -524,13 +633,18 @@ impl Storage {
                 stamp,
             ])?;
             shift_unread(&tx, id, &folder_id, target_folder_id)?;
-            if target_role == "inbox" {
-                clear_archive(&tx, id)?;
-            }
+            // The target is provisional. Only landing can discard inbox organization.
             scheduled += 1;
         }
         if scheduled == 0 {
             return Err(AppError::new(ErrorCode::NotFound));
+        }
+        if !local_target && !pop3_restore {
+            tx.execute(
+                "INSERT INTO message_move_batches(batch_id, account_id, mailbox_source_id, total, executing, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+                params![batch_id, account_id, source_id, scheduled, stamp],
+            )?;
         }
         // A local move is already done: both folders' counts come from the
         // rows they now hold.
@@ -538,6 +652,9 @@ impl Storage {
             super::sequenced::recount_folder(&tx, folder_id, &stamp)?;
         }
         tx.commit()?;
+        if pop3_restore || local_target {
+            self.backup_notify.notify_one();
+        }
         Ok(ScheduledMove {
             batch_id,
             due_at: if local_target || pop3_restore {
@@ -591,7 +708,7 @@ impl Storage {
         }
         let mut restored_ids = Vec::with_capacity(rows.len());
         for (message_id, _, _) in rows {
-            give_back(&tx, &message_id)?;
+            give_back(&tx, &message_id, MoveExit::Cancelled)?;
             restored_ids.push(message_id);
         }
         tx.commit()?;
@@ -600,109 +717,50 @@ impl Storage {
 
     /// Claims the account's moves that are due, so undo can no longer race
     /// the server. Rows claimed in an earlier, failed round come back too.
-    /// Rows whose folders, server or generation changed since they were
-    /// scheduled can no longer be carried out and are given back; their count
-    /// is returned alongside.
+    /// Only unsent moves with a usable source can be returned directly.
+    /// A changed generation or an unknown outcome requires verification.
     pub(crate) fn claim_due_moves(
         &mut self,
         account_id: &str,
         now: DateTime<Utc>,
-    ) -> Result<(Vec<PendingMove>, u32), AppError> {
+    ) -> Result<(Vec<PendingMove>, u32, u32), AppError> {
         let tx = self.db.transaction()?;
-        type Row = (
-            String,
-            String,
-            Option<String>,
-            u32,
-            u32,
-            String,
-            Option<String>,
-            Option<u32>,
-            Option<u32>,
-            Option<String>,
-            u32,
-            bool,
-        );
-        let rows: Vec<Row> = {
-            let mut statement = tx.prepare(
-                "SELECT v.message_id, v.folder_id, f.remote_name, v.uid_validity, v.uid,
-                        v.target_folder_id, t.remote_name,
-                        v.target_uid_validity, v.target_uid_next, m.message_id_header, v.attempts,
-                        (a.mailbox_source_id = v.mailbox_source_id AND f.selectable = 1
-                         AND c.uid_validity = v.uid_validity AND t.selectable = 1
-                         AND t.mailbox_source_id = v.mailbox_source_id
-                         AND m.folder_id = v.folder_id AND m.uid_validity = v.uid_validity
-                         AND m.uid = v.uid) AS usable
-                 FROM message_moves v
-                 JOIN accounts a ON a.id = v.account_id
-                 JOIN messages m ON m.id = v.message_id
-                 LEFT JOIN folders f ON f.id = v.folder_id
-                 LEFT JOIN folder_sync_cursors c ON c.folder_id = v.folder_id
-                 LEFT JOIN folders t ON t.id = v.target_folder_id
-                 WHERE v.account_id = ?1 AND (v.started = 1 OR v.due_at <= ?2)
+        let rows = read_moves(
+            &tx,
+            account_id,
+            "WHERE v.account_id = ?1 AND (v.started = 1 OR v.due_at <= ?2)
                  ORDER BY v.due_at, v.folder_id, v.uid",
-            )?;
-            statement
-                .query_map(params![account_id, timestamp(now)], |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                        row.get(7)?,
-                        row.get(8)?,
-                        row.get(9)?,
-                        row.get(10)?,
-                        row.get::<_, Option<bool>>(11)?.unwrap_or(false),
-                    ))
-                })?
-                .collect::<Result<_, _>>()?
-        };
+            params![account_id, timestamp(now)],
+        )?;
         let mut due = Vec::with_capacity(rows.len());
         let mut abandoned = 0;
-        for (
-            message_id,
-            folder_id,
-            folder_name,
-            uid_validity,
-            uid,
-            target_folder_id,
-            target_name,
-            target_uid_validity,
-            target_uid_next,
-            message_id_header,
-            attempts,
-            usable,
-        ) in rows
+        let mut unresolved = 0;
+        for QueuedMove {
+            source_ok,
+            target_ok,
+            pending,
+        } in rows
         {
-            let (true, Some(folder_remote_name), Some(target_remote_name)) =
-                (usable, folder_name, target_name)
-            else {
-                give_back(&tx, &message_id)?;
+            if !source_ok || !target_ok {
+                if !source_ok || pending.progress.step != journal::Step::Unsent {
+                    if !journal::handoff(&tx, &pending, "position_changed", false, false)? {
+                        return Err(AppError::new(ErrorCode::Conflict));
+                    }
+                    unresolved += 1;
+                    continue;
+                }
+                give_back(&tx, &pending.message_id, MoveExit::Returned)?;
                 abandoned += 1;
                 continue;
-            };
-            tx.prepare_cached("UPDATE message_moves SET started = 1 WHERE message_id = ?1")?
-                .execute([&message_id])?;
-            due.push(PendingMove {
-                message_id,
-                folder_id,
-                folder_remote_name,
-                uid_validity,
-                uid,
-                target_folder_id,
-                target_remote_name,
-                target_uid_validity,
-                target_uid_next,
-                message_id_header,
-                attempts,
-            });
+            }
+            tx.prepare_cached(
+                "UPDATE message_moves SET started = 1 WHERE message_id = ?1 AND started=0",
+            )?
+            .execute([&pending.message_id])?;
+            due.push(pending);
         }
         tx.commit()?;
-        Ok((due, abandoned))
+        Ok((due, abandoned, unresolved))
     }
 
     /// When the account's next not-yet-started move falls due, if any.
@@ -717,165 +775,17 @@ impl Storage {
         )?;
         next.as_deref().map(parse_timestamp).transpose()
     }
-
-    /// Records the target generation and next UID read before the first
-    /// server attempt. Rows that already have them keep theirs: a retry must
-    /// look from where the first attempt started.
-    pub(crate) fn note_move_target(
-        &mut self,
-        message_ids: &[String],
-        uid_validity: u32,
-        uid_next: Option<u32>,
-    ) -> Result<(), AppError> {
-        if message_ids.is_empty() {
-            return Ok(());
-        }
-        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
-            let tx = db.transaction()?;
-            for id in message_ids {
-                tx.prepare_cached(
-                    "UPDATE message_moves SET target_uid_validity = ?2, target_uid_next = ?3
-                     WHERE message_id = ?1 AND target_uid_validity IS NULL",
-                )?
-                .execute(params![
-                    id,
-                    uid_validity,
-                    uid_next.filter(|next| *next > 0)
-                ])?;
-            }
-            tx.commit()?;
-            Ok(())
-        })
-    }
-
-    /// Records what the server did. Each landing rewrites the message row to
-    /// its new folder and UID under the same local id; a copy the header sync
-    /// already stored at that place is replaced. A landing in a generation the
-    /// target's cursor does not hold, and every message in `lost` (moved, but
-    /// its new UID is unknown), becomes a `deleted` tombstone instead: the
-    /// header sync then brings the moved copy in as a new message.
-    pub(crate) fn finish_moves(
-        &mut self,
-        landed: &[MoveLanding],
-        lost: &[String],
-    ) -> Result<(), AppError> {
-        let tx = self.db.transaction()?;
-        let stamp = timestamp(Utc::now());
-        let mut tombstones: Vec<&str> = lost.iter().map(String::as_str).collect();
-        for landing in landed {
-            let target: Option<(String, String, Option<u32>)> = tx
-                .prepare_cached(
-                    "SELECT v.target_folder_id, t.role, c.uid_validity FROM message_moves v
-                     JOIN folders t ON t.id = v.target_folder_id
-                     LEFT JOIN folder_sync_cursors c ON c.folder_id = v.target_folder_id
-                     WHERE v.message_id = ?1",
-                )?
-                .query_row([&landing.message_id], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })
-                .optional()?;
-            let Some((target_folder, role, cursor_validity)) = target else {
-                continue;
-            };
-            if cursor_validity != Some(landing.uid_validity) {
-                tombstones.push(&landing.message_id);
-                continue;
-            }
-            // The header sync may have stored the moved copy before this
-            // write; this row carries the caches, so it takes that place.
-            tx.prepare_cached(
-                "DELETE FROM messages WHERE folder_id = ?1 AND uid_validity = ?2 AND uid = ?3 AND id <> ?4",
-            )?
-            .execute(params![
-                target_folder,
-                landing.uid_validity,
-                landing.uid,
-                landing.message_id
-            ])?;
-            tx.prepare_cached(
-                "UPDATE messages SET folder_id = ?2, uid_validity = ?3, uid = ?4,
-                        remote_state = 'present', updated_at = ?5
-                 WHERE id = ?1",
-            )?
-            .execute(params![
-                landing.message_id,
-                target_folder,
-                landing.uid_validity,
-                landing.uid,
-                stamp
-            ])?;
-            if role == "inbox" {
-                clear_archive(&tx, &landing.message_id)?;
-            }
-            tx.prepare_cached("DELETE FROM message_moves WHERE message_id = ?1")?
-                .execute([&landing.message_id])?;
-            if role != "inbox" {
-                super::snoozes::clear_orphaned_for_message(&tx, &landing.message_id)?;
-                super::set_aside::clear_orphaned_for_message(&tx, &landing.message_id)?;
-            }
-            if matches!(role.as_str(), "trash" | "junk" | "drafts") {
-                super::reply_watches::clear_orphaned_for_message(&tx, &landing.message_id)?;
-            }
-            search_index::refresh_message(&tx, &landing.message_id)?;
-        }
-        for id in tombstones {
-            if tx
-                .prepare_cached("DELETE FROM message_moves WHERE message_id = ?1")?
-                .execute([id])?
-                == 0
-            {
-                continue;
-            }
-            tx.prepare_cached(
-                "UPDATE messages SET remote_state = 'deleted', updated_at = ?2
-                 WHERE id = ?1 AND remote_state = 'present'",
-            )?
-            .execute(params![id, stamp])?;
-            search_index::refresh_message(&tx, id)?;
-            tx.prepare_cached("DELETE FROM flag_changes WHERE message_id = ?1")?
-                .execute([id])?;
-            super::snoozes::clear_orphaned_for_message(&tx, id)?;
-            super::set_aside::clear_orphaned_for_message(&tx, id)?;
-            super::reply_watches::clear_orphaned_for_message(&tx, id)?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// Notes a refused try. Rows refused too often are given back; the
-    /// number given back is returned.
-    pub(crate) fn move_attempt_failed(&mut self, message_ids: &[String]) -> Result<u32, AppError> {
-        let tx = self.db.transaction()?;
-        let mut given_back = 0;
-        for id in message_ids {
-            let attempts: Option<u32> = tx
-                .prepare_cached(
-                    "UPDATE message_moves SET attempts = attempts + 1
-                     WHERE message_id = ?1 RETURNING attempts",
-                )?
-                .query_row([id], |row| row.get(0))
-                .optional()?;
-            if attempts.is_some_and(|attempts| attempts >= MAX_MOVE_ATTEMPTS) && give_back(&tx, id)?
-            {
-                given_back += 1;
-            }
-        }
-        tx.commit()?;
-        Ok(given_back)
-    }
-
-    /// Gives moves back at once, for work the server cannot do at all.
-    pub(crate) fn abandon_moves(&mut self, message_ids: &[String]) -> Result<u32, AppError> {
-        let tx = self.db.transaction()?;
-        let mut given_back = 0;
-        for id in message_ids {
-            if give_back(&tx, id)? {
-                given_back += 1;
-            }
-        }
-        tx.commit()?;
-        Ok(given_back)
-    }
+}
+#[cfg(test)]
+pub(crate) fn isolate_for_test(tx: &Transaction<'_>, batch_id: &str, id: &str) {
+    tx.execute("INSERT INTO message_move_batches(batch_id,account_id,mailbox_source_id,total,executing,updated_at)
+                SELECT ?1,account_id,mailbox_source_id,1,1,'t' FROM messages WHERE id=?2",params![batch_id,id]).unwrap();
+    tx.execute("INSERT INTO folders(id,account_id,mailbox_source_id,remote_name,name,role,selectable,attributes,unread_count,total_count,synced_at)
+                SELECT 'dest',account_id,mailbox_source_id,'dest','dest','other',1,'[]',0,0,'t' FROM messages WHERE id=?1",[id]).unwrap();
+    tx.execute("INSERT INTO message_moves(message_id,batch_id,account_id,mailbox_source_id,folder_id,uid_validity,uid,target_folder_id,due_at,created_at,position_version)
+                SELECT id,?1,account_id,mailbox_source_id,folder_id,uid_validity,uid,'dest','t','t',coalesce((SELECT position_version FROM message_versions WHERE message_id=?2),0) FROM messages WHERE id=?2",params![batch_id,id]).unwrap();
+    tx.execute("INSERT INTO message_move_resolutions(message_id,batch_id,account_id,mailbox_source_id,folder_id,uid_validity,uid,target_folder_id,step,position_version,state,reason,updated_at)
+                SELECT message_id,batch_id,account_id,mailbox_source_id,folder_id,uid_validity,uid,target_folder_id,step,position_version,'unresolved','unknown','t' FROM message_moves WHERE message_id=?1",[id]).unwrap();
 }
 
 #[cfg(test)]

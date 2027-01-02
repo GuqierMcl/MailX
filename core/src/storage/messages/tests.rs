@@ -1,5 +1,6 @@
 mod categories;
 mod contacts;
+mod identity;
 mod identity_suggestions;
 mod overlapping_labels;
 mod sent_identity;
@@ -101,6 +102,8 @@ fn record(uid: u32) -> MessageRecord {
         uid,
         message_id_header: Some(format!("message-{uid}@example.test")),
         original_message_id: None,
+        provider_identity: None,
+        server_received_at: false,
         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
         in_reply_to: None,
         references_header: None,
@@ -1721,19 +1724,17 @@ fn confirming_a_change_removes_it_unless_the_user_changed_their_mind_meanwhile()
     put(&mut f, &[record(1)]);
     let id = message_id(&f, 1);
     f.service.set_message_flag(&id, Flag::Seen, true).unwrap();
+    let first = f.service.pending_flag_changes(&f.account.id, 10).unwrap();
     // The write of "seen = true" is in flight; the user marks it unread again.
     f.service.set_message_flag(&id, Flag::Seen, false).unwrap();
-    assert!(!f.service.finish_flag_change(&id, Flag::Seen, true).unwrap());
+    assert_eq!(f.service.finish_flag_changes(&first).unwrap(), 0);
     assert_eq!(
         count(&f.db, "flag_changes"),
         1,
         "the newer wish must stay queued"
     );
-    assert!(
-        f.service
-            .finish_flag_change(&id, Flag::Seen, false)
-            .unwrap()
-    );
+    let second = f.service.pending_flag_changes(&f.account.id, 10).unwrap();
+    assert_eq!(f.service.finish_flag_changes(&second).unwrap(), 1);
     assert_eq!(count(&f.db, "flag_changes"), 0);
     assert!(!f.service.get_email(&id).unwrap().summary.pending_changes);
 }
@@ -1747,10 +1748,9 @@ fn an_unflaggable_folder_keeps_stars_on_this_device_only() {
         .set_message_flag(&one, Flag::Flagged, true)
         .unwrap();
     f.service.set_message_flag(&two, Flag::Seen, true).unwrap();
+    let pending = f.service.pending_flag_changes(&f.account.id, 10).unwrap();
     assert_eq!(
-        f.service
-            .mark_folder_unflaggable(&f.target.folder_id)
-            .unwrap(),
+        f.service.mark_folder_unflaggable(&pending).unwrap(),
         1,
         "only the star moves to local-only"
     );
@@ -1847,7 +1847,7 @@ fn pending_changes_carry_everything_needed_to_address_the_message() {
         (id.as_str(), 7, 10, "INBOX")
     );
     assert!(change.wanted && change.flag == Flag::Seen && change.attempts == 0);
-    f.service.retry_flag_change(&id, Flag::Seen).unwrap();
+    f.service.retry_flag_changes(&waiting).unwrap();
     assert_eq!(
         f.service.pending_flag_changes(&f.account.id, 10).unwrap()[0].attempts,
         1
@@ -2057,9 +2057,8 @@ fn a_sync_round_does_not_bounce_the_number_back_while_the_change_is_waiting() {
         .unwrap();
     assert_eq!(total, 9);
     // Once the change is confirmed, the next round takes the server's own number.
-    f.service
-        .finish_flag_change(&one, Flag::Seen, true)
-        .unwrap();
+    let pending = f.service.pending_flag_changes(&f.account.id, 10).unwrap();
+    f.service.finish_flag_changes(&pending).unwrap();
     server_counts(&mut f, 1);
     assert_eq!(folder_counts(&f).0, 1);
     server_counts(&mut f, 5);
@@ -2165,6 +2164,8 @@ fn sent_copy(message_id: &str, uid: u32) -> MessageRecord {
     MessageRecord {
         message_id_header: Some(message_id.into()),
         original_message_id: None,
+        provider_identity: None,
+        server_received_at: false,
         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
         ..record(uid)
     }
@@ -3036,4 +3037,82 @@ fn list_unsubscribe_persists_from_headers_backfills_from_bodies_and_degrades_saf
     let d4 = f.service.get_email(&id_for_uid(4)).unwrap();
     assert_eq!(d4.summary.subject, "Subject 4");
     assert_eq!(d4.unsubscribe, None);
+}
+
+#[test]
+fn old_flag_callbacks_cannot_consume_a_new_identical_intent() {
+    for flag in [Flag::Seen, Flag::Flagged, Flag::Answered, Flag::Forwarded] {
+        let mut f = setup();
+        put(&mut f, &[record(1)]);
+        let id = message_id(&f, 1);
+        f.service.set_message_flag(&id, flag, true).unwrap();
+        let first = f.service.pending_flag_changes(&f.account.id, 10).unwrap();
+        assert_eq!(first.len(), 1);
+        for wanted in [false, true] {
+            f.service.set_message_flag(&id, flag, wanted).unwrap();
+        }
+        f.service.retry_flag_changes(&first).unwrap();
+        let current = f.service.pending_flag_changes(&f.account.id, 10).unwrap();
+        assert_eq!(current[0].attempts, 0);
+        assert_eq!(f.service.finish_flag_changes(&first).unwrap(), 0);
+        assert_eq!(f.service.mark_flag_changes_local(&first).unwrap(), 0);
+        assert_eq!(f.service.finish_flag_changes(&current).unwrap(), 1);
+        f.service.set_message_flag(&id, flag, false).unwrap();
+        f.service.set_message_flag(&id, flag, true).unwrap();
+        assert_eq!(f.service.finish_flag_changes(&current).unwrap(), 0);
+    }
+}
+
+#[test]
+fn queued_flags_survive_header_replay_and_rebinding_invalidates_old_callbacks() {
+    let mut f = setup();
+    put(&mut f, &[record(1)]);
+    let id = message_id(&f, 1);
+    for flag in [Flag::Seen, Flag::Flagged, Flag::Answered, Flag::Forwarded] {
+        f.service.set_message_flag(&id, flag, true).unwrap();
+    }
+    let before = f.service.body_identity(&id).unwrap();
+    let first = f.service.pending_flag_changes(&f.account.id, 10).unwrap();
+    assert_eq!(first.len(), 4);
+    put(&mut f, &[record(1)]);
+    server_flags(&mut f, 1, &[]);
+    let intact: bool = f.db.query_row("SELECT is_read AND is_flagged AND is_replied AND is_forwarded FROM messages WHERE id=?1", [&id], |r|r.get(0)).unwrap();
+    assert!(intact);
+    assert!(f.service.body_current(&before).unwrap());
+    for uid in [2, 1] {
+        f.db.execute("UPDATE messages SET uid=?1 WHERE id=?2", params![uid, id])
+            .unwrap();
+    }
+    assert!(!f.service.body_current(&before).unwrap());
+    assert_eq!(f.service.finish_flag_changes(&first).unwrap(), 0);
+    assert_eq!(f.service.mark_folder_unflaggable(&first).unwrap(), 0);
+    let latest = f.service.pending_flag_changes(&f.account.id, 10).unwrap();
+    assert!(
+        latest
+            .iter()
+            .all(|c| c.position_version == before.position_version + 2)
+    );
+    assert_eq!(f.service.finish_flag_changes(&latest).unwrap(), 4);
+}
+
+#[test]
+fn claimed_flag_keeps_its_version_and_new_intents_advance_after_restart() {
+    let mut f = setup();
+    put(&mut f, &[record(1)]);
+    let id = message_id(&f, 1);
+    f.service.set_message_flag(&id, Flag::Seen, true).unwrap();
+    let first = f.service.pending_flag_changes(&f.account.id, 10).unwrap();
+    assert!(first[0].operation_version > 0);
+    drop(f.service);
+    f.service = AccountService::open(f.directory.path(), f.secrets.clone()).unwrap();
+    assert_eq!(
+        f.service.pending_flag_changes(&f.account.id, 10).unwrap(),
+        first
+    );
+    assert_eq!(f.service.finish_flag_changes(&first).unwrap(), 1);
+    f.service.set_message_flag(&id, Flag::Seen, false).unwrap();
+    f.service.set_message_flag(&id, Flag::Seen, true).unwrap();
+    let last = f.service.pending_flag_changes(&f.account.id, 10).unwrap();
+    assert!(last[0].operation_version > first[0].operation_version);
+    assert_eq!(f.service.finish_flag_changes(&first).unwrap(), 0);
 }

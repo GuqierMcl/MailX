@@ -9,7 +9,9 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { isGraphAccount } from '@/features/accounts/account-status'
 import { folderLabel } from './mailbox'
+import { moveHistoryKey } from './move-history'
 import type { BatchSettle } from './use-delete-email'
+import { useCancelStaleTargets, type CaptureTargets } from './use-mail-targets'
 import { SELECTION_LIMIT } from './use-list-selection'
 
 /** What a move picks from: one server message or several of the same account. */
@@ -212,7 +214,7 @@ function restoreSnapshotsIfCurrent(queryClient: QueryClient, snapshots: readonly
  * messages show in the target at once either way. `onLeft` runs for each moved
  * message so the reader can let go of one that left the current view.
  */
-export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (email: { id: string }) => void) {
+export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (email: { id: string }) => void, capture?: CaptureTargets) {
   const queryClient = useQueryClient()
   const recentKey = instanceStorageKey(RECENT_KEY)
   const [request, setRequest] = useState<MoveRequest | null>(null)
@@ -227,19 +229,20 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
   }, [queryClient])
 
-  useEffect(() => client.onMoves(({ givenBack }) => {
+  useEffect(() => client.onMoves(({ accountId }) => {
     refresh()
-    if (givenBack > 0) toast.error(t('mail:moveGivenBack', { count: givenBack }))
-  }), [client, refresh])
+    void queryClient.invalidateQueries({ queryKey: moveHistoryKey(accountId) })
+  }), [client, refresh, queryClient])
 
   const undo = useCallback(async (batchId: string) => {
     try {
       await client.undoMove(batchId)
+      void queryClient.invalidateQueries({ queryKey: ['move-history'] })
       refresh()
     } catch (error) {
       toast.error(t('mail:undoMoveFailed'), { description: errorText(error) })
     }
-  }, [client, refresh])
+  }, [client, refresh, queryClient])
 
   /** Moves `items` to `target` now, without asking. */
   const moveTo = useCallback(async (items: MoveItem[], target: Folder, settle?: BatchSettle) => {
@@ -256,6 +259,7 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
     const snapshots = optimisticallyRemoveMovedFromLists(queryClient, idSet, target)
     try {
       const moved = await client.moveEmails(ids, target.id, items.length > 1)
+      if (moved.undoable) void queryClient.invalidateQueries({ queryKey: moveHistoryKey(target.accountId) })
       const skipped = new Set(moved.skippedIds)
       const done = ids.filter((id) => !skipped.has(id))
       const failed = [...moved.skippedIds, ...local, ...left]
@@ -333,6 +337,7 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
       const ids = group.map((item) => item.id)
       try {
         const moved = await client.moveEmails(ids, target.id, partial)
+        if (moved.undoable) void queryClient.invalidateQueries({ queryKey: moveHistoryKey(target.accountId) })
         const skipped = new Set(moved.skippedIds)
         const groupDone = ids.filter((id) => !skipped.has(id))
         done.push(...groupDone)
@@ -373,20 +378,23 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
         : { description })
     }
     settle?.({ done, failed })
-  }, [client, recentKey, refresh, undo])
+  }, [client, queryClient, recentKey, refresh, undo])
 
   /** Opens the folder picker for `items`; `settle` hears how it ended (cancel counts as nothing done). */
   const choose = useCallback((items: MoveItem[], settle?: BatchSettle) => {
     setRequest({ items, settle })
   }, [])
 
+  const onCancel = () => {
+    request?.settle?.({ done: [], failed: request.items.map((item) => item.id) })
+    setRequest(null)
+  }
+  const current = useCancelStaleTargets(request, (r) => r.items.map((item) => item.id), capture, onCancel)
   const picker = {
     request,
-    onCancel: () => {
-      request?.settle?.({ done: [], failed: request.items.map((item) => item.id) })
-      setRequest(null)
-    },
+    onCancel,
     onPick: (target: Folder) => {
+      if (!current()) return
       const pending = request
       setRequest(null)
       if (pending) void moveTo(pending.items, target, pending.settle)

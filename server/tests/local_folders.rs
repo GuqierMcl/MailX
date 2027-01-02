@@ -769,6 +769,14 @@ mod exports {
         named_source(h, s, "invoice.txt").await
     }
     async fn named_source(h: &Harness, s: &Session, name: &str) -> Value {
+        attachment_source(h, s, name, "ZGF0YQ==").await
+    }
+    async fn attachment_source(
+        h: &Harness,
+        s: &Session,
+        name: &str,
+        base64_payload: &str,
+    ) -> Value {
         let id = create_local_folder(h, s, &format!("Invoices-{}", Uuid::new_v4())).await;
         let data=b"From: sender@example.test\r\nSubject: Export\r\nMessage-ID: <export@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=mix\r\n\r\n--mix\r\nContent-Type: text/plain\r\n\r\nhello\r\n--mix\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=invoice.txt\r\nContent-Transfer-Encoding: base64\r\n\r\nZGF0YQ==\r\n--mix--\r\n";
         let message = std::str::from_utf8(data)
@@ -777,6 +785,7 @@ mod exports {
                 "<export@example.test>",
                 &format!("<{}@example.test>", Uuid::new_v4()),
             )
+            .replace("ZGF0YQ==", base64_payload)
             .replace("filename=invoice.txt", &format!("filename=\"{name}\""));
         let response = h
             .send(multipart_request(
@@ -828,6 +837,84 @@ mod exports {
         .await
         .unwrap()
     }
+    #[tokio::test]
+    async fn attachment_export_rebuilds_stale_pdf_alongside_read_and_download() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let root = test_support::instance_dir();
+        let h = Harness::with_exports(Some(root.path()));
+        let s = h.register_owner().await;
+        let destination = folder(&h, &s, "Contracts").await;
+        call(
+            &h,
+            &s,
+            Method::PATCH,
+            "settings",
+            Some(json!({"revision":0,"enabled":true,"folder":destination,"independent":false})),
+        )
+        .await;
+        let pdf = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n";
+        let mut req = attachment_source(&h, &s, "contract.pdf", &STANDARD.encode(pdf)).await;
+        req["folders"] = json!([destination]);
+        let email = req["emailId"].as_str().unwrap();
+        let part = req["attachmentIds"][0].as_str().unwrap();
+        let path = std::fs::read_dir(h.data.path().join("mail"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "sqlite3"))
+            .unwrap();
+        let db = rusqlite::Connection::open(path).unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE message_bodies SET sanitizer_version=10 WHERE message_id=?1",
+                [email]
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.execute(
+                "UPDATE message_parts SET size=416000,mime_type='text/plain' WHERE message_id=?1",
+                [email]
+            )
+            .unwrap(),
+            1
+        );
+        let message = format!("/api/v1/emails/{email}");
+        let download = format!("{message}/attachments/{part}/download");
+        let (reader, attachment, _) = tokio::join!(
+            h.send(request_json(Method::GET, &message, Some(&s), None)),
+            h.send(request_json(Method::GET, &download, Some(&s), None)),
+            call(&h, &s, Method::POST, "jobs", Some(req.clone()))
+        );
+        let info = body_json(reader).await;
+        assert_eq!(info["data"]["attachments"][0]["size"], pdf.len());
+        assert_eq!(attachment.status(), StatusCode::OK);
+        assert_eq!(body_bytes(attachment).await, pdf);
+        let result = wait(&h, &s, &req["requestId"]).await;
+        assert_eq!(result[0]["status"], "done", "{result}");
+        assert_eq!(
+            std::fs::read(root.path().join("Contracts/contract.pdf")).unwrap(),
+            pdf
+        );
+        assert_eq!(
+            h.send(request_json(Method::GET, &download, None, None))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(
+            !h.send(request_json(
+                Method::GET,
+                &format!("{message}/attachments/wrong/download"),
+                Some(&s),
+                None
+            ))
+            .await
+            .status()
+            .is_success()
+        );
+    }
+
     #[test]
     fn attachment_export_with_one_blocking_thread_and_browsed_folders() {
         let runtime = tokio::runtime::Builder::new_current_thread()

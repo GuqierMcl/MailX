@@ -60,6 +60,7 @@ pub(super) struct RemoteCountSnapshot {
 #[derive(Debug, Default)]
 pub(super) struct FolderMemory {
     statuses: HashMap<String, StatusSnapshot>,
+    identity_before: HashMap<String, (u32, i64)>,
     remote_counts: HashMap<String, RemoteCountSnapshot>,
     /// Non-INBOX folders whose `EXAMINE` completed with `NO`/`BAD` in the
     /// current `LIST` cycle. Skipped on routine rounds until the next `LIST`
@@ -418,6 +419,57 @@ pub(super) struct FolderRound {
     pub rule_effects: crate::storage::rules::IncomingRuleEffects,
 }
 
+async fn repair_identities(
+    shared: &std::sync::Arc<Shared>,
+    token: &WorkerToken,
+    session: &mut Session,
+    target: SyncTarget,
+    memory: &mut FolderMemory,
+    examine: Option<&str>,
+) -> Result<bool, SyncError> {
+    let Some(cap) = session.identity_capability() else {
+        return Ok(false);
+    };
+    if target.uid_validity == 0 {
+        return Ok(false);
+    }
+    let before = memory
+        .identity_before
+        .get(&target.folder_id)
+        .filter(|(generation, uid)| *generation == target.uid_validity && *uid > 0)
+        .map_or(i64::MAX, |(_, uid)| *uid);
+    let guard = target.clone();
+    let page = with_store(shared, token, move |s| {
+        s.storage().identity_page(&guard, before, cap)
+    })
+    .await?;
+    memory
+        .identity_before
+        .insert(target.folder_id.clone(), (target.uid_validity, page.before));
+    if page.positions.is_empty() {
+        return Ok(false);
+    }
+    if let Some(name) = examine {
+        match session.examine(name).await {
+            Ok(info) if info.uid_validity == target.uid_validity => (),
+            Ok(_) => return Ok(false),
+            Err(error) if error.session_usable() => return Ok(false),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let uids = page.positions.keys().copied().collect::<Vec<_>>();
+    let values = session.fetch_provider_ids(&uids).await?;
+    if values.is_empty() {
+        return Ok(false);
+    }
+    let revision = token.revision;
+    with_store(shared, token, move |s| {
+        s.storage_mut()
+            .save_provider_ids(&target, revision, &page.positions, &values)
+    })
+    .await
+}
+
 /// Syncs one folder.
 pub(super) async fn sync_folder(
     shared: &std::sync::Arc<Shared>,
@@ -467,6 +519,23 @@ pub(super) async fn sync_folder(
     if let Some(previous) = skipped {
         written(skip_written, changed)?;
         reconcile_cached_sent(shared, token, folder_id, changed).await?;
+        if let Some(uid_validity) = status.uid_validity {
+            let target = SyncTarget {
+                account_id: account_id.clone(),
+                mailbox_source_id: source.clone(),
+                folder_id: folder_id.to_owned(),
+                uid_validity,
+            };
+            *changed |= repair_identities(
+                shared,
+                token,
+                session,
+                target,
+                memory,
+                examined.is_none().then_some(remote_name),
+            )
+            .await?;
+        }
         memory.insert(folder_id.to_owned(), previous);
         return Ok(());
     }
@@ -484,16 +553,17 @@ pub(super) async fn sync_folder(
         folder_id: folder_id.to_owned(),
         uid_validity: mailbox.uid_validity,
     };
+    *changed |= repair_identities(shared, token, session, target.clone(), memory, None).await?;
     let now = Utc::now();
     let window_start = (now.date_naive() - Duration::days(WINDOW_DAYS)).to_string();
     let global_window = shared.global_sync_window();
     let guard = target.clone();
     let account_id_for_window = account_id.to_owned();
     let today = now.date_naive();
-    let (cursor, role, scheduled, effective_window, prev_stored_total) =
+    let (cursor, role, scheduled, effective_window, prev_stored_total, mut observation) =
         with_store(shared, token, move |service| {
             let Some(cursor) = service.ensure_generation(&guard, &window_start)? else {
-                return Ok((None, None, false, global_window, None));
+                return Ok((None, None, false, global_window, None, Default::default()));
             };
             let role = service.folder_role(
                 &guard.account_id,
@@ -510,7 +580,19 @@ pub(super) async fn sync_folder(
                 scheduled =
                     service.schedule_account_backfill(&account_id_for_window, effective, today)?;
             }
-            Ok((Some(cursor), role, scheduled, effective, prev_stored_total))
+            let observation = crate::storage::backup::cleanup::evidence::Observation::begin(
+                service.storage(),
+                &guard,
+                now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            )?;
+            Ok((
+                Some(cursor),
+                role,
+                scheduled,
+                effective,
+                prev_stored_total,
+                observation,
+            ))
         })
         .await?;
     let (Some(cursor), Some(role)) = (cursor, role) else {
@@ -823,6 +905,7 @@ pub(super) async fn sync_folder(
         session,
         &target,
         &plan.refresh_flags,
+        &mut observation,
         changed,
     )
     .await?;
@@ -871,6 +954,9 @@ pub(super) async fn sync_folder(
         } else {
             crate::storage::messages::ReopenHistoryOutcome::Ignored
         };
+        if rows.is_some() {
+            observation.finish_imap(service.storage(), &guard, capped, &remote)?;
+        }
         Ok((rows, outcome))
     })
     .await?;
@@ -907,6 +993,7 @@ async fn refresh_cached_flags(
     session: &mut Session,
     target: &SyncTarget,
     uids: &[u32],
+    observation: &mut crate::storage::backup::cleanup::evidence::Observation,
     changed: &mut bool,
 ) -> Result<usize, SyncError> {
     let mut unresolved = 0;
@@ -914,6 +1001,7 @@ async fn refresh_cached_flags(
         let present = match session.fetch_flags(batch).await {
             Ok(flags) => {
                 let fetched: HashSet<u32> = flags.iter().map(|(uid, _)| *uid).collect();
+                observation.flags(batch, &flags);
                 store_flags(shared, token, target, flags, changed).await?;
                 let missing: Vec<u32> = batch
                     .iter()
@@ -1004,6 +1092,7 @@ async fn refresh_cached_flags(
                 Err(error) => return Err(error.into()),
             };
             let fetched: HashSet<u32> = flags.iter().map(|(uid, _)| *uid).collect();
+            observation.flags(&expected, &flags);
             unresolved += expected.iter().filter(|uid| !fetched.contains(uid)).count();
             store_flags(shared, token, target, flags, changed).await?;
         }

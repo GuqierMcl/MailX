@@ -13,6 +13,7 @@ use crate::mail::{MailAddress, MailCategory};
 #[derive(Clone)]
 pub(crate) struct MessageRecord {
     pub uid: u32,
+    pub provider_identity: Option<crate::mail::compatibility::ProviderIdentity>,
     pub message_id_header: Option<String>,
     /// Additional identity supplied by the endpoint's compatibility policy.
     pub original_message_id: Option<String>,
@@ -27,6 +28,8 @@ pub(crate) struct MessageRecord {
     pub to_addresses: Vec<MailAddress>,
     pub cc_addresses: Vec<MailAddress>,
     pub reply_to_addresses: Vec<MailAddress>,
+    /// False for a header fallback or a locally synthesized display time.
+    pub server_received_at: bool,
     pub received_at: String,
     pub sent_at: Option<String>,
     pub size: Option<u32>,
@@ -102,6 +105,8 @@ pub(crate) fn parse_header(
         original_message_id: parsed
             .as_ref()
             .and_then(|message| compatibility.original_message_id(message)),
+        provider_identity: remote.provider_identity.clone(),
+        server_received_at: remote.internal_date.is_some(),
         sent_identity_policy: compatibility.policy_key(),
         in_reply_to,
         references_header: parsed
@@ -176,6 +181,7 @@ fn header_text(message: &mail_parser::Message<'_>, name: &str) -> Option<String>
 /// source, and there is no server flag or internal date to consult.
 pub(crate) fn parse_file_header(raw: &[u8], imported_at: DateTime<Utc>) -> MessageRecord {
     let remote = RemoteHeader {
+        provider_identity: None,
         uid: 0,
         flags: Vec::new(),
         internal_date: None,
@@ -297,6 +303,7 @@ mod tests {
 
     fn remote(header: impl AsRef<[u8]>) -> RemoteHeader {
         RemoteHeader {
+            provider_identity: None,
             uid: 42,
             flags: vec!["\\sEeN".into(), "\\FLAGGED".into(), "$Forwarded".into()],
             internal_date: None,
@@ -560,6 +567,7 @@ mod attachment_tests {
 
     fn has_attachment(headers: &str) -> bool {
         let remote = RemoteHeader {
+            provider_identity: None,
             uid: 1,
             flags: Vec::new(),
             internal_date: None,

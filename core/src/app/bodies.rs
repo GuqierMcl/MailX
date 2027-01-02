@@ -21,6 +21,7 @@ use crate::{
 /// cannot construct a binding from an untrusted URL or frontend request.
 #[derive(Clone)]
 pub struct BodyBinding {
+    linked: Option<std::sync::Arc<crate::storage::backup::reading::LinkedCopy>>,
     pub(super) identity: BodyIdentity,
     pub(super) raw: StoredBlob,
     pub(super) sanitizer_version: u32,
@@ -214,6 +215,11 @@ pub(super) fn check_stamp(
     service: &AccountService,
     binding: &BodyBinding,
 ) -> Result<StoredBlob, AppError> {
+    if let Some(expected) = &binding.linked
+        && service.storage().reading_copy(binding.email_id())?.as_ref() != Some(expected.as_ref())
+    {
+        return Err(missing());
+    }
     if binding.sanitizer_version != SANITIZER_VERSION {
         return Err(missing());
     }
@@ -270,6 +276,10 @@ fn read_links(
     Ok(Some(BodyLinks {
         links,
         binding: BodyBinding {
+            linked: service
+                .storage()
+                .reading_copy(&identity.message_id)?
+                .map(std::sync::Arc::new),
             identity,
             raw,
             sanitizer_version,
@@ -319,6 +329,10 @@ impl MailxCore {
             Ok(BodyDocument {
                 html: body.rendered.sanitized_html.ok_or_else(missing)?,
                 binding: BodyBinding {
+                    linked: service
+                        .storage()
+                        .reading_copy(&identity.message_id)?
+                        .map(std::sync::Arc::new),
                     identity,
                     raw: body.raw,
                     sanitizer_version: body.sanitizer_version,
@@ -611,6 +625,7 @@ impl MailxCore {
                 ..Default::default()
             };
             Ok(BodyBinding {
+                linked: binding.linked.clone(),
                 identity: binding.identity.clone(),
                 raw: binding.raw.clone(),
                 sanitizer_version: binding.sanitizer_version,

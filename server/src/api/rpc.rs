@@ -26,11 +26,17 @@ use crate::instance_runtime::InstanceRuntime;
 use crate::mcp_http::ToolSetting;
 use crate::state::RequestError;
 
+mod backup;
+
 struct ServerRpcContext<'a> {
     runtime: &'a Arc<InstanceRuntime>,
 }
 
 impl HostRpcContext for ServerRpcContext<'_> {
+    fn independent_mail_backups(&self) -> bool {
+        true
+    }
+
     fn core(&self) -> Result<MailxCore, AppError> {
         Ok(self.runtime.core.clone())
     }
@@ -112,6 +118,7 @@ impl HostRpcContext for ServerRpcContext<'_> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PrepareBodyArgs {
     email_id: String,
+    move_batch: Option<mailx_core::MoveBatchKey>,
     #[serde(default)]
     load_remote_images: bool,
     #[serde(default)]
@@ -246,6 +253,14 @@ pub(crate) async fn dispatch(
             .map_err(Into::into);
     }
 
+    if command.starts_with("mail_backup_") {
+        return backup::dispatch(runtime, body_session, command, payload).await;
+    }
+    if let Some(token) = payload.get("documentToken").and_then(Value::as_str) {
+        runtime
+            .body_store
+            .check_backup_session(body_session.hash, token)?;
+    }
     let state = body_session.state;
     match command {
         // --- Provider Help & Device OAuth ---
@@ -340,6 +355,14 @@ pub(crate) async fn dispatch(
         // --- Isolated Body Sandbox & Bound Links ---
         "emails_prepare_body" => {
             let args: PrepareBodyArgs = parse_args(payload)?;
+            if let Some(batch) = args.move_batch {
+                if args.load_remote_images || args.translation.is_some() {
+                    return Err(AppError::validation("request").into());
+                }
+                let original = mailx_core::MoveOriginal { email_id: args.email_id, batch };
+                let prepared = runtime.body_store.prepare_move(body_session, &runtime.core, original).await?;
+                return to_json(prepared).map_err(Into::into);
+            }
             let settings = runtime.run_settings(|s| s.get()).await?.settings;
             let policy = settings.security.remote_images;
             let allow = match policy {

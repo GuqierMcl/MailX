@@ -19,9 +19,18 @@ impl Storage {
 
     /// All checks and durable cleanup intents share the transaction with the
     /// cascading delete. AccountService's lock also serializes queue claims.
+    #[cfg(test)]
     pub(crate) fn remove_account(
         &mut self,
         request: &RemoveAccountRequest,
+    ) -> Result<Vec<String>, AppError> {
+        self.remove_account_checked(request, None)
+    }
+
+    pub(crate) fn remove_account_checked(
+        &mut self,
+        request: &RemoveAccountRequest,
+        backup_confirmation: Option<&str>,
     ) -> Result<Vec<String>, AppError> {
         super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
             let tx = db.transaction()?;
@@ -53,6 +62,7 @@ impl Storage {
                 }
                 Some(_) => {}
             }
+            super::backup::check_change(&tx, id, crate::BackupChange::Remove, backup_confirmation)?;
             let sending: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM outbox WHERE account_id = ?1 AND state = 'sending')",
                 [id],
@@ -63,7 +73,7 @@ impl Storage {
             }
             let authoritative_count: u32 = tx.query_row(
             "SELECT COUNT(*) FROM messages
-             WHERE account_id = ?1 AND body_retention = 'authoritative' AND remote_state <> 'deleted'",
+             WHERE account_id = ?1 AND (id IN (SELECT message_id FROM message_move_resolutions) OR (body_retention = 'authoritative' AND remote_state <> 'deleted'))",
             [id],
             |row| row.get(0),
         )?;

@@ -255,6 +255,11 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             </SelectContent>
           </Select>
         </SettingsRow>
+        {client.backups ? (
+          <SettingsRow label={t('settings:mailStorageNav')} description={t('mail:backup.cacheHint')}>
+            <Button type="button" variant="outline" size="sm" onClick={() => onNavigate?.('offlineStorage')}>{t('mail:backup.manage')}</Button>
+          </SettingsRow>
+        ) : <>
         <SettingsRow label={t('settings:offlineWindow')} description={t('settings:offlineWindowHint')} htmlFor="mail.offlineWindow" anchor="receiving.offlineWindow">
           <Select
             value={offlineWindow}
@@ -292,6 +297,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             )}
           </div>
         )}
+        </>}
         <SettingsRow label={t('settings:offlineMarker')} description={t('settings:offlineMarkerHint')} htmlFor="appearance.showOfflineMarker" anchor="receiving.offlineMarker">
           <Switch
             id="appearance.showOfflineMarker"

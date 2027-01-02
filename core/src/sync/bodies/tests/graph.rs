@@ -46,6 +46,13 @@ impl Drop for GraphFixture {
 /// A Graph server that keeps connections open. It closes each one after
 /// `requests_per_connection` answers without announcing it.
 async fn graph_fixture(messages: usize, requests_per_connection: usize) -> GraphFixture {
+    graph_replies(messages, requests_per_connection, "200 OK").await
+}
+async fn graph_replies(
+    messages: usize,
+    requests_per_connection: usize,
+    reply: &'static str,
+) -> GraphFixture {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = url::Url::parse(&format!("http://{}/v1.0", listener.local_addr().unwrap())).unwrap();
     let requests = Requests::default();
@@ -66,9 +73,10 @@ async fn graph_fixture(messages: usize, requests_per_connection: usize) -> Graph
                     } else {
                         RAW
                     };
+                    let status=if line.contains("$value"){reply}else{"200 OK"};
                     seen.lock().unwrap().push((connection, line));
                     let head = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
                         body.len()
                     );
                     let reply = [head.as_bytes(), body].concat();
@@ -222,4 +230,103 @@ async fn account_changes_removal_and_shutdown_close_the_graph_connection() {
         reused_downloads(&fixture.inner),
         [(1, false), (1, false), (1, false)]
     );
+}
+
+#[tokio::test]
+async fn graph_rate_limit_releases_the_gate_and_blocks_only_this_source() {
+    let f = graph_replies(2, 4, "429 Too Many Requests\r\nRetry-After: 120").await;
+    let manager = &f.inner.manager;
+    for id in &f.inner.messages {
+        let result = timeout(
+            Duration::from_secs(2),
+            manager.fetch_full_outcome(id.clone()),
+        )
+        .await
+        .expect("rate limit must not sleep on a permit")
+        .unwrap();
+        assert_eq!(
+            result,
+            FullBodyFetchOutcome::TransientFailure(
+                BodyFailureCode::Network,
+                f.inner.account.revision
+            )
+        );
+    }
+    assert_eq!(f.connections().len(), 1);
+    let mut flights = manager.shared.flights.lock().unwrap();
+    assert_eq!(
+        flights
+            .account_gate(&f.inner.account.id)
+            .available_permits(),
+        1
+    );
+    assert!(flights.messages.is_empty());
+    assert_eq!(
+        flights.backoff.values().next().unwrap().1,
+        Duration::from_secs(120)
+    );
+}
+
+#[tokio::test]
+async fn graph_read_and_export_share_one_request_and_recheck_the_mapping() {
+    for stale in [false, true] {
+        let mut f = graph_fixture(1, usize::MAX).await;
+        let manager = &f.inner.manager;
+        let id = f.inner.messages[0].clone();
+        let gate = manager
+            .shared
+            .flights
+            .lock()
+            .unwrap()
+            .account_gate(&f.inner.account.id);
+        let permit = gate.acquire().await.unwrap();
+        let (reader, _) = manager
+            .register(id.clone(), ReadMode::Foreground, Instant::now())
+            .await
+            .unwrap()
+            .unwrap();
+        let (export, _) = manager
+            .register(id.clone(), ReadMode::Full, Instant::now())
+            .await
+            .unwrap()
+            .unwrap();
+        if stale {
+            f.inner
+                .service
+                .lock()
+                .unwrap()
+                .storage()
+                .db
+                .execute("UPDATE graph_items SET change_key='later'", [])
+                .unwrap();
+        }
+        drop(permit);
+        for waiter in [reader, export] {
+            assert_eq!(
+                matches!(wait_for_body(waiter).await, FlightOutcome::Ready),
+                !stale
+            );
+        }
+        assert_eq!(f.connections().len(), usize::from(!stale));
+        assert_eq!(
+            f.inner
+                .service
+                .lock()
+                .unwrap()
+                .export_message_blob(&id)
+                .is_ok(),
+            !stale
+        );
+        f.inner
+            .service
+            .lock()
+            .unwrap()
+            .storage()
+            .db
+            .execute("DELETE FROM graph_items", [])
+            .unwrap();
+        assert!(manager.fetch_full(id).await.is_err());
+        assert_eq!(f.connections().len(), usize::from(!stale));
+        assert!(f.inner.connections.try_recv().is_err());
+    }
 }

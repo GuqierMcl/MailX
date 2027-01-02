@@ -5,13 +5,23 @@ impl AccountService {
     /// Commits removal before touching the host credential store. Callers must
     /// retire the account's workers and readers after this returns successfully.
     pub fn remove(&mut self, request: RemoveAccountRequest) -> Result<AccountRemoval, AppError> {
+        self.remove_checked(request, None)
+    }
+
+    pub(crate) fn remove_checked(
+        &mut self,
+        request: RemoveAccountRequest,
+        confirmation: Option<&str>,
+    ) -> Result<AccountRemoval, AppError> {
         validate_uuid(&request.account_id, "accountId")?;
         if request.expected_revision == 0 {
             return Err(AppError::validation("expectedRevision"));
         }
         // Do not call recover/get here: either can access a locked credential
         // store, and pending connection journals must be retired, never applied.
-        let draft_ids = self.storage.remove_account(&request)?;
+        let draft_ids = self
+            .storage
+            .remove_account_checked(&request, confirmation)?;
         self.invalidate_account_oauth(&request.account_id);
         self.cleanup_removed_secrets().ok();
         Ok(AccountRemoval {

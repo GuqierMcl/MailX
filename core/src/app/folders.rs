@@ -872,7 +872,7 @@ impl MailxCore {
                 false,
             );
         }
-        Ok(summary)
+        summary
     }
 
     /// Reorders pinned folders while preserving positions of any pinned folders

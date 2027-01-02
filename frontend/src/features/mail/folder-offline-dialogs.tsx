@@ -1,3 +1,4 @@
+import { supports } from '@/lib/host'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Folder, FolderOfflineEstimate } from '@/generated/accounts'
@@ -62,6 +63,15 @@ export function FolderOfflineDownloadDialog({
     }
   }
 
+  const unknown = estimate.unknownSizeRequests ?? 0
+  const requests = estimate.networkRequests
+  const downloadSize = requests === 0
+    ? t(estimate.failed > 0 ? 'mail:folderOfflineCannotFetch' : 'mail:folderOfflineNoDownload')
+    : unknown > 0 && unknown === requests
+      ? t('mail:folderOfflineUnknown')
+      : unknown > 0
+        ? t('mail:folderOfflineMixed', { size: formatSize(estimate.estimatedBytes), count: unknown })
+        : formatSize(estimate.estimatedBytes)
   const progress = estimate.total > 0 ? Math.round((estimate.ready / estimate.total) * 100) : 0
 
   return (
@@ -93,8 +103,14 @@ export function FolderOfflineDownloadDialog({
                 <dd className="text-right tabular-nums">{t('mail:folderOfflineCount', { count: estimate.failed })}</dd>
               </>
             )}
+            {requests !== undefined && requests > 0 && (
+              <>
+                <dt className="text-muted-foreground">{t('mail:folderOfflineRequests')}</dt>
+                <dd className="text-right tabular-nums">{t('mail:folderOfflineRequestCount', { messages: estimate.fetchPositions, count: requests })}</dd>
+              </>
+            )}
             <dt className="text-muted-foreground">{t('mail:folderOfflineEstimatedSize')}</dt>
-            <dd className="text-right tabular-nums">{formatSize(estimate.estimatedBytes)}</dd>
+            <dd className="text-right tabular-nums">{downloadSize}</dd>
             {estimate.diskFreeBytes !== null && (
               <>
                 <dt className="text-muted-foreground">{t('mail:folderOfflineDiskFree')}</dt>
@@ -168,9 +184,10 @@ export function ClearFolderOfflineDialog({
         <DialogHeader>
           <DialogTitle>{t('mail:folderOfflineClearTitle', { name })}</DialogTitle>
           <DialogDescription>
-            {globalOfflineActive
+            {supports('mailBackups') ? t('mail:backup.clearFolderHint') : globalOfflineActive
               ? t('mail:folderOfflineClearDescriptionWithGlobal')
               : t('mail:folderOfflineClearDescription')}
+            {' '}{t('mail:movePinsKept')}
           </DialogDescription>
         </DialogHeader>
         {error != null && <ErrorNotice message={t('mail:folderOperationFailed')} detail={errorText(error)} />}

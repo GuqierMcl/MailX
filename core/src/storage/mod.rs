@@ -19,6 +19,9 @@ mod alias_smtp;
 pub(crate) mod archives;
 pub(crate) mod assistant_chats;
 pub(crate) mod attachments;
+pub(crate) mod backup;
+#[cfg(test)]
+mod backup_tests;
 pub(crate) mod bodies;
 pub(crate) mod categories;
 pub(crate) mod category_backfill;
@@ -30,6 +33,7 @@ pub(crate) mod deletions;
 pub(crate) mod drafts;
 pub(crate) mod e2ee_sync;
 pub(crate) mod ews;
+pub(crate) mod exchange;
 mod flag_changes;
 pub(crate) mod folder_seq;
 pub(crate) mod folders;
@@ -38,15 +42,18 @@ pub(crate) mod identities;
 mod identity_suggestions;
 pub(crate) mod image_cache;
 pub(crate) mod import_export;
-mod local;
+pub(crate) mod local;
 pub(crate) mod pop3;
 mod profile;
 pub(crate) use flag_changes::{
     BatchFlagOutcome, Flag, LocalChange, MAX_ATTEMPTS as MAX_FLAG_ATTEMPTS, PendingChange,
 };
 pub use profile::{validate_profile_directory, validate_profile_maintenance};
+pub(crate) mod message_identity;
 pub(crate) mod messages;
 mod migrations;
+mod organization;
+pub(crate) mod originals;
 pub(crate) use migrations::with_durable_synchronous_mut;
 pub use migrations::{MigrationProgress, verify_existing_schema};
 pub(crate) mod moves;
@@ -82,8 +89,11 @@ mod test_template;
 
 pub(crate) struct Storage {
     pub db: Connection,
+    pub(crate) managed_mail_storage: bool,
+    pub(crate) backup_notify: std::sync::Arc<tokio::sync::Notify>,
     database_binding: Option<uuid::Uuid>,
     pub(crate) blobs: bodies::BlobStore,
+    blob_recovery: Option<bodies::Recovery>,
     pub(crate) diagnostics: crate::diagnostics::SharedDiagnosticSink,
     pub(crate) startup_diagnostics: Vec<crate::diagnostics::DiagnosticEvent>,
     /// Message ids already reported as `LocalBodyUnavailable`, so a list that
@@ -171,6 +181,7 @@ impl Storage {
         let db = open_profile_database(directory, self.database_binding)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
+        search_index::managed_search(&db, self.managed_mail_storage)?;
         db.pragma_update(None, "query_only", true)?;
         db.pragma_update(None, "temp_store", "MEMORY")?;
         db.pragma_update(None, "cache_size", -32_000i64)?;
@@ -178,10 +189,13 @@ impl Storage {
         let _ = db.pragma_update(None, "mmap_size", 268_435_456i64);
         Ok(Self {
             db,
+            managed_mail_storage: self.managed_mail_storage,
             database_binding: self.database_binding,
             blobs: self.blobs.clone(),
             diagnostics: self.diagnostics.clone(),
             startup_diagnostics: Vec::new(),
+            blob_recovery: None,
+            backup_notify: Default::default(),
             reported_local_body_anomalies: self.reported_local_body_anomalies.clone(),
             #[cfg(test)]
             test_backends: self.test_backends.clone(),
@@ -272,10 +286,13 @@ impl Storage {
         shared_diagnostics.set(diagnostics.clone());
         let mut storage = Self {
             db,
+            managed_mail_storage: false,
             database_binding,
             blobs,
             diagnostics: shared_diagnostics,
             startup_diagnostics: Vec::new(),
+            blob_recovery: None,
+            backup_notify: Default::default(),
             reported_local_body_anomalies: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashSet::new(),
             )),
@@ -910,6 +927,7 @@ impl Storage {
             profiles,
             proxy_secret,
             graph_base_url,
+            backup_confirmation: None,
             local_folder_source_policy: LocalFolderSourcePolicy::default(),
             confirm_authoritative_destroy: false,
         };
@@ -1214,12 +1232,12 @@ impl Storage {
         policy: LocalFolderSourcePolicy,
         confirm_destroy: bool,
     ) -> Result<(), AppError> {
-        let remote_authoritative: u32 = conn.query_row(
+        let non_migratable: u32 = conn.query_row(
             "SELECT COUNT(*) FROM messages m
              JOIN folders f ON f.id = m.folder_id
              WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-               AND f.origin = 'remote' AND m.body_retention = 'authoritative'
-               AND m.remote_state <> 'deleted'",
+               AND (m.id IN (SELECT message_id FROM message_move_resolutions) OR (f.origin = 'remote' AND m.body_retention = 'authoritative'
+               AND m.remote_state <> 'deleted'))",
             params![account_id, previous_source],
             |row| row.get(0),
         )?;
@@ -1229,20 +1247,20 @@ impl Storage {
             "SELECT COUNT(*) FROM messages m
              JOIN folders f ON f.id = m.folder_id
              WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-               AND f.origin = 'local' AND m.remote_state <> 'deleted'",
+               AND f.origin = 'local' AND f.move_retention=0 AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND m.remote_state <> 'deleted'",
             params![account_id, previous_source],
             |row| row.get(0),
         )?;
         match policy {
             LocalFolderSourcePolicy::MigrateLocalFolders => {
-                if remote_authoritative > 0 && !confirm_destroy {
+                if non_migratable > 0 && !confirm_destroy {
                     return Err(AppError::authoritative_destroy_confirmation_required(
-                        remote_authoritative,
+                        non_migratable,
                     ));
                 }
             }
             LocalFolderSourcePolicy::Reject => {
-                let at_stake = remote_authoritative.saturating_add(local_messages);
+                let at_stake = non_migratable.saturating_add(local_messages);
                 if at_stake > 0 && !confirm_destroy {
                     return Err(AppError::authoritative_destroy_confirmation_required(
                         at_stake,
@@ -1292,6 +1310,12 @@ impl Storage {
             } else {
                 let previous_source = &existing.as_ref().unwrap().1;
                 if source_changed {
+                    backup::check_change(
+                        &tx,
+                        &account.id,
+                        snapshot.local_folder_source_policy.into(),
+                        snapshot.backup_confirmation.as_deref(),
+                    )?;
                     Self::check_source_switch_guard_in(
                         &tx,
                         &account.id,
@@ -1318,7 +1342,7 @@ impl Storage {
                         LocalFolderSourcePolicy::MigrateLocalFolders => {
                             tx.execute(
                                 "UPDATE folders SET mailbox_source_id = ?3
-                             WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'local'",
+                             WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'local' AND move_retention=0",
                                 params![account.id, previous_source, account.mailbox_source_id],
                             )?;
                             tx.execute(
@@ -1326,7 +1350,7 @@ impl Storage {
                              WHERE account_id = ?1 AND mailbox_source_id = ?2
                                AND folder_id IN (
                                    SELECT id FROM folders
-                                   WHERE account_id = ?1 AND mailbox_source_id = ?3 AND origin = 'local'
+                                   WHERE account_id = ?1 AND mailbox_source_id = ?3 AND origin = 'local' AND move_retention=0
                                )",
                             params![account.id, previous_source, account.mailbox_source_id],
                         )?;
@@ -1335,7 +1359,7 @@ impl Storage {
                              WHERE account_id = ?1 AND mailbox_source_id = ?2
                                AND folder_id IN (
                                    SELECT id FROM folders
-                                   WHERE account_id = ?1 AND mailbox_source_id = ?3 AND origin = 'local'
+                                   WHERE account_id = ?1 AND mailbox_source_id = ?3 AND origin = 'local' AND move_retention=0
                                )",
                             params![account.id, previous_source, account.mailbox_source_id],
                         )?;
@@ -1344,24 +1368,24 @@ impl Storage {
                              WHERE account_id = ?1 AND mailbox_source_id = ?2
                                AND folder_id IN (
                                    SELECT id FROM folders
-                                   WHERE account_id = ?1 AND mailbox_source_id = ?3 AND origin = 'local'
+                                   WHERE account_id = ?1 AND mailbox_source_id = ?3 AND origin = 'local' AND move_retention=0
                                )
                                AND target_folder_id IN (
                                    SELECT id FROM folders
-                                   WHERE account_id = ?1 AND mailbox_source_id = ?3 AND origin = 'local'
+                                   WHERE account_id = ?1 AND mailbox_source_id = ?3 AND origin = 'local' AND move_retention=0
                                )",
                             params![account.id, previous_source, account.mailbox_source_id],
                         )?;
                             bodies::retire_folder_blobs_where(
                                 &tx,
-                                "f.account_id = ?1 AND f.mailbox_source_id = ?2 AND f.origin = 'remote'",
+                                "f.account_id = ?1 AND f.mailbox_source_id = ?2 AND (f.origin = 'remote' OR f.move_retention=1)",
                                 params![account.id, previous_source],
                                 "source_switch_remote",
                                 &account.updated_at,
                             )?;
                             tx.execute(
                             "DELETE FROM folders
-                             WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'remote'",
+                             WHERE account_id = ?1 AND mailbox_source_id = ?2 AND (origin = 'remote' OR move_retention=1)",
                             params![account.id, previous_source],
                         )?;
                         }
@@ -1380,6 +1404,14 @@ impl Storage {
                             )?;
                         }
                     }
+                    tx.execute(
+                        "DELETE FROM move_recovery_copies WHERE account_id=?1 AND mailbox_source_id=?2",
+                        params![account.id, previous_source],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM message_move_batches WHERE account_id=?1 AND mailbox_source_id=?2",
+                        params![account.id, previous_source],
+                    )?;
                     // A ledger entry identifies one message on one server. Nothing
                     // it says is true of the server the account now points at, so
                     // the old server's records leave with it rather than growing

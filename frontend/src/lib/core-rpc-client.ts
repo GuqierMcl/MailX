@@ -77,6 +77,14 @@ import type {
   EmailHeaderInsights,
   EmailListQuery,
   EmailMove,
+  MoveBatchQuery,
+  MoveBatchPage,
+  MoveDetailQuery,
+  MoveDetailPage,
+  MoveBatchKey,
+  MoveOriginal,
+  SaveMoveOriginal,
+  DiscardMoveFlag,
   EmailPage,
   EmailPreviews,
   EmailSelection,
@@ -458,6 +466,13 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
     moveEmails: (emailIds: string[], targetFolderId: string, partial = false) =>
       call<EmailMove>('emails_move', { emailIds, targetFolderId, partial }),
     undoMove: (batchId: string) => call<void>('emails_undo_move', { batchId }),
+    moveBatches: (request: MoveBatchQuery) => call<MoveBatchPage>('emails_move_batches', { request }),
+    moveDetails: (request: MoveDetailQuery) => call<MoveDetailPage>('emails_move_details', { request }),
+    claimMoveNotice: (request: MoveBatchKey) => call<boolean>('emails_claim_move_notice', { request }),
+    recheckMove: (request: MoveOriginal) => call<boolean>('emails_recheck_move', { request }),
+    saveMoveOriginal: (request: SaveMoveOriginal) => call<string | null>('emails_save_move_original', { request }),
+    discardMoveFlag: (request: DiscardMoveFlag) => call<boolean>('emails_discard_move_flag', { request }),
+    clearMovePin: (request: MoveOriginal) => call<boolean>('emails_clear_move_pin', { request }),
     getVerificationCode: (emailId: string, allowFetch: boolean) =>
       call<VerificationCodeStatus>('emails_verification_code_status', { emailId, allowFetch }),
     onVerificationCodeCopied: (listener: (outcome: VerificationCodeCopyOutcome) => void) =>
@@ -736,8 +751,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
     // --- Action Items ---
     getCalendarItems: (emailId: string) => call<DetectedActionItem[]>('mail_get_calendar_items', { emailId }),
     formatActionItemText: (request: ActionItemExportInput) => call<string>('mail_format_action_item_text', { request }),
-    setActionItemStatus: (emailId: string, itemId: string, status: ActionItemStatus) =>
-      call<void>('mail_set_action_item_status', { emailId, itemId, status }),
+    setActionItemStatus: (emailId: string, itemId: string, status: ActionItemStatus, moveBatch?: MoveBatchKey) =>
+      call<void>('mail_set_action_item_status', { emailId, itemId, status, ...(moveBatch ? { moveBatch } : {}) }),
 
     // --- Settings & Network ---
     getSettings: () => call<SettingsSnapshot>('settings_get'),

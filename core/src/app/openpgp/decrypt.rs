@@ -19,7 +19,7 @@ use pgp::composed::SignedPublicKey;
 /// A message opened as far as the stored keys allow. Built once per call and
 /// consumed at once, so the large variant is not worth boxing.
 #[allow(clippy::large_enum_variant)]
-pub(super) enum Opened {
+pub(super) enum Opened<T = (BodyIdentity, StoredBlob)> {
     NotEncrypted,
     /// Signed only; the status already compares the signer with the sender.
     Signed(OpenPgpSignatureStatus),
@@ -31,8 +31,7 @@ pub(super) enum Opened {
         sender: String,
         verifiers: Vec<SignedPublicKey>,
         /// The stored message this was decrypted from, to notice it changing.
-        identity: BodyIdentity,
-        raw: StoredBlob,
+        origin: T,
     },
 }
 
@@ -154,18 +153,26 @@ impl MailxCore {
         let bytes = blobs.read(&raw).map_err(|_| missing())?;
         let raw_blob = raw.clone();
         let unchanged = self
-            .accounts()?
+            .read_accounts()?
             .body_stamp(&identity)?
             .is_some_and(|(current, _)| current == raw);
         if !unchanged {
             return Err(missing());
         }
+        self.openpgp_open_bytes(&bytes, sender, (identity, raw_blob))
+    }
+
+    fn openpgp_open_bytes<T>(
+        &self,
+        bytes: &[u8],
+        sender: String,
+        origin: T,
+    ) -> Result<Opened<T>, AppError> {
         // Finding the payload parses untrusted MIME: a panic there only means
         // "not encrypted", never a broken reader.
-        let Some(encrypted) =
-            crate::diagnostics::addon(|| message::find_encrypted(&bytes), || None)
+        let Some(encrypted) = crate::diagnostics::addon(|| message::find_encrypted(bytes), || None)
         else {
-            return self.openpgp_check_signed(&bytes, &sender);
+            return self.openpgp_check_signed(bytes, &sender);
         };
         // Parsing attacker-controlled PKESK data stays inside the add-on boundary
         // (docs/architecture/reading-first.md): a panic fails this message only.
@@ -214,14 +221,36 @@ impl MailxCore {
             fingerprint,
             sender,
             verifiers,
-            identity,
-            raw: raw_blob,
+            origin,
         })
+    }
+
+    /// The caller provides authorized ciphertext and the frozen sender. No
+    /// mailbox id, cache fill or fallback to a live message is possible here.
+    pub(crate) fn open_backup_envelope(
+        &self,
+        bytes: &[u8],
+        sender: String,
+    ) -> Result<(Vec<u8>, String, bool), AppError> {
+        let Opened::Decrypted {
+            decrypted,
+            fingerprint,
+            encrypted,
+            ..
+        } = self.openpgp_open_bytes(bytes, sender, ())?
+        else {
+            return Err(AppError::new(ErrorCode::OpenPgpDecryptFailed));
+        };
+        Ok((
+            decrypted.data,
+            fingerprint,
+            encrypted.kind == OpenPgpEncryptionKind::Inline,
+        ))
     }
 
     /// A message that is not encrypted: checks a `multipart/signed` or
     /// cleartext signature, if it has one.
-    fn openpgp_check_signed(&self, bytes: &[u8], sender: &str) -> Result<Opened, AppError> {
+    fn openpgp_check_signed<T>(&self, bytes: &[u8], sender: &str) -> Result<Opened<T>, AppError> {
         let Some(signed) = crate::diagnostics::addon(|| message::find_signed(bytes), || None)
         else {
             return Ok(Opened::NotEncrypted);

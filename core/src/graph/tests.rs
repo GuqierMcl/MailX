@@ -41,14 +41,22 @@ pub(crate) struct RecordedRequest {
 }
 
 pub(crate) struct MockReply {
+    retry_after: Option<u32>,
     status: u16,
     content_type: &'static str,
     body: Vec<u8>,
 }
 
 impl MockReply {
+    pub(crate) fn limited(seconds: u32) -> Self {
+        Self {
+            retry_after: Some(seconds),
+            ..Self::empty(429)
+        }
+    }
     pub(crate) fn json(status: u16, value: Value) -> Self {
         Self {
+            retry_after: None,
             status,
             content_type: "application/json",
             body: serde_json::to_vec(&value).unwrap(),
@@ -56,6 +64,7 @@ impl MockReply {
     }
     pub(crate) fn empty(status: u16) -> Self {
         Self {
+            retry_after: None,
             status,
             content_type: "application/json",
             body: Vec::new(),
@@ -63,6 +72,7 @@ impl MockReply {
     }
     pub(crate) fn bytes(status: u16, content_type: &'static str, body: Vec<u8>) -> Self {
         Self {
+            retry_after: None,
             status,
             content_type,
             body,
@@ -139,10 +149,14 @@ where
                     let reply = handler(&req, &base);
                     recorded.lock().unwrap().push(req);
                     let resp = format!(
-                        "HTTP/1.1 {} OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 {} OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n",
                         reply.status,
                         reply.content_type,
-                        reply.body.len()
+                        reply.body.len(),
+                        reply
+                            .retry_after
+                            .map(|n| format!("Retry-After: {n}\r\n"))
+                            .unwrap_or_default()
                     );
                     let _ = socket.write_all(resp.as_bytes()).await;
                     let _ = socket.write_all(&reply.body).await;
@@ -371,13 +385,25 @@ async fn delta_sync_handles_upserts_removed_410_reset_and_bounded_mime_streaming
     ));
 
     let raw = client
-        .fetch_mime("m-1", 4096, &mut KeptConnection::default())
+        .fetch_mime(
+            "m-1",
+            4096,
+            &mut KeptConnection::default(),
+            None,
+            &mut crate::mail::MimeAttempt::default(),
+        )
         .await
         .unwrap();
     assert!(raw.ends_with(b"Body!"));
     assert!(matches!(
         client
-            .fetch_mime("m-big", 512, &mut KeptConnection::default())
+            .fetch_mime(
+                "m-big",
+                512,
+                &mut KeptConnection::default(),
+                None,
+                &mut crate::mail::MimeAttempt::default()
+            )
             .await,
         Err(GraphError::TooLarge)
     ));
@@ -565,8 +591,39 @@ pub(crate) fn create_test_graph_account(
     service: &mut AccountService,
     base_url: &Url,
 ) -> crate::accounts::types::Account {
-    let reg = mock_graph_registration(base_url);
+    create_graph_account_expiring_at(service, base_url, u64::MAX / 2)
+}
+
+pub(crate) fn create_graph_account_expiring_at(
+    service: &mut AccountService,
+    base_url: &Url,
+    expires_at: u64,
+) -> crate::accounts::types::Account {
+    let (grant, reg) = test_graph_grant(base_url, expires_at);
     service.trust_test_oauth_policy(&reg);
+    let req = create_request(
+        &reg,
+        "lin@outlook.com",
+        RouteInput::Inherit,
+        uuid::Uuid::new_v4().to_string(),
+        AccountProfileInput {
+            display_name: "Outlook".into(),
+            color: None,
+            sender_name: None,
+            use_provider_icon: true,
+            sync_window: None,
+            sync_interval: None,
+            offline_window: None,
+        },
+    );
+    service.create_oauth(req, grant, reg).unwrap()
+}
+
+pub(crate) fn test_graph_grant(
+    base_url: &Url,
+    expires_at: u64,
+) -> (VerifiedAuthorization, ProviderRegistration) {
+    let reg = mock_graph_registration(base_url);
     let binding = GrantBinding {
         provider_id: reg.id.clone(),
         issuer: "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0"
@@ -583,29 +640,12 @@ pub(crate) fn create_test_graph_account(
     let tokens = TokenSet {
         access_token: SecretValue::new("test-graph-token".into()),
         refresh_token: Some(SecretValue::new("test-refresh-token".into())),
-        expires_at: u64::MAX / 2,
+        expires_at,
         target: None,
         scopes: reg.scopes.clone(),
         client_secret: None,
     };
-    let req = create_request(
-        &reg,
-        "lin@outlook.com",
-        RouteInput::Inherit,
-        uuid::Uuid::new_v4().to_string(),
-        AccountProfileInput {
-            display_name: "Outlook".into(),
-            color: None,
-            sender_name: None,
-            use_provider_icon: true,
-            sync_window: None,
-            sync_interval: None,
-            offline_window: None,
-        },
-    );
-    service
-        .create_oauth(req, VerifiedAuthorization { binding, tokens }, reg)
-        .unwrap()
+    (VerifiedAuthorization { binding, tokens }, reg)
 }
 
 #[tokio::test]
@@ -759,6 +799,8 @@ async fn graph_storage_e2ee_sync_route_update_and_writeback_round_work_end_to_en
         uid,
         message_id_header: Some(format!("{subject}@example.com")),
         original_message_id: None,
+        provider_identity: None,
+        server_received_at: false,
         sent_identity_policy: "standard",
         in_reply_to: None,
         references_header: None,
@@ -1521,4 +1563,32 @@ async fn fetch_filtered_messages_falls_back_on_inefficient_filter_and_degrades_o
         .await
         .unwrap();
     assert!(degraded.is_none());
+}
+
+#[tokio::test]
+async fn move_check_reads_location_and_version_for_the_exact_identifier() {
+    let (base, requests) = spawn_mock_graph(|r, _| {
+        assert_eq!(r.method, "GET");
+        assert!(r.path.ends_with("?$select=id,parentFolderId,changeKey"));
+        if r.path.contains("gone") {
+            MockReply::empty(404)
+        } else {
+            MockReply::json(
+                200,
+                json!({"id":"id/one","parentFolderId":"work","changeKey":"version"}),
+            )
+        }
+    })
+    .await;
+    let client = GraphClient::from_plan(&test_plan(base));
+    assert_eq!(
+        client.item_parent("id/one").await.unwrap(),
+        Some(("work".into(), Some("version".into())))
+    );
+    assert!(matches!(
+        client.item_parent("wrong").await,
+        Err(GraphError::Protocol)
+    ));
+    assert_eq!(client.item_parent("gone").await.unwrap(), None);
+    assert_eq!(requests.lock().unwrap().len(), 3);
 }

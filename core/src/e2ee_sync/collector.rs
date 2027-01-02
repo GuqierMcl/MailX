@@ -3552,7 +3552,10 @@ pub(super) fn collect_local_records(
     // previously and were deleted locally) when syncing.
     if matches!(transfer, ProfileTransfer::Cloud(_)) {
         for (record_key, row) in &existing_rows {
-            if live_keys.contains(record_key)
+            // An exact binding may temporarily have no portable owner. Only
+            // a recorded removal can emit a message-tag tombstone.
+            if (row.kind == record_kinds::MESSAGE_TAG && !row.deleted)
+                || live_keys.contains(record_key)
                 || pending_keys.contains(record_key)
                 || !record_kinds::enabled_by(&row.kind, categories)
             {

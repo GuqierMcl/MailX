@@ -19,6 +19,8 @@ export type SettingsSearchEntry = {
   contactsTab?: ContactsTab
   /** Host capability required to render this setting (omitted on Web when unsupported). */
   capability?: Capability
+  /** Follow the reading cache section when the host manages mail backups. */
+  requiresReadingCache?: boolean
 }
 
 /**
@@ -229,8 +231,10 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'tags.list', section: 'tags', labelKey: 'tagsGroupTitle', descriptionKey: 'tagsDescription', keywords: 'tags create reorder delete 标签 新建 排序 删除' },
   { id: 'localFolders.list', section: 'localFolders', labelKey: 'localFoldersList', descriptionKey: 'localFoldersDescription', keywords: 'local folders archive import export 本机 文件夹 导入 导出' },
   { id: 'offlineStorage.location', section: 'offlineStorage', labelKey: 'storageLocationTitle', descriptionKey: 'storageLocationDescription', keywords: 'storage location data directory 存储 位置 数据 目录', capability: 'storageLocation' },
-  { id: 'offlineStorage.total', section: 'offlineStorage', labelKey: 'offlineStorageTotal', descriptionKey: 'offlineStorageMessages', keywords: 'offline storage size 离线 存储 空间' },
-  { id: 'offlineStorage.folders', section: 'offlineStorage', labelKey: 'offlineStorageFolders', keywords: 'offline folders clear 离线 文件夹 清除' },
+  { id: 'offlineStorage.reading', requiresReadingCache: true, section: 'offlineStorage', labelKey: 'offlineWindow', keywords: '预取 阅读缓存 离线 范围 offline window prefetch cache', capability: 'mailBackups' },
+  { id: 'offlineStorage.backups', section: 'offlineStorage', labelKey: 'mailStorageNav', keywords: '备份设置 备份库 立即备份 自动备份 全选邮箱 自建文件夹 备份范围 备份文件夹 mail backup library automatic folders mailboxes', capability: 'mailBackups' },
+  { id: 'offlineStorage.total', requiresReadingCache: true, section: 'offlineStorage', labelKey: 'offlineStorageTotal', descriptionKey: 'offlineStorageMessages', keywords: 'offline storage size 离线 存储 空间' },
+  { id: 'offlineStorage.folders', requiresReadingCache: true, section: 'offlineStorage', labelKey: 'offlineStorageFolders', keywords: 'offline folders clear 离线 文件夹 清除' },
   { id: 'offlineStorage.syncOfflineCache', section: 'offlineStorage', labelKey: 'syncBackup.catOfflineCache', descriptionKey: 'syncBackup.catOfflineCacheDesc', keywords: 'offline sync cross device cache window 离线 跨设备 同步 缓存 范围' },
 
   // Privacy, encryption

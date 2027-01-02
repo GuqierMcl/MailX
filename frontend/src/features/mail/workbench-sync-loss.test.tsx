@@ -450,6 +450,21 @@ describe('an open message the user takes away in MailX', () => {
     expect(await screen.findByText(NOTICE)).toBeInTheDocument()
   })
 
+  it('keeps the reader open and reports a saved copy when deletion could not be scheduled', async () => {
+    const { client } = setup([email('mine')])
+    client.saveEmailsToLocal.mockResolvedValue({ copiedIds: ['copy'], deletion: null, deletionFailed: true })
+    await open(client, 'mine')
+    await userEvent.click(within(screen.getByRole('toolbar', { name: '邮件操作' })).getByRole('button', { name: '更多操作' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '保存到本地文件夹…' }))
+    const dialog = await screen.findByRole('dialog', { name: '保存到本地文件夹' })
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: /保存后从原位置删除/ }))
+    await userEvent.click(within(dialog).getByRole('button', { name: '资料' }))
+    expect((await screen.findAllByText(/原邮件未加入删除队列/)).length).toBeGreaterThan(0)
+    expect(screen.getByText('正文 mine')).toBeInTheDocument()
+    expect(screen.queryByText('正在删除原位置的邮件')).not.toBeInTheDocument()
+    expect(client.saveEmailsToLocal).toHaveBeenCalledTimes(1)
+  })
+
   it('says nothing when the user saves it to a local folder and has the original deleted', async () => {
     const { client, replace } = setup([email('mine')])
     client.saveEmailsToLocal.mockImplementation(async () => {

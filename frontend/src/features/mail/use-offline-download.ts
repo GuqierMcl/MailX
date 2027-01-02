@@ -2,11 +2,13 @@ import { useEffect, useState } from 'react'
 import type { FolderOfflineStatus } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 
+const emptyStatuses: Record<string, FolderOfflineStatus> = {}
+
 /** Tracks per-folder offline download status across initial load and live events. */
 export function useOfflineDownload(client?: MailxClient) {
   const [statuses, setStatuses] = useState<Record<string, FolderOfflineStatus>>({})
   useEffect(() => {
-    if (!client) return
+    if (!client || client.backups) return
     let active = true
     let pending: Set<string> | null = null
     const unlisten = client.onOfflineDownload((progress) => {
@@ -49,5 +51,5 @@ export function useOfflineDownload(client?: MailxClient) {
       unlisten()
     }
   }, [client])
-  return statuses
+  return client?.backups ? emptyStatuses : statuses
 }

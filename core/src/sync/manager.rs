@@ -221,6 +221,24 @@ pub struct MessagesMoved {
     pub moved: u32,
     #[ts(type = "number")]
     pub given_back: u32,
+    #[ts(type = "number")]
+    pub pending: u32,
+    #[ts(type = "number")]
+    pub unresolved: u32,
+}
+
+impl MessagesMoved {
+    /// A local change invalidates the batch snapshot without reporting any
+    /// remote moves. Other sessions must re-read the current version too.
+    pub(crate) fn refresh(account_id: String) -> Self {
+        Self {
+            account_id,
+            moved: 0,
+            given_back: 0,
+            pending: 0,
+            unresolved: 0,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -228,7 +246,7 @@ pub(super) struct WorkerToken {
     pub(super) account_id: String,
     pub(super) source: String,
     pub(super) backend: crate::accounts::backend::MailBackend,
-    revision: u32,
+    pub(super) revision: u32,
     generation: u32,
 }
 
@@ -260,6 +278,9 @@ impl WorkerToken {
 type OfflineNotifier = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub(super) struct Shared {
+    maintenance: Option<Arc<tokio::sync::Notify>>,
+    bodies: Weak<super::bodies::BodyManager>,
+    readers: Option<Weak<crate::accounts::ReadServicePool>>,
     service: Weak<Mutex<AccountService>>,
     states: Mutex<HashMap<String, AccountSyncState>>,
     global_sync_window: Mutex<SyncWindow>,
@@ -294,6 +315,9 @@ impl Shared {
             focused_folders: Mutex::new(HashMap::new()),
             events,
             offline_notifier: Mutex::new(None),
+            maintenance: None,
+            readers: None,
+            bodies: Weak::new(),
             writer_wakers: Mutex::new(HashMap::new()),
             pending_single_shot_auth: Mutex::new(HashMap::new()),
             sign_ins: crate::accounts::lock_service(service).sign_ins.clone(),
@@ -359,6 +383,45 @@ impl Shared {
                         )
                 })
         })
+    }
+
+    pub(super) async fn move_checks(
+        self: &Arc<Self>,
+        token: &WorkerToken,
+        after: String,
+    ) -> Result<Vec<crate::storage::moves::checks::Check>, SyncError> {
+        let account = token.account_id.clone();
+        let source = token.source.clone();
+        let Some(pool) = &self.readers else {
+            return with_store(self, token, move |service| {
+                service.storage().move_checks(&account, &source, &after)
+            })
+            .await;
+        };
+        let pool = pool.upgrade().ok_or(SyncError::Closed)?;
+        let revision = token.revision;
+        let result = tokio::task::spawn_blocking(move || {
+            let service = pool.checkout()?;
+            let identity = service.sync_identity(&account)?;
+            if identity.revision != revision || identity.mailbox_source_id != source {
+                return Err(SyncError::Stale);
+            }
+            service
+                .storage()
+                .move_checks(&account, &source, &after)
+                .map_err(SyncError::Storage)
+        })
+        .await
+        .map_err(|_| SyncError::Closed)??;
+        if !self.states.lock().is_ok_and(|states| {
+            states
+                .get(&token.account_id)
+                .is_some_and(|s| Self::active(s, token))
+        }) || self.policy_blocked(token)
+        {
+            return Err(SyncError::Stale);
+        }
+        Ok(result)
     }
 
     pub(super) fn wake_writer(&self, account_id: &str) {
@@ -537,6 +600,29 @@ impl Shared {
         });
     }
 
+    // A folder replacement may be the last writer for a batch. Deliver its
+    // committed effects after dropping both the account and generation locks.
+    pub(super) fn folder_moves_done(
+        &self,
+        token: &WorkerToken,
+        changes: crate::storage::moves::FolderMoveChanges,
+    ) {
+        if changes.returned == 0 && changes.unresolved == 0 {
+            return;
+        }
+        self.writeback_done(
+            token,
+            &writeback::WriteBackReport {
+                moves_given_back: changes.returned,
+                moves_unresolved: changes.unresolved,
+                ..Default::default()
+            },
+        );
+        if changes.returned > 0 {
+            self.wake_writer(&token.account_id);
+        }
+    }
+
     pub(super) fn writeback_done(&self, token: &WorkerToken, report: &writeback::WriteBackReport) {
         let still_current = self.states.lock().is_ok_and(|states| {
             states
@@ -560,11 +646,23 @@ impl Shared {
                 given_back: report.deletions_given_back as u32,
             }));
         }
-        if report.moved > 0 || report.moves_given_back > 0 {
+        if report.moved > 0
+            || report.moves_given_back > 0
+            || report.moves_pending > 0
+            || report.moves_unresolved > 0
+        {
+            if let Some(notify) = &self.maintenance {
+                notify.notify_one();
+            }
+            if let Some(bodies) = self.bodies.upgrade() {
+                bodies.retire_moved(&token.account_id);
+            }
             self.events.emit(&CoreEvent::Moves(MessagesMoved {
                 account_id: token.account_id.clone(),
                 moved: report.moved as u32,
                 given_back: report.moves_given_back as u32,
+                pending: report.moves_pending as u32,
+                unresolved: report.moves_unresolved as u32,
             }));
         }
     }
@@ -919,6 +1017,20 @@ fn wake_after_sleep(
 }
 
 impl SyncManager {
+    pub(crate) fn with_readers(
+        mut self,
+        readers: &Arc<crate::accounts::ReadServicePool>,
+        maintenance: Arc<tokio::sync::Notify>,
+        bodies: &Arc<super::bodies::BodyManager>,
+    ) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.readers = Some(Arc::downgrade(readers));
+            shared.maintenance = Some(maintenance);
+            shared.bodies = Arc::downgrade(bodies);
+        }
+        self
+    }
+
     pub(crate) fn new(
         service: Arc<Mutex<AccountService>>,
         runtime: Handle,
@@ -933,6 +1045,9 @@ impl SyncManager {
                 focused_folders: Mutex::new(HashMap::new()),
                 events,
                 offline_notifier: Mutex::new(None),
+                maintenance: None,
+                readers: None,
+                bodies: Weak::new(),
                 writer_wakers: Mutex::new(HashMap::new()),
                 pending_single_shot_auth: Mutex::new(HashMap::new()),
                 sign_ins: crate::accounts::lock_service(&service).sign_ins.clone(),
@@ -1111,23 +1226,19 @@ impl SyncManager {
                         let _guard = write_lock.lock().await;
                         writeback::run_round(&service, &account).await
                     };
-                    if let writeback::RoundEnd::Done(report)
-                    | writeback::RoundEnd::Retry(report)
-                    | writeback::RoundEnd::OAuthRejected(report) = &end
+                    let report = end.report();
+                    if report.has_news() {
+                        shared.writeback_done(&token, report);
+                    }
+                    // The messages land in Trash and folder counts move;
+                    // let the header sync pick that up now.
+                    if (report.deleted > 0 || report.moved > 0 || report.moves_pending > 0)
+                        && let Some(sync) = sync_wakers
+                            .lock()
+                            .ok()
+                            .and_then(|wakers| wakers.get(&account).cloned())
                     {
-                        if report.has_news() {
-                            shared.writeback_done(&token, report);
-                        }
-                        // The messages land in Trash and folder counts move;
-                        // let the header sync pick that up now.
-                        if (report.deleted > 0 || report.moved > 0)
-                            && let Some(sync) = sync_wakers
-                                .lock()
-                                .ok()
-                                .and_then(|wakers| wakers.get(&account).cloned())
-                        {
-                            sync.notify();
-                        }
+                        sync.notify();
                     }
                     match end {
                         writeback::RoundEnd::Done(report) => {
@@ -1136,7 +1247,7 @@ impl SyncManager {
                             // Read / starred changes made while a message was
                             // moving wait for it to land, and a backlog larger
                             // than one write-back batch continues right away.
-                            if report.moved > 0 || report.has_more {
+                            if report.moved > 0 || report.moves_given_back > 0 || report.has_more {
                                 continue;
                             }
                             // A deletion still in its undo window wakes the
@@ -1176,8 +1287,8 @@ impl SyncManager {
                                 () = signal.notified() => {}
                             }
                         }
-                        writeback::RoundEnd::Blocked => break,
-                        writeback::RoundEnd::ProviderPolicy => {
+                        writeback::RoundEnd::Blocked(_) => break,
+                        writeback::RoundEnd::ProviderPolicy(_) => {
                             shared.block_policy(&token);
                             return;
                         }
@@ -2809,6 +2920,54 @@ impl From<AppError> for SyncError {
     }
 }
 
+/// EWS and Graph both refresh counts on every listing but only publish a
+/// folder revision when its visible shape changed. Report move effects even
+/// if reading the new set of sync targets subsequently fails.
+pub(super) async fn store_proxy_folders(
+    shared: &Arc<Shared>,
+    token: &WorkerToken,
+    records: Vec<folders::FolderRecord>,
+    requested_folders: &HashSet<String>,
+) -> Result<(Vec<(String, String)>, HashSet<String>, bool), SyncError> {
+    let account = token.account_id.clone();
+    let source = token.source.clone();
+    let requested = requested_folders.clone();
+    let (moves, targets) = with_store(shared, token, move |service| {
+        let shape = |folders: Vec<crate::mail::Folder>| {
+            let mut shape: Vec<_> = folders
+                .into_iter()
+                .map(|folder| {
+                    (
+                        folder.id,
+                        folder.parent_id,
+                        folder.name,
+                        folder.role,
+                        folder.selectable,
+                    )
+                })
+                .collect();
+            shape.sort_by(|a, b| a.0.cmp(&b.0));
+            shape
+        };
+        let before = shape(service.mail_folders(&account)?);
+        let moves = service
+            .apply_folder_listing(&account, &source, &records)?
+            .ok_or_else(|| AppError::new(ErrorCode::Conflict))?;
+        let targets = (|| -> Result<_, AppError> {
+            let listed = before != shape(service.mail_folders(&account)?);
+            Ok((
+                service.sync_folders_with_requested(&account, &source, &requested)?,
+                service.on_demand_mirror_folder_ids(&account, &source)?,
+                listed,
+            ))
+        })();
+        Ok((moves, targets))
+    })
+    .await?;
+    shared.folder_moves_done(token, moves);
+    Ok(targets?)
+}
+
 /// Guard inside the blocking closure, after the service lock is acquired.
 /// Aborting an async worker does not cancel already queued spawn_blocking work.
 pub(super) async fn with_store<T: Send + 'static>(
@@ -2944,13 +3103,12 @@ async fn sync_once(
             let records = folders::interpret(&remote);
             let id = token.account_id.clone();
             let source = token.source.clone();
-            if !with_store(shared, token, move |service| {
-                service.store_folders(&id, &source, &records)
+            let moves = with_store(shared, token, move |service| {
+                service.apply_folder_listing(&id, &source, &records)
             })
             .await?
-            {
-                return Err(SyncError::Stale);
-            }
+            .ok_or(SyncError::Stale)?;
+            shared.folder_moves_done(token, moves);
             Ok(())
         }
         .await;
@@ -3065,6 +3223,7 @@ where
     // idle sessions on their own schedule; without this the whole round failed
     // with "protocol error" although the very next attempt succeeded.
     let mut retried_after_reconnect = false;
+    let mut identity_disabled = false;
     let has_targets = !targets.is_empty();
     for (folder_id, remote_name) in targets {
         if shared.policy_blocked(token) {
@@ -3105,6 +3264,7 @@ where
                         if let Some(log) = diagnostics {
                             log.attach(&mut connected);
                         }
+                        connected.identity_disabled = identity_disabled;
                         session = Some(connected);
                         shared.update(token, |state| {
                             state.phase = SyncPhase::Syncing;
@@ -3194,6 +3354,7 @@ where
                     break;
                 }
                 Err(SyncError::Imap(error)) => {
+                    identity_disabled |= session.as_ref().is_some_and(|s| s.identity_disabled);
                     let is_rejected = matches!(error, ImapError::Rejected);
                     let usable = error.session_usable();
                     // Name the command that failed. A rejection remembers its own
@@ -3287,6 +3448,13 @@ where
                 }
             }
         }
+    }
+    if let Some(connected) = session.as_mut()
+        && let Err(error) = super::move_checks::Reader::Imap(connected)
+            .run(shared, token)
+            .await
+    {
+        return from_sync_error(error);
     }
     *kept = session;
     let account_failure = if any_succeeded || !has_targets {
@@ -3724,6 +3892,9 @@ mod tests {
                 global_sync_interval: Mutex::new(interval),
                 focused_folders: Mutex::new(HashMap::new()),
                 offline_notifier: Mutex::new(None),
+                maintenance: None,
+                readers: None,
+                bodies: Weak::new(),
                 writer_wakers: Mutex::new(HashMap::new()),
                 pending_single_shot_auth: Mutex::new(HashMap::new()),
                 sign_ins: Arc::default(),
@@ -5009,6 +5180,9 @@ mod tests {
             global_sync_interval: Mutex::new(SyncInterval::Minute1),
             focused_folders: Mutex::new(HashMap::new()),
             offline_notifier: Mutex::new(None),
+            maintenance: None,
+            readers: None,
+            bodies: Weak::new(),
             writer_wakers: Mutex::new(HashMap::new()),
             pending_single_shot_auth: Mutex::new(HashMap::new()),
             sign_ins: Arc::default(),
@@ -5096,6 +5270,9 @@ mod tests {
             global_sync_interval: Mutex::new(SyncInterval::Minute1),
             focused_folders: Mutex::new(HashMap::new()),
             offline_notifier: Mutex::new(None),
+            maintenance: None,
+            readers: None,
+            bodies: Weak::new(),
             writer_wakers: Mutex::new(HashMap::new()),
             pending_single_shot_auth: Mutex::new(HashMap::new()),
             sign_ins: Arc::default(),

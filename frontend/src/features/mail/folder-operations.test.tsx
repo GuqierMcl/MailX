@@ -81,7 +81,7 @@ function makeFolder(overrides: Partial<Folder> & { id: string; accountId: string
 }
 
 describe('mailbox folder operations', () => {
-  it('offers New folder on IMAP accounts and hides it on POP3 accounts', async () => {
+  it('offers New folder and move history on IMAP accounts and hides both on POP3 accounts', async () => {
     const folders = [
       makeFolder({ id: 'imap-inbox', accountId: imapAccount.id, name: 'INBOX', role: 'inbox' }),
       makeFolder({ id: 'pop-inbox', accountId: pop3Account.id, name: 'INBOX', role: 'inbox', origin: 'local', noInferiors: true }),
@@ -111,6 +111,7 @@ describe('mailbox folder operations', () => {
 
     fireEvent.contextMenu(screen.getByRole('button', { name: '工作邮箱' }))
     const createItem = await screen.findByRole('menuitem', { name: '新建文件夹…' })
+    expect(screen.getByRole('menuitem', { name: '移动记录与恢复' })).toBeVisible()
     await userEvent.click(createItem)
     const dialog = await screen.findByRole('dialog', { name: '新建文件夹' })
     await userEvent.type(within(dialog).getByRole('textbox', { name: '文件夹名称' }), '财务')
@@ -121,6 +122,7 @@ describe('mailbox folder operations', () => {
     fireEvent.contextMenu(screen.getByRole('button', { name: 'POP3' }))
     await screen.findByRole('menuitem', { name: '立即同步' })
     expect(screen.queryByRole('menuitem', { name: '新建文件夹…' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '移动记录与恢复' })).not.toBeInTheDocument()
   })
 
   it('allows managing user \\Noselect containers while protecting [Gmail]', async () => {
@@ -695,8 +697,8 @@ describe('mailbox folder operations', () => {
     fireEvent.contextMenu(screen.getByRole('button', { name: 'Work' }))
     await userEvent.hover(await screen.findByRole('menuitem', { name: /^离线/ }))
     await userEvent.click(await screen.findByRole('menuitem', { name: '立即下载离线正文' }))
-    const downloadDialog = await screen.findByRole('dialog', { name: '下载「Work」的离线正文？' })
-    await userEvent.click(within(downloadDialog).getByRole('button', { name: '开始下载' }))
+    const downloadDialog = await screen.findByRole('dialog', { name: '离线保存「Work」中已同步的邮件？' })
+    await userEvent.click(within(downloadDialog).getByRole('button', { name: '保存一次' }))
     await waitFor(() => expect(client.downloadFolderOffline).toHaveBeenCalledWith('f-work'))
 
     // The menu exposes the skip reason and turns the switch off without deleting content.

@@ -159,6 +159,12 @@ pub fn to_json<T: Serialize>(value: T) -> Result<Value, AppError> {
 
 /// Host bridge supplied to `mailx_host_rpc::dispatch`.
 pub trait HostRpcContext: Send + Sync {
+    /// Server owns an independent history. Native hosts keep their local
+    /// folder-copy commands and do not require a Server risk preview.
+    fn independent_mail_backups(&self) -> bool {
+        false
+    }
+
     /// Returns a ready `MailxCore` clone for direct/async operations.
     fn core(&self) -> Result<MailxCore, AppError>;
 
@@ -259,7 +265,7 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "folders_rename_local",
     "folders_delete_local",
     "local_import_undo",
-    // emails (27)
+    // emails and move recovery
     "emails_list",
     "emails_save_to_local",
     "emails_overview",
@@ -275,6 +281,13 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "emails_undo_delete",
     "emails_move",
     "emails_undo_move",
+    "emails_move_batches",
+    "emails_move_details",
+    "emails_claim_move_notice",
+    "emails_recheck_move",
+    "emails_save_move_original",
+    "emails_discard_move_flag",
+    "emails_clear_move_pin",
     "emails_archive",
     "emails_archive_category",
     "emails_unarchive",
@@ -499,6 +512,7 @@ enum RpcDomain {
     Accounts,
     Folders,
     Emails,
+    MoveRecovery,
     Categories,
     Tags,
     Rules,
@@ -562,6 +576,13 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "folders_delete_local"
         | "local_import_undo" => Some(RpcDomain::Folders),
 
+        "emails_move_batches"
+        | "emails_move_details"
+        | "emails_claim_move_notice"
+        | "emails_recheck_move"
+        | "emails_save_move_original"
+        | "emails_discard_move_flag"
+        | "emails_clear_move_pin" => Some(RpcDomain::MoveRecovery),
         "emails_list"
         | "emails_save_to_local"
         | "emails_overview"
@@ -801,6 +822,12 @@ pub async fn dispatch<C: HostRpcContext>(
     let result = match domain {
         RpcDomain::Accounts => accounts::dispatch(ctx, command, payload).await,
         RpcDomain::Folders => folders::dispatch(ctx, command, payload).await,
+        RpcDomain::MoveRecovery => {
+            if !matches!(scope, RpcScope::Main) {
+                return Err(AppError::new(ErrorCode::NotFound));
+            }
+            emails::dispatch(ctx, command, payload).await
+        }
         RpcDomain::Emails => emails::dispatch(ctx, command, payload).await,
         RpcDomain::Categories => categories::dispatch(ctx, command, payload).await,
         RpcDomain::Tags => tags::dispatch(ctx, command, payload).await,
@@ -910,6 +937,55 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(unknown.code, ErrorCode::Unsupported);
+    }
+
+    #[tokio::test]
+    async fn move_recovery_is_scoped_before_parsing_or_opening_the_core() {
+        let composer = RpcScope::Composer {
+            draft_id: Uuid::new_v4(),
+        };
+        for cmd in [
+            "emails_move_batches",
+            "emails_move_details",
+            "emails_claim_move_notice",
+            "emails_recheck_move",
+            "emails_save_move_original",
+            "emails_discard_move_flag",
+            "emails_clear_move_pin",
+        ] {
+            assert_eq!(
+                dispatch(&NotReadyContext, composer, cmd, json!({}))
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::NotFound
+            );
+            assert_eq!(
+                dispatch(
+                    &NotReadyContext,
+                    RpcScope::Main,
+                    cmd,
+                    json!({"request":{"uid":42}})
+                )
+                .await
+                .unwrap_err()
+                .code,
+                ErrorCode::Validation
+            );
+        }
+        let payload = json!({"request":{"accountId":"a","before":null}});
+        assert_eq!(
+            dispatch(
+                &NotReadyContext,
+                RpcScope::Main,
+                "emails_move_batches",
+                payload
+            )
+            .await
+            .unwrap_err()
+            .code,
+            ErrorCode::CoreNotReady
+        );
     }
 
     #[test]

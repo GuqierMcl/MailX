@@ -30,6 +30,33 @@ function createMockTransport() {
 }
 
 describe('createCoreRpcMethods', () => {
+  it('preserves move and intent versions and a stable save request across retries', async () => {
+    const { transport, call } = createMockTransport()
+    const rpc = createCoreRpcMethods(transport)
+    const batch = { accountId: 'a', batchId: 'b', version: '9007199254740993' }
+    const original = { batch, emailId: 'e' }
+    const save = { original, targetFolderId: 'folder', requestId: 'request' }
+    const discard = { original, flag: 'seen', operation: '9007199254740995' }
+    await rpc.moveBatches({ accountId: 'a', before: null })
+    await rpc.moveDetails({ batch, after: null })
+    await rpc.claimMoveNotice(batch)
+    await rpc.recheckMove(original)
+    await rpc.saveMoveOriginal(save)
+    await rpc.saveMoveOriginal(save)
+    await rpc.discardMoveFlag(discard)
+    await rpc.clearMovePin(original)
+    expect(call.mock.calls).toEqual([
+      ['emails_move_batches', { request: { accountId: 'a', before: null } }],
+      ['emails_move_details', { request: { batch, after: null } }],
+      ['emails_claim_move_notice', { request: batch }],
+      ['emails_recheck_move', { request: original }],
+      ['emails_save_move_original', { request: save }],
+      ['emails_save_move_original', { request: save }],
+      ['emails_discard_move_flag', { request: discard }],
+      ['emails_clear_move_pin', { request: original }],
+    ])
+  })
+
   it('delegates shared domain RPC methods cleanly over the supplied transport', async () => {
     const { transport, call } = createMockTransport()
     call.mockResolvedValue(undefined)

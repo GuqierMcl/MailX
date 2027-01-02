@@ -67,7 +67,7 @@ const ROLE_LABELS: Record<Exclude<FolderRole, 'other'>, string> & { other: null 
 }
 
 /** The one place that names a folder: system folders get the same label on every server ("Sent Messages", "已发送邮件" → 已发送). */
-export function folderLabel(folder: Folder) {
+export function folderLabel(folder: Pick<Folder, 'role' | 'name'>) {
   return ROLE_LABELS[folder.role] ?? folder.name
 }
 

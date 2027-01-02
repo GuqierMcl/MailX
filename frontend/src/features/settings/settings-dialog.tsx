@@ -35,6 +35,10 @@ import { GeneralPane } from './general-pane'
 import { NetworkPane } from './network-pane'
 import { MailEnhancementsPane } from './mail-enhancements-pane'
 import { LocalFoldersPane } from './local-folders-pane'
+import { BackupTourContext, useBackupTour } from '@/features/mail-backup/tour-state'
+import { PracticeTour } from '@/features/mail-backup/practice-tour'
+import { BackupTour, TourButton } from '@/features/mail-backup/tour'
+import { useReadingCacheAvailable } from '@/features/mail-backup/cache-impact'
 import { OfflineStoragePane } from './offline-storage-pane'
 import { ReceivingPane } from './receiving-pane'
 import { CategoriesPane } from './categories-pane'
@@ -65,7 +69,7 @@ const SETTINGS_ANCHOR_FLASH_MS = 1800
 const SETTINGS_ANCHOR_WAIT_MS = 4000
 
 /** Where the dialog opens. */
-export type SettingsTarget = { section: SettingsSection; exportTasks?: { jobId?: string }; contactsTab?: ContactsTab; ruleDraft?: MailRulePrefill; appearanceSection?: 'sidebar'; anchor?: string }
+export type SettingsTarget = { section: SettingsSection; backup?: { accountId: string; folderId?: string }; exportTasks?: { jobId?: string }; contactsTab?: ContactsTab; ruleDraft?: MailRulePrefill; appearanceSection?: 'sidebar'; anchor?: string }
 
 
 
@@ -82,7 +86,8 @@ type SettingsDialogProps = {
 export function SettingsDialog({ client, target, onClose, onOpenAccounts, onReplayOnboarding, onViewContact }: SettingsDialogProps) {
   useTranslation()
   const webSession = useContext(WebSessionContext)
-  const groups = visibleSettingsNavGroups({ web: Boolean(webSession) }).map((group) => ({
+  const web = Boolean(webSession)
+  const groups = visibleSettingsNavGroups({ web }).map((group) => ({
     id: group.id,
     heading: t(`settings:${group.headingKey}`),
     items: group.items.map((item) => ({ id: item.id, name: t(`settings:${item.nameKey}`), icon: item.icon })),
@@ -99,13 +104,16 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
 
   // Web-only and desktop-only pages or controls are not offered where they cannot render.
   const exportSearch = useExportSearch(webTransport && !!target)
+  const showReadingCache = useReadingCacheAvailable(client, !!target)
   const searchEntries = useMemo(() => SETTINGS_SEARCH_ENTRIES.filter((entry) => {
     if (entry.id.startsWith('server.exports')) return exportSearch
     if (entry.section === 'webAccount' || entry.section === 'server') return Boolean(webSession)
     if (entry.section === 'diagnostics') return supports('diagnosticLogs')
+    if (entry.id === 'receiving.offlineWindow' && supports('mailBackups')) return false
+    if (entry.requiresReadingCache && !showReadingCache) return false
     if (entry.capability && !supports(entry.capability)) return false
     return true
-  }), [webSession, exportSearch])
+  }), [webSession, exportSearch, showReadingCache])
   const search = useSettingsSearch(searchEntries, (entry: SettingsSearchEntry) => {
     if (entry.id.startsWith('server.exports')) exportsNav.fromSearch(entry.id)
     else exportsNav.reset()
@@ -115,7 +123,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
     ))
     setAppearanceFocusRequest(undefined)
     setAnchorJump((prev) => ({ anchor: entry.id, nonce: (prev?.nonce ?? 0) + 1 }))
-  })
+  }, web)
 
   // Reset the view whenever the dialog is opened with a new target.
   const [openedFor, setOpenedFor] = useState<SettingsTarget | null>(null)
@@ -232,7 +240,10 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
     }
   }, [anchorJump, exportAnchorRoot])
 
-  const sectionName = exportsNav.page ? t('settings:exports.title') : t(`settings:${settingsSectionNameKey(section)}`)
+  const showTour = !!target && section === 'offlineStorage' && supports('mailBackups') && !!client.backups
+  const tour = useBackupTour(showTour)
+  const highlight = tour.active && !tour.active.position.menu && !tour.active.position.practice && !tour.active.position.library
+  const sectionName = exportsNav.page ? t('settings:exports.title') : t(`settings:${settingsSectionNameKey(section, web)}`)
   const searchStatus = !search.expanded
     ? ''
     : search.hits.length === 0
@@ -261,6 +272,11 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
   return (
     <Dialog open={target !== null} onOpenChange={(open, details) => {
       if (open) return
+      if (tour.active) {
+        details.cancel()
+        if (details.reason === 'escape-key') tour.active.close()
+        return
+      }
       if (details.reason === 'escape-key') {
         if (search.expanded) {
           details.cancel()
@@ -277,6 +293,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
       onClose()
     }}>
       <DialogContent className="flex h-[min(680px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden rounded-2xl p-0 md:max-w-[780px] lg:max-w-[900px]">
+        <BackupTourContext.Provider value={tour.active}>
         <DialogDescription className="sr-only">{t('settings:dialogDescription')}</DialogDescription>
         {/* Narrow windows turn the side navigation into a top strip instead of hiding it. */}
         <SidebarProvider
@@ -284,7 +301,8 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
           className="settings-sidebar grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto] md:grid-cols-[var(--sidebar-width)_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)_auto]"
         >
           <Sidebar collapsible="none"
-            className="relative flex h-auto w-full shrink-0 flex-col border-b md:col-start-1 md:row-start-1 md:h-full md:w-(--sidebar-width) md:border-b-0">
+            className={cn('relative flex h-auto w-full shrink-0 flex-col border-b md:col-start-1 md:row-start-1 md:h-full md:w-(--sidebar-width) md:border-b-0',
+              highlight && 'max-md:h-0 max-md:overflow-hidden max-md:border-0')}>
             <SidebarHeader className="flex shrink-0 flex-row items-center gap-2 py-2.5 pr-12 pl-4 md:flex-col md:items-stretch md:gap-2 md:px-4 md:pt-5 md:pb-2">
               <DialogTitle className="shrink-0 text-base font-semibold">{t('settings:title')}</DialogTitle>
               <SettingsSearchField state={search} inputRef={searchInputRef} statusText={searchStatus} />
@@ -321,7 +339,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
               )}
             </div>
           </Sidebar>
-          <SettingsSurface className="md:col-start-2 md:row-span-2 md:row-start-1">
+          <SettingsSurface className={cn('md:col-start-2 md:row-span-2 md:row-start-1', highlight && 'max-md:pb-(--tour-height)')}>
             <header className="flex shrink-0 items-center gap-2 px-6 pt-5 pb-3 md:pt-6 md:pr-12 md:pb-4">
               {exportsNav.page && (
                 <button type="button" autoFocus aria-label={t('settings:exports.backToServer')}
@@ -341,6 +359,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
                 </button>
               )}
               <h2 className="text-lg font-semibold tracking-tight">{sectionName}</h2>
+              {showTour && <TourButton trigger={tour.trigger} start={() => { search.clear(); setAnchorJump(null); tour.start() }} />}
             </header>
             {webSession && target && <SettingsLoginAlertSlot key={webSession.sessionGeneration} />}
             <SettingsAnchorContext.Provider value={anchorJump}>
@@ -349,8 +368,9 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
             <div ref={mainRef} data-slot="settings-detail-scroll" className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
               {/* A page that fails to render must not take the dialog, or the way to the other pages, with it. */}
               <FailureBoundary area="app" onFailure={reportFailureTo(client)} resetKey={paneResetKey} fallback={(retry) => (
+                <>{tour.active && !tour.active.position.practice && <BackupTour status="error" />}
                 <ErrorNotice layout="centered" message={t('settings:pageFailed')} detail={t('settings:pageFailedDetail')}
-                  actionLabel={t('settings:retry')} onAction={retry} />
+                  actionLabel={t('settings:retry')} onAction={retry} /></>
               )}>
                 {section === 'webAccount' && webSession && <WebAccountPane onNavigate={selectSection} />}
                 {section === 'server' && webSession && (
@@ -391,7 +411,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
                 )}
                 {section === 'mailEnhancements' && <MailEnhancementsPane client={client} />}
                 {section === 'localFolders' && <LocalFoldersPane client={client} />}
-                {section === 'offlineStorage' && <OfflineStoragePane client={client} onNavigate={selectSection} />}
+                {section === 'offlineStorage' && <OfflineStoragePane client={client} focus={target?.backup} onNavigate={selectSection} />}
                 {section === 'categories' && (
                   <CategoriesPane
                     client={client}
@@ -419,7 +439,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
             </div>
             </SettingsAnchorContext.Provider>
           </SettingsSurface>
-          <footer className="min-w-0 bg-sidebar px-2.5 pt-2 pb-3 md:col-start-1 md:row-start-2">
+          <footer className={cn('min-w-0 bg-sidebar px-2.5 pt-2 pb-3 md:col-start-1 md:row-start-2', highlight && 'max-md:hidden')}>
             <button
               type="button"
               aria-label={t('settings:about')}
@@ -438,6 +458,9 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
             </button>
           </footer>
         </SidebarProvider>
+        {tour.active?.position.practice && <PracticeTour topic={tour.active.position.topic} close={tour.active.close}
+          leave={menu => tour.active && tour.active.go({ ...tour.active.position, practice: false, menu })} />}
+        </BackupTourContext.Provider>
       </DialogContent>
     </Dialog>
   )

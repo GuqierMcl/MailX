@@ -1,4 +1,5 @@
 {
+  "mailStorageNav": "邮件存储与备份",
   "exports": {
     "viewFailed": "无法显示附件转存设置。",
     "selectedFiles": "转存所选（{{total}}）",

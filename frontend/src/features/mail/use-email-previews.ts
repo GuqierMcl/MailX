@@ -61,7 +61,7 @@ export function useEmailPreviews(client: MailxClient) {
       },
     })
   }), [client, queryClient])
-  useEffect(() => client.onOfflineDownload?.((progress) => {
+  useEffect(() => client.backups ? undefined : client.onOfflineDownload?.((progress) => {
     if (!progress.cachedEmailIds?.length) return
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })

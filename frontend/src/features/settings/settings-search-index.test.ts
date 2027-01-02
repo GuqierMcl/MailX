@@ -41,7 +41,7 @@ function resolve(language: 'en' | 'zh-CN', key: string): string | undefined {
  */
 const anchorSources = Object.entries(import.meta.glob(
   ['./*.tsx', '!./*.test.tsx', '../updater/about-updates.tsx', '../web-auth/web-account-security.tsx', '../web-auth/local-account-security.tsx',
-    '../web-auth/active-sessions.tsx', '../web-auth/login-history.tsx'],
+    '../web-auth/active-sessions.tsx', '../web-auth/login-history.tsx', '../mail-backup/manager.tsx'],
   { query: '?raw', import: 'default', eager: true },
 ) as Record<string, string>)
   .filter(([file]) => !file.includes('.test.'))

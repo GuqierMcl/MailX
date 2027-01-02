@@ -53,11 +53,23 @@ POP3 账号与 IMAP/EWS、本机容器共用 `folders` / `messages` / `folder_se
 
 以上为 `STRICT` 表；布尔字段使用 0 / 1 CHECK，`remote_state` 限定为三种值：
 
-- `present`：本地行仍存活。读路径的统一可见条件是：消息属于账号当前 `mailbox_source_id`、位于 `selectable = 1` 的文件夹，且没有被 `message_deletions` 中的待删除记录隐藏；不再要求 `folder_sync_cursors` 存在或 UIDVALIDITY 与游标一致，因此同步文件夹与无游标的本机文件夹共用同一套列表、会话、概览、正文、归档、联系人、发件身份建议与删除/撤销语义。代际切换由 `ensure_generation` 在**同一事务**内完成：先将旧代际 `remote_state` 置为 `stale` 并清除其搜索索引，再写入新 UIDVALIDITY 游标；任何失败都会整体回滚。
+- `present`：本地行仍存活。读路径的统一可见条件是：消息属于账号当前 `mailbox_source_id`、位于 `selectable = 1` 的文件夹，且没有对应的 `message_move_resolutions` 记录、没有被 `message_deletions` 中的待删除记录隐藏；不再要求 `folder_sync_cursors` 存在或 UIDVALIDITY 与游标一致，因此同步文件夹与无游标的本机文件夹共用同一套列表、会话、概览、正文、归档、联系人、发件身份建议与删除/撤销语义。代际切换由 `ensure_generation` 在**同一事务**内完成：先将旧代际 `remote_state` 置为 `stale` 并清除其搜索索引，再写入新 UIDVALIDITY 游标；任何失败都会整体回滚。
 - `deleted`：窗口内完整 UID SEARCH 成功后确认位置已不存在；保留本地行但不展示，不等同于只设置了服务端 `\Deleted` 标记。
 - `stale`：UIDVALIDITY 改变后失效的旧代际；保留本地行但不展示，不把旧 UID 套用到新邮件。
 
+移动结果未知时保留最后一次确认的 `remote_state`。查询直接用 `message_move_resolutions.message_id` 非空主键判断是否隔离，隔离期间即使原件仍是 `present` 也不参与普通列表、搜索、移动、标记、删除、规则、正文读取及导出。重放旧坐标的信头只登记首次重现，不能覆盖原行或恢复关联。批量清理可释放普通缓存，保留隔离中明确固定的原文。
+
 本地邮件 id 为 UUID，重复写入同一 `(folder_id, uid_validity, uid)` 使用 upsert 且保留 id。收件人、抄送、回复地址保存为 `{ name: string | null, address: string }` 的 JSON 数组，flags 保存为字符串 JSON 数组。邮件时间为固定 UTC 毫秒格式 `YYYY-MM-DDTHH:MM:SS.sssZ`，字典序与时间序一致。账号与文件夹的查询索引都包含 `remote_state, received_at DESC, id DESC`。
+
+迁移 0094 新建空表 `message_provider_identities`，按本地邮件 ID 保存账号、来源、编号类型、值与冲突位。关联查找走账号、来源、类型、值、记录 ID 联合索引。Gmail 编号使用无损十进制文本。新位置与编号同事务提交，缺号和能力降级保留旧证据。同类编号冲突保留原值并停止自动关联。删除位置时外键级联清理。升级不扫描旧邮件。正常同步每次按 UID 向前检查最多 32 个旧位置，操作前优先检查选中项，网络返回后复核来源、配置版本、文件夹代际及位置版本。回退时恢复升级前的配套数据库、文件和密钥快照，先单独保留升级后新增内容。
+
+以 `message_versions` 和 `message_content_pending` 分别保存内容版本和待复核状态，读取缺失的版本行时按零处理。EWS 与 Graph 已有项目更新或丢失版本时，同一事务暂停旧正文、搜索正文及部件读取，保留原始文件引用。重绑项目还会推进位置版本。确认移动仅延续投递关系，新位置的内容需要重新核实。相同版本重放和单独标记更新不重复推进。迟到的下载不能发布，完整原文复核成功后重建部件和搜索索引。
+
+建立有效位置和对象成员视图。同目录同号异常、来源过期、待删除和隔离位置不参与联动。用选中 ID 关联暂时隐藏的标签，撤销时恢复，远端任务只领取选中位置。
+
+区分对象、位置和本机发件整理键。历史信头绑定从整理表按主键每批读取至多 32 项，无法确定归属时保留原值，收到相关信头或补号再核对。操作版本保护撤销与明确解除。旧标签同步格式仅支持唯一往返的信头。
+
+在账号来源内记录分组版本。信头、补号和已发送修复按当前小批次比较分组关系，不为孤立补号推进版本。跨标签取页与版本检查共享读事务，游标不传服务商编号。联系人附件只按有效对象及部件去重。
 
 `original_message_id` 是[服务商兼容层](provider-compatibility.md)校验后的补充身份，`sent_identity_policy` 是该次处理使用的策略版本，空串表示旧头部待处理。已发送对账优先使用原生 `message_id_header`；补充身份还核对冻结发件地址，并不得覆盖同账号已有的原生关联。对账仅匹配当前来源、可选已发送文件夹中 `remote_state = 'present'` 且没有待删除记录的邮件；按冻结目标写入的副本仍核对目标 UIDVALIDITY。对账只释放 `accepted` 项的快照，事务内同步移除本机搜索索引。
 
@@ -91,7 +103,7 @@ POP3 账号与 IMAP/EWS、本机容器共用 `folders` / `messages` / `folder_se
 | outbox | id, draft_id, account_id, client_mutation_id, message_id, snapshot_hash, snapshot_size, snapshot_released_at, subject, recipients_preview, recipient_count, state, accepted_at, server_copy_message_id, deleted_locally_at, resolution 等；v18 加 preview, attachment_count | unique(account_id, client_mutation_id)；快照存为 blob（发信设计第 16.6 节），服务器副本对上后释放（第 16.7 节）。尚未对上的 `accepted` 行在已发送角色文件夹的列表中作为本机副本出现（已实现，见发信设计第 9 节） |
 | flag_changes | message_id, flag, wanted, state, attempts, created_at, updated_at | 按邮件与标记保存最新意图，`pending` 等待写回，`local` 为服务器不支持时的本地状态 |
 | message_deletions | message_id, batch_id, account_id, mailbox_source_id, folder_id, uid_validity, uid, target_folder_id, permanent, due_at, started, attempts, trash_copy | v20；删除立即隐藏、撤销窗口后由写回任务执行；始终核对来源与 UID 身份。`trash_copy`（v75）记录无 `MOVE` 时移到 Trash 的 `UID COPY` 进度，保证每封最多复制一次 |
-| message_archives | account_id, mailbox_source_id, archive_key, archived_at | v21；本地归档不操作服务器，按来源与 Message-ID（缺失时用本地 ID）保存 |
+| message_archives | account_id, mailbox_source_id, archive_key, archived_at | v21 创建，v103 起按精确整理键保存，本地归档不操作服务器 |
 
 ### 后续模型（尚未建表）
 
@@ -111,6 +123,9 @@ Web 将主人凭据、会话、TOTP 恢复码、OIDC 绑定、实例设置和 MC
 
 - 当前连接设置外键校验和 `busy_timeout`，启用 WAL 与默认 `synchronous=NORMAL` 以降低高频同步、标记和索引更新的落盘写放大；待执行 schema 迁移及涉及不可逆外部副作用的持久屏障（SMTP `DATA` 发送前的 `outbox.data_started_at` 与 `250 OK` 后的 `accept` 提交、IMAP 已发送副本 `APPEND` 前的 `copy_attempts` 认领、POP3 `DELE`/`QUIT` 删信账本认领与标记、保存至本机文件夹权威副本、IMAP 首次移动锚点、IMAP 移到废纸篓 `UID COPY` 前的 `trash_copy` 标记，以及跨 `SecretStore` 的 `credential_journal` / `secret_gc` / 别名发信 / OpenPGP 密钥 / 端到端同步凭据提交）均通过顶层 RAII 守卫临时提升至 `synchronous=FULL` 后恢复原级别（见 [ADR 0002](../adr/0002-stack-and-storage.md)）。
 - 网络、MIME 大文件解析和模型请求不能占用数据库事务；主写连接与只读快照连接池（`ReadServicePool`）的 `rusqlite` 调用均隔离到宿主阻塞执行器，避免阻塞异步任务。
+- 另存和整夹复制先验证原文并同步文件和必要目录，在目标事务中复核选择时的位置、内容版本、完整引用和文件存活状态。每份副本独立持有原文、附件索引和搜索记录。移动核验另存只使用该批次允许读取的原件。已提交的副本不会随源位置清理消失。保存后删除还要逐项验证副本可读，并在删除事务内复核原件、目标和取消状态。
+- 文件夹占用按缓存引用统计，跨目录的总占用按原文摘要去重。清缓存只报告已清理的位置，解除引用并登记待回收文件。回收时逐一排除其他邮件及草稿、发件箱等引用，仅计入实际移除的文件字节。
+- 完整原文在实际交付前按长度和 SHA-256 校验，校验与解析在数据库写锁外进行。读取失败保留已有引用。仅当已有引用的文件缺失或确认损坏，且允许从有效位置重新取回时，才使用与该引用长度和摘要都相符的字节原子修复。临时读写错误、符号链接、不同字节或没有可核实引用的异常文件均不能触发覆盖。
 - 当前 blob 先写临时文件、同步并原子重命名，文件持久化后短事务写入正文、parts、preview 与 ready；已存在哈希复用。正常业务删除（移除账号、删除目录、本地永久删除、草稿/模板/签名与已发送快照释放）在同一事务内将待回收哈希记入 `blob_retirements`（v54）。启动持目录独占锁、后台任务开始前执行 `recover_bodies()`：清理 `.mailx-blob-*.tmp` 临时文件；对未引用且命中 `blob_retirements` 的哈希直接删除并清除退役票据（容忍文件已不存在，并同步结算仍被其他记录共享引用的退役票据）；对未登记退役记录的孤儿哈希文件不直接删除，而是原子移入 `blobs/orphans/<YYYYMMDD>/` 隔离区并记录诊断事件，满 30 天后再清理（若 `message_bodies` 与分片目录同时为空则跳过隔离区清理）；全程不跟随符号链接。运行期自动淘汰、配额与 LRU 仍保持关闭。
 - 正文提交与对应全文索引在同一事务更新；已有数据的索引由后台分批补建。索引是派生数据，可以重建。
 - 后续 GC 不删除被草稿、outbox 或备份引用的 blob；写信附件落地后，启动 GC 把 `draft_attachments` 与尚未释放的 outbox 快照算作存活引用（内嵌图片的记录同样算，包括暂未被正文引用、尚待清理的）。已发送快照在服务器对上后只清空引用，文件由下次启动 GC 回收。磁盘满时不清理用户未发送草稿来给邮件缓存腾空间。
@@ -198,7 +213,13 @@ Web 将主人凭据、会话、TOTP 恢复码、OIDC 绑定、实例设置和 MC
 
 ## 6. 迁移与恢复
 
-当前由宿主启动任务取得目录锁，再检查 `user_version` 与 `schema_migrations` 中的 SHA-256 checksum；编号 SQL 按 [migrations.rs](../../core/src/storage/migrations.rs) 登记的顺序逐步执行事务，可从兼容的已有版本升级，重复启动不会重跑。较新 schema、校验不符或非空无版本数据库均拒绝继续，保留原数据。核心打开与账号写入前还恢复凭证更新 journal 和移除后的凭证清理意图，具体步骤见[账号配置的一致性协议](account-configuration.md#4-sqlite-与凭据库的一致性)。
+当前由宿主启动任务取得目录锁，再检查 `user_version` 与 `schema_migrations` 中的 SHA-256 checksum；编号 SQL 按 [migrations.rs](../../core/src/storage/migrations.rs) 登记的顺序在单个即时事务内执行本次升级的全部待处理迁移，可从兼容的已有版本升级，重复启动不会重跑。较新 schema、校验不符或非空无版本数据库均拒绝继续，保留原数据。核心打开与账号写入前还恢复凭证更新 journal 和移除后的凭证清理意图，具体步骤见[账号配置的一致性协议](account-configuration.md#4-sqlite-与凭据库的一致性)。
+
+桌面端在启动时检测到数据库损坏，可在独立副本上修复索引。需要逐表重建时，[离线修复](../../core/src/storage/repair.rs)先在同一读事务核对源库迁移历史和读取数据。按源版本初始化临时库，复制已有移动核验结构时暂停目标连接的业务触发器，避免把历史记录当成新的移动交接。恢复触发器和外键后再执行待处理迁移。
+
+移动任务、回执和核验凭据须完整复制，当前任务的位置、邮箱来源、核验隔离和批次计数须一致。核验记录可以指向已消失的历史目录。如果 IMAP 移动已复制邮件或已标记删除，下一步仍可能移除原件。此时还须完整复制邮件记录和服务商身份表，确保原有的身份冲突仍能阻止移除。无法确认这些条件时停止替换，保留原库。
+
+深度重建可能只读回删除任务，丢失本地副本的核验凭据。因此，替换前在临时库退回全部待删除邮件，包含已领取或正在重试的请求。关联标签解除隐藏，按可核实的记录恢复未读数，本地和 POP3 目录按实际邮件重算。镜像目录缺失的统计等待同步校正。重建完成后不重发旧请求，已发生的远端操作无法撤回。健康检查、单纯修复索引和正常版本升级不执行这一步。Server 绑定库不使用此修复入口。
 
 已发送身份迁移不访问网络。启动时用已有缓存补做标准 `Message-ID` 对账；同步按 `sent_identity_policy` 为每个已发送文件夹每轮最多补抓 200 个旧 UID 的头部，包括已缓存但在常规窗口之外的 UID。成功处理后保存策略标记，失败不记完成，重启可继续；策略版本变化会重新获取。接受发送和用户 `markSent` 时也反查缓存，以覆盖服务器副本先到的顺序。未匹配项保留快照，整个恢复过程不会重新发送邮件，详见[兼容层的存储与恢复](provider-compatibility.md#33-存储与恢复)。
 

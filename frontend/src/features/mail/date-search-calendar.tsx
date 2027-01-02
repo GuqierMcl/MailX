@@ -41,7 +41,27 @@ function dayAtPointer(event: PointerEvent<HTMLDivElement>) {
   return target instanceof HTMLElement && event.currentTarget.contains(target) ? target.closest<HTMLButtonElement>('button[data-day]')?.dataset.day : undefined
 }
 
-export function DateSearchCalendar({ date, weekStartsOn, onBack, onApply }: CalendarProps) {
+export function DateSearchCalendar(props: CalendarProps) {
+  return <CalendarGrid {...props} />
+}
+
+type DayLimits = { min?: string; max?: string }
+
+/** A form picks one local day. Month and year cells only navigate. */
+export function SingleDayCalendar({ value, weekStartsOn, onPick, onClose, ...limits }: DayLimits & {
+  value: string
+  weekStartsOn: WeekStartsOn
+  onPick: (day: string) => void
+  onClose: () => void
+}) {
+  return <CalendarGrid date={value ? { kind: 'day', day: value } : null} weekStartsOn={weekStartsOn}
+    single={limits} onBack={onClose} onApply={filter => { if (filter.kind === 'day') onPick(filter.day) }} />
+}
+
+function CalendarGrid({ date, weekStartsOn, onBack, onApply, single }: CalendarProps & { single?: DayLimits }) {
+  function unavailable(key: string) {
+    return !!single && ((!!single.min && key < single.min) || (!!single.max && key > single.max))
+  }
   const { t, i18n } = useTranslation('mail')
   const locale = i18n.language
   const dayLabel = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: 'long' }), [locale])
@@ -51,6 +71,11 @@ export function DateSearchCalendar({ date, weekStartsOn, onBack, onApply }: Cale
     if (date?.kind === 'day') return { focus: localDateFromKey(date.day), start: date.day, end: date.day }
     if (date?.kind === 'range') return { focus: localDateFromKey(date.startDay), start: date.startDay, end: date.endDay }
     const now = new Date()
+    if (single) {
+      const today = localDayKey(now)
+      const key = single.min && today < single.min ? single.min : single.max && today > single.max ? single.max : today
+      return { focus: localDateFromKey(key), start: null, end: null }
+    }
     const { receivedAfter, receivedBefore } = resolveDateSearch(date, now, weekStartsOn)
     const first = receivedAfter ? new Date(receivedAfter) : null
     const last = receivedBefore ? new Date(Date.parse(receivedBefore) - 1) : null
@@ -95,7 +120,7 @@ export function DateSearchCalendar({ date, weekStartsOn, onBack, onApply }: Cale
     const key = localDayKey(day)
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault()
-      onApply(selection(preview?.first ?? key, key))
+      if (!unavailable(key)) onApply(selection(preview?.first ?? key, key))
       return
     }
     const step = arrowSteps[event.key]
@@ -106,6 +131,7 @@ export function DateSearchCalendar({ date, weekStartsOn, onBack, onApply }: Cale
     moveFocus.current = true
     setCursor(next)
     const nextKey = localDayKey(next)
+    if (single) return
     anchor.current = event.shiftKey ? preview?.first ?? key : nextKey
     setPreview(event.shiftKey ? { first: anchor.current, last: nextKey } : null)
   }
@@ -170,7 +196,7 @@ export function DateSearchCalendar({ date, weekStartsOn, onBack, onApply }: Cale
         }
       }}
     >
-      <div className="flex items-center justify-between gap-1">
+      {!single && <div className="flex items-center justify-between gap-1">
         <IconButton size="icon-sm" label={t('calendarBack')} onClick={onBack}>
           <HugeiconsIcon icon={ArrowLeft02Icon} />
         </IconButton>
@@ -179,7 +205,7 @@ export function DateSearchCalendar({ date, weekStartsOn, onBack, onApply }: Cale
             {dateSearchLabel(preset, locale)}
           </button>
         ))}
-      </div>
+      </div>}
       <div className="my-2 flex items-center justify-between">
         <IconButton size="icon-sm" label={t('calendarPrevious')} onClick={() => page(-1)}><HugeiconsIcon icon={ArrowLeft01Icon} /></IconButton>
         {zoom === 'year' ? <span className="text-sm font-medium">{yearStart}–{yearStart + 11}</span> : (
@@ -194,7 +220,9 @@ export function DateSearchCalendar({ date, weekStartsOn, onBack, onApply }: Cale
         <IconButton size="icon-sm" label={t('calendarNext')} onClick={() => page(1)}><HugeiconsIcon icon={ArrowRight01Icon} /></IconButton>
       </div>
       {zoom === 'day' ? (
-        <div role="group" aria-label={monthTitle} aria-describedby={hintId} className="grid touch-none select-none grid-cols-7 text-center" onPointerDown={dragStart} onPointerMove={dragMove} onPointerUp={dragEnd} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag}>
+        <div role="group" aria-label={monthTitle} aria-describedby={single ? undefined : hintId}
+          className={single ? 'grid select-none grid-cols-7 text-center' : 'grid touch-none select-none grid-cols-7 text-center'}
+          {...(!single && { onPointerDown: dragStart, onPointerMove: dragMove, onPointerUp: dragEnd, onPointerCancel: cancelDrag, onLostPointerCapture: cancelDrag })}>
           {Array.from({ length: 7 }, (_, i) => {
             const day = calendarDate(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i)
             return <span key={i} className="py-1 text-xs text-muted-foreground">{day.toLocaleDateString(locale, { weekday: 'short' })}</span>
@@ -209,14 +237,19 @@ export function DateSearchCalendar({ date, weekStartsOn, onBack, onApply }: Cale
                 key={key}
                 type="button"
                 data-day={key}
+                aria-disabled={unavailable(key) || undefined}
                 tabIndex={key === cursorKey ? 0 : -1}
                 ref={key === cursorKey ? activeCell : undefined}
                 aria-label={day.getFullYear() === 0 ? key : dayLabel.format(day)}
                 aria-current={key === today ? 'date' : undefined}
                 aria-pressed={selected}
-                className={`${choiceClass} h-8 tabular-nums aria-[current=date]:font-semibold aria-pressed:bg-accent aria-pressed:text-accent-foreground ${day.getMonth() !== month ? 'text-muted-foreground' : ''}`}
+                className={`${choiceClass} h-8 tabular-nums aria-disabled:opacity-35 aria-disabled:hover:bg-transparent aria-[current=date]:font-semibold aria-pressed:bg-accent aria-pressed:text-accent-foreground ${day.getMonth() !== month ? 'text-muted-foreground' : ''}`}
                 onKeyDown={(event) => navigate(event, day)}
                 onClick={(event) => {
+                  if (single) {
+                    if (!unavailable(key)) onApply({ kind: 'day', day: key })
+                    return
+                  }
                   // Virtual clicks from assistive technology have no pointer sequence.
                   if (event.detail === 0) onApply(selection(event.shiftKey ? anchor.current ?? key : key, key))
                 }}
@@ -245,7 +278,12 @@ export function DateSearchCalendar({ date, weekStartsOn, onBack, onApply }: Cale
                 aria-current={first <= today && today <= last ? 'date' : undefined}
                 className={`${choiceClass} h-9 aria-[current=date]:font-semibold aria-pressed:bg-accent aria-pressed:text-accent-foreground`}
                 onKeyDown={(event) => navigatePeriod(event, target)}
-                onClick={() => onApply(filter)}
+                onClick={() => {
+                  if (!single) return onApply(filter)
+                  moveFocus.current = true
+                  setCursor(target)
+                  setZoom(zoom === 'year' ? 'month' : 'day')
+                }}
               >
                 {zoom === 'month' ? target.toLocaleDateString(locale, { month: 'short' }) : target.getFullYear()}
               </button>
@@ -253,7 +291,7 @@ export function DateSearchCalendar({ date, weekStartsOn, onBack, onApply }: Cale
           })}
         </div>
       )}
-      {zoom === 'day' && <p id={hintId} className="mt-3 text-center text-xs text-muted-foreground">{t('calendarRangeHint')}</p>}
+      {!single && zoom === 'day' && <p id={hintId} className="mt-3 text-center text-xs text-muted-foreground">{t('calendarRangeHint')}</p>}
     </div>
   )
 }

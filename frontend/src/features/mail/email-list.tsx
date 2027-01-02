@@ -358,7 +358,7 @@ export function EmailList(props: EmailListProps) {
         {selecting && selection && selectionActions ? (
           <>
             <h1 className="sr-only">{title}</h1>
-            <SelectionHeader selection={selection} actions={selectionActions} />
+            <SelectionHeader key={JSON.stringify(selection.items.map((item) => item.id))} selection={selection} actions={selectionActions} />
           </>
         ) : (
           <>
@@ -1721,6 +1721,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
           role="list"
           aria-label={t('mail:messageList')}
           aria-busy={stale || undefined}
+          inert={stale || undefined}
           style={{ height: virtualizer.getTotalSize() }}
           className={cn(
             'relative px-3 transition-opacity duration-150',

@@ -11,8 +11,8 @@ use crate::error::{AppError, ErrorCode};
 use crate::imap::{ImapLogin, ProtocolCredential};
 use crate::mail::render::Rendered;
 use crate::mail::{
-    AccountFolderRoles, BodyFailureCode, DeleteFolderStrategy, Folder, FolderDeletion,
-    FolderEmptyOutcome, FolderRole, LocalFolderDeletion,
+    AccountFolderRoles, DeleteFolderStrategy, Folder, FolderDeletion, FolderEmptyOutcome,
+    FolderRole, LocalFolderDeletion,
 };
 use crate::net::{NetRoute, ProxyRoute};
 use crate::secrets::SecretStoreError;
@@ -421,12 +421,23 @@ impl AccountService {
 
     /// Stores a folder listing taken with `sync_plan`. Returns `false` when the
     /// account changed servers or was removed meanwhile, so the listing is stale.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn store_folders(
         &mut self,
         account_id: &str,
         mailbox_source_id: &str,
         records: &[FolderRecord],
     ) -> Result<bool, AppError> {
+        self.apply_folder_listing(account_id, mailbox_source_id, records)
+            .map(|moves| moves.is_some())
+    }
+
+    pub(crate) fn apply_folder_listing(
+        &mut self,
+        account_id: &str,
+        mailbox_source_id: &str,
+        records: &[FolderRecord],
+    ) -> Result<Option<crate::storage::moves::FolderMoveChanges>, AppError> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         self.storage
             .replace_folders(account_id, mailbox_source_id, records, &now)
@@ -779,19 +790,6 @@ impl AccountService {
         desired_name: &str,
     ) -> Result<Folder, AppError> {
         self.storage.create_backup_local_folder(desired_name)
-    }
-
-    pub(crate) fn copy_messages_batch_to_local(
-        &mut self,
-        target_folder_id: &str,
-        message_ids: &[String],
-    ) -> Result<(u32, Vec<BodyFailureCode>), AppError> {
-        validate_uuid(target_folder_id, "targetFolderId")?;
-        for id in message_ids {
-            super::validate_email_id(id)?;
-        }
-        self.storage
-            .copy_messages_batch_to_local(target_folder_id, message_ids)
     }
 
     pub(crate) fn export_folder_name(&self, folder_id: &str) -> Result<String, AppError> {

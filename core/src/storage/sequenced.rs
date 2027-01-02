@@ -278,6 +278,14 @@ impl Storage {
                 uid
             }
         };
+        super::backup::remember_date(
+            tx,
+            &message.message_id,
+            &message.header,
+            false,
+            false,
+            false,
+        )?;
         if let Some(body) = &message.body {
             Self::store_sequenced_body(tx, &message.message_id, body, timestamp)?;
         }
@@ -449,10 +457,10 @@ pub(super) fn recount_folder(
     tx.execute(
         "UPDATE folders SET
             total_count = (SELECT COUNT(*) FROM messages m
-                WHERE m.folder_id = ?1 AND m.remote_state = 'present'
+                WHERE m.folder_id = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)),
             unread_count = (SELECT COUNT(*) FROM messages m
-                WHERE m.folder_id = ?1 AND m.remote_state = 'present' AND m.is_read = 0
+                WHERE m.folder_id = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND m.is_read = 0
                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)),
             synced_at = ?2
          WHERE id = ?1",
@@ -545,6 +553,8 @@ mod tests {
             uid: 0,
             message_id_header: Some(format!("<{subject}@example.com>")),
             original_message_id: None,
+            provider_identity: None,
+            server_received_at: false,
             sent_identity_policy: "",
             in_reply_to: None,
             references_header: None,

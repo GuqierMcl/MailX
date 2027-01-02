@@ -4567,6 +4567,13 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
     },
     onMoves: () => () => undefined,
+    moveBatches: async () => ({ batches: [], next: null }),
+    moveDetails: async () => ({ items: [], next: null }),
+    claimMoveNotice: async () => (false),
+    recheckMove: async () => (false),
+    saveMoveOriginal: async () => (null),
+    discardMoveFlag: async () => (false),
+    clearMovePin: async () => (false),
     async archiveEmails(emailIds, partial = false) {
       return changeArchive(emailIds, true, false, partial)
     },
@@ -6416,7 +6423,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (Reflect.has(target, prop)) {
         return Reflect.get(target, prop, receiver)
       }
-      if (typeof prop !== 'string' || prop === 'then' || prop === 'toJSON') {
+      // Optional service objects must stay absent when the host lacks them.
+      if (typeof prop !== 'string' || prop === 'then' || prop === 'toJSON' || prop === 'backups') {
         return undefined
       }
       if (/^on[A-Z]/.test(prop)) {

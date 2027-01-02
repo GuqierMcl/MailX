@@ -580,6 +580,8 @@ async fn backup_folder_commits_across_multiple_batches() {
                 uid: index + 1,
                 message_id_header: Some(format!("batch-{index}@example.test")),
                 original_message_id: None,
+                provider_identity: None,
+                server_received_at: false,
                 sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
                 in_reply_to: None,
                 references_header: None,
@@ -905,4 +907,186 @@ fn registry_rejects_duplicate_active_job_id() {
     assert_eq!(err.code, ErrorCode::Conflict);
     drop(guard);
     assert!(registry.register(job_id).is_ok());
+}
+
+fn insert_trash(db: &Connection, folder: &str) {
+    db.execute("INSERT INTO folders(id,account_id,mailbox_source_id,remote_name,name,role,selectable,attributes,unread_count,total_count,synced_at,origin)
+      SELECT ?2,account_id,mailbox_source_id,'Trash','Trash','trash',1,'[]',0,0,synced_at,'remote' FROM folders WHERE id=?1",
+      params![folder,uuid::Uuid::new_v4().to_string()]).unwrap();
+}
+
+#[tokio::test]
+async fn save_then_delete_rechecks_the_whole_set_and_reports_queue_failure() {
+    let one = b"From: a@example.test\r\nSubject: One\r\n\r\nOne\r\n";
+    let two = b"From: b@example.test\r\nSubject: Two\r\n\r\nTwo\r\n";
+    for fault in ["none", "position", "trash", "queue", "copy", "last"] {
+        let (_dir, core, ids, folder, db, _events) = fixture_with_events(&[one, two]);
+        insert_trash(&db, &folder);
+        let target = core
+            .accounts()
+            .unwrap()
+            .create_backup_local_folder("Saved")
+            .unwrap();
+        let before = format!(
+            "CREATE TRIGGER fault AFTER INSERT ON message_bodies WHEN (SELECT COUNT(*) FROM messages WHERE folder_id='{}')=2 BEGIN ",
+            target.id
+        );
+        let fault_sql = match fault {
+            "position" => format!("{before} INSERT INTO message_versions(message_id,position_version) VALUES('{}',1) ON CONFLICT(message_id) DO UPDATE SET position_version=position_version+1; END;",ids[0]),
+            "trash" => format!("{before} UPDATE folders SET role='trash' WHERE id='{folder}'; END;"),
+            "copy" => format!("{before} UPDATE message_bodies SET is_partial=1 WHERE message_id=NEW.message_id; END;"),
+            "last" => format!("{before} SELECT RAISE(ABORT,'last copy'); END;"),
+            "queue" => "CREATE TRIGGER fault BEFORE INSERT ON message_deletions BEGIN SELECT RAISE(ABORT,'queue'); END;".to_owned(),
+            _ => String::new(),
+        };
+        db.execute_batch(&fault_sql).unwrap();
+        let saved = core.save_emails_to_local(&ids, &target.id, true).await;
+        let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, u32>(0)).unwrap();
+        assert_eq!(
+            count("SELECT COUNT(*) FROM message_deletions"),
+            if fault == "none" { 2 } else { 0 },
+            "{fault}: {saved:?}"
+        );
+        let copies = count("SELECT COUNT(*) FROM messages WHERE sync_link_state='local_only'");
+        if fault == "last" || fault == "copy" {
+            assert!(saved.is_err(), "{fault}: {saved:?}");
+            assert_eq!(copies, 0);
+            continue;
+        }
+        assert_eq!(copies, 2);
+        let result = saved.unwrap();
+        assert_eq!(result.copied_ids.len(), 2);
+        assert_eq!(result.deletion.is_some(), fault == "none");
+        if fault != "none" {
+            assert_eq!(
+                serde_json::to_value(&result).unwrap()["deletionFailed"],
+                true
+            );
+        }
+        assert_eq!(
+            core.export_local_message(&result.copied_ids[0]).unwrap().1,
+            one
+        );
+        assert_eq!(
+            core.export_local_message(&result.copied_ids[1]).unwrap().1,
+            two
+        );
+        if let Some(deletion) = result.deletion {
+            core.undo_delete(&deletion.batch_id).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn cached_stream_skips_a_changed_position_even_if_the_bytes_still_match() {
+    let raw = b"From: a@example.test\r\nSubject: Contract\r\n\r\nOne\r\n";
+    let (_dir, core, ids, folder, db, _events) = fixture_with_events(&[raw, raw]);
+    let plan = core.prepare_folder_export(&folder).unwrap();
+    db.execute(
+        "INSERT INTO message_versions(message_id,position_version) VALUES(?1,1) ON CONFLICT(message_id) DO UPDATE SET position_version=position_version+1",
+        [&ids[1]],
+    )
+    .unwrap();
+    let mut chunks = vec![];
+    core.stream_folder_export(plan, |raw| {
+        chunks.push(raw);
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(chunks.len(), 1);
+}
+
+#[tokio::test]
+async fn cancellation_rolls_back_only_the_active_batch_and_never_queues_deletion() {
+    let raw = b"From: a@example.test\r\nSubject: Contract\r\n\r\nOne\r\n";
+    let (_dir, core, ids, folder, db, _events) = fixture_with_events(&[raw]);
+    insert_trash(&db, &folder);
+    let mut service = core.accounts().unwrap();
+    let target = service.create_backup_local_folder("Saved").unwrap();
+    let id = service.body_identity(&ids[0]).unwrap();
+    let sources = [service.storage().prepare_local_source(id).unwrap()];
+    let store = service.storage_mut();
+    let copied = store
+        .commit_local_copies(&target.id, &sources, true, || false)
+        .unwrap();
+    let calls = std::cell::Cell::new(0);
+    let skipped = store
+        .commit_local_copies(&target.id, &sources, true, || {
+            calls.set(calls.get() + 1);
+            calls.get() == 2
+        })
+        .unwrap();
+    assert!(skipped.ids.is_empty());
+    assert_eq!(calls.get(), 2);
+    let result = store.schedule_checked_deletion(
+        &ids,
+        false,
+        false,
+        false,
+        (chrono::Utc::now(), chrono::Duration::seconds(5)),
+        Some(crate::storage::local::SavedCopies {
+            target: &target.id,
+            sources: &sources,
+            copies: &copied.ids,
+            cancelled: &|| true,
+        }),
+    );
+    assert_eq!(result.unwrap_err().code, ErrorCode::Conflict);
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM message_deletions", [], |r| r
+            .get::<_, u32>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT total_count FROM folders WHERE id=?1",
+            [&target.id],
+            |r| r.get::<_, u32>(0)
+        )
+        .unwrap(),
+        1
+    );
+    drop(service);
+    assert_eq!(core.export_local_message(&copied.ids[0]).unwrap().1, raw);
+}
+
+#[tokio::test]
+async fn file_sync_failure_never_commits_a_copy_or_requests_deletion() {
+    let raw = b"From: a@example.test\r\nSubject: Contract\r\n\r\nOne\r\n";
+    let (_dir, core, ids, folder, db, _events) = fixture_with_events(&[raw]);
+    insert_trash(&db, &folder);
+    let target = core
+        .accounts()
+        .unwrap()
+        .create_backup_local_folder("Saved")
+        .unwrap();
+    let files = core.accounts().unwrap().body_blobs();
+    for step in ["cached_sync", "cached_dir"] {
+        files.inject_failure(step);
+        assert_eq!(
+            core.save_emails_to_local(&ids, &target.id, true)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::StorageUnavailable
+        );
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM message_deletions", [], |r| r
+                .get::<_, u32>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM messages WHERE folder_id=?1",
+                [&target.id],
+                |r| r.get::<_, u32>(0)
+            )
+            .unwrap(),
+            0
+        );
+    }
+    assert_eq!(core.export_local_message(&ids[0]).unwrap().1, raw);
 }

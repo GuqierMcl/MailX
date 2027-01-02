@@ -62,19 +62,21 @@ pub use app::{
     CoreOpenOptions, CreateOAuthAccount, DECRYPTED_RETENTION_DAYS, DayActivity, DraftBodyBinding,
     DraftConnectionVerification, EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome,
     FlagBatchOutcome, FlagChange, LocalFolderExportPlan, MAX_IMPORT_FILES, MailOverview,
-    MailOverviewQuery, MailxCore, MessageFlag, NetworkProxyPasswordState, NewMailOverview,
-    OAuthBrowserAuthorization, OAuthClientCredentialsInput, OAuthDeviceAuthorization,
-    OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult, OPENED_ATTACHMENTS_DIR,
-    OpenPgpBodyBinding, OpenPgpLiveGuard, OpenedAttachmentStore, OverviewActionItem,
-    OverviewActivity, OverviewCode, OverviewContact, OverviewSender, OverviewSnoozes,
-    ProtocolVerification, REGULAR_RETENTION_DAYS, RecentAttachment, RemoteImageStatus,
-    RemoveAiModel, SaveAiConnection, SaveAiModel, SavedAiConnection, SetAsideOutcome,
-    SnoozeOutcome, StageRequest, StagedCopy, TodayActivity, TranslationCacheStats, TranslationInfo,
-    TranslationKeyState, TranslationProxyPasswordState, TranslationStatus, TranslationTest,
-    VerificationCodeCleanup, VerificationCodeCopyOutcome, VerificationCodeCopyPolicy,
-    VerificationCodeState, VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection,
-    VerifyIdentitySmtp, attachment_part_index, unix_now,
+    MailOverviewQuery, MailxCore, MessageFlag, MoveBodyBinding, NetworkProxyPasswordState,
+    NewMailOverview, OAuthBrowserAuthorization, OAuthClientCredentialsInput,
+    OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult,
+    OPENED_ATTACHMENTS_DIR, OpenPgpBodyBinding, OpenPgpLiveGuard, OpenedAttachmentStore,
+    OverviewActionItem, OverviewActivity, OverviewCode, OverviewContact, OverviewSender,
+    OverviewSnoozes, ProtocolVerification, REGULAR_RETENTION_DAYS, RecentAttachment,
+    RemoteImageStatus, RemoveAiModel, SaveAiConnection, SaveAiModel, SavedAiConnection,
+    SetAsideOutcome, SnoozeOutcome, StageRequest, StagedCopy, TodayActivity, TranslationCacheStats,
+    TranslationInfo, TranslationKeyState, TranslationProxyPasswordState, TranslationStatus,
+    TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome,
+    VerificationCodeCopyPolicy, VerificationCodeState, VerificationCodeStatus,
+    VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp, attachment_part_index,
+    unix_now,
 };
+pub use app::{BackupAttachment, BackupBodyBinding, BackupDetail};
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{
     ActionItemStatusRestore, AiMailRuleCurrentForm, AiMailRuleDraftRequest, AiMailRuleDraftResult,
@@ -202,6 +204,22 @@ pub use settings::{
     TranslationProviderId, TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };
 pub use startup::{StartupMigrationStatus, StartupStatus};
+pub use storage::backup::cleanup::{
+    BackupBatch, BackupRetention, CleanupAction, CleanupDecision, CleanupPreview, CleanupScope,
+    CleanupSelection, PolicyImpact, RestoreBatch, RetentionChoice, RetentionConfirmation,
+    RetentionImpact, RetentionPreview,
+};
+pub use storage::backup::history::{BackupChoice, Destinations};
+pub use storage::backup::library::{
+    BackupCopyRef, BackupCursor, BackupPage, BackupPath, BackupQuery, BackupSearch, BackupSource,
+    BackupSummary,
+};
+pub use storage::backup::policy::{BackupPolicy, BackupPolicyAction, BackupPolicyUpdate};
+pub use storage::backup::runs::{
+    BackupFailure, BackupPreview, BackupRun, BackupRunSummary, BackupSelection,
+};
+pub use storage::backup::{BackupBinding, BackupChange, BackupFolder, BackupImpact, BackupScope};
+pub use storage::offline::OfflineFolderMetrics;
 pub use storage::verify_existing_schema;
 pub use storage::{
     DataDirLock, DatabaseRepairReport, MigrationProgress, available_disk_space,

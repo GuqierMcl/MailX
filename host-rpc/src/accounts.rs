@@ -9,6 +9,31 @@ use serde_json::Value;
 
 use crate::{AccountIdArgs, EmptyArgs, HostRpcContext, WriteArgs, parse_args, to_json};
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AccountChange<T> {
+    request: T,
+    backup_confirmation: Option<String>,
+}
+
+fn account_change<T: serde::de::DeserializeOwned>(
+    payload: Value,
+    independent: bool,
+) -> Result<(T, Option<String>), AppError> {
+    if independent {
+        let args: AccountChange<T> = parse_args(payload)?;
+        // A missing confirmation cannot match a digest. A routine edit that
+        // keeps the source does not need a confirmation, as verified by core.
+        Ok((
+            args.request,
+            Some(args.backup_confirmation.unwrap_or_default()),
+        ))
+    } else {
+        let args: WriteArgs<T> = parse_args(payload)?;
+        Ok((args.request, None))
+    }
+}
+
 pub(crate) async fn dispatch<C: HostRpcContext>(
     ctx: &C,
     command: &str,
@@ -44,9 +69,12 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
         ),
         "accounts_remove" => Some(
             async {
-                let args: WriteArgs<RemoveAccountRequest> = parse_args(payload)?;
+                let (request, confirmation) = account_change::<RemoveAccountRequest>(
+                    payload,
+                    ctx.independent_mail_backups(),
+                )?;
                 let removed = ctx
-                    .run_core(move |core| core.remove_account(args.request))
+                    .run_core(move |core| core.remove_account_checked(request, confirmation))
                     .await?;
                 ctx.on_account_revoked(&removed.account_id);
                 let account_id = removed.account_id.clone();
@@ -67,9 +95,14 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
         ),
         "accounts_update_connection" => Some(
             async {
-                let args: WriteArgs<UpdateConnectionRequest> = parse_args(payload)?;
+                let (request, confirmation) = account_change::<UpdateConnectionRequest>(
+                    payload,
+                    ctx.independent_mail_backups(),
+                )?;
                 let account = ctx
-                    .run_core(move |core| core.update_account_connection(args.request))
+                    .run_core(move |core| {
+                        core.update_account_connection_checked(request, confirmation)
+                    })
                     .await?;
                 ctx.on_account_revoked(&account.id);
                 to_json(account)

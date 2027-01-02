@@ -13,6 +13,7 @@ pub struct PreviousFlags {
 /// Inverse tag operations for one message, so the UI can undo a `mail_tags` call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviousEmailTags {
+    pub undo_version: String,
     pub email_id: String,
     pub add_tag_ids: Vec<String>,
     pub remove_tag_ids: Vec<String>,

@@ -183,7 +183,7 @@ async fn archive_undo_restores_only_new_changes_and_is_single_use() {
 }
 
 #[tokio::test]
-async fn shared_message_ids_are_counted_and_restored_together() {
+async fn shared_headers_never_expand_an_archive_receipt() {
     let f = fixture();
     f.db.execute(
         "UPDATE messages SET message_id_header = 'shared@test' WHERE uid IN (1, 2)",
@@ -195,10 +195,10 @@ async fn shared_message_ids_are_counted_and_restored_together() {
         .change_email_archive(&[f.ids[0].clone()], true, MailChangeSource::Ai)
         .unwrap();
     assert_eq!(result.processed_count, 1);
-    assert_eq!(result.changed_count, 2);
-    assert!(archived(&f, 0) && archived(&f, 1));
+    assert_eq!(result.changed_count, 1);
+    assert!(archived(&f, 0) && !archived(&f, 1));
     assert!(!archived(&f, 2));
-    assert_eq!(f.events.lock().unwrap()[0].email_ids.len(), 2);
+    assert_eq!(f.events.lock().unwrap()[0].email_ids.len(), 1);
     f.core.undo_archive(&result.undo_token.unwrap()).unwrap();
     assert!(!archived(&f, 0) && !archived(&f, 1));
 }
@@ -297,7 +297,7 @@ async fn expired_receipts_cannot_restore_mail() {
 }
 
 #[tokio::test]
-async fn archive_event_bounds_id_hints_but_counts_every_shared_copy() {
+async fn archive_event_bounds_ids_to_the_exact_batch_even_with_505_matching_headers() {
     let f = fixture();
     f.db.execute("UPDATE messages SET message_id_header = 'shared@test'", [])
         .unwrap();
@@ -313,13 +313,26 @@ async fn archive_event_bounds_id_hints_but_counts_every_shared_copy() {
             rusqlite::params![uuid::Uuid::new_v4().to_string(), uid, f.ids[0]],
         ).unwrap();
     }
+    let ids =
+        f.db.prepare("SELECT id FROM messages ORDER BY uid LIMIT 500")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
     let result = f
         .core
-        .change_email_archive(&[f.ids[0].clone()], true, MailChangeSource::Mcp)
+        .change_email_archive(&ids, true, MailChangeSource::Mcp)
         .unwrap();
-    assert_eq!(result.changed_count, 505);
+    assert_eq!(result.changed_count, 500);
+    assert_eq!(
+        f.db.query_row("SELECT count(*) FROM message_archives", [], |r| r
+            .get::<_, u32>(0))
+            .unwrap(),
+        500
+    );
     let events = f.events.lock().unwrap();
-    assert_eq!(events[0].changed_count, 505);
+    assert_eq!(events[0].changed_count, 500);
     assert_eq!(events[0].email_ids.len(), 500);
     assert_eq!(events[0].account_ids.len(), 1);
 }
@@ -623,7 +636,7 @@ async fn mark_scope_read_folder_recursively_marks_subtrees_and_excludes_archived
     .unwrap();
     f.db.execute(
         "INSERT INTO message_snoozes (account_id, mailbox_source_id, archive_key, snoozed_at, snoozed_until, awakened_at, reminder_dismissed)
-         SELECT account_id, mailbox_source_id, 'm:shared-snooze@test', '2026-01-01T00:00:00Z', NULL, '2026-01-01T00:00:00Z', 0
+         SELECT account_id, mailbox_source_id, 'i:'||id, '2026-01-01T00:00:00Z', NULL, '2026-01-01T00:00:00Z', 0
          FROM messages WHERE id = ?1",
         [&f.ids[0]],
     )
@@ -703,11 +716,10 @@ async fn mark_scope_read_folder_recursively_marks_subtrees_and_excludes_archived
     assert_eq!(folder_unread(&f.db, "f-child"), 0);
     assert_eq!(folder_unread(&f.db, "f-grand"), 0);
     assert_eq!(folder_unread(&f.db, "f-under-trash"), 1);
-    let dismissed_before_inbox: bool = f
-        .db
-        .query_row(
-            "SELECT reminder_dismissed FROM message_snoozes WHERE archive_key = 'm:shared-snooze@test'",
-            [],
+    let dismissed_before_inbox: bool =
+        f.db.query_row(
+            "SELECT reminder_dismissed FROM message_snoozes WHERE archive_key = 'i:'||?1",
+            [&f.ids[0]],
             |r| r.get(0),
         )
         .unwrap();
@@ -725,11 +737,10 @@ async fn mark_scope_read_folder_recursively_marks_subtrees_and_excludes_archived
     assert!(message_is_read(&f.db, &f.ids[0]));
     assert!(!message_is_read(&f.db, &f.ids[1]));
     assert!(!message_is_read(&f.db, &f.ids[2]));
-    let dismissed: bool = f
-        .db
-        .query_row(
-            "SELECT reminder_dismissed FROM message_snoozes WHERE archive_key = 'm:shared-snooze@test'",
-            [],
+    let dismissed: bool =
+        f.db.query_row(
+            "SELECT reminder_dismissed FROM message_snoozes WHERE archive_key = 'i:'||?1",
+            [&f.ids[0]],
             |r| r.get(0),
         )
         .unwrap();
@@ -1045,6 +1056,7 @@ async fn profile_bulk_actions_preserve_mail_in_other_accounts() {
     f.core
         .set_email_tags(
             &crate::mail::SetEmailTagsRequest {
+                undo_version: None,
                 email_ids: vec![f.ids[0].clone(), other.message_id.clone()],
                 add_tag_ids: vec![tag.id],
                 remove_tag_ids: vec![],

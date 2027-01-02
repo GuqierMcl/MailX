@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Add01Icon } from '@hugeicons/core-free-icons'
@@ -8,7 +8,10 @@ import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import type { Folder, LocalFolderSave } from '@/generated/accounts'
+import { instanceStorageKey } from '@/lib/instance-storage'
+import { randomUuid } from '@/lib/uuid'
+import { toast } from '@/components/ui/toast'
+import type { Folder, LocalFolderSave, MoveOriginal } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { buildFolderTree, type FolderNode } from './folder-tree'
 import { folderLabel } from './mailbox'
@@ -16,7 +19,7 @@ import { LocalFolderDialog } from './local-folder-dialog'
 import { removeAsUser } from './own-removals'
 import { ROLE_ICONS } from './sidebar-shared'
 
-export type SaveToLocalRequest = { emailIds: string[] }
+export type SaveToLocalRequest = { emailIds: string[]; original?: MoveOriginal }
 
 function flatten(nodes: FolderNode[], depth = 0): { folder: Folder; depth: number }[] {
   return nodes.flatMap((node) => [{ folder: node.folder, depth }, ...flatten(node.children, depth + 1)])
@@ -37,6 +40,7 @@ export function SaveToLocalDialog({ request, folders, client, onClose, onSaved, 
   onFoldersChanged: () => void
 }) {
   useTranslation()
+  const requestIds = useRef(new Map<string, string>())
   const [deleteOriginal, setDeleteOriginal] = useState(false)
   const [creating, setCreating] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -49,6 +53,25 @@ export function SaveToLocalDialog({ request, folders, client, onClose, onSaved, 
     setBusy(true)
     setError(null)
     try {
+      if (request.original) {
+        // Keep the request across a lost reply, reload or batch version change.
+        const { batch, emailId } = request.original
+        const key = instanceStorageKey('mailx.move.save.' + JSON.stringify([batch.accountId, batch.batchId, emailId, folder.id]))
+        let requestId = requestIds.current.get(key) ?? randomUuid()
+        try {
+          requestId = sessionStorage.getItem(key) ?? requestId
+          sessionStorage.setItem(key, requestId)
+        } catch { /* Private browsing can disable storage. Keep the in-dialog retry. */ }
+        requestIds.current.set(key, requestId)
+        const copy = await client.saveMoveOriginal({ original: request.original, targetFolderId: folder.id, requestId })
+        requestIds.current.delete(key)
+        try { sessionStorage.removeItem(key) } catch { /* Storage disabled. */ }
+        if (!copy) {
+          toast.error(t('mail:moveCopyRemoved'))
+          onClose()
+        } else onSaved({ copiedIds: [copy], deletion: null })
+        return
+      }
       onSaved(await removeAsUser(client, ({ id }) => request.emailIds.includes(id),
         () => client.saveEmailsToLocal(request.emailIds, folder.id, deleteOriginal), ({ deletion }) => deletion !== null))
     } catch (cause) {
@@ -64,7 +87,8 @@ export function SaveToLocalDialog({ request, folders, client, onClose, onSaved, 
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{t('mail:saveToLocalTitle')}</DialogTitle>
-            <DialogDescription>{t('mail:saveToLocalDescription', { count: request.emailIds.length })}</DialogDescription>
+            <DialogDescription>{request.original ? t('mail:moveSaveDescription')
+              : t('mail:saveToLocalDescription', { count: request.emailIds.length })}</DialogDescription>
           </DialogHeader>
           {rows.length === 0 ? (
             <div className="flex flex-col items-start gap-3">
@@ -92,7 +116,7 @@ export function SaveToLocalDialog({ request, folders, client, onClose, onSaved, 
               ))}
             </ul>
           )}
-          <label className="flex items-start gap-2 text-sm">
+          {!request.original && <label className="flex items-start gap-2 text-sm">
             <Checkbox
               checked={deleteOriginal}
               disabled={busy}
@@ -102,7 +126,7 @@ export function SaveToLocalDialog({ request, folders, client, onClose, onSaved, 
               <span>{t('mail:saveToLocalDeleteOriginal')}</span>
               <span className="text-xs text-muted-foreground">{t('mail:saveToLocalDeleteHint')}</span>
             </span>
-          </label>
+          </label>}
           {error != null && <ErrorNotice message={t('mail:saveToLocalFailed')} detail={errorText(error)} />}
           <DialogFooter>
             <Button variant="ghost" disabled={busy} onClick={onClose}>{t('mail:cancel')}</Button>

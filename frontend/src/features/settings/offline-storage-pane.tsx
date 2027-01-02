@@ -1,3 +1,8 @@
+import { DefaultWindow } from '@/features/mail-backup/cache'
+import { clearImpact, mirror, useReadingCacheAvailable } from '@/features/mail-backup/cache-impact'
+import { BackupTour } from '@/features/mail-backup/tour'
+import { useGuide } from '@/features/mail-backup/tour-state'
+import { BackupManager } from '@/features/mail-backup/manager'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -53,14 +58,16 @@ function modeBadgeLabel(mode: StorageLocationMode): string {
  * offline cache usage across folders with an explicit "clear all" action.
  */
 export function OfflineStoragePane({
-  client,
+  client, focus,
   onNavigate,
 }: {
   client: MailxClient
+  focus?: { accountId: string; folderId?: string }
   onNavigate?: (section: SettingsSection) => void
 }) {
   useTranslation(['settings', 'mail'])
   const queryClient = useQueryClient()
+  const guide = useGuide()
   const showStorageLocation = supports('storageLocation')
 
   const [confirming, setConfirming] = useState(false)
@@ -84,8 +91,18 @@ export function OfflineStoragePane({
     enabled: showStorageLocation,
   })
 
+  const [outcome, setOutcome] = useState('')
+  const showCache = useReadingCacheAvailable(client)
+  const preview = useQuery({ queryKey: ['settings', 'clear-impact'], queryFn: () => clearImpact(client),
+    enabled: !!client.backups && confirming, staleTime: 0, gcTime: 0 })
   const refreshTimer = useRef<number | null>(null)
   useEffect(() => {
+    if (client.backups) {
+      const refresh = () => void queryClient.invalidateQueries({ queryKey: offlineStorageKey }, { cancelRefetch: false })
+      const unsubscribe = client.backups.subscribe(refresh)
+      const resync = client.onResync(refresh)
+      return () => { unsubscribe(); resync() }
+    }
     const unlisten = client.onOfflineDownload(() => {
       if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current)
       refreshTimer.current = window.setTimeout(() => {
@@ -100,16 +117,17 @@ export function OfflineStoragePane({
   }, [client, queryClient])
 
   if (storage.isPending) {
-    return <Delayed><div className="flex justify-center p-10"><Spinner className="size-5" /></div></Delayed>
+    return <><Delayed><div className="flex justify-center p-10"><Spinner className="size-5" /></div></Delayed>{guide && <BackupTour status="loading" />}</>
   }
   if (storage.isError) {
     return (
+      <>{guide && <BackupTour status="error" />}
       <SettingsLoadError
         message={t('settings:offlineStorageReadFailed')}
         error={storage.error}
         onRetry={() => void storage.refetch()}
         disabled={storage.isFetching}
-      />
+      /></>
     )
   }
   const data = storage.data
@@ -193,6 +211,7 @@ export function OfflineStoragePane({
     if (busy) return false
     setBusy(true)
     setProblem(null)
+    const before = preview.data
     try {
       const summary = await client.clearAllOfflineCache()
       queryClient.setQueryData(offlineStorageKey, summary)
@@ -200,18 +219,33 @@ export function OfflineStoragePane({
         queryClient.invalidateQueries({ queryKey: mailKeys.all }),
         queryClient.invalidateQueries({ queryKey: settingsKeys.all, exact: true }),
       ])
-      toast.success(t('settings:offlineStorageClearedToast'))
+      if (!client.backups) toast.success(t('settings:offlineStorageClearedToast'))
       return true
     } catch (cause) {
       setProblem(cause)
       return false
     } finally {
+      if (client.backups && before) {
+        // Preferences may commit even when the subsequent cache deletion fails.
+        const [settings, accounts, storage] = await Promise.allSettled([
+          client.getSettings(), client.listAccounts(), client.getOfflineStorage(),
+        ])
+        const unknown = t('mail:backup.unknown')
+        setOutcome(t('mail:backup.cleared', {
+          before: before.messages, after: storage.status === 'fulfilled' ? storage.value.totalMessages : unknown,
+          accounts: accounts.status === 'fulfilled' ? accounts.value.filter(a => mirror(a) && a.offlineWindow && a.offlineWindow !== 'off').length : unknown,
+          window: settings.status === 'fulfilled' ? t(`settings:offlineWindowOption.${settings.value.settings.mail.offlineWindow ?? 'off'}`) : unknown,
+        }))
+        await Promise.all([queryClient.invalidateQueries({ queryKey: ['mail-backup'] }),
+          queryClient.invalidateQueries({ queryKey: settingsKeys.all }), queryClient.invalidateQueries({ queryKey: mailKeys.all })])
+      }
       setBusy(false)
     }
   }
 
   return (
     <SettingsPage>
+      {client.backups && <BackupManager client={client} api={client.backups} focus={focus} />}
       {showStorageLocation && (
         <SettingsGroup
           title={t('settings:storageLocationTitle')}
@@ -330,7 +364,10 @@ export function OfflineStoragePane({
         </SettingsGroup>
       )}
 
-      <SettingsGroup title={t('settings:offlineStorageTitle')} description={t('settings:offlineStorageDescription')}>
+      {showCache && <>
+      <SettingsGroup title={t(client.backups ? 'mail:backup.cache' : 'settings:offlineStorageTitle')}
+        description={t(client.backups ? 'mail:backup.cacheHint' : 'settings:offlineStorageDescription')}>
+        {client.backups && <div ref={guide?.anchors.cache} data-settings-anchor="offlineStorage.reading"><DefaultWindow client={client} /></div>}
         <SettingsRow
           label={t('settings:offlineStorageTotal')}
           anchor="offlineStorage.total"
@@ -366,13 +403,13 @@ export function OfflineStoragePane({
             ))}
           </ul>
         )}
-        <div className="flex items-center justify-between gap-3 py-1">
-          <p className="text-xs text-muted-foreground">{t('settings:offlineStorageClearAllHint')}</p>
+        <div ref={guide?.anchors.clear} className="flex items-center justify-between gap-3 py-1">
+          <p className="text-xs text-muted-foreground">{t(client.backups ? 'mail:backup.clearHint' : 'settings:offlineStorageClearAllHint')}</p>
           <Button
             variant="destructive"
             size="sm"
-            disabled={!hasFolders || busy}
-            onClick={() => { setProblem(null); setConfirming(true) }}
+            disabled={!!guide || (!client.backups && !hasFolders) || busy}
+            onClick={() => { setOutcome(''); setProblem(null); setConfirming(true) }}
           >
             <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
             {t('settings:offlineStorageClearAll')}
@@ -381,6 +418,8 @@ export function OfflineStoragePane({
         {problem != null && <ErrorNotice message={t('settings:offlineStorageClearFailed')} detail={errorText(problem)} />}
       </SettingsGroup>
 
+      {outcome && !confirming && <p role="status" className="text-xs">{outcome}</p>}
+      </>}
       <OfflineCacheCrossDeviceSyncSection client={client} />
 
       {inspection && (
@@ -503,15 +542,22 @@ export function OfflineStoragePane({
           <DialogContent>
             <DialogHeader>
               <DialogTitle>{t('settings:offlineStorageClearConfirmTitle')}</DialogTitle>
-              <DialogDescription>{t('settings:offlineStorageClearConfirmDescription')}</DialogDescription>
+              <DialogDescription>{t(client.backups ? 'mail:backup.clearHint' : 'settings:offlineStorageClearConfirmDescription')} {t('mail:movePinsKept')}</DialogDescription>
             </DialogHeader>
+            {client.backups && (preview.isError ? <p role="alert">{t('mail:backup.refreshNeeded')}</p>
+              : preview.data ? <div className="space-y-1 text-sm wrap-anywhere">
+                <p>{t('mail:backup.clearPreview', { window: t(`settings:offlineWindowOption.${preview.data.window}`),
+                  accounts: preview.data.accounts.join(' · ') || t('mail:backup.none') })}</p>
+                <p>{t(preview.data.sync ? 'mail:backup.syncOn' : 'mail:backup.syncOff')}</p>
+              </div> : <p role="status">{t('mail:backup.loading')}</p>)}
+            {outcome && <p role="status" className="text-xs">{outcome}</p>}
             {problem != null && <ErrorNotice message={t('settings:offlineStorageClearFailed')} detail={errorText(problem)} />}
             <DialogFooter>
               <Button type="button" variant="ghost" onClick={() => setConfirming(false)} disabled={busy}>{t('mail:cancel')}</Button>
               <Button
                 type="button"
                 variant="destructive"
-                disabled={busy}
+                disabled={busy || (!!client.backups && (!preview.data || preview.isError || preview.isFetching))}
                 onClick={() => void clearAll().then((cleared) => { if (cleared) setConfirming(false) })}
               >
                 {t('settings:offlineStorageClearConfirm')}
@@ -525,6 +571,7 @@ export function OfflineStoragePane({
 }
 
 function OfflineCacheCrossDeviceSyncSection({ client }: { client: MailxClient }) {
+  const guide = useGuide()
   useTranslation('settings')
   const queryClient = useQueryClient()
   const statusQuery = useQuery({
@@ -571,7 +618,7 @@ function OfflineCacheCrossDeviceSyncSection({ client }: { client: MailxClient })
         <Switch
           id="offlineStorage.syncOfflineCache"
           checked={status?.categories.offlineCache ?? false}
-          disabled={!configured || toggleMutation.isPending}
+          disabled={!!guide || !configured || toggleMutation.isPending}
           onCheckedChange={(checked) => toggleMutation.mutate(checked)}
         />
       </SettingsRow>

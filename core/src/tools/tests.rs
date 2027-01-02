@@ -5153,6 +5153,48 @@ async fn builtin_agent_mail_move_uses_60s_window_and_supports_undo_and_local_mov
     assert!(!restored.summary.pending_changes);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mail_save_to_local_rechecks_all_positions_after_downloading() {
+    let f = fx_real(2);
+    let target = f.core.create_local_folder("Receipts", None).unwrap();
+    let first = &f.emails[0];
+    {
+        let mut service = f.core.accounts().unwrap();
+        let identity = service.body_identity(first).unwrap();
+        let blob = service.body_blobs().put(RAW).unwrap();
+        let rendered = crate::mail::render::render_stored(RAW, first, false).unwrap();
+        assert!(service.body_begin(&identity).unwrap());
+        assert!(service.body_commit(&identity, &blob, &rendered).unwrap());
+    }
+    // A concurrent move of the cached selection while the other body arrives.
+    f.db.execute_batch(&format!(
+        "CREATE TRIGGER change_position AFTER INSERT ON message_bodies
+         WHEN NEW.message_id='{}' BEGIN
+             INSERT INTO message_versions(message_id,position_version) VALUES('{}',1)
+             ON CONFLICT(message_id) DO UPDATE SET position_version=position_version+1;
+         END;",
+        f.emails[1], first
+    ))
+    .unwrap();
+    let (uid, validity) = uncached(&f, 1);
+    let connections = serve(&f, uid, validity, true);
+    let result = f.call_blocking(
+        &agent(),
+        "mail_save_to_local",
+        json!({ "emailIds": f.emails, "targetFolderId": target.id }),
+    );
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert_eq!(code(result), ToolErrorCode::NotFound);
+    let copies: i64 =
+        f.db.query_row(
+            "SELECT count(*) FROM messages WHERE folder_id=?1",
+            [&target.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(copies, 0);
+}
+
 #[tokio::test]
 async fn mail_save_to_local_and_folder_create_enforce_scope_and_preserve_originals() {
     let dir = TempDir::new().unwrap();

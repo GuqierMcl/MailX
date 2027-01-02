@@ -46,6 +46,8 @@ fn record(uid: u32, is_read: bool, received_at: &str) -> MessageRecord {
         uid,
         message_id_header: Some(format!("snooze-{uid}@example.test")),
         original_message_id: None,
+        provider_identity: None,
+        server_received_at: false,
         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
         in_reply_to: None,
         references_header: None,
@@ -470,6 +472,15 @@ fn finishing_deletion_clears_orphaned_snooze() {
             .unwrap();
     assert_eq!(before, 1);
 
+    f.service
+        .schedule_deletion_with(
+            std::slice::from_ref(&m1),
+            true,
+            false,
+            chrono::Utc::now(),
+            chrono::Duration::zero(),
+        )
+        .unwrap();
     f.service
         .finish_deletions(std::slice::from_ref(&m1))
         .unwrap();

@@ -790,6 +790,7 @@ impl AccountService {
                 graph_base_url: registration.graph_base_url().map(|u| u.as_str().to_owned()),
                 local_folder_source_policy: LocalFolderSourcePolicy::default(),
                 confirm_authoritative_destroy: false,
+                backup_confirmation: None,
             }
             .into(),
             create_request: Some((request.request_id, format!("oauth:{}", binding.grant_id))),

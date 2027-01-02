@@ -182,6 +182,7 @@ pub(super) struct SnoozeManager {
 impl SnoozeManager {
     pub(super) fn new(
         service: &Arc<Mutex<AccountService>>,
+        maintenance: Arc<Notify>,
         readers: Option<&Arc<crate::accounts::ReadServicePool>>,
         runtime: Handle,
         events: Events,
@@ -203,7 +204,8 @@ impl SnoozeManager {
                         return;
                     };
                     let readers = weak_readers.as_ref().and_then(Weak::upgrade);
-                    let next_due = wake_and_next_due(service, readers, events.clone()).await;
+                    let next_due =
+                        wake_and_next_due(service, readers, events.clone(), &maintenance).await;
                     if loop_stop.load(Ordering::Relaxed) {
                         return;
                     }
@@ -250,6 +252,7 @@ async fn wake_and_next_due(
     service: Arc<Mutex<AccountService>>,
     readers: Option<Arc<crate::accounts::ReadServicePool>>,
     events: Events,
+    maintenance: &Notify,
 ) -> Option<String> {
     let step = tokio::task::spawn_blocking(move || -> Result<ReminderWakeResult, AppError> {
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -272,6 +275,7 @@ async fn wake_and_next_due(
     };
 
     if !account_ids.is_empty() || !due_items.is_empty() {
+        maintenance.notify_one();
         account_ids.sort();
         account_ids.dedup();
         let state_count = u32::try_from(due_items.len().max(email_ids.len())).unwrap_or(u32::MAX);

@@ -75,6 +75,7 @@ export type SettingsNavNameKey =
   | 'categories'
   | 'tags'
   | 'localFolders'
+  | 'mailStorageNav'
   | 'offlineStorageNav'
   | 'security'
   | 'encryption'
@@ -152,17 +153,22 @@ const OFF_NAV_NAME_KEYS: Partial<Record<SettingsSection, SettingsOffNavNameKey>>
   about: 'about',
 }
 
+function hostNameKey(item: SettingsNavItem, web: boolean): SettingsNavNameKey {
+  return web && item.id === 'offlineStorage' ? 'mailStorageNav' : item.nameKey
+}
+
 /** Groups to render for this host; the Web-only account page only shows in a Web session. */
 export function visibleSettingsNavGroups({ web }: { web: boolean }): SettingsNavGroup[] {
   return SETTINGS_NAV_GROUPS
-    .map((group) => ({ ...group, items: group.items.filter((item) => !item.webOnly || web) }))
+    .map((group) => ({ ...group, items: group.items.filter((item) => !item.webOnly || web)
+      .map((item) => ({ ...item, nameKey: hostNameKey(item, web) })) }))
     .filter((group) => group.items.length > 0)
 }
 
-export function settingsSectionNameKey(section: SettingsSection): SettingsSectionNameKey {
+export function settingsSectionNameKey(section: SettingsSection, web = false): SettingsSectionNameKey {
   for (const group of SETTINGS_NAV_GROUPS) {
     for (const item of group.items) {
-      if (item.id === section) return item.nameKey
+      if (item.id === section) return hostNameKey(item, web)
     }
   }
   return OFF_NAV_NAME_KEYS[section] ?? 'about'

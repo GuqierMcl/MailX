@@ -365,7 +365,7 @@ impl Storage {
     /// Replaces an account's folder list with a fresh server listing.
     ///
     /// Folders keep their local id across syncs when the server name is
-    /// unchanged. Returns `false` and writes nothing when the account is gone
+    /// unchanged. Returns `None` and writes nothing when the account is gone
     /// or now points at a different server than the listing came from.
     pub fn replace_folders(
         &mut self,
@@ -373,7 +373,7 @@ impl Storage {
         mailbox_source_id: &str,
         records: &[FolderRecord],
         synced_at: &str,
-    ) -> Result<bool, AppError> {
+    ) -> Result<Option<super::moves::FolderMoveChanges>, AppError> {
         let tx = self.db.transaction()?;
         let current: Option<String> = tx
             .query_row(
@@ -383,7 +383,7 @@ impl Storage {
             )
             .optional()?;
         if current.as_deref() != Some(mailbox_source_id) {
-            return Ok(false);
+            return Ok(None);
         }
 
         let mut ids: HashMap<String, String> = {
@@ -413,30 +413,34 @@ impl Storage {
             "DELETE FROM folders WHERE account_id = ?1 AND mailbox_source_id <> ?2 AND origin = 'remote'",
             [account_id, mailbox_source_id],
         )?;
-        {
-            let mut existing = tx.prepare(
-                "SELECT remote_name FROM folders
-                 WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'remote'",
+        // Resolve the complete set first. A target can disappear in the same
+        // listing as its source, in either order.
+        let listed: HashMap<_, _> = records
+            .iter()
+            .map(|r| (r.remote_name.as_str(), r))
+            .collect();
+        let stale: HashSet<_> = ids
+            .iter()
+            .filter(|(name, _)| !listed.contains_key(name.as_str()))
+            .map(|(_, id)| id.as_str())
+            .collect();
+        let moves = super::moves::protect_folders(
+            &tx,
+            account_id,
+            mailbox_source_id,
+            &stale,
+            &listed,
+            synced_at,
+        )?;
+        for id in stale {
+            super::bodies::retire_folder_blobs_where(
+                &tx,
+                "f.id = ?1",
+                [id],
+                "replace_folders_removed",
+                synced_at,
             )?;
-            let stale: Vec<String> = existing
-                .query_map([account_id, mailbox_source_id], |row| row.get(0))?
-                .collect::<Result<Vec<String>, _>>()?
-                .into_iter()
-                .filter(|name| !records.iter().any(|record| &record.remote_name == name))
-                .collect();
-            for name in stale {
-                super::bodies::retire_folder_blobs_where(
-                    &tx,
-                    "f.account_id = ?1 AND f.mailbox_source_id = ?2 AND f.remote_name = ?3 AND f.origin = 'remote'",
-                    params![account_id, mailbox_source_id, name],
-                    "replace_folders_removed",
-                    synced_at,
-                )?;
-                tx.execute(
-                    "DELETE FROM folders WHERE account_id = ?1 AND mailbox_source_id = ?2 AND remote_name = ?3 AND origin = 'remote'",
-                    params![account_id, mailbox_source_id, name],
-                )?;
-            }
+            tx.execute("DELETE FROM folders WHERE id=?1 AND origin='remote'", [id])?;
         }
 
         let mut upsert = tx.prepare(
@@ -498,7 +502,7 @@ impl Storage {
             imap_host.as_deref(),
         )?;
         tx.commit()?;
-        Ok(true)
+        Ok(Some(moves))
     }
 
     /// Folders cached for the account's current server, in no particular order.
@@ -544,7 +548,7 @@ impl Storage {
                   AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
              WHERE m.id = ?1
                AND m.is_read = 0
-               AND m.remote_state = 'present'
+               AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                AND f.role = 'inbox'
                AND f.selectable = 1
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
@@ -616,7 +620,7 @@ impl Storage {
              FROM folders f
              JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
              LEFT JOIN folder_preferences fp ON fp.folder_id = f.id
-             WHERE f.account_id = ?1
+             WHERE f.account_id = ?1 AND f.move_retention=0
                AND (NOT ?2 OR (f.role = 'inbox' AND f.selectable = 1 AND f.unread_count > 0
                     AND (f.origin = 'local' OR f.synced_at <> '')))",
         )?;
@@ -759,13 +763,16 @@ impl Storage {
                 "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) FROM (
                    SELECT m.is_read
                    FROM message_archives r
-                   CROSS JOIN messages m ON m.account_id = r.account_id
-                        AND m.message_id_header = substr(r.archive_key, 3)
+                   CROSS JOIN organization_objects obj ON obj.account_id=r.account_id
+             AND obj.mailbox_source_id=r.mailbox_source_id AND obj.kind='gmail_message_id'
+             AND obj.value=substr(r.archive_key,20)
+         CROSS JOIN messages m ON m.id=obj.message_id
                    WHERE r.account_id = ?1 AND r.mailbox_source_id = ?2
-                     AND r.archive_key GLOB 'm:*' AND r.archive_key <> 'm:'
+                     AND r.archive_key GLOB 'p:gmail_message_id:*'
                      AND m.mailbox_source_id = r.mailbox_source_id
-                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND m.folder_id = ?3 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                     AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
                    UNION ALL
                    SELECT m.is_read
@@ -773,10 +780,10 @@ impl Storage {
                    CROSS JOIN messages m ON m.id = substr(r.archive_key, 3)
                    WHERE r.account_id = ?1 AND r.mailbox_source_id = ?2
                      AND r.archive_key GLOB 'i:*'
-                     AND COALESCE(m.message_id_header, '') = ''
                      AND m.account_id = r.account_id AND m.mailbox_source_id = r.mailbox_source_id
-                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND m.folder_id = ?3 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                     AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
                  )",
             )?)
@@ -788,13 +795,15 @@ impl Storage {
                 "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) FROM (
                    SELECT m.is_read
                    FROM message_snoozes s
-                   CROSS JOIN messages m ON m.account_id = s.account_id
-                        AND m.message_id_header = substr(s.archive_key, 3)
+                   CROSS JOIN organization_objects obj ON obj.account_id=s.account_id
+             AND obj.mailbox_source_id=s.mailbox_source_id AND obj.kind='gmail_message_id'
+             AND obj.value=substr(s.archive_key,20)
+         CROSS JOIN messages m ON m.id=obj.message_id
                    WHERE s.account_id = ?1 AND s.mailbox_source_id = ?2
                      AND s.snoozed_until IS NOT NULL
-                     AND s.archive_key GLOB 'm:*' AND s.archive_key <> 'm:'
+                     AND s.archive_key GLOB 'p:gmail_message_id:*'
                      AND m.mailbox_source_id = s.mailbox_source_id
-                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND m.folder_id = ?3 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
@@ -805,9 +814,8 @@ impl Storage {
                    WHERE s.account_id = ?1 AND s.mailbox_source_id = ?2
                      AND s.snoozed_until IS NOT NULL
                      AND s.archive_key GLOB 'i:*'
-                     AND COALESCE(m.message_id_header, '') = ''
                      AND m.account_id = s.account_id AND m.mailbox_source_id = s.mailbox_source_id
-                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND m.folder_id = ?3 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
@@ -821,12 +829,14 @@ impl Storage {
                 "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) FROM (
                    SELECT m.is_read
                    FROM message_set_aside sa
-                   CROSS JOIN messages m ON m.account_id = sa.account_id
-                        AND m.message_id_header = substr(sa.archive_key, 3)
+                   CROSS JOIN organization_objects obj ON obj.account_id=sa.account_id
+             AND obj.mailbox_source_id=sa.mailbox_source_id AND obj.kind='gmail_message_id'
+             AND obj.value=substr(sa.archive_key,20)
+         CROSS JOIN messages m ON m.id=obj.message_id
                    WHERE sa.account_id = ?1 AND sa.mailbox_source_id = ?2
-                     AND sa.archive_key GLOB 'm:*' AND sa.archive_key <> 'm:'
+                     AND sa.archive_key GLOB 'p:gmail_message_id:*'
                      AND m.mailbox_source_id = sa.mailbox_source_id
-                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND m.folder_id = ?3 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
@@ -836,9 +846,8 @@ impl Storage {
                    CROSS JOIN messages m ON m.id = substr(sa.archive_key, 3)
                    WHERE sa.account_id = ?1 AND sa.mailbox_source_id = ?2
                      AND sa.archive_key GLOB 'i:*'
-                     AND COALESCE(m.message_id_header, '') = ''
                      AND m.account_id = sa.account_id AND m.mailbox_source_id = sa.mailbox_source_id
-                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND m.folder_id = ?3 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
@@ -873,7 +882,7 @@ impl Storage {
                    ON m.folder_id = ?3 AND lower(m.from_address) = +sr.address
                  WHERE sr.is_blocked = 1
                    AND m.account_id = ?1 AND m.mailbox_source_id = ?2
-                   AND m.is_read = 0 AND m.remote_state = 'present'{del_guard}{move_guard}"
+                   AND m.is_read = 0 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions){del_guard}{move_guard}"
             ))?)
         } else {
             None
@@ -885,7 +894,7 @@ impl Storage {
                  CROSS JOIN messages m ON m.id = mv.message_id
                  WHERE mv.target_folder_id = ?3
                    AND m.account_id = ?1 AND m.mailbox_source_id = ?2
-                   AND m.is_read = 0 AND m.remote_state = 'present'{del_guard}
+                   AND m.is_read = 0 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions){del_guard}
                    AND EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)"
             ))?)
         } else {
@@ -914,7 +923,7 @@ impl Storage {
                  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
                  WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                   AND m.folder_id = ?3 AND m.is_read = 0 AND m.remote_state = 'present'
+                   AND m.folder_id = ?3 AND m.is_read = 0 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                    AND f.selectable = 1 AND f.role = 'inbox'{del_guard}{move_guard}{extra_guards}
                    AND NOT {in_main}"
             ))?;
@@ -927,7 +936,7 @@ impl Storage {
                      JOIN folders f ON f.id = mv.target_folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
                      WHERE mv.target_folder_id = ?3
                        AND m.account_id = ?1 AND m.mailbox_source_id = ?2
-                       AND m.is_read = 0 AND m.remote_state = 'present'
+                       AND m.is_read = 0 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                        AND f.selectable = 1 AND f.role = 'inbox'{del_guard}{extra_guards}
                        AND NOT {in_main}"
                 ))?)
@@ -1015,7 +1024,7 @@ impl Storage {
                 "SELECT f.account_id, f.mailbox_source_id, f.origin, f.role, f.selectable
                  FROM folders f
                  JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
-                 WHERE f.id = ?1",
+                 WHERE f.id = ?1 AND f.move_retention=0",
                 [folder_id],
                 |row| {
                     Ok((
@@ -1464,7 +1473,7 @@ impl Storage {
         };
 
         let subtree = remote_subtree_ids(&self.db, folder_id)?;
-        check_no_active_folder_work_conn(&self.db, &subtree)?;
+        ensure_no_active_folder_work(&self.db, &subtree)?;
 
         Ok(RemoteFolderRenamePlan {
             account_id,
@@ -1699,7 +1708,7 @@ impl Storage {
                 depth: node.depth,
             });
         }
-        check_no_active_folder_work_conn(&self.db, &subtree_ids)?;
+        ensure_no_active_folder_work(&self.db, &subtree_ids)?;
 
         let trash: Option<(String, String)> = match strategy {
             DeleteFolderStrategy::MoveToTrash => self
@@ -1762,47 +1771,8 @@ impl Storage {
             }
             let deleted_ids: Vec<String> =
                 plan.subtree.iter().map(|node| node.id.clone()).collect();
-            let deleted_set: HashSet<&str> = deleted_ids.iter().map(String::as_str).collect();
             ensure_no_active_folder_work(&tx, &deleted_ids)?;
-
-            // Cancel unstarted moves from deleted folders to surviving folders,
-            // and from surviving folders into deleted folders, restoring unread counts.
             for id in &deleted_ids {
-                let outgoing: Vec<(String, bool)> = {
-                    let mut stmt = tx.prepare(
-                        "SELECT m.id, m.is_read = 0 FROM messages m WHERE m.folder_id = ?1",
-                    )?;
-                    stmt.query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
-                        .collect::<Result<_, _>>()?
-                };
-                for (message_id, unread) in outgoing {
-                    cancel_unstarted_message_work(&tx, &message_id, unread)?;
-                }
-
-                let incoming: Vec<(String, String, bool)> = {
-                    let mut stmt = tx.prepare(
-                        "SELECT v.message_id, v.folder_id, m.is_read = 0
-                         FROM message_moves v
-                         JOIN messages m ON m.id = v.message_id
-                         WHERE v.target_folder_id = ?1",
-                    )?;
-                    stmt.query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                        .collect::<Result<_, _>>()?
-                };
-                for (message_id, source_folder_id, unread) in incoming {
-                    if unread && !deleted_set.contains(source_folder_id.as_str()) {
-                        tx.execute(
-                            "UPDATE folders SET unread_count = unread_count + 1
-                             WHERE id = ?1 AND synced_at <> ''",
-                            [&source_folder_id],
-                        )?;
-                    }
-                    tx.execute(
-                        "DELETE FROM message_moves WHERE message_id = ?1",
-                        [&message_id],
-                    )?;
-                }
-
                 super::bodies::retire_folder_blobs_where(
                     &tx,
                     "f.id = ?1",
@@ -1867,7 +1837,7 @@ impl Storage {
             return Err(AppError::new(ErrorCode::Unsupported));
         }
         let scope = vec![folder_id.to_owned()];
-        check_no_active_folder_work_conn(&self.db, &scope)?;
+        ensure_no_active_folder_work(&self.db, &scope)?;
         Ok(RemoteFolderEmptyPlan {
             account_id,
             mailbox_source_id,
@@ -1906,7 +1876,7 @@ impl Storage {
             let messages: Vec<(String, bool)> = {
                 let mut stmt = tx.prepare(
                     "SELECT id, is_read = 0 FROM messages
-                     WHERE folder_id = ?1 AND remote_state = 'present'",
+                     WHERE folder_id = ?1 AND remote_state = 'present' AND id NOT IN (SELECT message_id FROM message_move_resolutions)",
                 )?;
                 stmt.query_map([&plan.folder_id], |row| Ok((row.get(0)?, row.get(1)?)))?
                     .collect::<Result<_, _>>()?
@@ -1940,7 +1910,7 @@ impl Storage {
             }
             tx.execute(
                 "UPDATE messages SET remote_state = 'deleted', updated_at = ?2
-                 WHERE folder_id = ?1 AND remote_state = 'present'",
+                 WHERE folder_id = ?1 AND remote_state = 'present' AND id NOT IN (SELECT message_id FROM message_move_resolutions)",
                 params![plan.folder_id, timestamp],
             )?;
             super::search_index::remove_folder(&tx, &plan.folder_id)?;
@@ -2129,7 +2099,7 @@ impl Storage {
                 "SELECT f.account_id, f.mailbox_source_id, f.origin, f.role, f.selectable, f.attributes
                  FROM folders f
                  JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
-                 WHERE f.id = ?1",
+                 WHERE f.id = ?1 AND f.move_retention=0",
                 [&patch.folder_id],
                 |row| {
                     Ok((
@@ -2462,7 +2432,7 @@ impl Storage {
                 "SELECT f.id, f.parent_id, f.name, f.role, fp.sort_order
                  FROM folders f
                  LEFT JOIN folder_preferences fp ON fp.folder_id = f.id
-                 WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2",
+                 WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2 AND f.move_retention=0",
             )?;
             stmt.query_map(params![account_id, mailbox_source_id], |row| {
                 Ok(SiblingFolderRow {
@@ -2564,7 +2534,7 @@ impl Storage {
             let rows: Vec<(String, Option<String>)> = {
                 let mut stmt = tx.prepare(
                     "SELECT id, parent_id FROM folders
-                     WHERE account_id = ?1 AND mailbox_source_id = ?2",
+                     WHERE account_id = ?1 AND mailbox_source_id = ?2 AND move_retention=0",
                 )?;
                 stmt.query_map(params![account_id, mailbox_source_id], |row| {
                     Ok((row.get(0)?, row.get(1)?))
@@ -2714,29 +2684,6 @@ fn remote_subtree_ids(conn: &Connection, folder_id: &str) -> Result<Vec<String>,
             row.get(0)
         })?
         .collect::<Result<_, _>>()?)
-}
-
-fn check_no_active_folder_work_conn(conn: &Connection, subtree: &[String]) -> Result<(), AppError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM message_deletions d CROSS JOIN messages m ON m.id = d.message_id
-                        WHERE d.started = 1 AND m.folder_id = ?1),
-                EXISTS(SELECT 1 FROM message_moves v CROSS JOIN messages m ON m.id = v.message_id
-                        WHERE v.started = 1 AND (v.target_folder_id = ?1 OR m.folder_id = ?1))",
-    )?;
-    let mut deleting = false;
-    let mut moving = false;
-    for id in subtree {
-        let (d, v): (bool, bool) = stmt.query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        deleting |= d;
-        moving |= v;
-    }
-    if deleting {
-        return Err(AppError::new(ErrorCode::AlreadyDeleting));
-    }
-    if moving {
-        return Err(AppError::new(ErrorCode::AlreadyMoving));
-    }
-    Ok(())
 }
 
 fn recompute_effective_folder_roles(
@@ -4460,8 +4407,7 @@ mod tests {
         );
         assert_eq!(service.offline_storage_summary().unwrap().total_bytes, 900);
 
-        let (freed_bytes, freed_messages) = service.offline_clear_all().unwrap();
-        assert_eq!(freed_bytes, 900);
+        let freed_messages = service.offline_clear_all().unwrap();
         assert_eq!(freed_messages, 1);
         let after_all = service.offline_storage_summary().unwrap();
         assert_eq!(after_all.total_bytes, 0);

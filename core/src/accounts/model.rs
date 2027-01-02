@@ -128,6 +128,9 @@ pub(crate) struct Snapshot {
     pub local_folder_source_policy: LocalFolderSourcePolicy,
     #[serde(default)]
     pub confirm_authoritative_destroy: bool,
+    /// Recheck the same decision if a source change is replayed after a crash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_confirmation: Option<String>,
 }
 impl Snapshot {
     pub fn refs(&self) -> Vec<String> {

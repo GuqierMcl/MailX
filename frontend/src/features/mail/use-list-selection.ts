@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EmailSelection, EmailSummary, SelectedEmail } from '@/generated/accounts'
 
 /** The most messages one batch action may name, as the host enforces. */
@@ -32,6 +32,8 @@ type State = {
   enteredExplicitly: boolean
   /** Bumped on every entry and exit, so a late "select all" cannot land in another session. */
   session: number
+  /** Suspended picks cannot be acted on while a failed page is replaced. */
+  suspended?: Map<string, SelectedEmail>
   /** In the order the messages were picked; values may be stale for listed rows. */
   picked: Map<string, SelectedEmail>
   /** The row a Shift+click range starts from: the last one clicked. */
@@ -108,10 +110,10 @@ function add(picked: Map<string, SelectedEmail>, rows: Array<SelectedEmail | Ema
 function collectListedIds(rows: EmailSummary[]): Set<string> {
   const ids = new Set<string>()
   for (const email of rows) {
-    ids.add(email.id)
-    if (email.threadGroup) {
+    if (email.senderGroup || email.categoryGroup) continue
+    if (email.threadGroup?.members.length) {
       for (const member of email.threadGroup.members) ids.add(member.id)
-    }
+    } else ids.add(email.id)
   }
   return ids
 }
@@ -123,7 +125,7 @@ function collectListedIds(rows: EmailSummary[]): Set<string> {
  * filter) clears it and leaves the mode; rows that drop out of the list
  * (synced away, deleted) silently leave the selection.
  */
-export function useListSelection(emails: EmailSummary[], scope: string) {
+export function useListSelection(emails: EmailSummary[], scope: string, suspended = false) {
   const [state, setState] = useState<State>(() => initial(scope, emails))
   // Adjusted while rendering (React's "information from previous renders"), so
   // the list and the selection never disagree for a frame.
@@ -131,24 +133,36 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
   if (state.scope !== scope) {
     current = initial(scope, emails, state.session + 1)
     setState(current)
-  } else if (state.listed !== emails) {
+  } else if (suspended && !state.suspended) {
+    current = { ...state, suspended: state.picked, picked: EMPTY, session: state.session + 1,
+      anchor: null, all: false, subset: 'none', truncated: false }
+    setState(current)
+  } else if (!suspended && state.suspended) {
+    const listed = collectListedIds(emails)
+    const picked = new Map([...state.suspended].filter(([id]) => listed.has(id)))
+    current = leaveIfImplicitEmpty(state, picked, { suspended: undefined, listed: emails, session: state.session + 1 })
+    setState(current)
+  } else if (!suspended && state.listed !== emails) {
     const listed = collectListedIds(emails)
     const previousListed = collectListedIds(state.listed)
     const gone: string[] = []
+    let removed = false
     for (const id of previousListed) {
-      if (!listed.has(id) && state.picked.has(id)) gone.push(id)
+      if (listed.has(id)) continue
+      removed = true
+      if (state.picked.has(id)) gone.push(id)
     }
     let picked = state.picked
     if (gone.length > 0) {
       picked = new Map(picked)
       for (const id of gone) picked.delete(id)
     }
-    current = leaveIfImplicitEmpty(state, picked, { listed: emails })
+    current = leaveIfImplicitEmpty(state, picked, { listed: emails, session: removed ? state.session + 1 : state.session })
     setState(current)
   }
 
   const latestSessionRef = useRef({ scope: current.scope, session: current.session, active: current.active })
-  useEffect(() => {
+  useLayoutEffect(() => {
     latestSessionRef.current = { scope: current.scope, session: current.session, active: current.active }
   }, [current.scope, current.session, current.active])
 
@@ -166,20 +180,20 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
 
   /** Avatar click or Cmd/Ctrl/Shift+click outside the mode: only that row, never the opened message. */
   const start = useCallback((email: EmailSummary) => setState((s) => {
-    if (email.senderGroup || email.categoryGroup) return s
+    if (s.suspended || email.senderGroup || email.categoryGroup) return s
     const { next, truncated } = add(EMPTY, [email])
     return {
       ...s, active: true, enteredExplicitly: false, session: s.session + 1, picked: next, anchor: email.id, all: false, subset: 'none', truncated,
     }
   }), [])
-  const enter = useCallback(() => setState((s) => s.active ? s : ({
+  const enter = useCallback(() => setState((s) => s.active || s.suspended ? s : ({
     ...s, active: true, enteredExplicitly: true, session: s.session + 1, picked: EMPTY, anchor: null, all: false, subset: 'none', truncated: false,
   })), [])
   const exit = useCallback(() => setState((s) => s.active ? ({
-    ...s, active: false, enteredExplicitly: false, session: s.session + 1, picked: EMPTY, anchor: null, all: false, subset: 'none', truncated: false,
+    ...s, suspended: s.suspended ? EMPTY : undefined, active: false, enteredExplicitly: false, session: s.session + 1, picked: EMPTY, anchor: null, all: false, subset: 'none', truncated: false,
   }) : s), [])
   const toggle = useCallback((email: EmailSummary) => setState((s) => {
-    if (email.senderGroup || email.categoryGroup) return s
+    if (s.suspended || email.senderGroup || email.categoryGroup) return s
     const members = rowMembers(email)
     const allPicked = members.every((member) => s.picked.has(member.id))
     if (allPicked) {
@@ -192,7 +206,7 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
   }), [])
   /** Shift+click: every row from the anchor to this one, in list order. */
   const extend = useCallback((email: EmailSummary, rows: EmailSummary[]) => setState((s) => {
-    if (email.senderGroup || email.categoryGroup) return s
+    if (s.suspended || email.senderGroup || email.categoryGroup) return s
     const from = s.anchor === null ? -1 : rows.findIndex((row) => row.id === s.anchor)
     const to = rows.findIndex((row) => row.id === email.id)
     if (to < 0) return s
@@ -200,13 +214,13 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
     const { next, truncated } = add(s.picked, range)
     return { ...s, picked: next, anchor: from < 0 ? email.id : s.anchor, subset: 'none', truncated: s.truncated || truncated }
   }), [])
-  const deselectAll = useCallback(() => setState((s) => ({ ...s, enteredExplicitly: true, picked: EMPTY, all: false, subset: 'none', truncated: false })), [])
+  const deselectAll = useCallback(() => setState((s) => ({ ...s, session: s.session + 1, enteredExplicitly: true, picked: EMPTY, all: false, subset: 'none', truncated: false })), [])
   /** Loads every message in scope (up to the cap) from the host; ignored if the scope or session changed meanwhile. */
   const { scope: currentScope, session } = current
   const selectAll = useCallback(async (load: () => Promise<EmailSelection>) => {
     const selection = await load()
     setState((s) => {
-      if (s.scope !== currentScope || s.session !== session) return s
+      if (s.suspended || s.scope !== currentScope || s.session !== session) return s
       const { next, truncated } = add(EMPTY, selection.items)
       if (!s.active) {
         if (next.size === 0) return s
@@ -233,7 +247,7 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
     if (latest.scope !== currentScope || latest.session !== session) return null
     if (next.size === 0) return latest.active ? 0 : null
     setState((s) => {
-      if (s.scope !== currentScope || s.session !== session) return s
+      if (s.suspended || s.scope !== currentScope || s.session !== session) return s
       if (!s.active) {
         return {
           ...s,
@@ -270,7 +284,7 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
   const keep = useCallback((ids: string[]) => setState((s) => {
     const wanted = new Set(ids)
     const picked = new Map([...s.picked].filter(([id]) => wanted.has(id)))
-    return leaveIfImplicitEmpty(s, picked, { all: false, subset: 'none' })
+    return leaveIfImplicitEmpty(s, picked, { session: s.session + 1, anchor: null, all: false, subset: 'none', truncated: false })
   }), [])
   /** Keeps unloaded picked items' `tagIds` in sync after batch tagging. */
   const updateTags = useCallback((ids: string[], tagId: string, attach: boolean) => setState((s) => {
@@ -296,7 +310,7 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
   const unreadSelected = current.active && current.subset === 'unread' && picked.size > 0
 
   return {
-    active: current.active,
+    active: !suspended && current.active,
     count: picked.size,
     items,
     isSelected,

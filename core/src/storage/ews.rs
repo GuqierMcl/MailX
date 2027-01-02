@@ -14,6 +14,7 @@ pub(crate) struct EwsItem {
     pub item_id: String,
     pub change_key: Option<String>,
     pub uid: u32,
+    pub version_changed: bool,
 }
 
 fn current(db: &rusqlite::Connection, target: &SyncTarget) -> Result<bool, AppError> {
@@ -43,6 +44,20 @@ impl Storage {
         target: &SyncTarget,
         items: &[(String, Option<String>)],
     ) -> Result<Option<Vec<EwsItem>>, AppError> {
+        self.ews_observed(target, items.iter().map(|(id, key)| (id, key, None)))
+    }
+
+    pub(crate) fn ews_observed<'a>(
+        &mut self,
+        target: &SyncTarget,
+        items: impl ExactSizeIterator<
+            Item = (
+                &'a String,
+                &'a Option<String>,
+                Option<super::exchange::Observation<'a>>,
+            ),
+        >,
+    ) -> Result<Option<Vec<EwsItem>>, AppError> {
         let tx = self.db.transaction()?;
         if !current(&tx, target)? {
             return Ok(None);
@@ -51,6 +66,7 @@ impl Storage {
             folder_seq::read_highest(&tx, &target.folder_id, crate::mail::PROXY_GENERATION)?;
         let mut highest = stored;
         let mut assigned = Vec::with_capacity(items.len());
+        let mut changed = Vec::new();
         {
             // Primary-key lookups keep each round proportional to the listed
             // page rather than to every mapping the folder ever retained.
@@ -64,7 +80,7 @@ impl Storage {
                 "INSERT INTO ews_items(account_id,mailbox_source_id,folder_id,item_id,change_key,uid)
                  VALUES (?1,?2,?3,?4,?5,?6)",
             )?;
-            for (item_id, change_key) in items {
+            for (item_id, change_key, observation) in items {
                 let known: Option<(u32, Option<String>)> = lookup
                     .query_row(
                         params![
@@ -76,8 +92,11 @@ impl Storage {
                         |row| Ok((row.get(0)?, row.get(1)?)),
                     )
                     .optional()?;
+                let mut version_changed = false;
+                let existing = known.is_some();
                 let uid = if let Some((uid, stored_key)) = known {
                     if stored_key != *change_key {
+                        version_changed = true;
                         update.execute(params![target.folder_id, item_id, change_key])?;
                     }
                     uid
@@ -95,9 +114,28 @@ impl Storage {
                     ])?;
                     highest
                 };
+                let mut date_changed = false;
+                if let Some(content) = observation {
+                    version_changed |= content.save(&tx, target, uid, existing, version_changed)?;
+                    if existing && self.managed_mail_storage {
+                        date_changed = content.remember_date(&tx, target, uid)?;
+                    }
+                }
+                if date_changed || version_changed {
+                    changed.push(uid);
+                }
+                if version_changed {
+                    super::search_index::refresh_by_uid(
+                        &tx,
+                        &target.folder_id,
+                        target.uid_validity,
+                        uid,
+                    )?;
+                }
                 assigned.push(EwsItem {
                     item_id: item_id.clone(),
                     change_key: change_key.clone(),
+                    version_changed,
                     uid,
                 });
             }
@@ -110,7 +148,16 @@ impl Storage {
                 highest,
             )?;
         }
+        let registered = super::backup::increment::receive(
+            &tx,
+            &target.folder_id,
+            target.uid_validity,
+            &changed,
+        )?;
         tx.commit()?;
+        if registered {
+            self.backup_notify.notify_one();
+        }
         Ok(Some(assigned))
     }
 
@@ -130,7 +177,7 @@ impl Storage {
                ON m.folder_id=e.folder_id AND m.uid=e.uid
              WHERE e.folder_id=?1 AND e.item_id=?2 AND e.account_id=?3 AND e.mailbox_source_id=?4
                AND m.account_id=?3 AND m.mailbox_source_id=?4 AND m.uid_validity=?5
-               AND m.remote_state='present')",
+               AND m.remote_state='present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions))",
         )?;
         let mut cached = HashSet::new();
         for item_id in item_ids {
@@ -172,6 +219,7 @@ impl Storage {
                 |row| {
                     Ok(EwsItem {
                         item_id: row.get(0)?,
+                        version_changed: false,
                         change_key: row.get(1)?,
                         uid: row.get(2)?,
                     })
@@ -190,7 +238,7 @@ impl Storage {
         }
         Ok(self.db.query_row(
             "SELECT id FROM messages WHERE account_id=?1 AND mailbox_source_id=?2 AND folder_id=?3
-             AND uid_validity=?4 AND uid=?5 AND remote_state='present'",
+             AND uid_validity=?4 AND uid=?5 AND remote_state='present' AND id NOT IN (SELECT message_id FROM message_move_resolutions)",
             params![target.account_id, target.mailbox_source_id, target.folder_id, UID_VALIDITY, uid],
             |row| row.get(0),
         ).optional()?)

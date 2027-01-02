@@ -1,6 +1,7 @@
 //! Main HTTP API router (`/api/v1/*`), SSE event stream (`/api/v1/events`),
 //! Remote MCP mount (`/mcp`), and SPA static asset serving.
 
+pub(crate) mod backup_download;
 mod instance;
 mod oidc;
 pub mod rpc;
@@ -142,6 +143,11 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(drafts_inline_image_preview),
         )
         // Emails, Body sandbox token issuance & Attachment streaming download
+        .route(
+            "/api/v1/mail-backups/download",
+            post(backup_download::download),
+        )
+        .route("/api/v1/mail-backups/mbox/{id}", get(backup_download::mbox))
         .route("/api/v1/emails", get(emails_list))
         .route("/api/v1/emails/query", post(emails_query))
         .route("/api/v1/emails/{id}", get(emails_get))
@@ -1832,6 +1838,7 @@ async fn emails_get(
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct PrepareBodyBody {
+    move_batch: Option<mailx_core::MoveBatchKey>,
     #[serde(default)]
     load_remote_images: bool,
     #[serde(default)]
@@ -1869,6 +1876,23 @@ async fn emails_prepare_body(
             Err(_) => return api_err(StatusCode::BAD_REQUEST, AppError::validation("request")),
         }
     };
+
+    if let Some(batch) = args.move_batch {
+        if args.expected_revision.is_some() || args.translation.is_some() || args.load_remote_images
+        {
+            return api_err(StatusCode::BAD_REQUEST, AppError::validation("request"));
+        }
+        let original = mailx_core::MoveOriginal { email_id, batch };
+        return match runtime
+            .body_store
+            .prepare_move(body_session, &runtime.core, original)
+            .await
+        {
+            Ok(prepared) => api_ok(prepared),
+            Err(RequestError::Auth(err)) => auth_err_response(err),
+            Err(RequestError::App(err)) => api_err(StatusCode::NOT_FOUND, err),
+        };
+    }
 
     if let Some(rev) = args.expected_revision {
         return match runtime

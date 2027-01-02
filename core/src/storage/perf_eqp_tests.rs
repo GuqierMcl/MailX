@@ -136,10 +136,14 @@ fn setup() -> Fixture {
 }
 
 fn eqp(db: &Connection, sql: &str) -> Vec<String> {
+    eqp_with_params(db, sql, [])
+}
+
+fn eqp_with_params(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Vec<String> {
     let mut stmt = db
         .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
         .unwrap_or_else(|err| panic!("EXPLAIN failed for:\n{sql}\nerror: {err}"));
-    stmt.query_map([], |row| row.get::<_, String>(3))
+    stmt.query_map(args, |row| row.get::<_, String>(3))
         .expect("query_map eqp")
         .collect::<Result<Vec<_>, _>>()
         .expect("collect eqp")
@@ -150,6 +154,8 @@ fn make_record(uid: u32, from: &str, subject: &str, received_at: &str) -> Messag
         uid,
         message_id_header: Some(format!("msg-{uid}@example.test")),
         original_message_id: None,
+        provider_identity: None,
+        server_received_at: false,
         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
         in_reply_to: None,
         references_header: None,
@@ -260,22 +266,19 @@ fn explain_query_plans_pin_expected_indexes_without_analyze() {
         "conversation sibling plan: {conv_plan:?}"
     );
 
-    // 3. Tag view -> message_tags_by_tag + messages_by_message_id (no SCAN m).
-    let tag_plan = eqp(
-        &storage.db,
-        "SELECT m.id
-         FROM message_tags mt INDEXED BY message_tags_by_tag
-         JOIN messages m INDEXED BY messages_by_message_id
-           ON m.account_id = mt.account_id
-          AND m.mailbox_source_id = mt.mailbox_source_id
-          AND m.message_id_header = substr(mt.archive_key, 3)
-         WHERE mt.tag_id = 't1' AND mt.archive_key LIKE 'm:%' AND m.remote_state = 'present'",
-    );
+    // A confirmed object tag looks up members, then positions by primary key.
+    let tag_plan = eqp(&storage.db,
+        "SELECT m.id FROM message_tags mt INDEXED BY message_tags_by_tag
+         CROSS JOIN organization_objects obj ON obj.account_id=mt.account_id
+           AND obj.mailbox_source_id=mt.mailbox_source_id AND obj.kind='gmail_message_id'
+           AND obj.value=substr(mt.archive_key,20)
+         CROSS JOIN messages m ON m.id=obj.message_id
+         WHERE mt.tag_id='t1' AND mt.archive_key GLOB 'p:gmail_message_id:*' AND m.remote_state='present'");
     assert!(
         tag_plan.iter().any(|l| l.contains("message_tags_by_tag"))
             && tag_plan
                 .iter()
-                .any(|l| l.contains("messages_by_message_id")),
+                .any(|l| l.contains("provider_identity_members")),
         "tag view plan: {tag_plan:?}"
     );
     assert!(
@@ -374,16 +377,126 @@ fn explain_query_plans_pin_expected_indexes_without_analyze() {
     // 9. prune_retired_blobs -> blob_retirements_by_time.
     let prune_plan = eqp(
         &storage.db,
-        "SELECT DISTINCT r.raw_sha256
-         FROM blob_retirements r INDEXED BY blob_retirements_by_time
-         WHERE r.retired_at <= '2026-01-01T00:00:00.000Z' LIMIT 100",
+        &super::bodies::reclamation::TICKETS
+            .replace("?1", "''")
+            .replace("?2", "''")
+            .replace("?3", "''")
+            .replace("?4", "'2026-01-01T00:00:00.000Z'")
+            .replace("?5", "128"),
     );
     assert!(
         prune_plan
             .iter()
-            .any(|l| l.contains("blob_retirements_by_time")),
-        "prune_retired_blobs plan: {prune_plan:?}"
+            .any(|l| l.contains("blob_retirements_by_time"))
+            && prune_plan
+                .iter()
+                .all(|l| !l.contains("TEMP B-TREE") && !l.contains("SCAN ")),
+        "retired blobs plan: {prune_plan:?}"
     );
+    let batch_plan = eqp_with_params(
+        &storage.db,
+        super::backup::cleanup::BATCH_TOTALS,
+        params!["batch"],
+    );
+    assert!(
+        batch_plan
+            .iter()
+            .any(|l| l.contains("SEARCH mail_backup_batch_stats USING PRIMARY KEY"))
+            && batch_plan
+                .iter()
+                .all(|l| !l.contains("TEMP B-TREE") && !l.contains("SCAN ")),
+        "batch totals: {batch_plan:?}"
+    );
+    let owner_plan = eqp(
+        &storage.db,
+        &super::bodies::reclamation::OWNERS
+            .replace("?1", "'[]'")
+            .replace("?2", "''"),
+    );
+    assert!(
+        owner_plan
+            .iter()
+            .all(|l| !l.contains("TEMP B-TREE")
+                && (!l.contains("SCAN ") || l.contains("VIRTUAL TABLE")))
+            && [
+                "mail_backup_by_digest",
+                "mail_backup_holds_by_digest",
+                "accounts_by_icon_blob"
+            ]
+            .iter()
+            .all(|name| owner_plan.iter().any(|l| l.contains(name))),
+        "blob owner plan: {owner_plan:?}"
+    );
+
+    let owners = eqp_with_params(
+        &storage.db,
+        super::backup::save::PARSE_OWNERS,
+        params!["id", "a", "s", 1, 1],
+    );
+    assert!(
+        owners
+            .iter()
+            .any(|l| l.contains("SEARCH i ") && l.contains("current_id="))
+            && !owners.iter().any(|l| l.contains("TEMP B-TREE")),
+        "{owners:?}"
+    );
+
+    let retry = eqp_with_params(
+        &storage.db,
+        &format!(
+            "SELECT count(*) FROM mail_backup_items i WHERE run_id=?1 AND {}",
+            super::backup::scheduler::RETRYABLE
+        ),
+        params!["r", "now"],
+    );
+    assert!(
+        retry
+            .iter()
+            .any(|l| l.contains("SEARCH i ") && l.contains("run_id="))
+            && !retry.iter().any(|l| l.contains("TEMP B-TREE")
+                || l.starts_with("SCAN i ")
+                || l.starts_with("SCAN m ")),
+        "{retry:?}"
+    );
+    let demands = eqp_with_params(&storage.db, super::backup::policy::DEMANDS, params!["s"]);
+    assert!(
+        demands
+            .iter()
+            .any(|l| l.contains("mail_backup_item_current"))
+            && !demands
+                .iter()
+                .any(|l| l.contains("TEMP B-TREE") || l.starts_with("SCAN i ")),
+        "{demands:?}"
+    );
+
+    // Expiry is polled even on an empty instance. The same keyset lookups
+    // must work without statistics while receipts and trash accumulate.
+    for (plan, index) in [
+        (
+            eqp_with_params(
+                &storage.db,
+                super::backup::cleanup::EVIDENCE_PAGE,
+                params!["now", 4],
+            ),
+            "mail_backup_proof_order",
+        ),
+        (
+            eqp_with_params(
+                &storage.db,
+                super::backup::cleanup::LOCAL_PAGE,
+                params!["then", "id", "now", 4],
+            ),
+            "mail_backup_by_trash",
+        ),
+    ] {
+        assert!(
+            plan.iter().any(|step| step.contains(index))
+                && plan
+                    .iter()
+                    .all(|step| !step.contains("TEMP B-TREE") && !step.contains("SCAN ")),
+            "backup expiration plan: {plan:?}"
+        );
+    }
 
     // 10. reconcile_sent_copies -> outbox_unreconciled_sent.
     let outbox_plan = eqp(
@@ -1012,6 +1125,7 @@ fn dual_review_edge_cases_quoted_addresses_multi_tag_blank_draft_and_inflight_cl
     f.service
         .set_email_tags(
             &crate::mail::SetEmailTagsRequest {
+                undo_version: None,
                 email_ids: vec![id_both.clone()],
                 add_tag_ids: vec![tag_a.id.clone(), tag_b.id.clone()],
                 remove_tag_ids: Vec::new(),
@@ -1022,6 +1136,7 @@ fn dual_review_edge_cases_quoted_addresses_multi_tag_blank_draft_and_inflight_cl
     f.service
         .set_email_tags(
             &crate::mail::SetEmailTagsRequest {
+                undo_version: None,
                 email_ids: vec![id_one],
                 add_tag_ids: vec![tag_a.id.clone()],
                 remove_tag_ids: Vec::new(),
@@ -1827,11 +1942,500 @@ fn header_backfill_pages_through_the_primary_key_without_temp_btree() {
         "{plan:?}"
     );
     assert!(
-        !plan
-            .iter()
-            .any(|line| line.contains("SCAN messages") || line.contains("TEMP B-TREE")),
+        !plan.iter().any(|line| line.contains("SCAN messages")
+            || line.contains("SCAN message_move_resolutions")
+            || line.contains("TEMP B-TREE")),
         "{plan:?}"
     );
+}
+
+#[test]
+fn flag_receipt_checks_use_position_and_queue_keys_without_analyze() {
+    let mut f = setup();
+    for n in [0, 1, 32] {
+        if n > 0 {
+            let records: Vec<_> = (1..=n)
+                .map(|uid| make_record(uid, "a@example.test", "Flag", "2026-01-01T00:00:00Z"))
+                .collect();
+            f.service
+                .store_message_batch(&f.inbox_target, &records, n)
+                .unwrap();
+            f.service.storage().db.execute("INSERT OR IGNORE INTO flag_changes(message_id, flag, wanted, created_at, updated_at) SELECT id, 'seen', 1, 't', 't' FROM messages WHERE folder_id=?1",[&f.inbox_id]).unwrap();
+        }
+        let db = &f.service.storage().db;
+        let mut sql = super::flag_changes::CURRENT_CHANGE.to_owned();
+        for param in (1..=12).rev() {
+            sql = sql.replace(&format!("?{param}"), "1");
+        }
+        let plan = eqp(db, &sql);
+        for table in ["c", "m", "a", "s", "v", "f"] {
+            assert!(
+                plan.iter()
+                    .any(|line| line.contains(&format!("SEARCH {table} USING"))),
+                "{plan:?}"
+            );
+        }
+        assert!(
+            !plan.iter().any(|line| line.contains("TEMP B-TREE")),
+            "{plan:?}"
+        );
+    }
+}
+
+#[test]
+fn pending_move_overrides_archive_only_until_undo_and_uses_point_lookups() {
+    let mut f = setup();
+    let sql = format!(
+        "SELECT {}, {}, {} FROM messages m JOIN folders f ON f.id=m.folder_id WHERE m.id='test'",
+        super::messages::archived_sql!(),
+        super::messages::snoozed_sql!(),
+        super::messages::set_aside_sql!(),
+    );
+    let check_plan = |f: &Fixture| {
+        let plan = eqp(&f.service.storage().db, &sql);
+        assert!(
+            plan.iter().any(|line| line.contains("SEARCH moving USING")),
+            "{plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|line| line.contains("SCAN ") || line.contains("TEMP B-TREE")),
+            "{plan:?}"
+        );
+    };
+    check_plan(&f);
+    let now = Utc::now();
+    let rows = [1, 2].map(|uid| make_record(uid, "sender@example.test", "work", &now.to_rfc3339()));
+    f.service
+        .store_message_batch(&f.inbox_target, &rows, 2)
+        .unwrap();
+    let ids: Vec<String> = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_id: Some(f.inbox_id.clone()),
+            ..Default::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|item| item.id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    f.service.archive_messages(&ids).unwrap();
+    let archived = |f: &Fixture| {
+        f.service
+            .mail_folders(&f.account_id)
+            .unwrap()
+            .into_iter()
+            .find(|folder| folder.id == f.inbox_id)
+            .unwrap()
+            .archived_count
+    };
+    assert_eq!(archived(&f), 2);
+    let mut batches = Vec::new();
+    for (index, id) in ids.iter().enumerate() {
+        let batch = f
+            .service
+            .schedule_move(
+                std::slice::from_ref(id),
+                &f.archive_id,
+                super::moves::MoveMode::All,
+                now,
+                chrono::Duration::seconds(5),
+            )
+            .unwrap();
+        batches.push(batch.batch_id);
+        check_plan(&f);
+        assert_eq!(archived(&f), 1 - index as u32);
+        assert!(!f.service.get_email(id).unwrap().summary.archived);
+    }
+    for batch in batches {
+        f.service.cancel_move(&batch).unwrap();
+    }
+    assert_eq!(archived(&f), 2);
+}
+
+#[test]
+fn clean_rebuild_checks_probe_messages_by_primary_key() {
+    let f = setup();
+    let db = &f.service.storage().db;
+    for sql in [
+        super::repair::moves::INVALID_OWNERS,
+        super::deletions::REBUILD_SELECTIONS,
+    ] {
+        let plan = eqp(db, sql);
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("SEARCH m USING INDEX sqlite_autoindex_messages_1")),
+            "{plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|line| eqp_line_scans_table(line, "m") || line.contains("TEMP B-TREE")),
+            "{plan:?}"
+        );
+    }
+    let counts = eqp(db, super::repair::moves::INVALID_COUNTS);
+    for index in ["move_executions_page", "move_resolutions_batch"] {
+        assert!(counts.iter().any(|line| line.contains(index)), "{counts:?}");
+    }
+}
+
+#[test]
+fn move_history_and_claims_stay_indexed_without_analyze() {
+    let mut f = setup();
+    for n in [0, 1, 32] {
+        if n > 0 {
+            let rows: Vec<_> = (1..=n)
+                .map(|uid| make_record(uid, "a@example.test", "Move", "2026-01-01T00:00:00Z"))
+                .collect();
+            f.service
+                .store_message_batch(&f.inbox_target, &rows, n)
+                .unwrap();
+            let db = &f.service.storage().db;
+            db.execute_batch(
+                "INSERT OR IGNORE INTO message_move_batches(batch_id,account_id,mailbox_source_id,total,executing,updated_at)
+                 SELECT id,account_id,mailbox_source_id,1,1,'t' FROM messages;",
+            ).unwrap();
+            db.execute(
+                "INSERT OR IGNORE INTO message_moves(message_id,batch_id,account_id,mailbox_source_id,folder_id,uid_validity,uid,target_folder_id,due_at,created_at)
+                 SELECT id,id,account_id,mailbox_source_id,folder_id,uid_validity,uid,?1,'t','t'
+                 FROM messages WHERE id NOT IN (SELECT message_id FROM message_move_resolutions)", [&f.archive_id],
+            ).unwrap();
+            db.execute_batch(
+                "INSERT INTO message_move_resolutions(message_id,batch_id,account_id,mailbox_source_id,folder_id,uid_validity,uid,target_folder_id,step,position_version,state,reason,updated_at)
+                 SELECT message_id,batch_id,account_id,mailbox_source_id,folder_id,uid_validity,uid,target_folder_id,step,position_version,'pending','unknown','t'
+                 FROM message_moves WHERE uid%2=1;
+                 INSERT OR IGNORE INTO move_recovery_copies(request_id,account_id,mailbox_source_id,batch_id,message_id,target_folder_id,copy_id)
+                 SELECT message_id,account_id,mailbox_source_id,batch_id,message_id,target_folder_id,message_id FROM message_move_resolutions;",
+            ).unwrap();
+        }
+        let sparse = eqp(
+            &f.service.storage().db,
+            "SELECT coalesce(mv.position_version,0),coalesce(mv.content_version,0)
+             FROM messages m LEFT JOIN message_versions mv ON mv.message_id=m.id
+             WHERE m.id='held' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
+               AND m.id NOT IN (SELECT message_id FROM message_content_pending)",
+        );
+        for probe in [
+            "SEARCH mv USING PRIMARY KEY",
+            "message_move_resolutions",
+            "message_content_pending",
+        ] {
+            assert!(sparse.iter().any(|line| line.contains(probe)), "{sparse:?}");
+        }
+        assert!(
+            !sparse
+                .iter()
+                .any(|line| line.contains("SCAN ") || line.contains("TEMP B-TREE")),
+            "{sparse:?}"
+        );
+        use super::moves::batches::{ACTIONS, CONTENT, EXPIRY, ITEMS, PAGE};
+        use super::moves::checks::{DUE, REMOTE_CLAIMED, SNAPSHOT, TARGET_SEEN};
+        for (template, index) in [
+            (PAGE, "move_batches_account"),
+            (ITEMS, "move_executions_page"),
+            (ITEMS, "move_resolutions_batch"),
+            (CONTENT, "sqlite_autoindex_messages_1"),
+            (ACTIONS, "sqlite_autoindex_message_action_states_1"),
+            (
+                super::moves::recovery::RELEASE_PAGE,
+                "sqlite_autoindex_message_move_resolutions_1",
+            ),
+            (
+                super::moves::recovery::LINKED,
+                "sqlite_autoindex_message_move_resolutions_1",
+            ),
+            (EXPIRY, "move_batch_expiry"),
+            (DUE, "move_checks_due"),
+            (SNAPSHOT, "SEARCH r USING INDEX move_checks_due"),
+            (SNAPSHOT, "SEARCH e USING PRIMARY KEY"),
+            (REMOTE_CLAIMED, "move_checks_remote"),
+            (TARGET_SEEN, "move_checks_location"),
+        ] {
+            let mut sql = template.to_owned();
+            for n in 1..=4 {
+                sql = sql.replace(&format!("?{n}"), "'x'");
+            }
+            let plan = eqp(&f.service.storage().db, &sql);
+            assert!(plan.iter().any(|l| l.contains(index)), "{plan:?}");
+            assert!(
+                !plan
+                    .iter()
+                    .any(|l| (l.contains("SCAN ") && l != "SCAN CONSTANT ROW")
+                        || l.contains("TEMP B-TREE")),
+                "{plan:?}"
+            );
+        }
+        use super::moves::recovery::{COPY_RECEIPT, CURRENT, RELEASABLE};
+        use super::moves::{
+            settlement::{CURRENT_RECEIPT, REMOTE_MAPPING, TARGET_CLAIMED},
+            transfer::COMPATIBLE,
+        };
+        for template in [
+            CURRENT,
+            RELEASABLE,
+            COMPATIBLE,
+            TARGET_CLAIMED,
+            REMOTE_MAPPING,
+            CURRENT_RECEIPT,
+            COPY_RECEIPT,
+        ] {
+            let mut sql = template.to_owned();
+            for n in (1..=12).rev() {
+                sql = sql.replace(&format!("?{n}"), "'x'");
+            }
+            let plan = eqp(&f.service.storage().db, &sql);
+            let expected = if template == TARGET_CLAIMED {
+                "move_checks_location"
+            } else if template == COPY_RECEIPT {
+                "sqlite_autoindex_move_recovery_copies_1"
+            } else if template == REMOTE_MAPPING || template == CURRENT_RECEIPT {
+                "sqlite_autoindex_message_moves_1"
+            } else {
+                "sqlite_autoindex_messages_1"
+            };
+            assert!(
+                plan.iter().any(|l| l.contains(expected)
+                    || (expected == "sqlite_autoindex_message_moves_1"
+                        && l.contains("move_executions_page (batch_id=? AND message_id=?)"))),
+                "{plan:?}"
+            );
+            assert!(
+                !plan
+                    .iter()
+                    .any(|l| (l.contains("SCAN ") && l != "SCAN CONSTANT ROW")
+                        || l.contains("TEMP B-TREE")),
+                "{plan:?}"
+            );
+        }
+        use super::moves::journal::{HANDOFF, PREPARE, SAVE_RECEIPT};
+        for query in [PREPARE, SAVE_RECEIPT, HANDOFF] {
+            let mut sql = query.to_owned();
+            for param in (1..=21).rev() {
+                sql = sql.replace(&format!("?{param}"), "1");
+            }
+            let plan = eqp(&f.service.storage().db, &sql);
+            for index in [
+                "sqlite_autoindex_message_moves_1",
+                "sqlite_autoindex_messages_1",
+            ] {
+                assert!(
+                    plan.iter().any(|l| l.contains(index)
+                        || (index == "sqlite_autoindex_message_moves_1"
+                            && l.contains("move_executions_page (batch_id=? AND message_id=?)"))),
+                    "{sql}: {plan:?}"
+                );
+            }
+            assert!(
+                !plan
+                    .iter()
+                    .any(|l| l.contains("SCAN ") || l.contains("TEMP B-TREE")),
+                "{sql}: {plan:?}"
+            );
+        }
+        for (sql, index) in [
+            (
+                "SELECT m.id FROM messages m WHERE m.folder_id='f' AND m.remote_state='present'
+                 AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) ORDER BY m.received_at DESC,m.id DESC LIMIT 50",
+                "messages_by_folder",
+            ),
+            (
+                "UPDATE message_move_resolutions SET evidence_version=evidence_version+1,source_seen=1 WHERE folder_id='f'
+                 AND uid_validity=1 AND uid=1 AND source_seen=0",
+                "move_resolutions_source",
+            ),
+            (
+                "SELECT b.raw_sha256 FROM message_bodies b JOIN messages m ON m.id=b.message_id
+                 WHERE m.id='m' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND m.body_state='ready' AND b.is_partial=0",
+                "sqlite_autoindex_messages_1",
+            ),
+            (
+                "SELECT * FROM message_moves WHERE account_id='a' AND (started=1 OR due_at<='t') ORDER BY due_at,folder_id,uid",
+                "message_moves_due_order",
+            ),
+            (
+                "SELECT b.raw_sha256,b.raw_size FROM message_bodies b JOIN messages m ON m.id=b.message_id
+                 WHERE m.id='m' AND m.body_state='ready' AND m.id IN (SELECT message_id FROM message_move_resolutions) AND b.is_partial=0 AND b.raw_size>0",
+                "sqlite_autoindex_message_bodies_1",
+            ),
+            (
+                "DELETE FROM flag_changes WHERE message_id='m' AND flag='seen' AND operation_version=2 AND state='pending'",
+                "sqlite_autoindex_flag_changes_1",
+            ),
+            (
+                "SELECT message_id FROM message_moves WHERE folder_id='f' OR target_folder_id='f'",
+                "message_moves_target",
+            ),
+            (
+                "SELECT message_id,batch_id,state FROM message_move_resolutions WHERE folder_id='f' OR target_folder_id='f'",
+                "move_checks_remote",
+            ),
+            (
+                "SELECT 1 FROM messages m JOIN message_deletions d ON d.message_id=m.id WHERE m.folder_id='f' AND d.started=1",
+                "sqlite_autoindex_message_deletions_1",
+            ),
+            (
+                "DELETE FROM message_move_batches WHERE account_id='a' AND mailbox_source_id='s'",
+                "move_batches_account",
+            ),
+            (
+                "SELECT * FROM message_moves WHERE folder_id='f'",
+                "message_moves_source",
+            ),
+            (
+                "SELECT * FROM message_move_batches WHERE account_id='a' AND mailbox_source_id='s' ORDER BY updated_at DESC,batch_id DESC LIMIT 100",
+                "move_batches_account",
+            ),
+            (
+                "SELECT * FROM message_move_resolutions WHERE batch_id='b' ORDER BY message_id",
+                "move_resolutions_batch",
+            ),
+            (
+                "SELECT * FROM message_move_resolutions WHERE account_id='a' AND mailbox_source_id='s' AND state='pending' ORDER BY message_id",
+                "move_resolutions_account",
+            ),
+            (
+                "SELECT * FROM message_move_resolutions WHERE target_folder_id='f' AND state='pending' ORDER BY message_id",
+                "move_resolutions_target",
+            ),
+            (
+                "SELECT * FROM message_move_resolutions WHERE folder_id='f' AND uid_validity=1 AND uid=1",
+                "move_resolutions_source",
+            ),
+            (
+                "SELECT id FROM folders WHERE account_id='a' AND mailbox_source_id='s' AND move_retention=1",
+                "move_retention_per_source",
+            ),
+        ] {
+            let plan = eqp(&f.service.storage().db, sql);
+            assert!(plan.iter().any(|l| l.contains(index)), "{sql}: {plan:?}");
+            assert!(
+                !plan
+                    .iter()
+                    .any(|l| l.contains("SCAN ") || l.contains("TEMP B-TREE")),
+                "{sql}: {plan:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn provider_evidence_uses_position_and_member_indexes_at_every_fill_level() {
+    use super::messages::provider::{PAGE, PRIORITY};
+    let mut f = setup();
+    let rows = (1..=4)
+        .map(|uid| make_record(uid, "a@example.test", "Test", "2026-10-18T09:00:00.000Z"))
+        .collect::<Vec<_>>();
+    f.service
+        .store_message_batch(&f.inbox_target, &rows, 4)
+        .unwrap()
+        .unwrap();
+    let db = &f.service.storage().db;
+    for filled in [0, 1, 4] {
+        db.execute("INSERT OR IGNORE INTO message_provider_identities SELECT id,account_id,mailbox_source_id,'imap_emailid','Case',0 FROM messages WHERE uid<=?1",[filled]).unwrap();
+        for sql in [
+            PAGE,
+            PRIORITY,
+            super::message_identity::POSITIONS,
+            super::message_identity::RELATED,
+            super::organization::HEADER_CANDIDATES,
+            super::organization::PIN_RECORD,
+            super::organization::SENT_BINDINGS,
+            super::organization::REPAIR_RECORD,
+            super::organization::HEADER_MEMBERS,
+            "SELECT sibling_id FROM message_object_links WHERE message_id=?1",
+            super::deletions::BATCH_MEMBERS,
+            super::deletions::BATCH_FILES,
+            super::deletions::SAVED_PROOF,
+            super::exchange::PREVIOUS,
+            super::exchange::LEGACY,
+            super::messages::label_groups::SOURCES,
+            "SELECT 1 FROM label_folder_effects WHERE folder_id=?1",
+            super::messages::label_groups::PREVIOUS,
+            super::messages::label_groups::PAIRS,
+            super::originals::MEMBERS,
+            super::originals::REFERENCES,
+            "SELECT sibling_id FROM label_display_links WHERE message_id=?1",
+            "SELECT delivery_key FROM delivery_groups WHERE message_id=?1",
+            "SELECT id FROM label_header_barriers WHERE id=?1",
+            "SELECT id FROM label_membership_changes WHERE id=?1",
+        ] {
+            let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let plan = stmt
+                .query_map(
+                    rusqlite::params_from_iter(vec![0; stmt.parameter_count()]),
+                    |r| r.get::<_, String>(3),
+                )
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+                .join("\n");
+            assert!(
+                !plan.lines().any(|line| line.contains("TEMP B-TREE")
+                    && !(sql.contains("label_membership_changes")
+                        && line.contains("count(DISTINCT)")))
+                    && !plan
+                        .lines()
+                        .any(|line| line.starts_with("SCAN ") && !line.contains(" VIRTUAL TABLE ")),
+                "{plan}"
+            );
+            if sql == super::organization::HEADER_CANDIDATES {
+                assert!(plan.contains("messages_by_message_id"), "{plan}");
+                assert!(plan.contains("messages_by_original_message_id"), "{plan}");
+                assert!(plan.contains("outbox_by_message_id"), "{plan}");
+            }
+            if sql == super::organization::HEADER_MEMBERS {
+                // One indexed expansion from the seed position, with no
+                // nested member probes for each label in the same group.
+                assert_eq!(
+                    plan.matches("provider_identity_members").count(),
+                    1,
+                    "{plan}"
+                );
+            }
+            if sql.starts_with("SELECT message_id") {
+                assert!(plan.contains("provider_identity_members"), "{plan}");
+            }
+        }
+    }
+}
+
+#[test]
+fn cache_usage_groups_by_blob_index_without_scanning_headers() {
+    let mut f = setup();
+    let rows = (1..=4)
+        .map(|uid| make_record(uid, "a@example.test", "Test", "2026-10-18T09:00:00.000Z"))
+        .collect::<Vec<_>>();
+    f.service
+        .store_message_batch(&f.inbox_target, &rows, 4)
+        .unwrap()
+        .unwrap();
+    let db = &f.service.storage().db;
+    for filled in [0, 1, 4] {
+        db.execute("INSERT OR IGNORE INTO message_bodies
+            (message_id,raw_sha256,raw_size,sanitizer_version,links,remote_images_blocked,truncated,fetched_at)
+            SELECT id,'shared',42,1,'[]',0,0,received_at FROM messages WHERE uid<=?1", [filled]).unwrap();
+        db.execute(
+            "UPDATE messages SET body_state='ready', body_retention='cache' WHERE uid<=?1",
+            [filled],
+        )
+        .unwrap();
+        let sql = super::offline::CACHE_BYTES;
+        let plan = eqp_with_params(db, sql, [Option::<String>::None]).join("\n");
+        assert!(
+            plan.contains("message_bodies_raw_sha256")
+                && plan.contains("SEARCH m ")
+                && !plan.contains("TEMP B-TREE"),
+            "{plan}"
+        );
+        let bytes: i64 = db
+            .query_row(sql, [Option::<String>::None], |r| r.get(0))
+            .unwrap();
+        assert_eq!(bytes, if filled == 0 { 0 } else { 42 });
+    }
 }
 
 #[test]
@@ -1885,4 +2489,91 @@ fn calendar_items_candidate_query_uses_messages_by_account_without_temp_btree() 
             );
         }
     }
+}
+
+#[test]
+fn upstream_body_recovery_only_probes_the_mailbox_by_primary_key() {
+    let f = setup();
+    let db = &f.service.storage().db;
+    let sql = include_str!("migrations/0094_mail_identity_and_content.sql");
+    let statement = |prefix: &str| sql[sql.find(prefix).unwrap()..].split_once(';').unwrap().0;
+    for query in [
+        statement("INSERT OR IGNORE INTO body_inflight(message_id)"),
+        statement("UPDATE body_inflight SET rebuilding=1"),
+        super::bodies::RECOVER_INFLIGHT,
+    ] {
+        let plan = eqp(db, query);
+        for table in ["m", "b", "messages", "message_bodies"] {
+            assert!(
+                !plan.iter().any(|line| eqp_line_scans_table(line, table)),
+                "{query}: {plan:?}"
+            );
+        }
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("SEARCH m ") && line.contains("id=?")),
+            "{query}: {plan:?}"
+        );
+    }
+}
+
+#[test]
+fn label_representative_visits_only_linked_positions_without_analyze() {
+    let dir = TempDir::new().unwrap();
+    let storage = Storage::open(dir.path()).unwrap();
+    let sql = super::messages::label_representative_sql();
+    let mut stmt = storage
+        .db
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .unwrap();
+    let plan: Vec<String> = stmt
+        .query_map(
+            rusqlite::params_from_iter(std::iter::repeat_n("account", stmt.parameter_count())),
+            |row| row.get(3),
+        )
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|line| line.starts_with("SEARCH cm ") && line.contains("(id=?)")),
+        "{plan:?}"
+    );
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("provider_identity_members")),
+        "{plan:?}"
+    );
+    for table in ["cf", "v"] {
+        assert!(
+            plan.iter()
+                .any(|line| line.starts_with(&format!("SEARCH {table} "))),
+            "{table}: {plan:?}"
+        );
+    }
+}
+
+#[test]
+fn backup_failure_page_including_waiting_reads_in_cursor_order_without_analyze() {
+    let dir = TempDir::new().unwrap();
+    let storage = Storage::open(dir.path()).unwrap();
+    let mut stmt = storage
+        .db
+        .prepare(&format!(
+            "EXPLAIN QUERY PLAN {}",
+            super::backup::runs::FAILURES_PAGE
+        ))
+        .unwrap();
+    let plan: Vec<String> = stmt
+        .query_map(["run", "cursor"], |row| row.get(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(plan.iter().any(|line| line.contains("mail_backup_failures") && line.contains("run_id=? AND id>?")), "{plan:?}");
+    assert!(
+        !plan
+            .iter()
+            .any(|line| line.contains("TEMP B-TREE") || line.starts_with("SCAN ")),
+        "{plan:?}"
+    );
 }

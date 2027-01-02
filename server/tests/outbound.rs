@@ -1200,3 +1200,6 @@ async fn candidate_errors_preserve_the_previous_client_and_local_recovery() {
     );
     assert!(harness.state.shutdown().await);
 }
+
+#[path = "outbound/mail_backup.rs"]
+mod mail_backup;

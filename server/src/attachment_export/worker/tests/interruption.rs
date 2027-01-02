@@ -49,6 +49,50 @@ fn enqueue_targets(service: &Service, names: &[&str], independent: bool) -> Resu
 }
 
 #[tokio::test]
+async fn expired_backup_at_read_time_is_a_changed_source() {
+    let data = instance_dir();
+    let config = ServerConfig::from_lookup(|key| {
+        (key == "MAILX_DATA_DIR").then(|| data.path().to_string_lossy().into_owned())
+    })
+    .unwrap();
+    let state = AppState::new(config).unwrap();
+    let _session = state.test_owner().await;
+    let runtime = state.ready_runtime().unwrap();
+    // Exercise the read itself, after the worker's initial eligibility check.
+    let item = Item {
+        id: 1,
+        job: "job".into(),
+        input: Input {
+            account: "backup:source".into(),
+            email: "gone".into(),
+            attachment: "backup:1".into(),
+            base: "invoice.txt".into(),
+            folder: "archive".into(),
+            follow: false,
+            independent: false,
+            source: None,
+            original: None,
+        },
+        pending: None,
+        backup: Some(mailx_core::BackupCopyRef {
+            collection_id: "collection".into(),
+            source_id: "source".into(),
+            source_version: 1,
+            copy_id: "gone".into(),
+            version: 1,
+        }),
+        cancelling: false,
+    };
+    let mut bytes = Vec::new();
+    let mut interrupt = Interrupt::new(&state.exports);
+    assert_eq!(
+        item.stream(&runtime, &mut bytes, &mut interrupt),
+        Err(Failure::Changed)
+    );
+    assert!(bytes.is_empty());
+}
+
+#[tokio::test]
 async fn recovery_skips_lost_sources_and_retries_conflicting_names() -> Result<()> {
     let data = instance_dir();
     let root = instance_dir();

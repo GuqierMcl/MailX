@@ -77,6 +77,14 @@ import type {
   VerificationCodeCopyOutcome,
   MessagesDeleted,
   EmailMove,
+  MoveBatchQuery,
+  MoveBatchPage,
+  MoveDetailQuery,
+  MoveDetailPage,
+  MoveBatchKey,
+  MoveOriginal,
+  SaveMoveOriginal,
+  DiscardMoveFlag,
   MessagesMoved,
   MailStateChanged,
   MailTag,
@@ -437,6 +445,7 @@ export interface StorageLocationSnapshot {
 }
 
 export interface MailxClient {
+  readonly backups?: import('./mail-backup').MailBackupClient
   readonly available: boolean
   getStartupStatus(): Promise<StartupStatus>
   retryStartup(): Promise<StartupStatus>
@@ -478,7 +487,7 @@ export interface MailxClient {
   /** Waits for the browser of a sign-in again and returns the renewed account. */
   finishOAuthReauthorization(sessionId: string): Promise<Account>
   /** Replaces the connection; the account's sync restarts with it right away. */
-  updateConnection(request: UpdateConnectionRequest): Promise<Account>
+  updateConnection(request: UpdateConnectionRequest, backupConfirmation?: string): Promise<Account>
   /** Renames or recolors the account; sync keeps running. */
   updateProfile(request: UpdateProfileRequest): Promise<Account>
   /** Sets or clears an account's custom icon (preset, emoji, or normalized upload). */
@@ -488,7 +497,7 @@ export interface MailxClient {
   /** Replaces only the account's network route (works for OAuth2, IMAP/SMTP, POP3 and EWS). */
   updateAccountRoute(request: UpdateAccountRouteRequest): Promise<Account>
   /** Removes local data only. A sending item blocks removal; retries return the same receipt. */
-  removeAccount(request: RemoveAccountRequest): Promise<AccountRemoval>
+  removeAccount(request: RemoveAccountRequest, backupConfirmation?: string): Promise<AccountRemoval>
   /** Main and composer windows refresh accounts and retire the exact removed drafts. */
   onAccountRemoved(listener: (removal: AccountRemoval) => void): () => void
   listFolders(accountId: string): Promise<Folder[]>
@@ -586,6 +595,13 @@ export interface MailxClient {
   moveEmails(emailIds: string[], targetFolderId: string, partial?: boolean): Promise<EmailMove>
   /** Takes a move back before it reaches the server; `alreadyMoving` after. */
   undoMove(batchId: string): Promise<void>
+  moveBatches(request: MoveBatchQuery): Promise<MoveBatchPage>
+  moveDetails(request: MoveDetailQuery): Promise<MoveDetailPage>
+  claimMoveNotice(request: MoveBatchKey): Promise<boolean>
+  recheckMove(request: MoveOriginal): Promise<boolean>
+  saveMoveOriginal(request: SaveMoveOriginal): Promise<string | null>
+  discardMoveFlag(request: DiscardMoveFlag): Promise<boolean>
+  clearMovePin(request: MoveOriginal): Promise<boolean>
   /** Shared local recognition; only explicit bounded candidate reads may fetch. */
   getVerificationCode(emailId: string, allowFetch: boolean): Promise<VerificationCodeStatus>
   copyVerificationCode(emailId: string, recognitionId: string): Promise<VerificationCodeCopyOutcome>
@@ -918,7 +934,7 @@ export interface MailxClient {
    * `translation` is the target language of the translated variant of the body;
    * the host serves it only while a current cached translation exists.
    */
-  prepareBody(emailId: string, loadRemoteImages?: boolean, translation?: string): Promise<PreparedBodyResult>
+  prepareBody(emailId: string, loadRemoteImages?: boolean, translation?: string, moveBatch?: MoveBatchKey): Promise<PreparedBodyResult>
   /** Prepares one or more messages for isolated light-paper printing (desktop opens a dedicated print window; web returns a token for `/body/print/{token}`). */
   printEmails(items: PrintEmailItemRequest[]): Promise<PrintEmailsResult>
   releaseBody(emailId: string, documentToken: string): Promise<void>
@@ -943,7 +959,7 @@ export interface MailxClient {
   /** Fires when the user clicks an L1 highlighted date or action phrase in the isolated body frame. */
   onActionItemRequest(listener: (request: BodyActionItemRequest) => void): () => void
   /** Persists `added`, `dismissed`, or `pending` state for one item on an email. */
-  setActionItemStatus(emailId: string, itemId: string, status: ActionItemStatus): Promise<void>
+  setActionItemStatus(emailId: string, itemId: string, status: ActionItemStatus, moveBatch?: MoveBatchKey): Promise<void>
   /** Generates a safe `.ics` file and opens it in the system default calendar (falling back to Save). */
   openActionItemCalendar(input: ActionItemExportInput): Promise<'saved' | 'cancelled'>
   /** Generates a safe `.ics` file and saves it through the system save dialog. */
@@ -1463,7 +1479,8 @@ export function createDesktopClient(): MailxClient {
     // The desktop host delivers events over IPC with no resumable stream.
     onResync: () => () => undefined,
     onInboxBodiesCached: (listener) => subscribe<string[]>('mailx://inbox-bodies-cached', listener),
-    prepareBody: (emailId, loadRemoteImages = false, translation) => call('emails_prepare_body', { emailId, loadRemoteImages, translation }),
+    prepareBody: (emailId, loadRemoteImages = false, translation, moveBatch) =>
+      call('emails_prepare_body', moveBatch ? { emailId, moveBatch } : { emailId, loadRemoteImages, translation }),
     printEmails: (items) => call<PrintEmailsResult>('emails_print', { items }),
     releaseBody: (emailId, documentToken) => call('emails_release_body', { emailId, documentToken }),
     bodyDelivered: (emailId, documentToken) => call<boolean>('emails_body_delivered', { emailId, documentToken }),

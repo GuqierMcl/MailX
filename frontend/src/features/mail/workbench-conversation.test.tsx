@@ -1472,13 +1472,33 @@ describe('conversation reader', () => {
       skippedIds: [],
     })
 
+    let revision = 2
+    let refresh = () => {}
+    listClient.onSyncState.mockImplementation((listener) => {
+      refresh = () => listener(exampleSyncState({ sequence: ++revision, folders: [exampleFolderSyncState('inbox', { dataRevision: revision })] }))
+      return () => {}
+    })
     const viewList = render(<>{withTitleBar(<Workbench client={listClient} />)}<Toaster /></>)
-    const items = within(await screen.findByRole('list', { name: '邮件列表' })).getAllByRole('listitem')
+    let items = within(await screen.findByRole('list', { name: '邮件列表' })).getAllByRole('listitem')
     await userEvent.hover(items[0]!)
     await userEvent.click(await within(items[0]!).findByRole('button', { name: '删除' }))
 
-    const confirmDialog = await screen.findByRole('alertdialog')
+    let confirmDialog = await screen.findByRole('alertdialog')
     expect(within(confirmDialog).getByText('删除这段对话？')).toBeInTheDocument()
+    await userEvent.click(within(confirmDialog).getByRole('checkbox', { name: '同时删除对话中的已发送邮件（1 封）' }))
+    // An ordinary refresh can remove just the extra sent member.
+    listClient.listEmails.mockResolvedValue(page([{ ...m1, subject: '刷新后的会话' }, row2]))
+    await act(async () => refresh())
+    await screen.findByText('刷新后的会话')
+    expect(confirmDialog).not.toBeInTheDocument()
+    expect(listClient.deleteEmails).not.toHaveBeenCalled()
+    listClient.listEmails.mockResolvedValue(page([row1, row2]))
+    await act(async () => refresh())
+    await waitFor(() => expect(screen.queryByText('刷新后的会话')).not.toBeInTheDocument())
+    items = within(await screen.findByRole('list', { name: '邮件列表' })).getAllByRole('listitem')
+    await userEvent.hover(items[0]!)
+    await userEvent.click(await within(items[0]!).findByRole('button', { name: '删除' }))
+    confirmDialog = await screen.findByRole('alertdialog')
     await userEvent.click(within(confirmDialog).getByRole('checkbox', { name: '同时删除对话中的已发送邮件（1 封）' }))
     await userEvent.click(within(confirmDialog).getByRole('checkbox', { name: /记住我的选择，不再提示/ }))
     await userEvent.click(within(confirmDialog).getByRole('button', { name: '删除' }))

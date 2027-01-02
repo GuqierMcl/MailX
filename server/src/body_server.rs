@@ -39,6 +39,9 @@ use crate::config::ServerConfig;
 use crate::instance_runtime::InstanceRuntime;
 use crate::state::{AppState, RequestError};
 
+mod source;
+use source::Source;
+
 const MAX_DOCUMENTS: usize = 128;
 const MAX_PRINT_JOBS: usize = 32;
 const MAX_PRINT_DOCUMENTS: usize = MAX_PRINT_JOBS * mailx_core::mail::print::MAX_PRINT_MESSAGES;
@@ -67,7 +70,7 @@ struct DocumentGrant {
     session_expires_at: i64,
     origin: Option<String>,
     token: String,
-    binding: BodySource,
+    binding: Source,
     expires_at: Instant,
     remote_images: bool,
     explicit_images: bool,
@@ -215,7 +218,7 @@ impl BodyTokenStore {
     async fn issue(
         self: &Arc<Self>,
         session: BodySession<'_>,
-        binding: BodySource,
+        binding: impl Into<Source> + Send + 'static,
         remote_images: bool,
         explicit_images: bool,
         translation: Option<(String, bool)>,
@@ -241,7 +244,7 @@ impl BodyTokenStore {
                         session_expires_at,
                         origin,
                         token: token.clone(),
-                        binding,
+                        binding: binding.into(),
                         expires_at: now + BODY_TOKEN_LIFETIME,
                         remote_images,
                         explicit_images,
@@ -292,6 +295,36 @@ impl BodyTokenStore {
             translation,
         )
         .await
+    }
+
+    pub(crate) async fn prepare_backup(
+        self: &Arc<Self>,
+        session: BodySession<'_>,
+        binding: mailx_core::BackupBodyBinding,
+    ) -> Result<PreparedBody, RequestError> {
+        self.issue(session, Source::Backup(binding), false, false, None)
+            .await
+    }
+
+    pub(crate) fn check_backup_session(&self, hash: &str, token: &str) -> Result<(), AppError> {
+        if let Some(doc) = self.documents.lock().map_err(|_| missing())?.get(token)
+            && matches!(doc.binding, Source::Backup(_))
+            && doc.session_hash != hash
+        {
+            return Err(missing());
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn prepare_move(
+        self: &Arc<Self>,
+        session: BodySession<'_>,
+        core: &MailxCore,
+        original: mailx_core::MoveOriginal,
+    ) -> Result<PreparedBody, RequestError> {
+        let binding = core.prepare_move_body(original).await?;
+        self.issue(session, BodySource::Move(binding), false, false, None)
+            .await
     }
 
     pub(crate) async fn prepare_draft(
@@ -346,7 +379,7 @@ impl BodyTokenStore {
                         session_expires_at,
                         origin,
                         token: token.clone(),
-                        binding,
+                        binding: binding.into(),
                         expires_at: now + BODY_TOKEN_LIFETIME,
                         remote_images,
                         explicit_images,
@@ -588,7 +621,9 @@ impl BodyTokenStore {
     }
 
     pub fn revoke_account(&self, account_id: &str) {
-        self.revoke_matching(|doc| doc.binding.account_id() == account_id);
+        self.revoke_matching(
+            |doc| matches!(&doc.binding,Source::Mail(m) if m.account_id()==account_id),
+        );
         let mut dropped_members: Vec<(String, String)> = Vec::new();
         if let Ok(mut jobs) = self.print_jobs.lock() {
             jobs.retain(|_, job| {
@@ -772,7 +807,7 @@ impl BodyTokenStore {
                     session_expires_at: current.session_expires_at,
                     origin: current.origin.clone(),
                     token: next.clone(),
-                    binding,
+                    binding: binding.into(),
                     expires_at: Instant::now() + BODY_TOKEN_LIFETIME,
                     remote_images: true,
                     explicit_images: current.explicit_images,
@@ -920,7 +955,7 @@ impl BodyTokenStore {
         let html = document.binding.document(core).await?;
         self.resolve(email_id, token)?;
 
-        let is_received_email = matches!(document.binding, BodySource::Email(_));
+        let is_received_email = matches!(document.binding, Source::Mail(BodySource::Email(_)));
         let run_l1 =
             detect_action_items && is_received_email && !email_id.starts_with(LOCAL_SENT_PREFIX);
         let (html, unwrap_quote_after_addons) = if !is_received_email {
@@ -937,7 +972,7 @@ impl BodyTokenStore {
         };
 
         let html = match (&document.translation, &document.binding) {
-            (Some((target, include_quotes)), BodySource::Email(binding)) => {
+            (Some((target, include_quotes)), Source::Mail(BodySource::Email(binding))) => {
                 let translations = core
                     .body_translation(binding, target.clone(), *include_quotes)
                     .await?
@@ -956,7 +991,9 @@ impl BodyTokenStore {
                         .ok_or_else(missing)?,
                 }
             }
-            (Some(_), BodySource::Draft(_) | BodySource::OpenPgp(_)) => return Err(missing()),
+            (Some(_), _) => {
+                return Err(missing());
+            }
             (None, _) => html,
         };
 
@@ -1464,7 +1501,7 @@ async fn handle_print_document(
         else {
             return body_not_found(&default_csp);
         };
-        if matches!(doc.binding, BodySource::OpenPgp(_))
+        if matches!(doc.binding, Source::Mail(BodySource::OpenPgp(_)))
             && doc.binding.links(&runtime.core).await.is_err()
         {
             return body_not_found(&default_csp);
@@ -1833,8 +1870,11 @@ mod tests {
             .document_token;
         let grant = store.resolve(email, &original).unwrap();
         assert_eq!(grant.session_expires_at, first.expires_at);
+        let Source::Mail(binding) = grant.binding else {
+            panic!("ordinary email must retain the original image authorization");
+        };
         let retry = store
-            .replace_for_retry(email, &original, grant.binding.clone())
+            .replace_for_retry(email, &original, binding.clone())
             .unwrap()
             .document_token;
         assert_eq!(
@@ -1851,11 +1891,7 @@ mod tests {
             .unwrap()
             .session_expires_at = chrono::Utc::now().timestamp();
         assert!(!store.owns_token(email, &retry));
-        assert!(
-            store
-                .replace_for_retry(email, &retry, grant.binding)
-                .is_err()
-        );
+        assert!(store.replace_for_retry(email, &retry, binding).is_err());
     }
 
     #[tokio::test]

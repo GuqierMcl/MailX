@@ -1,8 +1,6 @@
 //! Local-only mail tags and message-tag bindings.
-//!
-//! Tag bindings are keyed by `(account_id, mailbox_source_id, archive_key)` like
-//! `message_archives` and `message_snoozes`, so tags survive IMAP `UIDVALIDITY`
-//! resets, folder moves, local archiving, and Sent-copy reconciliation.
+//! Organization follows an exact delivery or a confirmed provider object.
+//! A local Sent copy keeps its outbox key until reconciliation.
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::{SecondsFormat, Utc};
@@ -80,6 +78,7 @@ fn ensure_unique_name(
 /// Inverse operations needed to undo a `set_email_tags` call for one email.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TagRestoreEntry {
+    pub undo_version: String,
     pub email_id: String,
     /// Tags removed by the call that undo must add back.
     pub add_tag_ids: Vec<String>,
@@ -103,9 +102,7 @@ fn resolve_message_tag_key(
     if let Some(outbox_id) = email_id.strip_prefix(LOCAL_SENT_PREFIX) {
         let sql = format!(
             "SELECT o.account_id, a.mailbox_source_id,
-                    CASE WHEN trim(o.message_id, '<>') <> ''
-                         THEN 'm:' || trim(o.message_id, '<>')
-                         ELSE 'o:' || o.id END
+                    ('o:' || o.id)
              {LOCAL_COPIES} AND o.id = ?1"
         );
         return tx
@@ -118,9 +115,7 @@ fn resolve_message_tag_key(
     }
     let sql = format!(
         "SELECT m.account_id, m.mailbox_source_id,
-                CASE WHEN COALESCE(m.message_id_header, '') <> ''
-                     THEN 'm:' || m.message_id_header
-                     ELSE 'i:' || m.id END
+                (SELECT archive_key FROM organization_keys WHERE message_id=m.id)
          {VISIBLE_MESSAGES} AND m.id = ?1"
     );
     tx.prepare_cached(&sql)?
@@ -181,24 +176,15 @@ fn tag_counts_in(
         let param = if account_json.is_some() { "?2" } else { "?1" };
         format!(
             " AND (m.account_id NOT IN (SELECT value FROM json_each({param})) OR (
-                NOT EXISTS (
-                    SELECT 1 FROM message_deletions d
-                    JOIN messages dm ON dm.id = d.message_id
-                    LEFT JOIN folders df ON df.id = d.folder_id
-                    WHERE dm.account_id = m.account_id
-                      AND dm.mailbox_source_id = m.mailbox_source_id
-                      AND dm.message_id_header = m.message_id_header
-                      AND COALESCE(df.role, '') <> 'trash'
-                )
-                AND f.id = (
+                f.id = (
                     SELECT cf.id
                     FROM messages cm
                     JOIN accounts ca ON ca.id = cm.account_id AND ca.mailbox_source_id = cm.mailbox_source_id
                     JOIN folders cf ON cf.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = cm.id), cm.folder_id)
                          AND cf.account_id = cm.account_id AND cf.mailbox_source_id = cm.mailbox_source_id
                     WHERE cm.account_id = m.account_id
-                      AND cm.message_id_header = m.message_id_header
-                      AND cm.remote_state = 'present'
+                      AND cm.id IN (SELECT message_id FROM organization_objects WHERE account_id=mt.account_id AND mailbox_source_id=mt.mailbox_source_id AND kind='gmail_message_id' AND value=substr(mt.archive_key,20))
+                      AND cm.remote_state = 'present' AND cm.id NOT IN (SELECT message_id FROM message_move_resolutions)
                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = cm.id)
                       AND cf.selectable = 1
                       AND cf.role NOT IN ('junk', 'trash')
@@ -220,18 +206,19 @@ fn tag_counts_in(
         "SELECT tag_id, COUNT(*), SUM(unread_flag) FROM (
             SELECT mt.tag_id AS tag_id, CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END AS unread_flag
             FROM message_tags mt
-            CROSS JOIN messages m
-              ON m.account_id = mt.account_id
-             AND m.message_id_header = substr(mt.archive_key, 3)
+            CROSS JOIN organization_objects obj ON obj.account_id=mt.account_id
+             AND obj.mailbox_source_id=mt.mailbox_source_id AND obj.kind='gmail_message_id'
+             AND obj.value=substr(mt.archive_key,20)
+         CROSS JOIN messages m ON m.id=obj.message_id
             JOIN accounts a
               ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
             JOIN folders f
               ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
              AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-            WHERE mt.archive_key GLOB 'm:*' AND mt.archive_key <> 'm:'
+            WHERE mt.archive_key GLOB 'p:gmail_message_id:*'
               {account_filter}
               AND m.mailbox_source_id = mt.mailbox_source_id
-              AND m.remote_state = 'present'
+              AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
               AND f.selectable = 1
               AND f.role NOT IN ('junk', 'trash')
               AND NOT {mirror_f}
@@ -250,10 +237,9 @@ fn tag_counts_in(
              AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
             WHERE mt.archive_key GLOB 'i:*'
               {account_filter}
-              AND COALESCE(m.message_id_header, '') = ''
               AND m.account_id = mt.account_id
               AND m.mailbox_source_id = mt.mailbox_source_id
-              AND m.remote_state = 'present'
+              AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
               AND f.selectable = 1
               AND f.role NOT IN ('junk', 'trash')
               AND NOT {mirror_f}
@@ -299,7 +285,7 @@ fn tag_counts_in(
          FROM (
            SELECT o.account_id AS account_id,
                   a.mailbox_source_id AS mailbox_source_id,
-                  CASE WHEN trim(o.message_id, '<>') <> '' THEN 'm:' || trim(o.message_id, '<>') ELSE 'o:' || o.id END AS archive_key
+                  ('o:' || o.id) AS archive_key
            {LOCAL_COPIES}
          ) lc
          JOIN message_tags mt
@@ -709,6 +695,8 @@ impl Storage {
         let mut restores = Vec::new();
         let mut e2ee_dirty = Vec::new();
 
+        let version = super::flag_changes::next_operation(&tx)?;
+        let mut edited = HashSet::new();
         for email_id in unique_emails {
             let Some((account_id, source_id, archive_key)) =
                 resolve_message_tag_key(&tx, &email_id)?
@@ -720,6 +708,28 @@ impl Storage {
                 return Err(AppError::new(ErrorCode::NotFound));
             };
             processed_count += 1;
+            if !edited.insert((account_id.clone(), source_id.clone(), archive_key.clone())) {
+                continue;
+            }
+            let portable =
+                super::organization::portable_header(&tx, &account_id, &source_id, &archive_key)?;
+            for tag in add_ids.iter().chain(&remove_ids) {
+                let item = format!("tag:{tag}");
+                if let Some(expected) = &request.undo_version {
+                    super::organization::verify(
+                        &tx,
+                        &account_id,
+                        &source_id,
+                        &archive_key,
+                        &item,
+                        expected,
+                    )?;
+                }
+                tx.prepare_cached("INSERT INTO organization_decisions(account_id,mailbox_source_id,archive_key,item,version,removed,local_only)
+                    VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(account_id,mailbox_source_id,archive_key,item)
+                    DO UPDATE SET version=excluded.version,removed=excluded.removed,local_only=excluded.local_only")?
+                    .execute(params![account_id,source_id,archive_key,item,version,remove_seen.contains(tag),portable.is_none()])?;
+            }
             let mut added_for_email = Vec::new();
             let mut removed_for_email = Vec::new();
             for tag_id in &add_ids {
@@ -744,8 +754,7 @@ impl Storage {
             }
             if !added_for_email.is_empty() || !removed_for_email.is_empty() {
                 changed_count += 1;
-                if let Some(msg_id) = archive_key.strip_prefix("m:")
-                    && !msg_id.is_empty()
+                if let Some(msg_id) = portable
                     && backend_map.get(&account_id).map(|b| b.backend)
                         != Some(crate::accounts::backend::MailBackend::Local)
                 {
@@ -755,13 +764,14 @@ impl Storage {
                          WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
                         )?
                         .query_row(params![account_id, source_id, archive_key], |r| r.get(0))?;
-                    e2ee_dirty.push((account_id.clone(), msg_id.to_owned(), remaining == 0));
+                    e2ee_dirty.push((account_id.clone(), msg_id, remaining == 0));
                 }
                 account_ids.insert(account_id);
                 if changed_email_ids.len() < MAX_TAG_BATCH {
                     changed_email_ids.push(email_id.clone());
                 }
                 restores.push(TagRestoreEntry {
+                    undo_version: version.to_string(),
                     email_id,
                     add_tag_ids: removed_for_email,
                     remove_tag_ids: added_for_email,
@@ -810,7 +820,7 @@ impl Storage {
                  JOIN message_tags mt
                    ON mt.account_id = m.account_id
                   AND mt.mailbox_source_id = m.mailbox_source_id
-                  AND mt.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
+                  AND mt.archive_key = (SELECT archive_key FROM organization_keys WHERE message_id=m.id)
                  JOIN mail_tags t ON t.id = mt.tag_id
                  WHERE m.id IN (SELECT value FROM json_each(?1))
                  ORDER BY t.sort_order ASC, t.created_at ASC, t.id ASC",
@@ -834,7 +844,7 @@ impl Storage {
                  JOIN message_tags mt
                    ON mt.account_id = o.account_id
                   AND mt.mailbox_source_id = a.mailbox_source_id
-                  AND mt.archive_key = CASE WHEN trim(o.message_id, '<>') <> '' THEN 'm:' || trim(o.message_id, '<>') ELSE 'o:' || o.id END
+                  AND mt.archive_key = ('o:' || o.id)
                  JOIN mail_tags t ON t.id = mt.tag_id
                  WHERE o.id IN (SELECT value FROM json_each(?1))
                  ORDER BY t.sort_order ASC, t.created_at ASC, t.id ASC",
@@ -964,6 +974,8 @@ mod tests {
             uid,
             message_id_header: message_id.map(str::to_owned),
             original_message_id: None,
+            provider_identity: None,
+            server_received_at: false,
             sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
             in_reply_to: None,
             references_header: None,
@@ -1140,7 +1152,7 @@ mod tests {
     }
 
     #[test]
-    fn tags_survive_archive_uidvalidity_reset_and_sent_copy_reconciliation() {
+    fn tags_follow_archive_and_sent_receipts_but_not_a_header_after_reset() {
         let mut f = setup();
         f.service
             .store_message_batch(
@@ -1168,6 +1180,7 @@ mod tests {
             .service
             .set_email_tags(
                 &SetEmailTagsRequest {
+                    undo_version: None,
                     email_ids: vec![inbox_msg_id.clone()],
                     add_tag_ids: vec![tag.id.clone()],
                     remove_tag_ids: vec![],
@@ -1228,9 +1241,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(after_reset.items.len(), 1);
-        assert_ne!(after_reset.items[0].id, inbox_msg_id);
-        assert_eq!(after_reset.items[0].tag_ids, vec![tag.id.clone()]);
+        assert!(after_reset.items.is_empty());
 
         // Tag a local-sent outbox item and verify reconcile_sent_copies migrates its tag
         // even when the server rewrote Message-ID and preserved X-MailX-Original-Message-ID.
@@ -1263,6 +1274,7 @@ mod tests {
         f.service
             .set_email_tags(
                 &SetEmailTagsRequest {
+                    undo_version: None,
                     email_ids: vec![local_sent_id.clone()],
                     add_tag_ids: vec![tag.id.clone()],
                     remove_tag_ids: vec![],
@@ -1381,6 +1393,7 @@ mod tests {
         f.service
             .set_email_tags(
                 &SetEmailTagsRequest {
+                    undo_version: None,
                     email_ids: vec![id1.clone(), id2, id_trash, id_junk],
                     add_tag_ids: vec![tag_b.id.clone(), tag_a.id.clone()],
                     remove_tag_ids: vec![],
@@ -1431,6 +1444,7 @@ mod tests {
         f.service
             .set_email_tags(
                 &SetEmailTagsRequest {
+                    undo_version: None,
                     email_ids: vec![id3.clone()],
                     add_tag_ids: vec![tag_a.id.clone()],
                     remove_tag_ids: vec![],

@@ -28,10 +28,10 @@ function readKey(language: Language, key: string): string {
 }
 
 /** Resolves the same locale keys the panes render, in the active and alternate languages. */
-export function buildSettingsSearchDocuments(entries: readonly SettingsSearchEntry[], language: Language): SettingsSearchDocument[] {
+export function buildSettingsSearchDocuments(entries: readonly SettingsSearchEntry[], language: Language, web = false): SettingsSearchDocument[] {
   const others: Language[] = language === 'en' ? ['zh-CN'] : language === 'zh-CN' ? ['en'] : ['en', 'zh-CN']
   return entries.map((entry) => {
-    const sectionKey = `settings:${settingsSectionNameKey(entry.section)}`
+    const sectionKey = `settings:${settingsSectionNameKey(entry.section, web)}`
     const groupKey = settingsSectionGroupKey(entry.section)
     const groupKeyPath = groupKey ? `settings:${groupKey}` : null
     const descriptionKey = entry.descriptionKey
@@ -59,7 +59,7 @@ export function buildSettingsSearchDocuments(entries: readonly SettingsSearchEnt
  * click away. In narrow windows the results lie over the page, so they fold away
  * after a pick to show the setting, until the field is clicked or an arrow key pressed.
  */
-export function useSettingsSearch(entries: readonly SettingsSearchEntry[], onPick: (entry: SettingsSearchEntry) => void) {
+export function useSettingsSearch(entries: readonly SettingsSearchEntry[], onPick: (entry: SettingsSearchEntry) => void, web: boolean) {
   const { i18n } = useTranslation('settings')
   const language: Language = isSupportedLocale(i18n.language) ? i18n.language : 'zh-CN'
   const [query, setQueryState] = useState('')
@@ -67,7 +67,7 @@ export function useSettingsSearch(entries: readonly SettingsSearchEntry[], onPic
   const [picked, setPicked] = useState(false)
   const narrow = useIsMobile()
   const listboxId = useId()
-  const documents = useMemo(() => buildSettingsSearchDocuments(entries, language), [entries, language])
+  const documents = useMemo(() => buildSettingsSearchDocuments(entries, language, web), [entries, language, web])
   const hits = useMemo(() => filterSettingsSearch(documents, query), [documents, query])
   const hasQuery = query.trim().length > 0
   const expanded = hasQuery && !(picked && narrow)
