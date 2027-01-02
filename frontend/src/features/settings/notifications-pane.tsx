@@ -192,7 +192,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
         </Select>
       </SettingsRow>
       {trayFlashAvailable && (
-        <SettingsRow label={t('settings:trayFlash')} description={t('settings:trayFlashHint')} htmlFor="notifications.trayFlash" anchor="notifications.trayFlash">
+        <SettingsRow label={t('settings:trayFlash')} description={windows ? t('settings:trayFlashHint') : t('settings:trayFlashLinuxHint')} htmlFor="notifications.trayFlash" anchor="notifications.trayFlash">
           <Switch id="notifications.trayFlash" checked={notifications.trayFlash} disabled={off}
             onCheckedChange={(trayFlash) => update.mutate({ trayFlash })} />
         </SettingsRow>
@@ -300,7 +300,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
       {trayFlashAvailable && (
         <SettingsRow
           label={t('settings:remindersTrayFlash')}
-          description={t('settings:remindersTrayFlashHint')}
+          description={windows ? t('settings:remindersTrayFlashHint') : t('settings:remindersTrayFlashLinuxHint')}
           htmlFor="notifications.remindersTrayFlash"
           anchor="notifications.remindersTrayFlash"
         >

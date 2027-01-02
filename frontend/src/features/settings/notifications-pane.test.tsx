@@ -163,10 +163,22 @@ describe('notification settings', () => {
     expect(within(dialog).getByText('在应用图标上显示未读邮件数。')).toBeInTheDocument()
   })
 
-  it('hides notification quick actions on Linux', async () => {
+  it('offers blinking for mail and reminders on Linux with a tray host', async () => {
+    const { client, dialog } = renderPane(testClient([work, home]), { platform: 'linux', trayFlashAvailable: true })
+    const flash = await within(dialog).findByRole('switch', { name: '托盘图标闪烁' })
+    expect(flash).not.toBeChecked()
+    expect(within(dialog).getByRole('switch', { name: '提醒到期时闪烁托盘图标' })).toBeChecked()
+    expect(within(dialog).getAllByText(/托盘图标每半秒明灭交替/)).toHaveLength(2)
+    expect(within(dialog).queryByRole('group', { name: '通知快捷操作' })).not.toBeInTheDocument()
+    await userEvent.click(flash)
+    expect(lastNotifications(client)?.trayFlash).toBe(true)
+  })
+
+  it('hides notification quick actions and tray attention on Linux without a tray host', async () => {
     const { dialog } = renderPane(testClient([work, home]), { platform: 'linux', trayFlashAvailable: false })
     await within(dialog).findByRole('switch', { name: '显示角标' })
     expect(within(dialog).queryByRole('switch', { name: '托盘图标闪烁' })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('switch', { name: '提醒到期时闪烁托盘图标' })).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('group', { name: '通知快捷操作' })).not.toBeInTheDocument()
   })
 

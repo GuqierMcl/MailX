@@ -326,7 +326,7 @@ MailX shows the unread count of the unified inbox on its app icon: in the Dock o
 
 On Linux the badge appears only where the desktop shows launcher counts, for example KDE Plasma, or GNOME with Dash to Dock or Ubuntu Dock. On Windows the taskbar number shows while the main window has a taskbar button; when MailX runs in the background, the blue dot on the tray icon remains, and hovering over it shows the count.
 
-On Windows you can also turn on **Flash the tray icon** under **Settings → Notifications**. It is off by default. When on, the tray icon flashes when new mail arrives while MailX is in the background, and stops once you open the main window. It follows the same rules as notifications: nothing flashes while notifications are off or for muted accounts. Windows 11 hides tray icons by default; turn MailX on under **Windows Settings → Personalization → Taskbar → Other system tray icons** to see it at a glance.
+On Windows and Linux desktops with a system tray, you can also turn on **Flash the tray icon** under **Settings → Notifications**. It is off by default. When on, the tray icon flashes when new mail arrives while MailX is in the background, and stops once you open the main window. It follows the same rules as notifications: nothing flashes while notifications are off or for muted accounts. The icon stays in place and switches between visible and transparent every half second. Windows 11 hides tray icons by default; turn MailX on under **Windows Settings → Personalization → Taskbar → Other system tray icons** to see it at a glance.
 
 ## Background operation, launch at login and updates
 

@@ -12,7 +12,7 @@ export type LifecycleSnapshot = {
   backgroundAvailable: boolean
   /** The host can show the unread number on the app icon. */
   badgeAvailable: boolean
-  /** The tray icon can flash for new mail (Windows). */
+  /** 当前桌面支持托盘闪烁。 */
   trayFlashAvailable: boolean
   closeRequestId: number | null
   releaseRequestId: number | null
@@ -63,8 +63,8 @@ export function createDesktopLifecycleClient(): LifecycleClient | null {
 
 /** Browser previews simulate a close without closing the browser tab. */
 export function createPreviewLifecycleClient(platform: WindowPlatform, settings: Pick<MailxClient, 'getSettings' | 'updateSettings'>, backgroundAvailable = true) {
-  // Like the desktop host: every platform shows an unread badge; only the Windows tray flashes.
-  let snapshot: LifecycleSnapshot = { revision: 0, platform, backgroundAvailable, badgeAvailable: true, trayFlashAvailable: platform === 'windows', closeRequestId: null, releaseRequestId: null, quitRequestId: null, quitting: false, quitTimedOut: false }
+  const trayFlashAvailable = platform === 'windows' || (platform === 'linux' && backgroundAvailable)
+  let snapshot: LifecycleSnapshot = { revision: 0, platform, backgroundAvailable, badgeAvailable: true, trayFlashAvailable, closeRequestId: null, releaseRequestId: null, quitRequestId: null, quitting: false, quitTimedOut: false }
   let requestId = 0
   const listeners = new Set<(snapshot: LifecycleSnapshot) => void>()
   const publish = (patch: Partial<LifecycleSnapshot>) => {

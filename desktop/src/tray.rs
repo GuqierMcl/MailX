@@ -30,8 +30,8 @@ pub(crate) struct TrayState {
     session_locked: std::sync::atomic::AtomicBool,
     #[cfg(target_os = "linux")]
     host_checked: std::sync::atomic::AtomicBool,
-    #[cfg(target_os = "windows")]
-    windows: windows_icon::IconState,
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    icon: platform_icon::IconState,
 }
 
 struct TrayMenu {
@@ -157,9 +157,9 @@ fn refresh_on_main(app: &AppHandle) {
     }
     #[cfg(target_os = "windows")]
     if visible {
-        let _ = windows_icon::show(app, &state.windows, &labels);
+        let _ = platform_icon::show(app, &state.icon, &labels);
     } else {
-        windows_icon::stop(app, &state.windows);
+        platform_icon::stop(app, &state.icon);
     }
     drop(slot);
     // Read completion before availability, so a concurrent first probe cannot
@@ -170,6 +170,19 @@ fn refresh_on_main(app: &AppHandle) {
         && state
             .host_available
             .load(std::sync::atomic::Ordering::SeqCst);
+    #[cfg(target_os = "linux")]
+    if !visible || (checked && !available) {
+        platform_icon::stop(app, &state.icon);
+    } else if available
+        && !state
+            .icon
+            .tracker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    {
+        platform_icon::start(app);
+    }
     #[cfg(target_os = "windows")]
     let available = created;
     #[cfg(target_os = "macos")]
@@ -210,7 +223,16 @@ fn create(app: &AppHandle, labels: &Labels) -> tauri::Result<TrayMenu> {
     // areas; the menu bar uses the OS-tinted template instead.
     #[cfg(not(target_os = "macos"))]
     let image = crate::app_icon::tray_32_image(crate::app_icon::current(app))?;
-    TrayIconBuilder::with_id(ID)
+    let builder = TrayIconBuilder::with_id(ID);
+    #[cfg(target_os = "linux")]
+    let builder = {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .map_or_else(|| app.path().app_cache_dir(), Ok)?;
+        builder.temp_dir_path(dir.join("mailx-tray"))
+    };
+    builder
         .icon(image)
         .icon_as_template(cfg!(target_os = "macos"))
         .tooltip("MailX")
@@ -300,7 +322,7 @@ pub(crate) async fn set_unread(app: &AppHandle, count: u32) -> crate::badge::Pai
         return crate::badge::Painted::Absent;
     };
     state
-        .windows
+        .icon
         .unread
         .store(count, std::sync::atomic::Ordering::SeqCst);
     let handle = app.clone();
@@ -309,10 +331,10 @@ pub(crate) async fn set_unread(app: &AppHandle, count: u32) -> crate::badge::Pai
         let painted = match handle.try_state::<TrayState>() {
             Some(state) => {
                 if count == 0 {
-                    windows_icon::stop(&handle, &state.windows);
+                    platform_icon::stop(&handle, &state.icon);
                 }
                 let labels = labels(lifecycle::tray_options(&handle).0);
-                windows_icon::show(&handle, &state.windows, &labels)
+                platform_icon::show(&handle, &state.icon, &labels)
             }
             None => crate::badge::Painted::Absent,
         };
@@ -333,7 +355,7 @@ pub(crate) async fn repaint(app: &AppHandle) -> crate::badge::Painted {
         let painted = match handle.try_state::<TrayState>() {
             Some(state) => {
                 let labels = labels(lifecycle::tray_options(&handle).0);
-                windows_icon::show(&handle, &state.windows, &labels)
+                platform_icon::show(&handle, &state.icon, &labels)
             }
             None => crate::badge::Painted::Absent,
         };
@@ -343,9 +365,9 @@ pub(crate) async fn repaint(app: &AppHandle) -> crate::badge::Painted {
 }
 
 /// Starts flashing the tray icon when due reminders arrive while the main
-/// window is not in front and `reminders_tray_flash` is enabled. Windows only.
+/// window is not in front and `reminders_tray_flash` is enabled.
 pub(crate) fn reminders_due(app: &AppHandle, due: &mailx_core::RemindersDue) {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         if due.count == 0 || due.items.is_empty() {
             return;
@@ -368,21 +390,30 @@ pub(crate) fn reminders_due(app: &AppHandle, due: &mailx_core::RemindersDue) {
                 if crate::notifications::window_in_front(&handle) {
                     return;
                 }
-                if handle.try_state::<TrayState>().is_some() {
-                    windows_icon::start(&handle);
+                if !crate::compose::is_quitting(&handle)
+                    && !crate::compose::is_exiting(&handle)
+                    && let Some(state) = handle.try_state::<TrayState>()
+                    && state
+                        .icon
+                        .tracker
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .record_reminder_at(snapshot.revision)
+                {
+                    platform_icon::start(&handle);
                 }
             });
         });
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let _ = (app, due);
 }
 
 /// Starts flashing the tray icon for new mail when the setting is on, the
 /// mail would be announced (notifications on, account not muted) and the
-/// main window is not in front. Windows only; elsewhere it does nothing.
+/// main window is not in front.
 pub(crate) fn new_mail(app: &AppHandle, mail: &mailx_core::NewMail) {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let app = app.clone();
         let mail = mail.clone();
@@ -400,26 +431,29 @@ pub(crate) fn new_mail(app: &AppHandle, mail: &mailx_core::NewMail) {
             {
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || {
-                    if crate::notifications::window_in_front(&handle) {
+                    if crate::notifications::window_in_front(&handle)
+                        || crate::compose::is_quitting(&handle)
+                        || crate::compose::is_exiting(&handle)
+                    {
                         return;
                     }
                     let Some(state) = handle.try_state::<TrayState>() else {
                         return;
                     };
                     let should_flash = state
-                        .windows
+                        .icon
                         .tracker
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
                         .record_arrival_at(&mail, &settings, revision);
                     if should_flash {
-                        windows_icon::start(&handle);
+                        platform_icon::start(&handle);
                     }
                 });
             }
         });
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let _ = (app, mail);
 }
 
@@ -427,25 +461,25 @@ pub(crate) fn new_mail(app: &AppHandle, mail: &mailx_core::NewMail) {
 /// (read, archive, delete, star, or copy verification code). Stops tray
 /// flashing immediately once no unseen arrivals remain.
 pub(crate) fn acknowledge_mail(app: &AppHandle, email_id: &str) {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let handle = app.clone();
         let email_id = email_id.to_owned();
         let _ = app.run_on_main_thread(move || {
             if let Some(state) = handle.try_state::<TrayState>() {
                 let empty = state
-                    .windows
+                    .icon
                     .tracker
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .acknowledge_email(&email_id);
                 if empty {
-                    windows_icon::stop(&handle, &state.windows);
+                    platform_icon::stop(&handle, &state.icon);
                 }
             }
         });
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let _ = (app, email_id);
 }
 
@@ -453,13 +487,13 @@ pub(crate) fn acknowledge_mail(app: &AppHandle, email_id: &str) {
 /// multi-device sync, local flag changes, moves, or deletions) and stops tray
 /// flashing once none of the tracked arrivals remain unread in Inbox.
 pub(crate) fn reconcile_flashing(app: &AppHandle) {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let Some(state) = app.try_state::<TrayState>() else {
             return;
         };
         let ids = state
-            .windows
+            .icon
             .tracker
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -479,91 +513,91 @@ pub(crate) fn reconcile_flashing(app: &AppHandle) {
             let _ = app.run_on_main_thread(move || {
                 if let Some(state) = handle.try_state::<TrayState>() {
                     let empty = state
-                        .windows
+                        .icon
                         .tracker
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
                         .reconcile_queried(&ids, &still_unread);
                     if empty {
-                        windows_icon::stop(&handle, &state.windows);
+                        platform_icon::stop(&handle, &state.icon);
                     }
                 }
             });
         });
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let _ = app;
 }
 
 /// Drops tracked unseen arrivals belonging to a removed account and stops tray
 /// flashing if none remain.
 pub(crate) fn retire_account(app: &AppHandle, account_id: &str) {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let handle = app.clone();
         let account_id = account_id.to_owned();
         let _ = app.run_on_main_thread(move || {
             if let Some(state) = handle.try_state::<TrayState>() {
                 let empty = state
-                    .windows
+                    .icon
                     .tracker
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .retire_account(&account_id);
                 if empty {
-                    windows_icon::stop(&handle, &state.windows);
+                    platform_icon::stop(&handle, &state.icon);
                 }
             }
         });
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let _ = (app, account_id);
 }
 
 /// Drops tracked unseen arrivals from a newly blocked sender and stops tray
 /// flashing if none remain.
 pub(crate) fn revoke_sender(app: &AppHandle, address: &str) {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let handle = app.clone();
         let address = address.to_owned();
         let _ = app.run_on_main_thread(move || {
             if let Some(state) = handle.try_state::<TrayState>() {
                 let empty = state
-                    .windows
+                    .icon
                     .tracker
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .revoke_sender(&address);
                 if empty {
-                    windows_icon::stop(&handle, &state.windows);
+                    platform_icon::stop(&handle, &state.icon);
                 }
             }
         });
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let _ = (app, address);
 }
 
 /// The main window came to the front: whatever the flash announced is in view.
 pub(crate) fn stop_flashing(app: &AppHandle) {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(state) = handle.try_state::<TrayState>() {
-                windows_icon::stop(&handle, &state.windows);
+                platform_icon::stop(&handle, &state.icon);
             }
         });
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let _ = app;
 }
 
 /// Turning the flash (or notifications) off, muting an account or sender, or
 /// tightening notification scope stops a flash whose arrivals no longer qualify.
 pub(crate) fn settings_changed(app: &AppHandle, snapshot: &mailx_core::SettingsSnapshot) {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let notifications = snapshot.settings.notifications.clone();
         let revision = snapshot.revision;
@@ -571,18 +605,18 @@ pub(crate) fn settings_changed(app: &AppHandle, snapshot: &mailx_core::SettingsS
         let _ = app.run_on_main_thread(move || {
             if let Some(state) = handle.try_state::<TrayState>() {
                 let should_stop = state
-                    .windows
+                    .icon
                     .tracker
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .apply_settings_at(&notifications, revision);
                 if should_stop {
-                    windows_icon::stop(&handle, &state.windows);
+                    platform_icon::stop(&handle, &state.icon);
                 }
             }
         });
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let notifications = &snapshot.settings.notifications;
         if !notifications.enabled || !notifications.tray_flash {
@@ -591,11 +625,11 @@ pub(crate) fn settings_changed(app: &AppHandle, snapshot: &mailx_core::SettingsS
     }
 }
 
-/// Tracks newly arrived messages that triggered Windows tray flashing so the
+/// Tracks newly arrived messages that triggered tray flashing so the
 /// flash can stop as soon as all of them are acknowledged, read/moved/deleted
 /// elsewhere, or suppressed by updated notification preferences — even while
 /// older unread messages remain.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 mod flash_tracker {
     use std::collections::{HashMap, HashSet};
 
@@ -617,6 +651,7 @@ mod flash_tracker {
         untracked_accounts: HashSet<String>,
         retired_accounts: HashSet<String>,
         settings_revision: u64,
+        reminder_due: bool,
     }
 
     fn message_allowed(
@@ -651,10 +686,20 @@ mod flash_tracker {
 
     impl FlashTracker {
         pub(super) fn is_empty(&self) -> bool {
-            self.entries.is_empty() && self.untracked_accounts.is_empty()
+            !self.reminder_due && self.entries.is_empty() && self.untracked_accounts.is_empty()
+        }
+
+        pub(super) fn record_reminder_at(&mut self, revision: u64) -> bool {
+            if revision < self.settings_revision {
+                return false;
+            }
+            self.settings_revision = revision;
+            self.reminder_due = true;
+            true
         }
 
         pub(super) fn clear(&mut self) {
+            self.reminder_due = false;
             self.entries.clear();
             self.untracked_accounts.clear();
         }
@@ -744,11 +789,13 @@ mod flash_tracker {
                 return false;
             }
             self.settings_revision = revision;
-            if !settings.enabled || !settings.tray_flash {
-                self.clear();
-                return true;
-            }
             let was_active = !self.is_empty();
+            self.reminder_due &= settings.reminders_tray_flash;
+            if !settings.enabled || !settings.tray_flash {
+                self.entries.clear();
+                self.untracked_accounts.clear();
+                return self.is_empty();
+            }
             let scope = settings.effective_scope();
             if scope != NotificationScope::All {
                 self.untracked_accounts.clear();
@@ -800,10 +847,8 @@ pub(crate) fn app_icon_changed(app: &AppHandle) {
     {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
-            if let Some(icon) = handle.tray_by_id(ID)
-                && let Ok(image) = crate::app_icon::tray_32_image(crate::app_icon::current(&handle))
-            {
-                let _ = icon.set_icon(Some(image));
+            if let Some(state) = handle.try_state::<TrayState>() {
+                platform_icon::refresh_picture(&handle, &state.icon);
             }
         });
     }
@@ -813,7 +858,7 @@ pub(crate) fn app_icon_changed(app: &AppHandle) {
         let _ = app.run_on_main_thread(move || {
             if let Some(state) = handle.try_state::<TrayState>() {
                 let labels = labels(lifecycle::tray_options(&handle).0);
-                let _ = windows_icon::show(&handle, &state.windows, &labels);
+                let _ = platform_icon::show(&handle, &state.icon, &labels);
             }
         });
     }
@@ -821,24 +866,28 @@ pub(crate) fn app_icon_changed(app: &AppHandle) {
     let _ = app;
 }
 
-/// The Windows tray picture: the app tile, with a blue dot while there is
-/// unread mail, blinking for new mail when asked to. Every change runs on
-/// the main thread, so a flash tick and the stop that ends it cannot cross.
-#[cfg(target_os = "windows")]
-mod windows_icon {
-    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+/// Windows 和 Linux 共用闪烁时钟。只在主线程替换像素，托盘条目和菜单始终保留。
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod platform_icon {
+    #[cfg(target_os = "windows")]
+    use std::sync::atomic::AtomicU32;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Mutex, OnceLock};
     use std::time::Duration;
 
     use tauri::{AppHandle, Manager, image::Image};
 
-    use super::{ID, Labels, TrayState};
+    #[cfg(target_os = "windows")]
+    use super::Labels;
+    use super::{ID, TrayState};
+    #[cfg(target_os = "windows")]
     use crate::unread_icons;
 
     const FLASH_INTERVAL: Duration = Duration::from_millis(500);
 
     #[derive(Default)]
     pub(super) struct IconState {
+        #[cfg(target_os = "windows")]
         pub(super) unread: AtomicU32,
         /// The running flash, by generation; `None` while steady.
         flash: Mutex<Option<u64>>,
@@ -849,6 +898,7 @@ mod windows_icon {
     struct Frames {
         size: u32,
         plain: Vec<u8>,
+        #[cfg(target_os = "windows")]
         dotted: Vec<u8>,
         blank: Vec<u8>,
     }
@@ -856,6 +906,7 @@ mod windows_icon {
     /// The notification area's icon size in pixels: 16 at 100% scaling,
     /// 20 at 125%, 24 at 150%, 32 at 200%. Read once, at the scaling MailX
     /// started with.
+    #[cfg(target_os = "windows")]
     #[allow(unsafe_code)]
     fn tray_size() -> usize {
         use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
@@ -867,9 +918,33 @@ mod windows_icon {
             .unwrap_or(16)
     }
 
-    /// The tray pictures, drawn once per app icon variant at the real tray size
-    /// from the 256-pixel app tile: handing Windows a 32-pixel icon to shrink
-    /// blurs the logo.
+    #[cfg(target_os = "windows")]
+    fn load_frames(icon: mailx_core::AppIcon) -> Option<Frames> {
+        let image = Image::from_bytes(crate::app_icon::icon_256_png(icon)).ok()?;
+        let source = image.width() as usize;
+        if source != image.height() as usize {
+            return None;
+        }
+        let size = tray_size();
+        let plain = unread_icons::downscale(image.rgba(), source, size);
+        Some(Frames {
+            size: size as u32,
+            dotted: unread_icons::with_dot(&plain, size),
+            plain,
+            blank: unread_icons::blank(size),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn load_frames(icon: mailx_core::AppIcon) -> Option<Frames> {
+        let image = crate::app_icon::tray_32_image(icon).ok()?;
+        Some(Frames {
+            size: image.width(),
+            plain: image.rgba().to_vec(),
+            blank: vec![0; image.rgba().len()],
+        })
+    }
+
     fn frames(icon: mailx_core::AppIcon) -> Option<&'static Frames> {
         static DARK: OnceLock<Option<Frames>> = OnceLock::new();
         static LIGHT: OnceLock<Option<Frames>> = OnceLock::new();
@@ -877,29 +952,40 @@ mod windows_icon {
             mailx_core::AppIcon::Dark | mailx_core::AppIcon::Invalid => &DARK,
             mailx_core::AppIcon::Light => &LIGHT,
         };
-        slot.get_or_init(|| {
-            let image = Image::from_bytes(crate::app_icon::icon_256_png(icon)).ok()?;
-            let source = image.width() as usize;
-            if source != image.height() as usize {
-                return None;
-            }
-            let size = tray_size();
-            let plain = unread_icons::downscale(image.rgba(), source, size);
-            Some(Frames {
-                size: size as u32,
-                dotted: unread_icons::with_dot(&plain, size),
-                plain,
-                blank: unread_icons::blank(size),
-            })
-        })
-        .as_ref()
+        slot.get_or_init(|| load_frames(icon)).as_ref()
     }
 
-    fn steady(frames: &Frames, unread: u32) -> &[u8] {
-        if unread > 0 {
-            &frames.dotted
-        } else {
-            &frames.plain
+    #[cfg(all(test, target_os = "linux"))]
+    #[test]
+    fn linux_flash_preserves_icon_size_and_caches_both_variants() {
+        assert_eq!(FLASH_INTERVAL, Duration::from_millis(500));
+        for variant in [mailx_core::AppIcon::Dark, mailx_core::AppIcon::Light] {
+            let pair = frames(variant).unwrap();
+            assert!(std::ptr::eq(pair, frames(variant).unwrap()));
+            let original = crate::app_icon::tray_32_image(variant).unwrap();
+            assert_eq!(pair.size, original.width());
+            assert_eq!(pair.size, original.height());
+            assert_eq!(steady(pair, &IconState::default()), original.rgba());
+            assert!(pair.plain.chunks_exact(4).any(|pixel| pixel[3] != 0));
+            assert_eq!(pair.blank.len(), pair.plain.len());
+            assert!(pair.blank.chunks_exact(4).all(|pixel| pixel[3] == 0));
+        }
+    }
+
+    fn steady<'a>(frames: &'a Frames, _state: &IconState) -> &'a [u8] {
+        #[cfg(target_os = "windows")]
+        if _state.unread.load(Ordering::SeqCst) > 0 {
+            return &frames.dotted;
+        }
+        &frames.plain
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn refresh_picture(app: &AppHandle, state: &IconState) {
+        if !flashing(state)
+            && let Some(frames) = frames(crate::app_icon::current(app))
+        {
+            set_picture(app, frames, &frames.plain);
         }
     }
 
@@ -926,6 +1012,7 @@ mod windows_icon {
     /// whether the icon took it: without a tray icon (not created yet, or
     /// gone after Explorer restarted) nothing is painted, and the number
     /// stays in `IconState` for the next attempt.
+    #[cfg(target_os = "windows")]
     pub(super) fn show(
         app: &AppHandle,
         state: &IconState,
@@ -946,7 +1033,7 @@ mod windows_icon {
         // A flash owns the picture while it runs; the tooltip is still ours.
         let picture = flashing(state)
             || frames(crate::app_icon::current(app))
-                .is_none_or(|frames| set_picture(app, frames, steady(frames, unread)));
+                .is_none_or(|frames| set_picture(app, frames, steady(frames, state)));
         if tooltip && picture {
             Painted::Shown
         } else {
@@ -969,7 +1056,11 @@ mod windows_icon {
         {
             return;
         }
-        let state = &tray.windows;
+        #[cfg(target_os = "linux")]
+        if !tray.host_available.load(Ordering::SeqCst) {
+            return;
+        }
+        let state = &tray.icon;
         let generation = {
             let mut flash = state
                 .flash
@@ -991,7 +1082,7 @@ mod windows_icon {
                     let Some(tray) = handle.try_state::<TrayState>() else {
                         return;
                     };
-                    let state = &tray.windows;
+                    let state = &tray.icon;
                     let current = *state
                         .flash
                         .lock()
@@ -1014,11 +1105,13 @@ mod windows_icon {
                         return;
                     }
                     let pixels = if lit {
-                        steady(frames, state.unread.load(Ordering::SeqCst))
+                        steady(frames, state)
                     } else {
                         &frames.blank
                     };
-                    set_picture(&handle, frames, pixels);
+                    if !set_picture(&handle, frames, pixels) {
+                        stop(&handle, state);
+                    }
                 });
                 if tick.is_err() {
                     return;
@@ -1028,7 +1121,7 @@ mod windows_icon {
                     return;
                 };
                 let current = *tray
-                    .windows
+                    .icon
                     .flash
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
@@ -1053,15 +1146,9 @@ mod windows_icon {
             .unwrap_or_else(|error| error.into_inner())
             .take();
         if was.is_some()
-            && !crate::compose::is_quitting(app)
-            && !crate::compose::is_exiting(app)
             && let Some(frames) = frames(crate::app_icon::current(app))
         {
-            set_picture(
-                app,
-                frames,
-                steady(frames, state.unread.load(Ordering::SeqCst)),
-            );
+            set_picture(app, frames, steady(frames, state));
         }
     }
 }
@@ -1121,6 +1208,35 @@ mod tests {
                 assert!(!text.trim().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn mail_and_reminders_can_keep_flashing_independently() {
+        let mut tracker = FlashTracker::default();
+        let mut settings = flash_settings();
+        let mail = arrival("acc", &[("msg", "a@example.com", false, true)]);
+        assert!(tracker.record_reminder_at(1));
+        assert!(tracker.record_arrival(&mail, &settings));
+        assert!(!tracker.acknowledge_email("msg"));
+        settings.tray_flash = false;
+        assert!(!tracker.apply_settings_at(&settings, 2));
+        assert!(!tracker.is_empty());
+        settings.reminders_tray_flash = false;
+        assert!(tracker.apply_settings_at(&settings, 3));
+        assert!(!tracker.record_reminder_at(1));
+        assert!(tracker.is_empty());
+        assert!(tracker.record_reminder_at(4));
+        assert!(tracker.record_arrival(&mail, &flash_settings()));
+        assert!(!tracker.apply_settings_at(
+            &NotificationSettings {
+                reminders_tray_flash: false,
+                ..flash_settings()
+            },
+            5
+        ));
+        assert!(tracker.acknowledge_email("msg"));
+        tracker.clear();
+        assert!(tracker.is_empty());
     }
 
     #[test]

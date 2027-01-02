@@ -155,7 +155,7 @@ pub(crate) struct Snapshot {
     background_available: bool,
     /// This platform can show the unread number on the app icon.
     badge_available: bool,
-    /// The tray icon can flash for new mail (Windows).
+    /// 当前桌面支持托盘提醒。
     tray_flash_available: bool,
     close_request_id: Option<u64>,
     release_request_id: Option<u64>,
@@ -165,13 +165,17 @@ pub(crate) struct Snapshot {
     revision: u64,
 }
 
+fn tray_flash_available(background_available: bool) -> bool {
+    cfg!(target_os = "windows") || (cfg!(target_os = "linux") && background_available)
+}
+
 fn snapshot(app: &AppHandle, state: &LifecycleState) -> Snapshot {
     let inner = state.lock();
     Snapshot {
         platform: window_chrome::current_platform(),
         background_available: inner.background_available,
         badge_available: crate::badge::SUPPORTED,
-        tray_flash_available: cfg!(target_os = "windows"),
+        tray_flash_available: tray_flash_available(inner.background_available),
         close_request_id: inner.pending,
         release_request_id: inner.releasing,
         quitting: crate::compose::is_quitting(app),
@@ -1158,6 +1162,13 @@ mod tests {
         let second = state.lock().expect_empty_exit;
         assert!(first);
         assert!(!second);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_flash_availability_follows_the_tray_host() {
+        assert!(!tray_flash_available(false));
+        assert!(tray_flash_available(true));
     }
 
     #[test]
