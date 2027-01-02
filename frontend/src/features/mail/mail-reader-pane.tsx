@@ -76,6 +76,8 @@ export type MailReaderPaneProps = {
   autoMarkAsRead?: boolean | null
   autoMarkAsReadDelayMs?: number
   hidden?: boolean
+  /** Suppresses Escape-to-close while a list multi-selection owns Escape first. */
+  escapeDisabled?: boolean
   backButton?: Ref<HTMLButtonElement>
   onClose: () => void
   onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
@@ -175,6 +177,7 @@ export function MailReaderPane({
   autoMarkAsRead = true,
   autoMarkAsReadDelayMs = 0,
   hidden = false,
+  escapeDisabled = false,
   backButton,
   onClose,
   onFlag,
@@ -286,7 +289,7 @@ export function MailReaderPane({
   }
 
   const open = Boolean(opened) || Boolean(activeSummary) || Boolean(activeBody.error)
-  useCloseOnEscape(open && !hidden, onClose)
+  useCloseOnEscape(open && !hidden && !escapeDisabled, onClose)
 
   const owningAccount = useMemo(
     () => (opened ? accounts.find((account) => account.id === opened.accountId) ?? null : null),
@@ -440,6 +443,7 @@ export function MailReaderPane({
                 collapseLongThreads={collapseLongThreads}
                 onThreadOrderChange={onThreadOrderChange}
                 hidden={hidden}
+                escapeDisabled={escapeDisabled}
                 backButton={backButton}
                 savedState={savedThreadState}
                 onSaveState={onSaveThreadState}
@@ -515,6 +519,7 @@ export function MailReaderPane({
                 attachmentPosition={attachmentPosition}
                 verification={verification}
                 hidden={hidden}
+                escapeDisabled={escapeDisabled}
                 backButton={backButton}
                 client={client}
                 onFlag={onFlag}

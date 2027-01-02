@@ -638,6 +638,32 @@ pub(crate) fn flags_have_forwarded(flags: &[String]) -> bool {
     })
 }
 
+/// Persists the tri-state RFC 8058 One-Click flag in the compact `message_unsubscribe_post`
+/// side table without altering `messages`. Guards against concurrent message deletion or
+/// content invalidation during unlocked blob reads, and never downgrades `1` to `0`.
+pub(super) fn upsert_unsubscribe_post(
+    conn: &rusqlite::Connection,
+    message_id: &str,
+    one_click: Option<bool>,
+) -> rusqlite::Result<()> {
+    let Some(value) = one_click else {
+        return Ok(());
+    };
+    conn.prepare_cached(
+        "INSERT INTO message_unsubscribe_post (message_id, one_click)
+         SELECT ?1, ?2
+         WHERE EXISTS (
+             SELECT 1 FROM messages m
+             WHERE m.id = ?1
+               AND m.id NOT IN (SELECT message_id FROM message_content_pending)
+         )
+         ON CONFLICT(message_id) DO UPDATE SET
+             one_click = MAX(message_unsubscribe_post.one_click, excluded.one_click)",
+    )?
+    .execute(params![message_id, i32::from(value)])?;
+    Ok(())
+}
+
 /// Identity captured before network I/O; every write checks it again in its transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SyncTarget {
@@ -1240,6 +1266,7 @@ impl Storage {
                 )?.execute(params![target.folder_id, target.uid_validity, record.uid, timestamp])?;
                 continue;
             };
+            upsert_unsubscribe_post(&tx, &stored_id, record.list_unsubscribe_post)?;
             if update_cursor_highest
                 && let Some(value) = &record.provider_identity
                 && (overlapping
@@ -4381,7 +4408,9 @@ impl Storage {
             return self.local_email(outbox_id).map(Some);
         }
         let sql = format!(
-            "SELECT {SUMMARY_COLUMNS}, m.to_addresses, m.cc_addresses, m.reply_to_addresses, m.body_failure, m.body_retention, m.list_unsubscribe {VISIBLE_MESSAGES} AND m.id = ?1"
+            "SELECT {SUMMARY_COLUMNS}, m.to_addresses, m.cc_addresses, m.reply_to_addresses, m.body_failure, m.body_retention, m.list_unsubscribe,
+                    (SELECT up.one_click FROM message_unsubscribe_post up WHERE up.message_id = m.id)
+             {VISIBLE_MESSAGES} AND m.id = ?1"
         );
         let result = self
             .db
@@ -4395,11 +4424,20 @@ impl Storage {
                     row.get::<_, Option<String>>(SUMMARY_LEN + 3)?,
                     row.get::<_, String>(SUMMARY_LEN + 4)?,
                     row.get::<_, Option<String>>(SUMMARY_LEN + 5)?,
+                    row.get::<_, Option<i64>>(SUMMARY_LEN + 6)?,
                 ))
             })
             .optional()?;
-        let (checked_summary, to, cc, reply_to, body_failure, retention_raw, mut list_unsubscribe) =
-            result.ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        let (
+            checked_summary,
+            to,
+            cc,
+            reply_to,
+            body_failure,
+            retention_raw,
+            mut list_unsubscribe,
+            mut list_unsubscribe_post,
+        ) = result.ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
         let (mut summary, anomaly) = checked_summary?;
         if anomaly {
             self.emit_local_body_unavailable(&summary.id);
@@ -4466,39 +4504,50 @@ impl Storage {
             } else {
                 let (body, sha256, raw_size) =
                     stored.ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
-                if list_unsubscribe.is_none()
+                let needs_unsub_backfill = list_unsubscribe.is_none()
+                    || (list_unsubscribe.as_deref().is_some_and(|s| !s.is_empty())
+                        && list_unsubscribe_post.is_none());
+                if needs_unsub_backfill
                     && let Ok(size) = u64::try_from(raw_size)
                     && let Some(prefix) = self
                         .blobs
                         .read_header_prefix(&super::bodies::StoredBlob { sha256, size }, 65_536)
                 {
                     if !allow_write_repair {
-                        return Ok(None);
+                        if list_unsubscribe.is_some() {
+                            // Avoid bouncing to the main writer lock just to fill `one_click` on a
+                            // pre-0095 newsletter; background maintenance persists it later.
+                            let (_, extracted_one_click) =
+                                crate::mail::unsubscribe::extract_unsubscribe_from_header_bytes(
+                                    &prefix,
+                                );
+                            list_unsubscribe_post = Some(i64::from(extracted_one_click));
+                        } else {
+                            return Ok(None);
+                        }
+                    } else {
+                        let (extracted_unsub, extracted_one_click) =
+                            crate::mail::unsubscribe::extract_unsubscribe_from_header_bytes(
+                                &prefix,
+                            );
+                        // Store "" as a checked-empty sentinel so messages genuinely without
+                        // List-Unsubscribe do not re-read the MIME blob on every open.
+                        let sentinel = extracted_unsub.as_deref().unwrap_or("");
+                        let post_val = i64::from(extracted_one_click);
+                        let _ = self.db.execute(
+                            "UPDATE messages SET
+                                list_unsubscribe = COALESCE(NULLIF(list_unsubscribe, ''), ?2)
+                             WHERE id = ?1",
+                            params![id, sentinel],
+                        );
+                        let _ = upsert_unsubscribe_post(&self.db, id, Some(extracted_one_click));
+                        if list_unsubscribe.is_none() {
+                            list_unsubscribe = extracted_unsub;
+                        }
+                        if list_unsubscribe_post != Some(1) {
+                            list_unsubscribe_post = Some(post_val);
+                        }
                     }
-                    let header_slice = prefix
-                        .windows(4)
-                        .position(|w| w == b"\r\n\r\n")
-                        .map(|p| &prefix[..p + 4])
-                        .or_else(|| {
-                            prefix
-                                .windows(2)
-                                .position(|w| w == b"\n\n")
-                                .map(|p| &prefix[..p + 2])
-                        })
-                        .unwrap_or(&prefix);
-                    let extracted = mail_parser::MessageParser::default()
-                        .parse_headers(header_slice)
-                        .and_then(|parsed_headers| {
-                            crate::mail::unsubscribe::extract_list_unsubscribe(&parsed_headers)
-                        });
-                    // Store "" as a checked-empty sentinel so messages genuinely without
-                    // List-Unsubscribe do not re-read the MIME blob on every open.
-                    let sentinel = extracted.as_deref().unwrap_or("");
-                    let _ = self.db.execute(
-                        "UPDATE messages SET list_unsubscribe = ?2 WHERE id = ?1 AND list_unsubscribe IS NULL",
-                        params![id, sentinel],
-                    );
-                    list_unsubscribe = extracted;
                 }
                 let mut statement = self.db.prepare(
                     "SELECT part_index, filename, mime_type, size, is_inline FROM message_parts
@@ -4531,9 +4580,12 @@ impl Storage {
         } else {
             (None, vec![])
         };
-        let unsubscribe = list_unsubscribe
-            .as_deref()
-            .and_then(crate::mail::unsubscribe::parse_list_unsubscribe);
+        let unsubscribe = list_unsubscribe.as_deref().and_then(|raw| {
+            crate::mail::unsubscribe::parse_list_unsubscribe_with_post(
+                raw,
+                list_unsubscribe_post.map(|v| v != 0),
+            )
+        });
         Ok(Some(EmailDetail {
             summary,
             to: decode(&to)?,

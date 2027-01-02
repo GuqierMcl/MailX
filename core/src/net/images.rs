@@ -2,7 +2,7 @@
 //! account route, pins checked public addresses and revalidates every redirect.
 #[cfg(test)]
 mod protocol_tests;
-mod transport;
+pub(crate) mod transport;
 
 use super::NetRoute;
 use crate::{

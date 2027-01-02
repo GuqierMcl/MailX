@@ -1022,6 +1022,16 @@ pub(super) fn publish_local_copy(
             id,
         ],
     )?;
+    tx.execute(
+        "INSERT INTO message_unsubscribe_post (message_id, one_click)
+         SELECT ?1, one_click FROM message_unsubscribe_post WHERE message_id = ?2
+         ON CONFLICT(message_id) DO UPDATE SET
+             one_click = CASE
+                 WHEN message_unsubscribe_post.one_click = 1 THEN 1
+                 ELSE excluded.one_click
+             END",
+        params![new_id, id],
+    )?;
     let body_rows = tx.execute(
         "INSERT INTO message_bodies (message_id, raw_sha256, raw_size, plain_text,
             sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at, is_partial)

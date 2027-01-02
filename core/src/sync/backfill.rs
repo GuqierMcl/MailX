@@ -964,7 +964,12 @@ async fn backfill_graph_folder(
                         let preview = previews
                             .remove(&identity.message_id)
                             .filter(|v| !v.is_empty());
-                        crate::storage::previews::PreviewOutcome { identity, preview }
+                        crate::storage::previews::PreviewOutcome {
+                            identity,
+                            preview,
+                            list_unsubscribe: None,
+                            list_unsubscribe_post: None,
+                        }
                     })
                     .collect();
                 let _ = service.preview_commit(&outcomes)?;

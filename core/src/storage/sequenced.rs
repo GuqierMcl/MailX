@@ -222,6 +222,11 @@ impl Storage {
                         .as_ref()
                         .and_then(|body| body.rendered.list_unsubscribe.clone())
                 });
+                let list_unsubscribe_post = message
+                    .body
+                    .as_ref()
+                    .map(|body| body.rendered.list_unsubscribe_post)
+                    .or(message.header.list_unsubscribe_post);
                 tx.execute(
                     "INSERT INTO messages (
                         id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
@@ -274,6 +279,11 @@ impl Storage {
                         super::messages::flags_have_forwarded(&message.header.flags),
                         preview_version,
                     ],
+                )?;
+                super::messages::upsert_unsubscribe_post(
+                    tx,
+                    &message.message_id,
+                    list_unsubscribe_post,
                 )?;
                 uid
             }
@@ -369,6 +379,11 @@ impl Storage {
                 super::messages::flags_have_forwarded(&message.header.flags),
             ],
         )?;
+        super::messages::upsert_unsubscribe_post(
+            tx,
+            &message.message_id,
+            message.header.list_unsubscribe_post,
+        )?;
         Ok(())
     }
 
@@ -431,8 +446,16 @@ impl Storage {
             }
         }
         tx.execute(
-            "UPDATE messages SET preview = ?2, list_unsubscribe = COALESCE(?3, NULLIF(list_unsubscribe, ''), '') WHERE id = ?1",
+            "UPDATE messages SET
+                preview = ?2,
+                list_unsubscribe = COALESCE(?3, NULLIF(list_unsubscribe, ''), '')
+             WHERE id = ?1",
             params![message_id, preview_text, body.rendered.list_unsubscribe],
+        )?;
+        super::messages::upsert_unsubscribe_post(
+            tx,
+            message_id,
+            Some(body.rendered.list_unsubscribe_post),
         )?;
         Ok(())
     }
@@ -568,6 +591,7 @@ mod tests {
             detected_category: crate::mail::MailCategory::personal(),
             is_code_candidate: false,
             list_unsubscribe: None,
+            list_unsubscribe_post: None,
         }
     }
 

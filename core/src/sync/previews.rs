@@ -405,6 +405,8 @@ async fn process(
                 .map(|identity| PreviewOutcome {
                     identity,
                     preview: None,
+                    list_unsubscribe: None,
+                    list_unsubscribe_post: None,
                 })
                 .collect();
             commit_outcomes(shared, batch, outcomes).await?;
@@ -528,6 +530,8 @@ fn ews_outcome(
     Some(PreviewOutcome {
         identity: identity.clone(),
         preview,
+        list_unsubscribe: None,
+        list_unsubscribe_post: None,
     })
 }
 
@@ -548,9 +552,12 @@ async fn process_imap(
             .into_iter()
             .filter_map(|(uid, part)| {
                 let identity = batch.iter().find(|identity| identity.uid == uid)?;
+                let (preview, list_unsubscribe, list_unsubscribe_post) = preview_from_part(part);
                 Some(PreviewOutcome {
                     identity: identity.clone(),
-                    preview: preview_text(part),
+                    preview,
+                    list_unsubscribe,
+                    list_unsubscribe_post,
                 })
             })
             .collect(),
@@ -568,18 +575,20 @@ async fn process_imap(
                 } else {
                     fetch_batch(shared, &plan, alone).await
                 };
-                let preview = match fetched {
+                let (preview, list_unsubscribe, list_unsubscribe_post) = match fetched {
                     Ok(fetched) => match fetched.into_iter().next() {
-                        Some((_, part)) => preview_text(part),
+                        Some((_, part)) => preview_from_part(part),
                         // Gone, or the UID validity changed.
                         None => continue,
                     },
-                    Err(ImapError::TooLarge) => None,
+                    Err(ImapError::TooLarge) => (None, None, None),
                     Err(_) => return Err(internal()),
                 };
                 outcomes.push(PreviewOutcome {
                     identity: identity.clone(),
                     preview,
+                    list_unsubscribe,
+                    list_unsubscribe_post,
                 });
             }
             outcomes
@@ -625,14 +634,20 @@ async fn commit_outcomes(
     Ok(())
 }
 
-/// `None` is recorded as `failed`.
-fn preview_text(part: PartialFetch) -> Option<String> {
+/// Extracts preview text plus any `List-Unsubscribe` / RFC 8058 metadata
+/// from the already-fetched `BODY.PEEK[HEADER]` bytes.
+fn preview_from_part(part: PartialFetch) -> (Option<String>, Option<String>, Option<bool>) {
     match part {
-        PartialFetch::Data { header, text } => match extract(&header, &text) {
-            PreviewText::Text(text) => Some(text),
-            PreviewText::Empty => None,
-        },
-        PartialFetch::Oversized => None,
+        PartialFetch::Data { header, text } => {
+            let preview = match extract(&header, &text) {
+                PreviewText::Text(text) => Some(text),
+                PreviewText::Empty => None,
+            };
+            let (unsub, one_click) =
+                crate::mail::unsubscribe::extract_unsubscribe_from_header_bytes(&header);
+            (preview, unsub, Some(one_click))
+        }
+        PartialFetch::Oversized => (None, None, None),
     }
 }
 

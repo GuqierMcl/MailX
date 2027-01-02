@@ -319,6 +319,42 @@ fn restore_archive_in_tx(
     Ok(effects)
 }
 
+/// SQL selecting up to one chunk of visible unarchived inbox keys for a
+/// `(lower_from_address, account_id)` target, pinned to `messages_by_sender`.
+pub(super) fn archive_inbox_senders_chunk_sql(
+    presence: &super::messages::QueryTablePresence,
+) -> String {
+    let mut guards = String::new();
+    if presence.has_deletions {
+        guards.push_str(
+            " AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)",
+        );
+    }
+    if presence.has_moves {
+        guards
+            .push_str(" AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)");
+    }
+    if presence.has_archives {
+        guards.push_str(&format!(" AND NOT {}", presence.archived_sql("m", "f")));
+    }
+    format!(
+        "SELECT m.id, m.account_id, m.mailbox_source_id, m.folder_id,
+                (SELECT archive_key FROM organization_keys WHERE message_id = m.id)
+         FROM messages m INDEXED BY messages_by_sender
+         CROSS JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+         CROSS JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+         WHERE lower(m.from_address) = ?1
+           AND m.account_id = ?2
+           AND m.remote_state = 'present'
+           AND m.sync_link_state <> 'local_only'
+           AND f.selectable = 1
+           AND f.role = 'inbox'
+           AND f.move_retention = 0
+           AND m.id NOT IN (SELECT message_id FROM message_move_resolutions){guards}
+         LIMIT ?3"
+    )
+}
+
 impl Storage {
     /// Archives the messages locally; archiving one again changes nothing.
     #[cfg(test)]
@@ -924,6 +960,225 @@ impl Storage {
 
         tx.commit()?;
         Ok(combined)
+    }
+
+    /// Archives up to `limit` visible unarchived inbox messages matching any
+    /// `(account_id, lower_sender)` target in a single short `IMMEDIATE`
+    /// transaction, routing accounts in `ArchiveMode::Server` (with a resolved
+    /// server archive folder) to queued server moves and remaining or skipped
+    /// rows to local `message_archives`.
+    pub(crate) fn archive_inbox_senders_chunk_with_policy(
+        &mut self,
+        targets: &[(String, String)],
+        mark_read: bool,
+        policy: &crate::settings::ArchivePolicy,
+        now: chrono::DateTime<Utc>,
+        move_delay: chrono::Duration,
+        limit: usize,
+    ) -> Result<(ArchiveChange, bool), AppError> {
+        if targets.is_empty() {
+            return Err(AppError::new(ErrorCode::Validation));
+        }
+        let empty = || ArchiveChange {
+            processed_count: 0,
+            skipped_ids: Vec::new(),
+            touched_keys: BTreeSet::new(),
+            entries: Vec::new(),
+            move_batch_ids: Vec::new(),
+            effects: ArchiveEffects::default(),
+            wake_accounts: BTreeSet::new(),
+        };
+        if limit == 0 {
+            return Ok((empty(), false));
+        }
+        let backends = self.account_backend_map()?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let presence = super::messages::QueryTablePresence::load(&tx)?;
+        let sql = archive_inbox_senders_chunk_sql(&presence);
+        let mut matched: Vec<(String, String, String, String, String)> = Vec::new();
+        let mut has_more = false;
+        {
+            let mut stmt = tx.prepare(&sql)?;
+            for (account_id, sender_address) in targets {
+                let remaining = limit.saturating_sub(matched.len());
+                if remaining == 0 {
+                    has_more = true;
+                    break;
+                }
+                let lower = sender_address.trim().to_ascii_lowercase();
+                if lower.is_empty() {
+                    continue;
+                }
+                // Request `remaining + 1` rows so we know whether another chunk
+                // is needed without an extra round-trip when exactly `limit` remain.
+                let fetch_limit = i64::try_from(remaining.saturating_add(1)).unwrap_or(i64::MAX);
+                let mut seen_this_target = 0usize;
+                let rows = stmt.query_map(params![lower, account_id, fetch_limit], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                })?;
+                for row in rows {
+                    seen_this_target = seen_this_target.saturating_add(1);
+                    let item = row?;
+                    if matched.len() >= limit {
+                        has_more = true;
+                        break;
+                    }
+                    matched.push(item);
+                }
+                if seen_this_target > remaining {
+                    has_more = true;
+                    break;
+                }
+            }
+        }
+        if matched.is_empty() {
+            tx.commit()?;
+            return Ok((empty(), false));
+        }
+
+        let mut target_cache: HashMap<String, Option<String>> = HashMap::new();
+        let mut server_moves: std::collections::BTreeMap<
+            (String, String),
+            Vec<(String, ArchiveKey)>,
+        > = std::collections::BTreeMap::new();
+        let mut local_keys: BTreeSet<ArchiveKey> = BTreeSet::new();
+        for (msg_id, account_id, source_id, folder_id, key_str) in matched {
+            let key = ArchiveKey {
+                account_id: account_id.clone(),
+                source_id,
+                key: key_str,
+            };
+            let server_target =
+                if policy.mode_for(&account_id) == crate::settings::ArchiveMode::Server {
+                    if let Some(cached) = target_cache.get(&account_id) {
+                        cached.clone()
+                    } else {
+                        let resolved = Storage::resolve_server_archive_folder_in(&tx, &account_id)?
+                            .map(|(id, _)| id);
+                        target_cache.insert(account_id.clone(), resolved.clone());
+                        resolved
+                    }
+                } else {
+                    None
+                };
+            if let Some(target_folder_id) = server_target
+                && target_folder_id != folder_id
+            {
+                server_moves
+                    .entry((account_id, target_folder_id))
+                    .or_default()
+                    .push((msg_id, key));
+            } else {
+                local_keys.insert(key);
+            }
+        }
+
+        let mut combined = empty();
+        let flag_stamp = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        for ((account_id, target_folder_id), items) in server_moves {
+            let sub_ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
+            let scheduled = match super::moves::schedule_move_in_tx(
+                &tx,
+                &backends,
+                &sub_ids,
+                &target_folder_id,
+                super::moves::MoveMode::Partial,
+                now,
+                move_delay,
+            ) {
+                Ok(scheduled) => scheduled,
+                Err(error) if error.code == ErrorCode::NotFound => {
+                    for (_, key) in items {
+                        local_keys.insert(key);
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let skipped: HashSet<&str> = scheduled.skipped_ids.iter().map(String::as_str).collect();
+            let mut moved_ids = Vec::with_capacity(items.len());
+            for (id, key) in items {
+                if skipped.contains(id.as_str()) {
+                    local_keys.insert(key);
+                } else {
+                    moved_ids.push(id);
+                    combined.touched_keys.insert(key);
+                }
+            }
+            if mark_read {
+                for copy_id in &moved_ids {
+                    if let Some((wake_acct, super::flag_changes::LocalChange::Queued)) =
+                        super::flag_changes::mark_unread_message_in_tx(
+                            &tx,
+                            &backends,
+                            copy_id,
+                            &flag_stamp,
+                        )?
+                    {
+                        combined.wake_accounts.insert(wake_acct);
+                    }
+                }
+            }
+            if !scheduled.immediate && !moved_ids.is_empty() {
+                combined.move_batch_ids.push(scheduled.batch_id);
+                combined.wake_accounts.insert(account_id.clone());
+            }
+            let count = u32::try_from(moved_ids.len()).unwrap_or(u32::MAX);
+            combined.processed_count = combined.processed_count.saturating_add(count);
+            combined.effects.changed_count = combined.effects.changed_count.saturating_add(count);
+            if count > 0 && !combined.effects.account_ids.contains(&account_id) {
+                combined.effects.account_ids.push(account_id);
+            }
+            for eid in moved_ids {
+                if combined.effects.email_ids.len() < 500 {
+                    combined.effects.email_ids.push(eid);
+                }
+            }
+        }
+
+        if !local_keys.is_empty() {
+            let flag_backends = if mark_read { Some(&backends) } else { None };
+            let local_processed = u32::try_from(local_keys.len()).unwrap_or(u32::MAX);
+            let local_change = apply_archive_keys_in_tx(
+                &tx,
+                local_keys,
+                local_processed,
+                Vec::new(),
+                true,
+                flag_backends,
+            )?;
+            combined.processed_count = combined
+                .processed_count
+                .saturating_add(local_change.processed_count);
+            combined.touched_keys.extend(local_change.touched_keys);
+            combined.entries.extend(local_change.entries);
+            combined.wake_accounts.extend(local_change.wake_accounts);
+            combined.effects.changed_count = combined
+                .effects
+                .changed_count
+                .saturating_add(local_change.effects.changed_count);
+            for aid in local_change.effects.account_ids {
+                if !combined.effects.account_ids.contains(&aid) {
+                    combined.effects.account_ids.push(aid);
+                }
+            }
+            for eid in local_change.effects.email_ids {
+                if combined.effects.email_ids.len() < 500 {
+                    combined.effects.email_ids.push(eid);
+                }
+            }
+        }
+
+        tx.commit()?;
+        Ok((combined, has_more))
     }
 
     /// Atomically verifies every queued move batch is still unstarted, cancels

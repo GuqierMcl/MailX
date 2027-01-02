@@ -102,6 +102,7 @@ export type CategoryHeading = {
   onBack: () => void
   onMarkAllRead?: () => void
   onArchiveAll?: () => void
+  onManageSubscriptions?: () => void
 }
 
 /** Header switcher for choosing the Inbox list presentation mode. */
@@ -344,7 +345,7 @@ export function EmailList(props: EmailListProps) {
   const activeFilter: ListFilter = (!canFilterUnread && filter === 'unread') || (!canFilterPriority && filter === 'priority')
     ? 'all'
     : filter
-  const hasCategoryActions = Boolean(categoryHeading && !contact && (categoryHeading.onMarkAllRead || categoryHeading.onArchiveAll))
+  const hasCategoryActions = Boolean(categoryHeading && !contact && (categoryHeading.onMarkAllRead || categoryHeading.onArchiveAll || categoryHeading.onManageSubscriptions))
   const hasEmptyFolderAction = Boolean(emptyFolderAction && !contact && !categoryHeading)
   const canEnterSelection = Boolean(selection && selectionActions)
   // `headerWidth === 0` (jsdom / before layout): keep all buttons inline.
@@ -405,6 +406,17 @@ export function EmailList(props: EmailListProps) {
             <div className="ml-auto flex shrink-0 items-center gap-1">
               {!foldCategoryActions && hasCategoryActions && categoryHeading && (
                 <>
+                  {categoryHeading.onManageSubscriptions && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="px-2 text-xs"
+                      onClick={categoryHeading.onManageSubscriptions}
+                    >
+                      <span>{t('mail:manageSubscriptions')}</span>
+                    </Button>
+                  )}
                   {categoryHeading.onMarkAllRead && (
                     <Button
                       type="button"
@@ -466,6 +478,11 @@ export function EmailList(props: EmailListProps) {
                   <DropdownMenuContent align="end" className="w-44">
                     {foldCategoryActions && categoryHeading && (
                       <>
+                        {categoryHeading.onManageSubscriptions && (
+                          <DropdownMenuItem onClick={categoryHeading.onManageSubscriptions}>
+                            <span>{t('mail:manageSubscriptions')}</span>
+                          </DropdownMenuItem>
+                        )}
                         {categoryHeading.onMarkAllRead && (
                           <DropdownMenuItem
                             disabled={markAllReadDisabled}

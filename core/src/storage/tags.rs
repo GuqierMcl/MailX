@@ -994,6 +994,7 @@ mod tests {
             detected_category: crate::mail::MailCategory::personal(),
             is_code_candidate: false,
             list_unsubscribe: None,
+            list_unsubscribe_post: None,
         }
     }
 

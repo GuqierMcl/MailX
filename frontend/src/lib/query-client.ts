@@ -48,6 +48,10 @@ export const mailKeys = {
   reminders: () => [...mailKeys.all, 'reminders'] as const,
   remindersScoped: (accountIds: readonly string[] | null | undefined) =>
     [...mailKeys.reminders(), accountIds ? [...accountIds].sort().join(',') : 'all'] as const,
+  /** Aggregated subscription senders and local unsubscribe states. */
+  subscriptionsAll: () => [...mailKeys.all, 'subscriptions'] as const,
+  subscriptions: (scope?: { accountId?: string | null; accountIds?: readonly string[] | null }) =>
+    [...mailKeys.subscriptionsAll(), scope?.accountId ?? null, scope?.accountIds ? [...scope.accountIds].sort().join(',') : null] as const,
   /** Results listed while typing in the command palette. */
   paletteResults: () => [...mailKeys.all, 'palette'] as const,
   palette: (scope: string, mode: string, query: EmailListQuery) => [...mailKeys.paletteResults(), scope, mode, query] as const,
@@ -83,6 +87,7 @@ export const MAIL_AFTER_SYNC: Record<MailDataKind, 'reread' | 'markStale' | 'kee
   conversation: 'reread',
   overview: 'reread',
   reminders: 'reread',
+  subscriptions: 'reread',
   // Results must not move under the pointer while the palette is open.
   palette: 'markStale',
   'contacts-correspondence': 'markStale',

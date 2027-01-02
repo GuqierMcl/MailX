@@ -2110,6 +2110,7 @@ mod tests {
             detected_category: MailCategory::notifications(),
             is_code_candidate: false,
             list_unsubscribe: None,
+            list_unsubscribe_post: None,
         }
     }
 

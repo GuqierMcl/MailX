@@ -131,6 +131,7 @@ fn record(uid: u32) -> MessageRecord {
         detected_category: crate::mail::MailCategory::personal(),
         is_code_candidate: false,
         list_unsubscribe: None,
+        list_unsubscribe_post: None,
     }
 }
 
@@ -2963,6 +2964,7 @@ fn list_unsubscribe_persists_from_headers_backfills_from_bodies_and_degrades_saf
         Some(crate::mail::EmailUnsubscribe {
             web_url: Some("https://news.example.com/unsub?u=1".into()),
             mailto_url: Some("mailto:unsub@example.com?subject=leave".into()),
+            one_click: false,
         })
     );
 
@@ -2984,6 +2986,7 @@ fn list_unsubscribe_persists_from_headers_backfills_from_bodies_and_degrades_saf
         Some(crate::mail::EmailUnsubscribe {
             web_url: Some("https://list.example.com/optout".into()),
             mailto_url: None,
+            one_click: false,
         })
     );
 
@@ -3019,6 +3022,7 @@ fn list_unsubscribe_persists_from_headers_backfills_from_bodies_and_degrades_saf
         Some(crate::mail::EmailUnsubscribe {
             web_url: None,
             mailto_url: Some("mailto:stop@example.com?subject=unsubscribe".into()),
+            one_click: false,
         })
     );
     // Lazy read backfilled the column for future opens.

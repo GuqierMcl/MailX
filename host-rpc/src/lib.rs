@@ -310,6 +310,10 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "emails_restore_category",
     "emails_mark_scope_read",
     "emails_select",
+    "subscriptions_list",
+    "subscriptions_unsubscribe_one_click",
+    "subscriptions_set_state",
+    "subscriptions_cleanup",
     "avatars_get",
     "image_cache_clear",
     // categories (5)
@@ -511,6 +515,7 @@ enum RpcDomain {
     Folders,
     Emails,
     MoveRecovery,
+    Subscriptions,
     Categories,
     Tags,
     Rules,
@@ -626,6 +631,11 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "emails_select"
         | "avatars_get"
         | "image_cache_clear" => Some(RpcDomain::Emails),
+
+        "subscriptions_list"
+        | "subscriptions_unsubscribe_one_click"
+        | "subscriptions_set_state"
+        | "subscriptions_cleanup" => Some(RpcDomain::Subscriptions),
 
         "categories_list" | "categories_create" | "categories_update" | "categories_delete"
         | "categories_reorder" => Some(RpcDomain::Categories),
@@ -831,6 +841,12 @@ pub async fn dispatch<C: HostRpcContext>(
             emails::dispatch(ctx, command, payload).await
         }
         RpcDomain::Emails => emails::dispatch(ctx, command, payload).await,
+        RpcDomain::Subscriptions => {
+            if !matches!(scope, RpcScope::Main) {
+                return Err(AppError::validation("caller"));
+            }
+            emails::dispatch_subscriptions(ctx, command, payload).await
+        }
         RpcDomain::Categories => categories::dispatch(ctx, command, payload).await,
         RpcDomain::Tags => tags::dispatch(ctx, command, payload).await,
         RpcDomain::Rules => rules::dispatch(ctx, command, payload).await,

@@ -56,6 +56,20 @@ impl AccountService {
             .archive_inbox_category_with_policy(request, mark_read, &policy, now, move_delay)
     }
 
+    pub(crate) fn archive_inbox_senders_chunk_with_policy(
+        &mut self,
+        targets: &[(String, String)],
+        mark_read: bool,
+        now: chrono::DateTime<chrono::Utc>,
+        move_delay: chrono::Duration,
+        limit: usize,
+    ) -> Result<(ArchiveChange, bool), AppError> {
+        let policy = self.archive_policy();
+        self.storage.archive_inbox_senders_chunk_with_policy(
+            targets, mark_read, &policy, now, move_delay, limit,
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn restore_archive(
         &mut self,

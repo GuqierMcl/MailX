@@ -1298,5 +1298,370 @@ impl Storage {
     }
 }
 
+pub(super) fn sender_trash_count_sql(filter: &str) -> String {
+    format!(
+        "SELECT COUNT(*)
+         FROM messages m INDEXED BY messages_by_sender
+         CROSS JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+         CROSS JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+         WHERE lower(m.from_address) = ?1
+           AND m.account_id = ?2
+           AND m.remote_state = 'present'
+           AND m.sync_link_state <> 'local_only'
+           AND f.selectable = 1
+           AND f.role NOT IN ('junk', 'trash', 'drafts', 'sent')
+           AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
+           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+           AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id){filter}"
+    )
+}
+
+pub(super) fn sender_trash_chunk_sql(filter: &str) -> String {
+    format!(
+        "SELECT m.id, m.account_id, m.mailbox_source_id, m.folder_id, f.origin,
+                m.sync_link_state, m.uid_validity, m.uid
+         FROM messages m INDEXED BY messages_by_sender
+         CROSS JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+         CROSS JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+         WHERE lower(m.from_address) = ?1
+           AND m.account_id = ?2
+           AND m.remote_state = 'present'
+           AND m.sync_link_state <> 'local_only'
+           AND f.selectable = 1
+           AND f.role NOT IN ('junk', 'trash', 'drafts', 'sent')
+           AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
+           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+           AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id){filter}
+         LIMIT ?3"
+    )
+}
+
+pub(super) fn refresh_deletion_batch_due_at_sql() -> &'static str {
+    "UPDATE message_deletions SET due_at = ?2 WHERE batch_id = ?1 AND started = 0"
+}
+
+pub(crate) struct SenderTrashTarget {
+    pub(crate) account_id: String,
+    pub(crate) sender_address: String,
+    pub(crate) allow_remote_linked: bool,
+    pub(crate) allow_other: bool,
+}
+
+impl Storage {
+    /// Checks each target account's selectable Trash availability once upfront
+    /// so chunked Trash scheduling never re-scans skipped no-Trash accounts.
+    pub(crate) fn prepare_sender_trash_targets(
+        &self,
+        targets: &[(String, String)],
+    ) -> Result<(Vec<SenderTrashTarget>, u32), AppError> {
+        if targets.is_empty() {
+            return Err(AppError::new(ErrorCode::Validation));
+        }
+        let backends = self.account_backend_map()?;
+        let mut account_caps: HashMap<String, (bool, bool)> = HashMap::new();
+        let mut eligible = Vec::new();
+        let mut skipped_no_trash_count = 0u32;
+
+        for (account_id, sender_address) in targets {
+            let lower = sender_address.trim().to_ascii_lowercase();
+            if lower.is_empty() {
+                continue;
+            }
+            let Some(backend_info) = backends.get(account_id) else {
+                continue;
+            };
+            let (allow_remote_linked, allow_other) =
+                if let Some(pair) = account_caps.get(account_id) {
+                    *pair
+                } else {
+                    let source_id: Option<String> = self
+                        .db
+                        .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
+                        .query_row([account_id], |row| row.get(0))
+                        .optional()?;
+                    let caps = backend_info.capabilities;
+                    let (has_remote_trash, has_local_trash, has_any_trash) =
+                        match source_id.as_deref() {
+                            Some(src) => (
+                                self.db
+                                    .prepare_cached(
+                                        "SELECT EXISTS(SELECT 1 FROM folders
+                                 WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = 'trash'
+                                   AND origin = 'remote' AND selectable = 1)",
+                                    )?
+                                    .query_row(params![account_id, src], |r| r.get::<_, bool>(0))?,
+                                self.db
+                                    .prepare_cached(
+                                        "SELECT EXISTS(SELECT 1 FROM folders
+                                 WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = 'trash'
+                                   AND origin = 'local' AND selectable = 1)",
+                                    )?
+                                    .query_row(params![account_id, src], |r| r.get::<_, bool>(0))?,
+                                self.db
+                                    .prepare_cached(
+                                        "SELECT EXISTS(SELECT 1 FROM folders
+                                 WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = 'trash'
+                                   AND selectable = 1)",
+                                    )?
+                                    .query_row(params![account_id, src], |r| r.get::<_, bool>(0))?,
+                            ),
+                            None => (false, false, false),
+                        };
+                    let remote_linked = if !caps.supports_server_delete {
+                        !caps.supports_server_folders && has_any_trash
+                    } else {
+                        has_remote_trash
+                    };
+                    let other = if caps.supports_server_folders {
+                        has_local_trash
+                    } else {
+                        has_any_trash
+                    };
+                    account_caps.insert(account_id.clone(), (remote_linked, other));
+                    (remote_linked, other)
+                };
+
+            if !allow_remote_linked || !allow_other {
+                let filter = match (allow_remote_linked, allow_other) {
+                    (false, false) => "",
+                    (false, true) => " AND f.origin = 'remote' AND m.sync_link_state = 'linked'",
+                    (true, false) => {
+                        " AND NOT (f.origin = 'remote' AND m.sync_link_state = 'linked')"
+                    }
+                    (true, true) => unreachable!(),
+                };
+                let count_sql = sender_trash_count_sql(filter);
+                let skipped: i64 = self
+                    .db
+                    .prepare(&count_sql)?
+                    .query_row(params![lower, account_id], |r| r.get(0))?;
+                skipped_no_trash_count = skipped_no_trash_count
+                    .saturating_add(u32::try_from(skipped.max(0)).unwrap_or(u32::MAX));
+            }
+
+            if allow_remote_linked || allow_other {
+                eligible.push(SenderTrashTarget {
+                    account_id: account_id.clone(),
+                    sender_address: lower,
+                    allow_remote_linked,
+                    allow_other,
+                });
+            }
+        }
+        Ok((eligible, skipped_no_trash_count))
+    }
+
+    /// Schedules up to `limit` visible non-trash/junk/drafts/sent messages from
+    /// eligible targets into each account's Trash folder under the shared
+    /// `batch_id` inside one short write transaction. Returns
+    /// `(changed_count, touched_account_ids, has_more)`.
+    pub(crate) fn schedule_sender_trash_deletion_chunk(
+        &mut self,
+        targets: &[SenderTrashTarget],
+        batch_id: &str,
+        mark_read_on_trash: bool,
+        now: DateTime<Utc>,
+        delay: Duration,
+        limit: usize,
+    ) -> Result<(u32, Vec<String>, bool), AppError> {
+        if targets.is_empty() || limit == 0 {
+            return Ok((0, Vec::new(), false));
+        }
+        let backends = self.account_backend_map()?;
+        let tx = self.db.transaction()?;
+        let due_at = now + delay;
+        let due_str = timestamp(due_at);
+        let now_str = timestamp(now);
+        let mut account_ids: Vec<String> = Vec::new();
+        let mut changed_count = 0u32;
+        let mut seen_msgs: HashSet<String> = HashSet::new();
+        let mut has_more = false;
+
+        type Row = (String, String, String, String, String, String, u32, u32);
+        let mut rows: Vec<Row> = Vec::new();
+        for target in targets {
+            let remaining = limit.saturating_sub(rows.len());
+            if remaining == 0 {
+                has_more = true;
+                break;
+            }
+            let filter = match (target.allow_remote_linked, target.allow_other) {
+                (true, true) => "",
+                (false, true) => " AND NOT (f.origin = 'remote' AND m.sync_link_state = 'linked')",
+                (true, false) => " AND f.origin = 'remote' AND m.sync_link_state = 'linked'",
+                (false, false) => continue,
+            };
+            let sql = sender_trash_chunk_sql(filter);
+            let fetch_limit = i64::try_from(remaining.saturating_add(1)).unwrap_or(i64::MAX);
+            let mut stmt = tx.prepare(&sql)?;
+            let found = stmt.query_map(
+                params![target.sender_address, target.account_id, fetch_limit],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                    ))
+                },
+            )?;
+            let mut seen_this_target = 0usize;
+            for row in found {
+                seen_this_target = seen_this_target.saturating_add(1);
+                let item: Row = row?;
+                if rows.len() >= limit {
+                    has_more = true;
+                    break;
+                }
+                if seen_msgs.insert(item.0.clone()) {
+                    rows.push(item);
+                }
+            }
+            if seen_this_target > remaining {
+                has_more = true;
+                break;
+            }
+        }
+
+        let mut hidden: HashSet<String> = HashSet::new();
+        for (id, account_id, source_id, folder_id, origin, sync_link_state, uid_validity, uid) in
+            rows
+        {
+            if hidden.contains(&id) {
+                continue;
+            }
+            let Some(backend_info) = backends.get(&account_id) else {
+                continue;
+            };
+            let capabilities = backend_info.capabilities;
+            let origin = crate::mail::FolderOrigin::from_db_str(&origin)
+                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+            let sync_link = crate::mail::SyncLinkState::from_db_str(&sync_link_state)
+                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+            let needs_server = capabilities.supports_server_delete
+                && origin == crate::mail::FolderOrigin::Remote
+                && sync_link == crate::mail::SyncLinkState::Linked;
+            if !supports_server_delete_allowed(&capabilities, origin, sync_link) {
+                continue;
+            }
+            let trash: Option<String> = if needs_server {
+                tx.prepare_cached(
+                    "SELECT id FROM folders
+                     WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = 'trash'
+                       AND origin = 'remote' AND selectable = 1
+                     ORDER BY remote_name LIMIT 1",
+                )?
+                .query_row(params![account_id, source_id], |row| row.get(0))
+                .optional()?
+            } else if capabilities.supports_server_folders {
+                tx.prepare_cached(
+                    "SELECT id FROM folders
+                     WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = 'trash'
+                       AND origin = 'local' AND selectable = 1
+                     ORDER BY remote_name LIMIT 1",
+                )?
+                .query_row(params![account_id, source_id], |row| row.get(0))
+                .optional()?
+            } else {
+                tx.prepare_cached(
+                    "SELECT id FROM folders
+                     WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = 'trash'
+                       AND selectable = 1
+                     ORDER BY (origin = 'local') DESC, remote_name LIMIT 1",
+                )?
+                .query_row(params![account_id, source_id], |row| row.get(0))
+                .optional()?
+            };
+            let Some(trash_id) = trash else {
+                continue;
+            };
+            if mark_read_on_trash {
+                let _ =
+                    super::flag_changes::mark_unread_message_in_tx(&tx, &backends, &id, &now_str)?;
+            }
+            let labels = if needs_server {
+                tx.prepare_cached(
+                    "SELECT l.sibling_id FROM message_object_links l
+                     JOIN folders f ON f.id = l.sibling_folder_id
+                     WHERE l.message_id = ?1 AND f.role <> 'trash'
+                       AND NOT EXISTS(SELECT 1 FROM message_moves v WHERE v.message_id = l.sibling_id)
+                       AND NOT EXISTS(SELECT 1 FROM message_deletions d WHERE d.message_id = l.sibling_id)",
+                )?
+                .query_map([&id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+            } else {
+                Vec::new()
+            };
+            tx.prepare_cached(
+                "INSERT INTO message_deletions (
+                    message_id, batch_id, account_id, mailbox_source_id, folder_id,
+                    uid_validity, uid, target_folder_id, permanent, due_at, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10)",
+            )?
+            .execute(params![
+                id,
+                batch_id,
+                account_id,
+                source_id,
+                folder_id,
+                uid_validity,
+                uid,
+                trash_id,
+                due_str,
+                now_str,
+            ])?;
+            for label in labels {
+                tx.prepare_cached(
+                    "INSERT INTO message_deletions(message_id, batch_id, account_id, mailbox_source_id, folder_id,
+                        uid_validity, uid, target_folder_id, permanent, due_at, created_at, selected_id)
+                     SELECT m.id, d.batch_id, d.account_id, d.mailbox_source_id, m.folder_id, m.uid_validity, m.uid,
+                            d.target_folder_id, d.permanent, d.due_at, d.created_at, d.message_id
+                     FROM messages m JOIN message_deletions d ON d.message_id = ?1 WHERE m.id = ?2",
+                )?
+                .execute(params![id, label])?;
+                adjust_unread(&tx, &label, -1, false)?;
+                hidden.insert(label);
+            }
+            adjust_unread(&tx, &id, -1, !needs_server)?;
+            changed_count = changed_count.saturating_add(1);
+            if !account_ids.contains(&account_id) {
+                account_ids.push(account_id);
+            }
+        }
+        tx.commit()?;
+        Ok((changed_count, account_ids, has_more))
+    }
+
+    /// Refreshes `due_at` for all unstarted rows of a chunked deletion batch
+    /// right before waking write-back workers so the full undo window starts
+    /// after chunking completes rather than before chunk 1.
+    pub(crate) fn refresh_deletion_batch_due_at(
+        &mut self,
+        batch_id: &str,
+        due_at: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        let tx = self.db.transaction()?;
+        tx.prepare_cached(refresh_deletion_batch_due_at_sql())?
+            .execute(params![batch_id, timestamp(due_at)])?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+fn supports_server_delete_allowed(
+    capabilities: &crate::accounts::backend::BackendCapabilities,
+    origin: crate::mail::FolderOrigin,
+    sync_link: crate::mail::SyncLinkState,
+) -> bool {
+    !(!capabilities.supports_server_delete
+        && capabilities.supports_server_folders
+        && origin == crate::mail::FolderOrigin::Remote
+        && sync_link == crate::mail::SyncLinkState::Linked)
+}
+
 #[cfg(test)]
 mod tests;

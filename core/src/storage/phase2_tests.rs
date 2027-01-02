@@ -82,6 +82,7 @@ fn message_record(uid: u32, subject: &str) -> MessageRecord {
         detected_category: crate::mail::MailCategory::personal(),
         is_code_candidate: false,
         list_unsubscribe: None,
+        list_unsubscribe_post: None,
     }
 }
 
@@ -457,6 +458,7 @@ async fn offline_state_truth_table_and_authoritative_corrupt_protection_prevent_
                 truncated: true,
                 parts: vec![],
                 list_unsubscribe: None,
+                list_unsubscribe_post: false,
             },
         )
         .unwrap();
@@ -538,6 +540,7 @@ async fn offline_state_truth_table_and_authoritative_corrupt_protection_prevent_
                 truncated: false,
                 parts: vec![],
                 list_unsubscribe: None,
+                list_unsubscribe_post: false,
             },
         )
         .unwrap();

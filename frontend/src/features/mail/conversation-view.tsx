@@ -144,6 +144,8 @@ export type ConversationViewProps = {
   collapseLongThreads?: boolean
   onThreadOrderChange?: (order: ThreadOrder) => void
   hidden?: boolean
+  /** Suppresses Escape-to-close while a list multi-selection owns Escape first. */
+  escapeDisabled?: boolean
   /** Suppresses the internal toolbar when a persistent parent shell renders `ReaderToolbar`. */
   hideToolbar?: boolean
   /** Publishes thread expand/order controls to a persistent parent toolbar. */
@@ -224,6 +226,7 @@ export function ConversationView({
   collapseLongThreads = true,
   onThreadOrderChange,
   hidden = false,
+  escapeDisabled = false,
   hideToolbar = false,
   onThreadControlsChange,
   externalActionItems,
@@ -278,7 +281,7 @@ export function ConversationView({
   onExpandedMessagesChange,
 }: ConversationViewProps) {
   useTranslation()
-  useCloseOnEscape(!hidden && !hideToolbar, onClose)
+  useCloseOnEscape(!hidden && !hideToolbar && !escapeDisabled, onClose)
   const report = reportFailureTo(client)
   // Read the quick-reply preference once per conversation: every expanded card
   // needs it, and each card subscribing on its own would duplicate the query.

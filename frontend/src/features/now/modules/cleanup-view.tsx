@@ -46,9 +46,12 @@ export function CleanupView({ client, accountIds, accountsById, senders, contact
               {sender.unsubscribe && (
                 <FailureBoundary area="readingPane" onFailure={reportFailureTo(client)} resetKey={sender.address}>
                   <UnsubscribeButton
+                    key={`${accountId}:${sender.address.trim().toLowerCase()}`}
                     client={client}
                     accountId={accountId}
                     unsubscribe={sender.unsubscribe}
+                    senderAddress={sender.address}
+                    senderName={sender.name}
                     isOwnSender={isOwnSender}
                     onMailto={onMailto}
                   />

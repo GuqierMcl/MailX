@@ -600,6 +600,7 @@ async fn backup_folder_commits_across_multiple_batches() {
                 detected_category: crate::mail::MailCategory::personal(),
                 is_code_candidate: false,
                 list_unsubscribe: None,
+                list_unsubscribe_post: None,
             })
             .collect();
         service.store_message_batch(&target, &records, 55).unwrap();

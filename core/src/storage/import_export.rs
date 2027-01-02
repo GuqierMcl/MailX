@@ -141,6 +141,8 @@ impl Storage {
             .list_unsubscribe
             .clone()
             .or_else(|| rendered.list_unsubscribe.clone());
+        let list_unsubscribe_post =
+            record.list_unsubscribe_post.unwrap_or(false) || rendered.list_unsubscribe_post;
         tx.execute(
             "INSERT INTO messages (
                 id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
@@ -181,6 +183,7 @@ impl Storage {
                 list_unsubscribe,
             ],
         )?;
+        super::messages::upsert_unsubscribe_post(&tx, &message_id, Some(list_unsubscribe_post))?;
         super::conversations::sync_message_thread_refs_in_tx(
             &tx,
             &account_id,

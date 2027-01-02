@@ -17,14 +17,14 @@ const MAX_CANDIDATES: usize = 16;
 const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(300);
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Target {
+pub(in crate::net) enum Target {
     PinnedDirect(Vec<IpAddr>),
     PinnedViaProxy(Vec<IpAddr>),
     ProxyDomain,
 }
 
-fn local_hostname(host: &str) -> bool {
-    let host = host.trim_end_matches('.');
+pub(crate) fn local_hostname(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
     !host.contains('.')
         || ["localhost", "local", "lan", "internal", "home.arpa"]
             .iter()
@@ -32,6 +32,33 @@ fn local_hostname(host: &str) -> bool {
 }
 
 pub(super) async fn target(route: &NetRoute, url: &Url) -> Result<Target, ImageFetchError> {
+    target_with_options(route, url, true).await
+}
+
+/// Resolves and validates a target URL for unconditional public-network egress
+/// (never consulting `OutboundPolicy::allows_address`).
+///
+/// When `require_image_proxy_consent` is `false` (used only for active
+/// user-confirmed actions such as RFC 8058 One-Click unsubscribe), a custom
+/// proxy may tunnel the target domain without requiring the passive remote-image
+/// `image_proxy_dns` toggle.
+pub(in crate::net) async fn target_with_options(
+    route: &NetRoute,
+    url: &Url,
+    require_image_proxy_consent: bool,
+) -> Result<Target, ImageFetchError> {
+    let policy = crate::net::outbound_policy();
+    target_with_policy(route, url, require_image_proxy_consent, &policy).await
+}
+
+/// Policy-injected counterpart of [`target_with_options`] so tests can verify
+/// unconditional SSRF blocking without mutating process-global state.
+pub(in crate::net) async fn target_with_policy(
+    route: &NetRoute,
+    url: &Url,
+    require_image_proxy_consent: bool,
+    policy: &crate::net::OutboundPolicy,
+) -> Result<Target, ImageFetchError> {
     let host = url
         .host_str()
         .ok_or(ImageFetchError::TargetBlocked)?
@@ -39,13 +66,12 @@ pub(super) async fn target(route: &NetRoute, url: &Url) -> Result<Target, ImageF
     let port = url
         .port_or_known_default()
         .ok_or(ImageFetchError::TargetBlocked)?;
-    let policy = crate::net::outbound_policy();
     if let Ok(ip) = host.parse::<IpAddr>() {
         if !public_ip(ip) {
             return Err(ImageFetchError::TargetBlocked);
         }
-        return if route.resolve_proxy_for(host, port, &policy).is_some() {
-            if !(route.system_proxy || route.image_proxy_dns) {
+        return if route.resolve_proxy_for(host, port, policy).is_some() {
+            if require_image_proxy_consent && !(route.system_proxy || route.image_proxy_dns) {
                 return Err(ImageFetchError::ProxyPolicyRequired);
             }
             Ok(Target::PinnedViaProxy(vec![ip]))
@@ -56,9 +82,9 @@ pub(super) async fn target(route: &NetRoute, url: &Url) -> Result<Target, ImageF
     if local_hostname(host) {
         return Err(ImageFetchError::TargetBlocked);
     }
-    let uses_proxy = route.resolve_proxy_for(host, port, &policy).is_some();
+    let uses_proxy = route.resolve_proxy_for(host, port, policy).is_some();
     if uses_proxy {
-        if !(route.system_proxy || route.image_proxy_dns) {
+        if require_image_proxy_consent && !(route.system_proxy || route.image_proxy_dns) {
             return Err(ImageFetchError::ProxyPolicyRequired);
         }
         // The user selected this proxy (or OS system proxy) as the resolver.
@@ -86,7 +112,7 @@ pub(super) async fn target(route: &NetRoute, url: &Url) -> Result<Target, ImageF
 
 use crate::net::fake_ip;
 
-pub(super) fn resolved_targets(
+pub(in crate::net) fn resolved_targets(
     url: &Url,
     addresses: &[IpAddr],
 ) -> Result<Vec<IpAddr>, ImageFetchError> {
@@ -139,7 +165,7 @@ impl Service<Name> for PinnedResolver {
     }
 }
 
-pub(super) async fn connect_target(
+pub(in crate::net) async fn connect_target(
     route: &NetRoute,
     url: &Url,
     target: Target,
@@ -192,7 +218,7 @@ async fn connect_pinned(url: &Url, addresses: Vec<IpAddr>) -> Result<BoxedStream
     Ok(Box::new(stream.into_inner()))
 }
 
-pub(super) fn network_error(error: NetError) -> ImageFetchError {
+pub(in crate::net) fn network_error(error: NetError) -> ImageFetchError {
     match error {
         NetError::Connect(_) => ImageFetchError::Connect,
         NetError::Proxy(_) => ImageFetchError::Proxy,

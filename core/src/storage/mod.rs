@@ -42,6 +42,7 @@ pub(crate) mod import_export;
 pub(crate) mod local;
 pub(crate) mod pop3;
 mod profile;
+pub(crate) mod subscriptions;
 pub(crate) use flag_changes::{
     BatchFlagOutcome, Flag, LocalChange, MAX_ATTEMPTS as MAX_FLAG_ATTEMPTS, PendingChange,
 };

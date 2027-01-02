@@ -27,6 +27,7 @@ mod proxy;
 pub(crate) mod system_proxy;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub(crate) mod unsubscribe;
 
 use std::collections::HashMap;
 use std::fmt;

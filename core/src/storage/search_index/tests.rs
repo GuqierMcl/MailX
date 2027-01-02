@@ -54,6 +54,7 @@ fn rendered(text: &str, filename: Option<&str>) -> Rendered {
             .into_iter()
             .collect(),
         list_unsubscribe: None,
+        list_unsubscribe_post: false,
     }
 }
 
@@ -210,6 +211,8 @@ fn preview_commit_updates_the_index() {
         .preview_commit(&[PreviewOutcome {
             identity: target,
             preview: Some("partial fetched sentence".into()),
+            list_unsubscribe: None,
+            list_unsubscribe_post: None,
         }])
         .unwrap();
     assert_eq!(row(&store.db, "m1").unwrap()[2], "partial fetched sentence");

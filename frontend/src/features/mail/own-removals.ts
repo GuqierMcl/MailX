@@ -2,7 +2,7 @@ import type { EmailSummary } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 
 /** Whether a removal takes this message. */
-type Covers = (email: Pick<EmailSummary, 'id' | 'folderId'>) => boolean
+type Covers = (email: Pick<EmailSummary, 'id' | 'folderId'> & Partial<Pick<EmailSummary, 'accountId' | 'from'>>) => boolean
 
 /**
  * What the user is taking away in MailX itself. The core reports a message the
@@ -36,7 +36,7 @@ export async function removeAsUser<T>(
   }
 }
 
-export function removedByUser(client: MailxClient, email: Pick<EmailSummary, 'id' | 'folderId'>) {
+export function removedByUser(client: MailxClient, email: Pick<EmailSummary, 'id' | 'folderId'> & Partial<Pick<EmailSummary, 'accountId' | 'from'>>) {
   return [...removals.get(client) ?? []].some((covers) => covers(email))
 }
 

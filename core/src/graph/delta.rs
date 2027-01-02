@@ -170,8 +170,8 @@ fn convert_entry(raw: RawDeltaEntry) -> GraphMessage {
         .map(|status| status.eq_ignore_ascii_case("flagged"));
     let mut in_reply_to = None;
     let mut references = Vec::new();
-    let mut list_unsubscribe = None;
-    let mut list_unsubscribe_post = None;
+    let mut list_unsubscribe: Option<String> = None;
+    let mut list_unsubscribe_post: Option<String> = None;
     for header in raw.internet_message_headers {
         let name = header.name.trim();
         let value = header.value.trim();
@@ -187,12 +187,22 @@ fn convert_entry(raw: RawDeltaEntry) -> GraphMessage {
                     references.push(cleaned.to_owned());
                 }
             }
-        } else if name.eq_ignore_ascii_case("List-Unsubscribe") && list_unsubscribe.is_none() {
-            list_unsubscribe = Some(value.to_owned());
-        } else if name.eq_ignore_ascii_case("List-Unsubscribe-Post")
-            && list_unsubscribe_post.is_none()
-        {
-            list_unsubscribe_post = Some(value.to_owned());
+        } else if name.eq_ignore_ascii_case("List-Unsubscribe") {
+            match &mut list_unsubscribe {
+                Some(existing) => {
+                    existing.push_str(", ");
+                    existing.push_str(value);
+                }
+                None => list_unsubscribe = Some(value.to_owned()),
+            }
+        } else if name.eq_ignore_ascii_case("List-Unsubscribe-Post") {
+            match &mut list_unsubscribe_post {
+                Some(existing) => {
+                    existing.push_str(", ");
+                    existing.push_str(value);
+                }
+                None => list_unsubscribe_post = Some(value.to_owned()),
+            }
         }
     }
     GraphMessage {

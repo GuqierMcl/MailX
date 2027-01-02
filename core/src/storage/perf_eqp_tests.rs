@@ -173,6 +173,7 @@ fn make_record(uid: u32, from: &str, subject: &str, received_at: &str) -> Messag
         detected_category: MailCategory::personal(),
         is_code_candidate: false,
         list_unsubscribe: None,
+        list_unsubscribe_post: None,
     }
 }
 
@@ -2614,5 +2615,233 @@ fn server_archive_all_mail_list_stays_indexed_without_analyze() {
             .iter()
             .any(|line| eqp_line_scans_table(line, "m") || line.contains("TEMP B-TREE")),
         "migrate_local_archives must not scan messages or use temp B-tree without ANALYZE: {migrate_plan:?}"
+    );
+}
+
+#[test]
+fn subscriptions_scan_sql_uses_messages_by_sender_without_temp_btree() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::open(dir.path()).unwrap();
+    let db = &storage.db;
+    let empty_presence = QueryTablePresence::load(db).unwrap();
+    let mut full_presence = QueryTablePresence::load(db).unwrap();
+    full_presence.has_deletions = true;
+    full_presence.has_moves = true;
+
+    for (label, presence) in [("empty", &empty_presence), ("overlays", &full_presence)] {
+        for account_count in [None, Some(2)] {
+            let sql = super::subscriptions::subscriptions_scan_sql(presence, account_count);
+            let sql_bound = match account_count {
+                Some(2) => sql.replace("(?,?)", "('acct-1','acct-2')"),
+                _ => sql,
+            };
+            let plan = eqp(db, &sql_bound);
+            assert!(
+                plan.iter()
+                    .any(|line| line.contains("SCAN m USING INDEX messages_by_sender")),
+                "{label}/{account_count:?} must scan via messages_by_sender: {plan:?}"
+            );
+            assert!(
+                !plan.iter().any(|line| line.contains("USE TEMP B-TREE")),
+                "{label}/{account_count:?} must not use TEMP B-TREE: {plan:?}"
+            );
+            assert!(
+                !plan
+                    .iter()
+                    .any(|line| line == "SCAN m" || line.contains("SCAN messages")),
+                "{label}/{account_count:?} must not full-scan messages: {plan:?}"
+            );
+        }
+    }
+}
+
+fn eqp_params(db: &Connection, sql: &str, values: impl rusqlite::Params) -> Vec<String> {
+    let mut stmt = db
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .unwrap_or_else(|err| panic!("EXPLAIN failed for:\n{sql}\nerror: {err}"));
+    stmt.query_map(values, |row| row.get::<_, String>(3))
+        .expect("query_map eqp")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect eqp")
+}
+
+#[test]
+fn subscription_cleanup_resolution_and_backfill_queries_avoid_full_scans_and_temp_btrees() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::open(dir.path()).unwrap();
+    let db = &storage.db;
+    let empty_presence = QueryTablePresence::load(db).unwrap();
+    let mut full_presence = QueryTablePresence::load(db).unwrap();
+    full_presence.has_deletions = true;
+    full_presence.has_moves = true;
+    full_presence.has_archives = true;
+
+    for (label, presence) in [("empty", &empty_presence), ("overlays", &full_presence)] {
+        let sql = super::archives::archive_inbox_senders_chunk_sql(presence);
+        let plan = eqp_params(db, &sql, params!["news@example.test", "acc-1", 500i64]);
+        assert!(
+            plan.iter()
+                .any(|l| l.contains("USING INDEX messages_by_sender")),
+            "archive_inbox_senders_chunk/{label} must use messages_by_sender: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|l| l.contains("USE TEMP B-TREE")),
+            "archive_inbox_senders_chunk/{label} must not use TEMP B-TREE: {plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|l| l == "SCAN m" || l.contains("SCAN messages")),
+            "archive_inbox_senders_chunk/{label} must not full-scan messages: {plan:?}"
+        );
+    }
+
+    for filter in [
+        "",
+        " AND NOT (f.origin = 'remote' AND m.sync_link_state = 'linked')",
+        " AND f.origin = 'remote' AND m.sync_link_state = 'linked'",
+    ] {
+        let count_sql = super::deletions::sender_trash_count_sql(filter);
+        let count_plan = eqp_params(db, &count_sql, params!["news@example.test", "acc-1"]);
+        assert!(
+            count_plan
+                .iter()
+                .any(|l| l.contains("USING INDEX messages_by_sender")),
+            "sender_trash_count ({filter}) must use messages_by_sender: {count_plan:?}"
+        );
+        assert!(
+            !count_plan.iter().any(|l| l.contains("USE TEMP B-TREE")),
+            "sender_trash_count ({filter}) must not use TEMP B-TREE: {count_plan:?}"
+        );
+        assert!(
+            !count_plan
+                .iter()
+                .any(|l| l == "SCAN m" || l.contains("SCAN messages")),
+            "sender_trash_count ({filter}) must not full-scan messages: {count_plan:?}"
+        );
+
+        let chunk_sql = super::deletions::sender_trash_chunk_sql(filter);
+        let chunk_plan = eqp_params(
+            db,
+            &chunk_sql,
+            params!["news@example.test", "acc-1", 500i64],
+        );
+        assert!(
+            chunk_plan
+                .iter()
+                .any(|l| l.contains("USING INDEX messages_by_sender")),
+            "sender_trash_chunk ({filter}) must use messages_by_sender: {chunk_plan:?}"
+        );
+        assert!(
+            !chunk_plan.iter().any(|l| l.contains("USE TEMP B-TREE")),
+            "sender_trash_chunk ({filter}) must not use TEMP B-TREE: {chunk_plan:?}"
+        );
+        assert!(
+            !chunk_plan
+                .iter()
+                .any(|l| l == "SCAN m" || l.contains("SCAN messages")),
+            "sender_trash_chunk ({filter}) must not full-scan messages: {chunk_plan:?}"
+        );
+    }
+
+    let refresh_plan = eqp_params(
+        db,
+        super::deletions::refresh_deletion_batch_due_at_sql(),
+        params!["batch-1", "2026-12-30T00:00:00.000Z"],
+    );
+    assert!(
+        refresh_plan
+            .iter()
+            .any(|l| l.contains("message_deletions_batch")),
+        "refresh_deletion_batch_due_at must use message_deletions_batch: {refresh_plan:?}"
+    );
+    assert!(
+        !refresh_plan
+            .iter()
+            .any(|l| l.contains("SCAN message_deletions")),
+        "refresh_deletion_batch_due_at must not full-scan message_deletions: {refresh_plan:?}"
+    );
+    assert!(
+        !refresh_plan.iter().any(|l| l.contains("USE TEMP B-TREE")),
+        "refresh_deletion_batch_due_at must not use TEMP B-TREE: {refresh_plan:?}"
+    );
+
+    let move_refresh_plan = eqp_params(
+        db,
+        super::moves::refresh_move_batch_due_at_sql(),
+        params!["batch-1", "2026-12-30T00:00:00.000Z"],
+    );
+    assert!(
+        move_refresh_plan.iter().any(|l| {
+            (l.contains("message_moves_batch") || l.contains("move_executions_page"))
+                && l.contains("(batch_id=?)")
+        }),
+        "refresh_move_batch_due_at must seek a batch_id index: {move_refresh_plan:?}"
+    );
+    assert!(
+        !move_refresh_plan
+            .iter()
+            .any(|l| l.contains("SCAN message_moves")),
+        "refresh_move_batch_due_at must not full-scan message_moves: {move_refresh_plan:?}"
+    );
+    assert!(
+        !move_refresh_plan
+            .iter()
+            .any(|l| l.contains("USE TEMP B-TREE")),
+        "refresh_move_batch_due_at must not use TEMP B-TREE: {move_refresh_plan:?}"
+    );
+
+    let by_id_plan = eqp_params(
+        db,
+        super::subscriptions::resolve_one_click_by_id_sql(),
+        params!["msg-1", "acc-1", "news@example.test"],
+    );
+    assert!(
+        by_id_plan
+            .iter()
+            .any(|l| l.contains("sqlite_autoindex_messages_1")),
+        "resolve_one_click_by_id must probe messages PK: {by_id_plan:?}"
+    );
+    assert!(
+        !by_id_plan
+            .iter()
+            .any(|l| l == "SCAN m" || l.contains("SCAN messages") || l.contains("USE TEMP B-TREE")),
+        "resolve_one_click_by_id must not full-scan or TEMP B-TREE: {by_id_plan:?}"
+    );
+
+    let by_sender_plan = eqp_params(
+        db,
+        super::subscriptions::resolve_one_click_by_sender_sql(),
+        params!["news@example.test", "acc-1", 10i64],
+    );
+    assert!(
+        by_sender_plan
+            .iter()
+            .any(|l| l.contains("USING INDEX messages_by_sender")),
+        "resolve_one_click_by_sender must use messages_by_sender: {by_sender_plan:?}"
+    );
+    assert!(
+        !by_sender_plan
+            .iter()
+            .any(|l| l == "SCAN m" || l.contains("SCAN messages") || l.contains("USE TEMP B-TREE")),
+        "resolve_one_click_by_sender must not full-scan or TEMP B-TREE: {by_sender_plan:?}"
+    );
+
+    let backfill_plan = eqp_params(
+        db,
+        super::bodies::prepare_unsubscribe_post_backfill_sql(),
+        params!["", 128i64],
+    );
+    assert!(
+        backfill_plan
+            .iter()
+            .any(|l| l.contains("sqlite_autoindex_messages_1")),
+        "prepare_unsubscribe_post_backfill must scan messages PK cursor: {backfill_plan:?}"
+    );
+    assert!(
+        !backfill_plan
+            .iter()
+            .any(|l| l == "SCAN m" || l.contains("SCAN messages") || l.contains("USE TEMP B-TREE")),
+        "prepare_unsubscribe_post_backfill must not full-scan or TEMP B-TREE: {backfill_plan:?}"
     );
 }

@@ -88,6 +88,8 @@ pub struct Rendered {
     pub parts: Vec<RenderedPart>,
     /// Sanitized `List-Unsubscribe` header extracted from raw MIME, if valid.
     pub list_unsubscribe: Option<String>,
+    /// Verified RFC 8058 One-Click capability from `List-Unsubscribe-Post` + `https://:443`.
+    pub list_unsubscribe_post: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -229,7 +231,8 @@ pub(crate) fn render_stored(
     // the MIME tree is available; the result is an ordinary part slot.
     let sanitized_html =
         sanitized_html.map(|html| html::resolve_part_references(&html, &references));
-    let list_unsubscribe = crate::mail::unsubscribe::extract_list_unsubscribe(&message);
+    let (list_unsubscribe, list_unsubscribe_post) =
+        crate::mail::unsubscribe::extract_unsubscribe_headers(&message);
     Ok(Rendered {
         plain_text,
         sanitized_html,
@@ -238,6 +241,7 @@ pub(crate) fn render_stored(
         truncated,
         parts,
         list_unsubscribe,
+        list_unsubscribe_post,
     })
 }
 

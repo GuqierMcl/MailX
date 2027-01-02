@@ -19,6 +19,8 @@ mod move_recovery;
 pub use move_recovery::*;
 pub mod preview;
 pub mod print;
+pub mod subscriptions;
+pub use subscriptions::*;
 pub mod render;
 pub mod tags;
 pub mod unsubscribe;

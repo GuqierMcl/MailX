@@ -31,7 +31,7 @@ use crate::{
         action_items::{ActionItemKind, ActionItemSource, ActionItemStatus, DetectedActionItem},
         calendar,
         filename::repair_attachment_name,
-        unsubscribe::parse_list_unsubscribe,
+        unsubscribe::parse_list_unsubscribe_with_post,
     },
     storage::{Storage, outbox::EXPLICIT_RECIPIENT},
 };
@@ -289,7 +289,9 @@ impl Storage {
         };
         let mut unsubscribes = if include_unsubscribe {
             Some(self.db.prepare_cached(&format!(
-                "SELECT m.list_unsubscribe, m.account_id {vis_sender} AND {scope}
+                "SELECT m.list_unsubscribe,
+                        (SELECT up.one_click FROM message_unsubscribe_post up WHERE up.message_id = m.id),
+                        m.account_id {vis_sender} AND {scope}
                  AND lower(m.from_address) = ?{next}
                  AND m.list_unsubscribe IS NOT NULL AND m.list_unsubscribe <> ''
                  ORDER BY m.received_at DESC, m.id DESC LIMIT 1"
@@ -310,11 +312,16 @@ impl Storage {
                         .as_mut()
                         .unwrap()
                         .query_row(params_from_iter(bound.clone()), |row| {
-                            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, Option<i64>>(1)?,
+                                row.get::<_, String>(2)?,
+                            ))
                         })
                         .optional()?
-                        .and_then(|(raw, acc)| {
-                            parse_list_unsubscribe(&raw).map(|u| (Some(u), Some(acc)))
+                        .and_then(|(raw, post, acc)| {
+                            parse_list_unsubscribe_with_post(&raw, post.map(|v| v != 0))
+                                .map(|u| (Some(u), Some(acc)))
                         })
                         .unwrap_or((None, None));
                     let sample_account_id = match unsub_account_id {

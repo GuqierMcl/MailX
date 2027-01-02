@@ -1354,6 +1354,7 @@ impl BodyBenchFixture {
                 detected_category: crate::mail::MailCategory::personal(),
                 is_code_candidate: false,
                 list_unsubscribe: None,
+                list_unsubscribe_post: None,
             })
             .collect::<Vec<_>>();
         let highest = assigned.iter().map(|item| item.uid).max().unwrap_or(0);

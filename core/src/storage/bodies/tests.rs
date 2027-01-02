@@ -43,6 +43,7 @@ fn rendered(text: &str) -> Rendered {
             is_inline: false,
         }],
         list_unsubscribe: None,
+        list_unsubscribe_post: false,
     }
 }
 

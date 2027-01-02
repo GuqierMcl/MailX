@@ -31,6 +31,7 @@ Verification codes are recognized locally. Automatically copying incoming codes 
 | Sender avatars | On by default (can be turned off under Settings → Privacy & Security) | A hash of the sender's address to Gravatar; the sender's domain to DuckDuckGo or Google |
 | End-to-end encrypted settings sync (optional) | Only after you configure it under Settings → Sync & Backup | Sends end-to-end encrypted configuration, account order and folder preferences, contacts, signatures, templates, categories, tags, rules, and OpenPGP public keys only to the storage you choose (WebDAV, S3, GitHub Gist, Gitee, Gitea, GitLab, or CNB); on desktop, GitHub Gist can optionally reuse your local GitHub CLI (`gh`) sign-in without saving a token. Mail content, drafts, AI chat history, and OAuth tokens are never uploaded; non-OAuth passwords, API keys, and OpenPGP personal secret keys stay off by default |
 | OpenPGP key lookup | Only when you search in Settings › Mail Encryption | The address you look up, to its own mail domain and to keys.openpgp.org |
+| One-click unsubscribe request | Only when you explicitly click and confirm one-click unsubscribe (follows that mail account's proxy settings and never falls back to a direct connection if the proxy fails) | A minimal unsubscribe request to the encrypted (`https://`) unsubscribe address specified by the message header, with no cookies, mailbox password, or sign-in token |
 
 ## What AI sends
 

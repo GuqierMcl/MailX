@@ -88,6 +88,7 @@ fn record(uid: u32, subject: &str, from: &str, is_read: bool) -> MessageRecord {
         detected_category: crate::mail::MailCategory::personal(),
         is_code_candidate: false,
         list_unsubscribe: None,
+        list_unsubscribe_post: None,
     }
 }
 
@@ -253,6 +254,7 @@ fn cache_body(service: &mut AccountService, id: &str, text: &str) {
         truncated: false,
         parts: vec![],
         list_unsubscribe: None,
+        list_unsubscribe_post: false,
     };
     assert!(service.body_commit(&identity, &blob, &rendered).unwrap());
 }

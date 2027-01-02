@@ -884,6 +884,7 @@ async fn graph_storage_e2ee_sync_route_update_and_writeback_round_work_end_to_en
         detected_category: crate::mail::MailCategory::personal(),
         is_code_candidate: false,
         list_unsubscribe: None,
+        list_unsubscribe_post: None,
     };
     service
         .store_message_batch(

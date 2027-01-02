@@ -796,6 +796,31 @@ pub enum DiagnosticEvent {
         stage: ComposeDiagnosticStage,
         code: crate::ErrorCode,
     },
+    /// User-triggered RFC 8058 One-Click unsubscribe outcome. Fixed enum and
+    /// optional HTTP status code only — never URLs, tokens, domains, senders or
+    /// remote response text.
+    UnsubscribeOneClick {
+        outcome: UnsubscribeDiagnosticOutcome,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        http_status: Option<u16>,
+    },
+}
+
+/// Sanitized outcome recorded when the user triggers RFC 8058 One-Click unsubscribe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnsubscribeDiagnosticOutcome {
+    Completed,
+    RequiresBrowserFallback,
+    NotSupported,
+    TargetBlocked,
+    Dns,
+    Connect,
+    Proxy,
+    Tls,
+    HttpStatus,
+    TooManyRedirects,
+    Timeout,
 }
 
 /// Interface areas that report their own render failures. Names only, so a

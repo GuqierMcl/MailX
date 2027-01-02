@@ -1,9 +1,10 @@
 //! Email listing, reading, flags, deletion, moving, archiving, snoozing, avatars, and cache commands.
 
 use mailx_core::{
-    AppError, ArchiveInboxCategoryRequest, EmailListQuery, FlagChange, MailChangeSource,
-    MailOverviewQuery, MarkReadScope, MessageFlag, RestoreEmailsCategoryRequest,
-    SetEmailTagsRequest, SetEmailsCategoryRequest,
+    AppError, ArchiveInboxCategoryRequest, CleanupSubscriptionsRequest, EmailListQuery, FlagChange,
+    ListSubscriptionsRequest, MailChangeSource, MailOverviewQuery, MarkReadScope, MessageFlag,
+    OneClickUnsubscribeRequest, RestoreEmailsCategoryRequest, SetEmailTagsRequest,
+    SetEmailsCategoryRequest, SetSubscriptionStateRequest, SubscriptionCleanupAction,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -858,6 +859,57 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                 })
                 .await?;
                 Ok(Value::Null)
+            }
+            .await,
+        ),
+        _ => None,
+    }
+}
+
+pub(crate) async fn dispatch_subscriptions<C: HostRpcContext>(
+    ctx: &C,
+    command: &str,
+    payload: Value,
+) -> Option<Result<Value, AppError>> {
+    match command {
+        "subscriptions_list" => Some(
+            async {
+                let args: WriteArgs<ListSubscriptionsRequest> = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| core.list_subscriptions(args.request))
+                        .await?,
+                )
+            }
+            .await,
+        ),
+        "subscriptions_unsubscribe_one_click" => Some(
+            async {
+                let args: WriteArgs<OneClickUnsubscribeRequest> = parse_args(payload)?;
+                let core = ctx.core()?;
+                to_json(core.unsubscribe_one_click(args.request).await?)
+            }
+            .await,
+        ),
+        "subscriptions_set_state" => Some(
+            async {
+                let args: WriteArgs<SetSubscriptionStateRequest> = parse_args(payload)?;
+                ctx.run_core(move |core| core.set_subscription_state(args.request))
+                    .await?;
+                Ok(Value::Null)
+            }
+            .await,
+        ),
+        "subscriptions_cleanup" => Some(
+            async {
+                let args: WriteArgs<CleanupSubscriptionsRequest> = parse_args(payload)?;
+                let is_trash = args.request.action == SubscriptionCleanupAction::Trash;
+                let result = ctx
+                    .run_core(move |core| core.cleanup_subscriptions(args.request))
+                    .await?;
+                if is_trash && (result.changed_count > 0 || result.deletion.is_some()) {
+                    ctx.on_badge_changed();
+                }
+                to_json(result)
             }
             .await,
         ),

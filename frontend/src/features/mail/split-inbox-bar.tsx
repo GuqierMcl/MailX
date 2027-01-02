@@ -34,6 +34,7 @@ export type SplitInboxBarProps = {
   onDeleteCategory?: (category: MailCategoryDef) => void
   onMarkCategoryRead?: (category: MailCategory, unread: number) => void
   onArchiveCategory?: (category: MailCategory, total: number) => void
+  onManageSubscriptions?: () => void
 }
 
 /**
@@ -50,6 +51,7 @@ export function SplitInboxBar({
   onDeleteCategory,
   onMarkCategoryRead,
   onArchiveCategory,
+  onManageSubscriptions,
 }: SplitInboxBarProps) {
   useTranslation(['mail'])
   const enabled = useMemo(() => categories.filter((c) => c.enabled), [categories])
@@ -124,6 +126,15 @@ export function SplitInboxBar({
           className="ml-0.5 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           <HugeiconsIcon icon={Add01Icon} className="size-3.5" strokeWidth={2} aria-hidden="true" />
+        </button>
+      )}
+      {activeTab === 'newsletters' && onManageSubscriptions && (
+        <button
+          type="button"
+          onClick={onManageSubscriptions}
+          className="ml-auto inline-flex h-7 shrink-0 cursor-pointer items-center rounded-full bg-muted/65 px-2.5 text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {t('mail:manageSubscriptions')}
         </button>
       )}
     </div>

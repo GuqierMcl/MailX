@@ -98,6 +98,7 @@ export type NowRenderEnv = {
     onOpenUnread: () => void
     onOpenPriority?: () => void
     onOpenCategory?: (category: MailCategory) => void
+    onOpenSubscriptions?: () => void
     onMarkCategoryRead?: (category: MailCategory, unreadCount: number) => void
     onArchiveCategory?: (category: MailCategory) => void
     /** One person's mail across folders and accounts. */
@@ -131,4 +132,6 @@ export type NowModule = {
   hasContent: (data: NowData) => boolean
   /** The module's body; the page draws the title row. */
   render: (env: NowRenderEnv) => ReactNode
+  /** Optional trailing control rendered beside the module's menu button. */
+  headerAction?: (env: NowRenderEnv) => ReactNode
 }

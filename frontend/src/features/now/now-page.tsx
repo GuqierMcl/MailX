@@ -90,6 +90,8 @@ export type NowPageProps = {
   /** The unified inbox with the Priority filter on. */
   onOpenPriority?: () => void
   /** The unified inbox drilled into a Focused/Split Inbox category sub-view. */
+  /** Opens the embedded aggregated Subscription Manager view. */
+  onOpenSubscriptions?: () => void
   onOpenCategory?: (category: MailCategory) => void
   /** One person's mail across folders and accounts, in the workbench's contact view. */
   onOpenContact: (contact: { address: string; name: string | null }) => void
@@ -128,7 +130,7 @@ function readAiPromptDismissed(): boolean {
   try { return localStorage.getItem(instanceStorageKey(NOW_AI_PROMPT_DISMISSED_KEY)) === '1' } catch { return false }
 }
 
-export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, folders, syncStates, draftCount, drafts, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenSavedContact, onOpenAccount, onOpenEmail, onReplyEmail, onOpenDraft, onOpenSettings, onMailto, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
+export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, folders, syncStates, draftCount, drafts, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenSubscriptions, onOpenContact, onOpenSavedContact, onOpenAccount, onOpenEmail, onReplyEmail, onOpenDraft, onOpenSettings, onMailto, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
   const ambientContext = useAmbientContext()
   const { now, language, segment } = ambientContext
   const minute = useMinuteClock()
@@ -445,6 +447,7 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
       onOpenUnread,
       onOpenPriority,
       onOpenCategory,
+      onOpenSubscriptions,
       onMarkCategoryRead: (category, unreadCount) => markScopeRead.requestMarkScopeRead({
         scope: { kind: 'inboxCategory', category, accountId: null, focusedOnly: focusedInboxOn },
         accountIds: accountIds ?? undefined,
@@ -518,6 +521,7 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
         index={next()}
         className={paired.has(module.id) ? 'lg:col-span-1' : 'lg:col-span-2'}
         menu={module.hideable ? { onHideToday: () => hideToday(module), onHideForever: () => hideForever(module) } : undefined}
+        action={module.headerAction?.(env)}
       >
         {module.render(env)}
       </ModuleSection>
