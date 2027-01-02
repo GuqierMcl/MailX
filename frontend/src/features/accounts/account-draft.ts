@@ -1,6 +1,7 @@
 import { t } from '@/i18n'
 import type { Account, AuthenticationMode, ConnectionConfig, ConnectionInput, Pop3Connection, ProxyKind, RouteInput, SecretUpdate } from '@/generated/accounts'
 import { MailxClientError } from '@/lib/mailx-client'
+import { savedMicrosoftCustomTenant } from './microsoft-cloud'
 import { providerEmailRequired, type MailProvider } from './providers'
 
 export type ConnectionDraft = Omit<ConnectionConfig, 'port'> & { port: string; plaintextApproval?: string }
@@ -42,10 +43,12 @@ export type AccountDraft = {
   smtpPassword: SecretDraft
   /** The receiving password of a POP3 account. */
   pop3Password: SecretDraft
-  /** Optional user-supplied Desktop OAuth client ID (Gmail BYO OAuth). */
+  /** Optional user-supplied OAuth client ID (Gmail BYO OAuth or Microsoft 21Vianet BYO OAuth). */
   oauthClientId: string
-  /** Transient user-supplied Desktop OAuth client secret; cleared by `clearSecrets`. */
+  /** Transient user-supplied OAuth client secret; cleared by `clearSecrets`. */
   oauthClientSecret: string
+  /** Optional Microsoft 21Vianet tenant UUID or domain (`organizations` when blank). */
+  oauthTenant: string
   routeKind: ConnectionInput['route']['kind']
   proxyKind: ProxyKind
   proxyHost: string
@@ -96,6 +99,7 @@ export function initialDraft(account: Account | null, provider?: MailProvider): 
     pop3Password: secret(pop3Auth?.pop3.credentialConfigured),
     oauthClientId: account?.authentication.kind === 'oauth2' ? (account.authentication.configuration.customClientId ?? '') : '',
     oauthClientSecret: '',
+    oauthTenant: account?.authentication.kind === 'oauth2' ? savedMicrosoftCustomTenant(account.authentication.configuration.clientRegistrationId) : '',
     routeKind: account?.route.kind ?? 'inherit',
     proxyKind: proxy?.proxyKind ?? 'socks5',
     proxyHost: proxy?.host ?? '',

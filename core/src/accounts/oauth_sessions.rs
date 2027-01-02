@@ -236,6 +236,7 @@ impl SessionCoordinator {
         .await
     }
     /// A new account via native mobile custom-scheme redirect (`mailx://oauth/callback`).
+    #[cfg(test)]
     pub(crate) async fn begin_mobile(
         &self,
         registration: ProviderRegistration,
@@ -243,20 +244,35 @@ impl SessionCoordinator {
         route: NetRoute,
         route_input: RouteInput,
     ) -> Result<OAuthAuthorizationStart, OAuthError> {
+        self.begin_mobile_with_secret(registration, verifier, None, route, route_input)
+            .await
+    }
+    /// A new account via native mobile custom-scheme redirect with optional client secret.
+    pub(crate) async fn begin_mobile_with_secret(
+        &self,
+        registration: ProviderRegistration,
+        verifier: Arc<dyn IdentityVerifier>,
+        client_secret: Option<crate::secrets::SecretValue>,
+        route: NetRoute,
+        route_input: RouteInput,
+    ) -> Result<OAuthAuthorizationStart, OAuthError> {
         self.begin_target_mobile(
             registration,
             verifier,
+            client_secret,
             route,
             Kind::Create { route: route_input },
             None,
         )
         .await
     }
-    /// An existing account via native mobile custom-scheme redirect (`mailx://oauth/callback`).
-    pub(crate) async fn begin_reauthorization_mobile(
+    /// An existing account via native mobile custom-scheme redirect with optional client secret.
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) async fn begin_reauthorization_mobile_with_secret(
         &self,
         registration: ProviderRegistration,
         verifier: Arc<dyn IdentityVerifier>,
+        client_secret: Option<crate::secrets::SecretValue>,
         route: NetRoute,
         request: CreateAccountRequest,
         account_id: String,
@@ -266,6 +282,7 @@ impl SessionCoordinator {
         self.begin_target_mobile(
             registration,
             verifier,
+            client_secret,
             route,
             Kind::Reauthorize {
                 account_id,
@@ -305,6 +322,7 @@ impl SessionCoordinator {
         tx.send(url).map_err(|_| OAuthError::ExpiredSession)
     }
     /// A new account via RFC 8628 device authorization flow (remote Web host).
+    #[cfg(test)]
     pub(crate) async fn begin_device(
         &self,
         registration: ProviderRegistration,
@@ -312,20 +330,35 @@ impl SessionCoordinator {
         route: NetRoute,
         route_input: RouteInput,
     ) -> Result<OAuthDeviceStart, OAuthError> {
+        self.begin_device_with_secret(registration, verifier, None, route, route_input)
+            .await
+    }
+    /// A new account via RFC 8628 device authorization flow with optional client secret.
+    pub(crate) async fn begin_device_with_secret(
+        &self,
+        registration: ProviderRegistration,
+        verifier: Arc<dyn IdentityVerifier>,
+        client_secret: Option<crate::secrets::SecretValue>,
+        route: NetRoute,
+        route_input: RouteInput,
+    ) -> Result<OAuthDeviceStart, OAuthError> {
         self.begin_target_device(
             registration,
             verifier,
+            client_secret,
             route,
             Kind::Create { route: route_input },
             None,
         )
         .await
     }
-    /// An existing account via RFC 8628 device authorization flow (remote Web host).
-    pub(crate) async fn begin_reauthorization_device(
+    /// An existing account via RFC 8628 device authorization flow with optional client secret.
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) async fn begin_reauthorization_device_with_secret(
         &self,
         registration: ProviderRegistration,
         verifier: Arc<dyn IdentityVerifier>,
+        client_secret: Option<crate::secrets::SecretValue>,
         route: NetRoute,
         request: CreateAccountRequest,
         account_id: String,
@@ -335,6 +368,7 @@ impl SessionCoordinator {
         self.begin_target_device(
             registration,
             verifier,
+            client_secret,
             route,
             Kind::Reauthorize {
                 account_id,
@@ -520,12 +554,17 @@ impl SessionCoordinator {
         &self,
         registration: ProviderRegistration,
         verifier: Arc<dyn IdentityVerifier>,
+        client_secret: Option<crate::secrets::SecretValue>,
         route: NetRoute,
         kind: Kind,
         known_mailbox: Option<String>,
     ) -> Result<OAuthAuthorizationStart, OAuthError> {
         let permit = self.reserve_slot()?;
-        let (session, url) = OAuthSession::begin_mobile(registration, known_mailbox.as_deref())?;
+        let (session, url) = OAuthSession::begin_mobile_with_secret(
+            registration,
+            client_secret,
+            known_mailbox.as_deref(),
+        )?;
         let session_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = tokio::sync::oneshot::channel::<url::Url>();
         let route = Arc::new(route);
@@ -567,12 +606,14 @@ impl SessionCoordinator {
         &self,
         registration: ProviderRegistration,
         verifier: Arc<dyn IdentityVerifier>,
+        client_secret: Option<crate::secrets::SecretValue>,
         route: NetRoute,
         kind: Kind,
         known_mailbox: Option<String>,
     ) -> Result<OAuthDeviceStart, OAuthError> {
         let permit = self.reserve_slot()?;
-        let (device_session, prompt) = DeviceCodeSession::begin(registration, &route).await?;
+        let (device_session, prompt) =
+            DeviceCodeSession::begin_with_secret(registration, client_secret, &route).await?;
         let session_id = uuid::Uuid::new_v4().to_string();
         let route = Arc::new(route);
         let task_route = route.clone();

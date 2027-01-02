@@ -1,7 +1,7 @@
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   AlertCircleIcon,
@@ -13,6 +13,7 @@ import {
 import type {
   Account,
   MailProfile,
+  MicrosoftCloud,
   OAuthTokenProtocolPreference,
   ResolvedOAuthMailProtocol,
 } from '@/generated/accounts'
@@ -79,6 +80,8 @@ type Stage = 'input' | 'running' | 'summary'
 type MicrosoftBatchImportStepProps = {
   client: MailxClient
   provider: MailProvider
+  microsoftCloud?: MicrosoftCloud
+  headerSlot?: ReactNode
   accounts: Account[]
   initialText?: string
   onBack(): void
@@ -101,6 +104,8 @@ function invalidReasonText(reason: BatchParseInvalidReason): string {
 export function MicrosoftBatchImportStep({
   client,
   provider,
+  microsoftCloud = 'global',
+  headerSlot,
   accounts,
   initialText = '',
   onBack,
@@ -110,6 +115,8 @@ export function MicrosoftBatchImportStep({
   onFinished,
 }: MicrosoftBatchImportStepProps) {
   useTranslation()
+  const isChina21Vianet = provider.id === 'microsoft-work' && microsoftCloud === 'china21Vianet'
+  const errorContext = { providerId: provider.id, cloud: isChina21Vianet ? ('china21Vianet' as const) : ('global' as const) }
   const settings = useSettings(client)
   const existingProfiles = settings.data?.settings.profiles.profiles ?? []
 
@@ -296,6 +303,7 @@ export function MicrosoftBatchImportStep({
           const outcome = await client.createOAuthTokenAccount({
             requestId: row.requestId,
             providerId: provider.id ?? 'microsoft-personal',
+            ...(isChina21Vianet ? { cloud: 'china21Vianet' as const } : {}),
             emailAddress: row.emailAddress,
             clientId: row.clientId,
             refreshToken: row.refreshToken,
@@ -426,7 +434,7 @@ export function MicrosoftBatchImportStep({
         const reason = row.status === 'stopped'
           ? t('accounts:msBatchStatusStopped')
           : row.failure
-            ? errorText(row.failure, { providerId: provider.id })
+            ? errorText(row.failure, errorContext)
             : t('accounts:msBatchStatusFailed')
         return `${row.emailAddress}\t${reason}`
       })
@@ -472,7 +480,7 @@ export function MicrosoftBatchImportStep({
             ? <ErrorNotice message={fileError} />
             : overLimit
               ? <ErrorNotice message={t('accounts:msBatchOverLimit', { count: parsed.readyCount, max: MAX_BATCH_IMPORT_ACCOUNTS })} />
-              : routeError && <ErrorNotice message={errorText(routeError)} />
+              : routeError && <ErrorNotice message={errorText(routeError, errorContext)} />
         }
         footer={<>
           <FieldDescription>{t('accounts:msBatchPasswordIgnoredNote')}</FieldDescription>
@@ -484,6 +492,7 @@ export function MicrosoftBatchImportStep({
           </div>
         </>}
       >
+        {headerSlot}
         <div className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-3.5 p-4')}>
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -699,7 +708,7 @@ export function MicrosoftBatchImportStep({
             <div className="min-w-0 flex-1">
               <p className="truncate font-medium text-foreground select-text">{row.emailAddress}</p>
               {row.status === 'failed' && row.failure && (
-                <p className="mt-0.5 text-destructive">{errorText(row.failure, { providerId: provider.id })}</p>
+                <p className="mt-0.5 text-destructive">{errorText(row.failure, errorContext)}</p>
               )}
               {row.status === 'succeeded' && (row.canSend === false || row.canWrite === false) && (
                 <p className="mt-0.5 text-amber-600 dark:text-amber-400">

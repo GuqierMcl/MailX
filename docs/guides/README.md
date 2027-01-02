@@ -89,7 +89,7 @@ If you pick the wrong entry, MailX tells you which one to use. If it says it cou
 
 If your sign-in expires or is withdrawn, open the account in MailX and click **Sign in again**; your mail and settings stay as they are. For a company-hosted Exchange server, use the separate Exchange (self-hosted) entry described below.
 
-Outlook has been tested with a personal Outlook.com account; the Microsoft 365 entry hasn't been tested with a real work or school account yet. Shared mailboxes and China-operated Microsoft 365 aren't supported.
+Outlook has been tested with a personal Outlook.com account; the Microsoft 365 entry (Global and China operated by 21Vianet) supports browser/device-code sign-in and existing OAuth token import, while real work or school tenant combinations still require manual verification. Shared mailboxes aren't supported.
 
 ### Exchange (self-hosted)
 

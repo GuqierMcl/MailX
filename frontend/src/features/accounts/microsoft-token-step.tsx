@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useEffect, useRef, useState, type ClipboardEvent, type ReactNode } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowRight01Icon, ViewIcon, ViewOffSlashIcon } from '@hugeicons/core-free-icons'
-import type { OAuthTokenProtocolPreference, OAuthTokenVerificationResult } from '@/generated/accounts'
+import type { MicrosoftCloud, OAuthTokenProtocolPreference, OAuthTokenVerificationResult } from '@/generated/accounts'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldError, FieldLabel, FieldSet } from '@/components/ui/field'
@@ -16,6 +16,7 @@ import { clientFailure, MailxClientError, type ClientFailure, type MailxClient }
 import { cn } from '@/lib/utils'
 import { changeDraft, draftToRoute, type AccountDraft } from './account-draft'
 import { RouteFields, TextField } from './connection-form'
+import { isValidChina21VianetTenantInput } from './microsoft-cloud'
 import {
   clearMicrosoftTokenSecrets,
   initialMicrosoftTokenDraft,
@@ -33,6 +34,7 @@ import type { MailProvider } from './providers'
 type MicrosoftTokenStepProps = {
   client: MailxClient
   provider: MailProvider
+  microsoftCloud?: MicrosoftCloud
   headerSlot?: ReactNode
   initialTokenDraft?: MicrosoftTokenDraft
   initialError?: ClientFailure | null
@@ -69,6 +71,7 @@ const ROUTE_ERROR_CODES = new Set<string>([
 export function MicrosoftTokenStep({
   client,
   provider,
+  microsoftCloud = 'global',
   headerSlot,
   initialTokenDraft,
   initialError = null,
@@ -79,13 +82,19 @@ export function MicrosoftTokenStep({
   onDirtyChange,
 }: MicrosoftTokenStepProps) {
   useTranslation()
-  const errorContext = { providerId: provider.id }
+  const isChina21Vianet = provider.id === 'microsoft-work' && microsoftCloud === 'china21Vianet'
+  const errorContext = { providerId: provider.id, cloud: isChina21Vianet ? ('china21Vianet' as const) : ('global' as const) }
   const [tokenDraft, setTokenDraft] = useState<MicrosoftTokenDraft>(
     () => initialTokenDraft ?? initialMicrosoftTokenDraft(provider),
   )
   const [showRefreshToken, setShowRefreshToken] = useState(false)
   const [verifying, setVerifying] = useState(false)
   const [error, setError] = useState<ClientFailure | null>(initialError)
+  const [lastCloud, setLastCloud] = useState(microsoftCloud)
+  if (lastCloud !== microsoftCloud) {
+    setLastCloud(microsoftCloud)
+    setError(null)
+  }
   const [advanced, setAdvanced] = useState(
     () => Boolean(initialTokenDraft && (initialTokenDraft.protocol !== 'auto' || initialTokenDraft.tenant || initialTokenDraft.routeDraft.routeKind !== 'inherit')),
   )
@@ -181,6 +190,10 @@ export function MicrosoftTokenStep({
       fail(new MailxClientError({ code: 'validation', field: 'refreshToken', message: '' }))
       return
     }
+    if (isChina21Vianet && !isValidChina21VianetTenantInput(tenant)) {
+      fail(new MailxClientError({ code: 'validation', field: 'tenant', message: '' }))
+      return
+    }
 
     let route
     try {
@@ -196,6 +209,7 @@ export function MicrosoftTokenStep({
     try {
       const verification = await client.verifyOAuthTokenAccount({
         providerId: provider.id ?? 'microsoft-personal',
+        ...(isChina21Vianet ? { cloud: 'china21Vianet' as const } : {}),
         emailAddress,
         clientId,
         refreshToken,
@@ -239,7 +253,9 @@ export function MicrosoftTokenStep({
     <SettingsPage
       footerNotice={error && !fieldSpecificError && <ErrorNotice message={errorText(error, errorContext)} />}
       footer={<>
-        <FieldDescription>{t('accounts:msTokenPrivacyFootnote')}</FieldDescription>
+        <FieldDescription>
+          {t(isChina21Vianet ? 'accounts:msTokenChina21VianetPrivacyFootnote' : 'accounts:msTokenPrivacyFootnote')}
+        </FieldDescription>
         <div className="flex shrink-0 gap-2">
           <Button variant="outline" onClick={onBack} disabled={verifying}>{t('accounts:back')}</Button>
           <Button onClick={() => void submit()} disabled={verifying || !client.available}>
@@ -432,10 +448,10 @@ export function MicrosoftTokenStep({
               <TextField
                 id="tenant"
                 label={t('accounts:msTokenTenantOptionalLabel')}
-                description={t('accounts:msTokenTenantOptionalHint')}
+                description={t(isChina21Vianet ? 'accounts:msChina21VianetTenantHint' : 'accounts:msTokenTenantOptionalHint')}
                 value={tokenDraft.tenant}
                 onChange={(value) => updateField('tenant', value)}
-                placeholder="contoso.com"
+                placeholder={isChina21Vianet ? 'contoso.partner.onmschina.cn' : 'contoso.com'}
                 error={tenantInvalid ? error : null}
                 errorContext={errorContext}
               />

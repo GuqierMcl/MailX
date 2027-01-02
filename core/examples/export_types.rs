@@ -28,6 +28,7 @@ fn main() {
         SecretUpdate,
         AuthenticationMode,
         PasswordAuthenticationInput,
+        MicrosoftCloud,
         OAuthReauthorizationMode,
         OAuth2Configuration,
         OAuthClientCredentialsInput,

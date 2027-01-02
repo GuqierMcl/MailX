@@ -11,7 +11,7 @@
 //! Evaluation, registration and open questions:
 //! `docs/reference/microsoft-integration.md`.
 use crate::{
-    accounts::types::TlsMode,
+    accounts::types::{MicrosoftCloud, TlsMode},
     auth::{
         CheckedIdentity, IdentityEvidence, IdentityVerifier, MailEndpointPolicy, MailLoginPolicy,
         MailProtocol, MailProtocolPolicy, MailRejection, OAuthError, OAuthProvider,
@@ -25,6 +25,7 @@ use crate::{
 };
 use hyper::{Method, header};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::{
     future::Future,
     pin::Pin,
@@ -40,6 +41,11 @@ const MOBILE_REDIRECT_URI: &str = "mailx://oauth/callback";
 /// `tid` Microsoft gives every personal (consumer) account.
 pub(crate) const CONSUMER_TENANT: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
 pub(crate) const GRAPH_BASE_URL: &str = "https://graph.microsoft.com/v1.0";
+pub(crate) const CHINA_LOGIN_BASE_URL: &str = "https://login.partner.microsoftonline.cn";
+pub(crate) const CHINA_GRAPH_BASE_URL: &str = "https://microsoftgraph.chinacloudapi.cn/v1.0";
+pub(crate) const CHINA_IMAP_HOST: &str = "partner.outlook.cn";
+pub(crate) const CHINA_SMTP_HOST: &str = "smtp.partner.outlook.cn";
+const CHINA_BYO_REG_PREFIX: &str = "ms-cn-byo-v1";
 const IMAP_HOST: &str = "outlook.office365.com";
 const LEGACY_IMAP_SCOPES: [&str; 6] = [
     "offline_access",
@@ -57,6 +63,15 @@ const GRAPH_SCOPES: [&str; 7] = [
     "https://graph.microsoft.com/User.Read",
     "https://graph.microsoft.com/Mail.ReadWrite",
     "https://graph.microsoft.com/Mail.Send",
+];
+const CHINA_GRAPH_SCOPES: [&str; 7] = [
+    "offline_access",
+    "openid",
+    "profile",
+    "email",
+    "https://microsoftgraph.chinacloudapi.cn/User.Read",
+    "https://microsoftgraph.chinacloudapi.cn/Mail.ReadWrite",
+    "https://microsoftgraph.chinacloudapi.cn/Mail.Send",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,6 +230,7 @@ impl OAuthProvider for MicrosoftLegacyProvider {
     fn identity_verifier(&self) -> Arc<dyn IdentityVerifier> {
         Arc::new(MicrosoftLegacyVerifier {
             audience: self.audience,
+            cloud: MicrosoftCloud::Global,
             imap: self
                 .registration
                 .mail_policy
@@ -240,6 +256,7 @@ impl OAuthProvider for MicrosoftGraphProvider {
                 .graph_base_url()
                 .expect("Graph Microsoft registration has graph_base_url")
                 .clone(),
+            cloud: MicrosoftCloud::Global,
         })
     }
 }
@@ -279,8 +296,188 @@ pub(crate) fn legacy_providers() -> [&'static dyn OAuthProvider; 2] {
     [&*PERSONAL_LEGACY, &*ORGANIZATION_LEGACY]
 }
 
+pub(crate) fn expected_issuer_for_cloud(cloud: MicrosoftCloud, tenant: &str) -> String {
+    match cloud {
+        MicrosoftCloud::Global => format!("https://login.microsoftonline.com/{tenant}/v2.0"),
+        MicrosoftCloud::China21Vianet => {
+            format!("https://login.partner.microsoftonline.cn/{tenant}/v2.0")
+        }
+    }
+}
+
+/// Validates a 21Vianet China Cloud authority segment: defaults blank/`None` to
+/// `organizations` and allows only `organizations`, a non-consumer 36-char GUID
+/// tenant ID, or a validated multi-label ASCII tenant domain (never `common` or
+/// `consumers`).
+pub(crate) fn validate_china_authority(raw: Option<&str>) -> Result<String, OAuthError> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok("organizations".to_owned());
+    };
+    let authority = token_import::validate_authority(raw)?;
+    if matches!(authority.as_str(), "common" | "consumers")
+        || authority.eq_ignore_ascii_case(CONSUMER_TENANT)
+    {
+        return Err(OAuthError::InvalidRegistration);
+    }
+    Ok(authority)
+}
+
+fn china_byo_hash16(requires_client_secret: bool, authority: &str, client_id: &str) -> String {
+    let secret_slug = if requires_client_secret { "sec" } else { "pub" };
+    let material =
+        format!("{CHINA_BYO_REG_PREFIX}|microsoft-work|{secret_slug}|{authority}|{client_id}");
+    let digest = Sha256::digest(material.as_bytes());
+    let mut hex = String::with_capacity(16);
+    for byte in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+pub(crate) fn china_byo_registration_id(
+    client_id: &str,
+    authority: Option<&str>,
+    requires_client_secret: bool,
+) -> Result<String, OAuthError> {
+    let client_id = token_import::validate_client_id(client_id)?;
+    let authority = validate_china_authority(authority)?;
+    let secret_slug = if requires_client_secret { "sec" } else { "pub" };
+    let hash16 = china_byo_hash16(requires_client_secret, &authority, &client_id);
+    Ok(format!(
+        "{CHINA_BYO_REG_PREFIX}:{secret_slug}:{authority}:{hash16}"
+    ))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ParsedChinaByoRegistrationId {
+    pub(crate) requires_client_secret: bool,
+    pub(crate) authority: String,
+    pub(crate) hash16: String,
+}
+
+pub(crate) fn parse_china_byo_registration_id(
+    provider_id: &str,
+    registration_id: &str,
+) -> Option<ParsedChinaByoRegistrationId> {
+    if provider_id != "microsoft-work" {
+        return None;
+    }
+    let mut parts = registration_id.split(':');
+    let prefix = parts.next()?;
+    let secret_slug = parts.next()?;
+    let authority = parts.next()?;
+    let hash16 = parts.next()?;
+    if parts.next().is_some() || prefix != CHINA_BYO_REG_PREFIX {
+        return None;
+    }
+    let requires_client_secret = match secret_slug {
+        "pub" => false,
+        "sec" => true,
+        _ => return None,
+    };
+    let authority = validate_china_authority(Some(authority)).ok()?;
+    if hash16.len() != 16
+        || !hash16
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    Some(ParsedChinaByoRegistrationId {
+        requires_client_secret,
+        authority,
+        hash16: hash16.to_owned(),
+    })
+}
+
+pub(crate) fn is_china_byo_registration_id(provider_id: &str, registration_id: &str) -> bool {
+    parse_china_byo_registration_id(provider_id, registration_id).is_some()
+}
+
+/// Builds a reviewed Microsoft 365 operated by 21Vianet (China) Graph OAuth
+/// registration locked to `login.partner.microsoftonline.cn` and
+/// `microsoftgraph.chinacloudapi.cn/v1.0`.
+pub(crate) fn china_byo_graph_registration(
+    client_id: &str,
+    authority: Option<&str>,
+    requires_client_secret: bool,
+) -> Result<ProviderRegistration, OAuthError> {
+    let client_id = token_import::validate_client_id(client_id)?;
+    let authority = validate_china_authority(authority)?;
+    let registration_id =
+        china_byo_registration_id(&client_id, Some(&authority), requires_client_secret)?;
+    let endpoint = |name: &str| {
+        Url::parse(&format!(
+            "{CHINA_LOGIN_BASE_URL}/{authority}/oauth2/v2.0/{name}"
+        ))
+        .map_err(|_| OAuthError::InvalidRegistration)
+    };
+    let registration = ProviderRegistration {
+        id: "microsoft-work".into(),
+        client_id,
+        registration_id,
+        mail_policy: MailEndpointPolicy::Graph {
+            graph_base_url: Url::parse(CHINA_GRAPH_BASE_URL)
+                .expect("static China Microsoft Graph base URL"),
+        },
+        authorization_endpoint: endpoint("authorize")?,
+        token_endpoint: endpoint("token")?,
+        device_authorization_endpoint: Some(endpoint("devicecode")?),
+        scopes: CHINA_GRAPH_SCOPES
+            .iter()
+            .map(|scope| (*scope).to_owned())
+            .collect(),
+        resource: None,
+        allowed_targets: vec![],
+        redirect_path: String::new(),
+        mobile_redirect_uri: Some(MOBILE_REDIRECT_URI.into()),
+        extra_authorize_params: vec![("prompt".into(), "select_account".into())],
+        login_hint: true,
+        requires_client_secret,
+        omit_refresh_scope: false,
+    };
+    registration.validate()?;
+    Ok(registration)
+}
+
+pub(crate) fn reconstruct_china_byo_registration(
+    provider_id: &str,
+    registration_id: &str,
+    client_id: &str,
+) -> Result<ProviderRegistration, OAuthError> {
+    let parsed = parse_china_byo_registration_id(provider_id, registration_id)
+        .ok_or(OAuthError::InvalidRegistration)?;
+    let normalized_client_id = token_import::validate_client_id(client_id)?;
+    let expected = china_byo_hash16(
+        parsed.requires_client_secret,
+        &parsed.authority,
+        &normalized_client_id,
+    );
+    if parsed.hash16 != expected {
+        return Err(OAuthError::InvalidRegistration);
+    }
+    let reg = china_byo_graph_registration(
+        &normalized_client_id,
+        Some(&parsed.authority),
+        parsed.requires_client_secret,
+    )?;
+    (reg.registration_id == registration_id)
+        .then_some(reg)
+        .ok_or(OAuthError::InvalidRegistration)
+}
+
+pub(crate) fn china_graph_identity_verifier() -> Arc<dyn IdentityVerifier> {
+    Arc::new(MicrosoftGraphVerifier {
+        graph_base_url: Url::parse(CHINA_GRAPH_BASE_URL)
+            .expect("static China Microsoft Graph base URL"),
+        cloud: MicrosoftCloud::China21Vianet,
+    })
+}
+
 struct MicrosoftLegacyVerifier {
     audience: Audience,
+    cloud: MicrosoftCloud,
     imap: MailProtocolPolicy,
     proof: Arc<dyn MailboxProof>,
 }
@@ -296,11 +493,14 @@ impl IdentityVerifier for MicrosoftLegacyVerifier {
             let object = claims.string("oid").ok_or(OAuthError::InvalidResponse)?;
             if !is_guid(tenant)
                 || !is_guid(object)
-                || claims.issuer != format!("https://login.microsoftonline.com/{tenant}/v2.0")
+                || claims.issuer != expected_issuer_for_cloud(self.cloud, tenant)
             {
                 return Err(OAuthError::InvalidResponse);
             }
             let consumer = tenant.eq_ignore_ascii_case(CONSUMER_TENANT);
+            if self.cloud == MicrosoftCloud::China21Vianet && consumer {
+                return Err(OAuthError::InvalidResponse);
+            }
             match (self.audience, consumer) {
                 (Audience::Personal, false) => return Err(OAuthError::UseOrganizationEntry),
                 (Audience::Organization, true) => return Err(OAuthError::UsePersonalEntry),
@@ -335,6 +535,7 @@ impl IdentityVerifier for MicrosoftLegacyVerifier {
 
 pub(crate) struct MicrosoftGraphVerifier {
     pub(crate) graph_base_url: Url,
+    pub(crate) cloud: MicrosoftCloud,
 }
 
 #[derive(Deserialize)]
@@ -419,7 +620,12 @@ impl IdentityVerifier for MicrosoftGraphVerifier {
             let object = claims.string("oid").ok_or(OAuthError::InvalidResponse)?;
             if !is_guid(tenant)
                 || !is_guid(object)
-                || claims.issuer != format!("https://login.microsoftonline.com/{tenant}/v2.0")
+                || claims.issuer != expected_issuer_for_cloud(self.cloud, tenant)
+            {
+                return Err(OAuthError::InvalidResponse);
+            }
+            if self.cloud == MicrosoftCloud::China21Vianet
+                && tenant.eq_ignore_ascii_case(CONSUMER_TENANT)
             {
                 return Err(OAuthError::InvalidResponse);
             }
@@ -538,6 +744,14 @@ impl IdentityVerifier for MicrosoftGraphVerifier {
         current: &ProviderRegistration,
         identity: &CheckedIdentity,
     ) -> Option<ProviderRegistration> {
+        if self.cloud != MicrosoftCloud::Global
+            || !matches!(
+                current.registration_id.as_str(),
+                "microsoft-personal-graph-v1" | "microsoft-work-graph-v1"
+            )
+        {
+            return None;
+        }
         let tenant = identity.subject.split('/').next()?;
         let target_id = if tenant.eq_ignore_ascii_case(CONSUMER_TENANT) {
             "microsoft-personal"

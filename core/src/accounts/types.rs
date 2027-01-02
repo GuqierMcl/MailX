@@ -345,6 +345,18 @@ pub enum OAuthReauthorizationMode {
     ImportedToken,
 }
 
+/// Cloud environment for Microsoft 365 (`microsoft-work`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub enum MicrosoftCloud {
+    /// Global Microsoft 365 / Entra ID (`login.microsoftonline.com` + `graph.microsoft.com`).
+    #[default]
+    #[serde(rename = "global")]
+    Global,
+    /// Microsoft 365 operated by 21Vianet in China (`login.partner.microsoftonline.cn` + `microsoftgraph.chinacloudapi.cn`).
+    #[serde(rename = "china21Vianet")]
+    China21Vianet,
+}
+
 fn default_oauth_capability_true() -> bool {
     true
 }

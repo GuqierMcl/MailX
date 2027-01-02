@@ -75,7 +75,7 @@
 
 MailX 為以下信箱服務提供獨立新增入口，伺服器設定會自動填好：
 
-- **瀏覽器登入（OAuth）：** Outlook、Microsoft 365
+- **瀏覽器登入（OAuth）：** Outlook、Microsoft 365（全球版與中國版 · 世紀互聯）
 - **密碼／授權碼／應用程式專用密碼：** Gmail、iCloud 信箱、Exchange（自架伺服器）、QQ 信箱、163 信箱、126 信箱、Yeah 信箱、LINUX DO 信箱、139 信箱、189 信箱、新浪免費信箱、飛書信箱、Lark 信箱、阿里雲信箱、阿里企業信箱、Yahoo 信箱、Yandex 信箱
 
 <p align="center">
@@ -170,7 +170,7 @@ docker compose up -d
 | --- | --- | --- |
 | 郵件、草稿與附件 | 本機資料庫與檔案（快取本身未加密） | 無 MailX 帳號、雲端中轉或遙測收集 |
 | 密碼與 API 金鑰 | 系統鑰匙圈（Keychain / 憑證管理員 / Secret Service） | 應用程式內不會再次明文顯示 |
-| 信箱連線與更新檢查 | 你的郵件伺服器（含 Outlook / Microsoft 365 瀏覽器登入直連的微軟登入 `login.microsoftonline.com` 與 Microsoft Graph `graph.microsoft.com` HTTPS 介面、桌面端使用自建用戶端登入 Gmail 時直連的 Google OAuth `accounts.google.com` / `oauth2.googleapis.com` HTTPS 介面，以及同步、寄信、按需閱讀（含指向或閱讀郵件時提前建立連線）與桌面端和自架網頁版可選的近期收件匣提前下載）；GitHub（預設）或 CNB 鏡像（啟動時與每小時檢查更新，所選來源不可用時自動改用另一來源；以及在網路或同步與備份設定手動點擊連線測試時向 GitHub 發起交握檢查）；自架時伺服器處理程序還會檢查 GitHub（預設）或 CNB 以提示新版本，只提示不下載（預設開啟，可在「設定 → 伺服器」關閉） | 支援應用程式預設與單一帳號／單一功能 SOCKS5/HTTP 代理（失敗直接停止不退回直連）；提前下載與自動下載更新均可關閉，更新來源可在關於頁切換，執行個體擁有者可在伺服器設定中關閉更新檢查 |
+| 信箱連線與更新檢查 | 你的郵件伺服器（含 Outlook / Microsoft 365 直連的微軟登入 `login.microsoftonline.com` 與 Microsoft Graph `graph.microsoft.com` HTTPS 介面、選擇 Microsoft 365 中國版（世紀互聯）時直連的 `login.partner.microsoftonline.cn`、`microsoftgraph.chinacloudapi.cn`、`partner.outlook.cn` 與 `smtp.partner.outlook.cn` 官方介面、桌面端使用自建用戶端登入 Gmail 時直連的 Google OAuth `accounts.google.com` / `oauth2.googleapis.com` HTTPS 介面，以及同步、寄信、按需閱讀（含指向或閱讀郵件時提前建立連線）與桌面端和自架網頁版可選的近期收件匣提前下載）；GitHub（預設）或 CNB 鏡像（啟動時與每小時檢查更新，所選來源不可用時自動改用另一來源；以及在網路或同步與備份設定手動點擊連線測試時向 GitHub 發起交握檢查）；自架時伺服器處理程序還會檢查 GitHub（預設）或 CNB 以提示新版本，只提示不下載（預設開啟，可在「設定 → 伺服器」關閉） | 支援應用程式預設與單一帳號／單一功能 SOCKS5/HTTP 代理（失敗直接停止不退回直連）；提前下載與自動下載更新均可關閉，更新來源可在關於頁切換，執行個體擁有者可在伺服器設定中關閉更新檢查 |
 | 遠端圖片與寄件者頭像 | 對應圖片服務；頭像查詢向 Gravatar 傳送寄件者地址雜湊，向 DuckDuckGo 或 Google 傳送非個人信箱寄件者網域 | 遠端圖片預設先詢問；頭像查詢預設開啟，可在設定中關閉 |
 | 線上查詢 OpenPGP 公鑰 | 該地址所屬的郵件網域與 keys.openpgp.org（傳送所查詢地址） | 僅在你搜尋時；使用所選帳號的代理 |
 | 郵件翻譯 | 你選擇的翻譯服務（僅主旨與內文文字） | 僅在你同意後傳送；已儲存譯文留在本機 |

@@ -101,6 +101,8 @@ export type AuthenticationMode = "shared" | "separate";
 
 export type PasswordAuthenticationInput = { "mode": "shared", password: SecretUpdate, } | { "mode": "separate", imapPassword: SecretUpdate, smtpPassword: SecretUpdate, } | { "mode": "pop3", password: SecretUpdate, smtpPassword: SecretUpdate | null, };
 
+export type MicrosoftCloud = "global" | "china21Vianet";
+
 export type OAuthReauthorizationMode = "browser" | "importedToken";
 
 export type OAuth2Configuration = { providerId: string, issuer: string, clientRegistrationId: string,
@@ -130,15 +132,15 @@ export type ResolvedOAuthMailProtocol = "graph" | "imapSmtp";
 
 export type OAuthClientSecretUpdate = { "action": "keep" } | { "action": "clear" } | { "action": "replace", value: string, };
 
-export type VerifyOAuthTokenAccount = { providerId: string, emailAddress: string, clientId: string, refreshToken: string, clientSecret?: string, protocol: OAuthTokenProtocolPreference, tenant?: string, route: RouteInput, };
+export type VerifyOAuthTokenAccount = { providerId: string, cloud?: MicrosoftCloud, emailAddress: string, clientId: string, refreshToken: string, clientSecret?: string, protocol: OAuthTokenProtocolPreference, tenant?: string, route: RouteInput, };
 
 export type OAuthTokenVerificationResult = { sessionId: string, emailAddress: string, providerId: string, protocol: ResolvedOAuthMailProtocol, canWrite: boolean, canSend: boolean, };
 
-export type CreateOAuthTokenAccountRequest = { requestId: string, providerId: string, emailAddress: string, clientId: string, refreshToken: string, clientSecret?: string, protocol: OAuthTokenProtocolPreference, tenant?: string, route: RouteInput, profile: AccountProfileInput, };
+export type CreateOAuthTokenAccountRequest = { requestId: string, providerId: string, cloud?: MicrosoftCloud, emailAddress: string, clientId: string, refreshToken: string, clientSecret?: string, protocol: OAuthTokenProtocolPreference, tenant?: string, route: RouteInput, profile: AccountProfileInput, };
 
 export type CreatedOAuthTokenAccount = { account: Account, protocol: ResolvedOAuthMailProtocol, canWrite: boolean, canSend: boolean, };
 
-export type ReauthorizeOAuthTokenAccount = { accountId: string, expectedRevision: number, clientId: string, refreshToken: string, clientSecret: OAuthClientSecretUpdate, tenant?: string, };
+export type ReauthorizeOAuthTokenAccount = { accountId: string, expectedRevision: number, clientId: string, refreshToken: string, clientSecret: OAuthClientSecretUpdate, tenant?: string, cloud?: MicrosoftCloud, };
 
 export type BeginOAuthAccount = { providerId: string,
 /**
@@ -148,14 +150,42 @@ route: RouteInput,
 /**
  * Optional user-supplied Desktop OAuth client credentials (Gmail only).
  */
-customClient?: OAuthClientCredentialsInput, };
+customClient?: OAuthClientCredentialsInput,
+/**
+ * Optional cloud environment selector (`global` default vs `china21Vianet` for `microsoft-work`).
+ */
+cloud?: MicrosoftCloud,
+/**
+ * Optional user/admin-supplied 21Vianet Entra Application (client) ID (`microsoft-work` + `china21Vianet`).
+ */
+clientId?: string,
+/**
+ * Optional 21Vianet Entra tenant UUID or domain (`microsoft-work` + `china21Vianet`; defaults to `organizations`).
+ */
+tenant?: string,
+/**
+ * Optional client secret for confidential 21Vianet Entra clients (`microsoft-work` + `china21Vianet`).
+ */
+clientSecret?: string, };
 
 export type BeginOAuthReauthorization = { providerId: string, accountId: string, expectedRevision: number,
 /**
  * Optional replacement Desktop OAuth client credentials (Gmail only).
  * When omitted on the same device, MailX reuses the stored client secret.
  */
-customClient?: OAuthClientCredentialsInput, };
+customClient?: OAuthClientCredentialsInput,
+/**
+ * Optional replacement 21Vianet Entra Application (client) ID (`ms-cn-byo-v1:*` accounts).
+ */
+clientId?: string,
+/**
+ * Optional replacement 21Vianet Entra tenant UUID or domain (`ms-cn-byo-v1:*` accounts; blank resets to `organizations`).
+ */
+tenant?: string,
+/**
+ * Optional update policy for an optional client secret (`ms-cn-byo-v1:*` accounts).
+ */
+clientSecret?: OAuthClientSecretUpdate, };
 
 export type OAuthSessionRequest = { sessionId: string, };
 

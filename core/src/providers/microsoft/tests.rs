@@ -47,6 +47,7 @@ fn verifier(
     (
         MicrosoftLegacyVerifier {
             audience,
+            cloud: MicrosoftCloud::Global,
             imap: provider.registration.mail_policy.imap().unwrap().clone(),
             proof: proof.clone(),
         },
@@ -335,6 +336,7 @@ async fn a_missing_id_token_is_not_identity() {
     let access = SecretValue::new("access".into());
     let verifier = MicrosoftLegacyVerifier {
         audience: Audience::Organization,
+        cloud: MicrosoftCloud::Global,
         imap: legacy_registration(Audience::Organization)
             .mail_policy
             .imap()
@@ -439,6 +441,7 @@ fn graph_verifier_adapts_common_entry_by_tenant_and_filters_ext_upns() {
     );
     let verifier = MicrosoftGraphVerifier {
         graph_base_url: Url::parse(GRAPH_BASE_URL).unwrap(),
+        cloud: MicrosoftCloud::Global,
     };
     let personal_reg = graph_registration(Audience::Personal);
     let work_reg = graph_registration(Audience::Organization);
@@ -478,4 +481,284 @@ fn graph_verifier_adapts_common_entry_by_tenant_and_filters_ext_upns() {
             .adapt_registration(&personal_reg, &personal_identity)
             .is_none()
     );
+}
+
+#[test]
+fn china_byo_registration_locks_21vianet_endpoints_and_rejects_consumer_or_common_authorities() {
+    let client_id = "11111111-2222-3333-4444-555555555555";
+    // Default blank/None authority -> organizations, public client (`requires_client_secret = false`).
+    let reg =
+        china_byo_graph_registration(&format!("  {}  ", client_id.to_uppercase()), None, false)
+            .unwrap();
+    assert_eq!(reg.id, "microsoft-work");
+    assert_eq!(reg.client_id, client_id);
+    assert!(
+        reg.registration_id
+            .starts_with("ms-cn-byo-v1:pub:organizations:")
+    );
+    assert!(!reg.requires_client_secret);
+    assert_eq!(
+        reg.authorization_endpoint.as_str(),
+        "https://login.partner.microsoftonline.cn/organizations/oauth2/v2.0/authorize"
+    );
+    assert_eq!(
+        reg.token_endpoint.as_str(),
+        "https://login.partner.microsoftonline.cn/organizations/oauth2/v2.0/token"
+    );
+    assert_eq!(
+        reg.device_authorization_endpoint.as_ref().map(Url::as_str),
+        Some("https://login.partner.microsoftonline.cn/organizations/oauth2/v2.0/devicecode")
+    );
+    assert_eq!(
+        reg.graph_base_url().map(Url::as_str),
+        Some("https://microsoftgraph.chinacloudapi.cn/v1.0")
+    );
+    assert!(
+        reg.scopes
+            .contains(&"https://microsoftgraph.chinacloudapi.cn/User.Read".into())
+    );
+    assert!(
+        reg.scopes
+            .contains(&"https://microsoftgraph.chinacloudapi.cn/Mail.ReadWrite".into())
+    );
+    assert!(
+        reg.scopes
+            .contains(&"https://microsoftgraph.chinacloudapi.cn/Mail.Send".into())
+    );
+
+    // Confidential China BYO with single-tenant domain round-trips via reconstruct_trusted_registration.
+    let domain_reg =
+        china_byo_graph_registration(client_id, Some("Contoso.Partner.OnMsChina.cn"), true)
+            .unwrap();
+    assert!(
+        domain_reg
+            .registration_id
+            .starts_with("ms-cn-byo-v1:sec:contoso.partner.onmschina.cn:")
+    );
+    assert!(domain_reg.requires_client_secret);
+    let reconstructed = crate::providers::oauth::reconstruct_trusted_registration(
+        "microsoft-work",
+        &domain_reg.registration_id,
+        client_id,
+    )
+    .unwrap();
+    assert_eq!(reconstructed.registration_id, domain_reg.registration_id);
+    assert_eq!(
+        reconstructed.authorization_endpoint,
+        domain_reg.authorization_endpoint
+    );
+    assert_eq!(reconstructed.graph_base_url(), domain_reg.graph_base_url());
+    assert!(reconstructed.requires_client_secret);
+
+    // Tampered client_id, wrong provider_id, or forbidden authorities (`common`, `consumers`, CONSUMER_TENANT) fail.
+    assert!(
+        crate::providers::oauth::reconstruct_trusted_registration(
+            "microsoft-personal",
+            &domain_reg.registration_id,
+            client_id,
+        )
+        .is_err()
+    );
+    assert!(
+        crate::providers::oauth::reconstruct_trusted_registration(
+            "microsoft-work",
+            &domain_reg.registration_id,
+            "22222222-2222-3333-4444-555555555555",
+        )
+        .is_err()
+    );
+    // Non-canonical mixed-case authority must be rejected even with matching lowercase hash16.
+    let mixed_case_byo_id = domain_reg.registration_id.replace(
+        "contoso.partner.onmschina.cn",
+        "CONTOSO.PARTNER.ONMSCHINA.CN",
+    );
+    assert_eq!(
+        reconstruct_china_byo_registration("microsoft-work", &mixed_case_byo_id, client_id).err(),
+        Some(OAuthError::InvalidRegistration)
+    );
+    let token_reg = token_import::custom_token_registration_for_cloud(
+        MicrosoftCloud::China21Vianet,
+        "microsoft-work",
+        token_import::MicrosoftTokenScopeProfile::GraphReadWriteSend,
+        false,
+        "contoso.partner.onmschina.cn",
+        client_id,
+    )
+    .unwrap();
+    let mixed_case_token_id = token_reg.registration_id.replace(
+        "contoso.partner.onmschina.cn",
+        "CONTOSO.PARTNER.ONMSCHINA.CN",
+    );
+    assert_eq!(
+        token_import::reconstruct_token_registration(
+            "microsoft-work",
+            &mixed_case_token_id,
+            client_id,
+        )
+        .err(),
+        Some(OAuthError::InvalidRegistration)
+    );
+    for forbidden in [
+        "common",
+        "consumers",
+        "COMMON",
+        "CONSUMERS",
+        CONSUMER_TENANT,
+        "https://evil.example",
+        "localhost",
+    ] {
+        assert_eq!(
+            china_byo_graph_registration(client_id, Some(forbidden), false).err(),
+            Some(OAuthError::InvalidRegistration),
+            "{forbidden}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn china_and_global_verifiers_enforce_strict_cross_cloud_issuer_isolation_and_preserve_byo_registration()
+ {
+    let china_client_id = "11111111-2222-3333-4444-555555555555";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let body = r#"{"mail":"lin@contoso.partner.onmschina.cn","userPrincipalName":"lin@contoso.partner.onmschina.cn"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let china_verifier = MicrosoftGraphVerifier {
+        graph_base_url: Url::parse(&format!("http://127.0.0.1:{port}/v1.0")).unwrap(),
+        cloud: MicrosoftCloud::China21Vianet,
+    };
+    let global_verifier = MicrosoftGraphVerifier {
+        graph_base_url: Url::parse(&format!("http://127.0.0.1:{port}/v1.0")).unwrap(),
+        cloud: MicrosoftCloud::Global,
+    };
+    let access = SecretValue::new("access".into());
+
+    // 1. Valid 21Vianet issuer succeeds on China verifier and is REJECTED on Global verifier.
+    let china_token = fixture_token(json!({
+        "iss": format!("https://login.partner.microsoftonline.cn/{TENANT}/v2.0"),
+        "sub": "pairwise-cn",
+        "aud": china_client_id,
+        "exp": 32_000_000_000u64,
+        "nonce": "n-cn",
+        "tid": TENANT,
+        "oid": OBJECT,
+    }));
+    let checked_cn = china_verifier
+        .check(
+            &IdentityEvidence {
+                access_token: &access,
+                id_token: Some(&china_token),
+                nonce: Some("n-cn"),
+                client_id: china_client_id,
+            },
+            &NetRoute::default(),
+        )
+        .await
+        .expect("China verifier accepts canonical 21Vianet issuer");
+    assert_eq!(
+        checked_cn.issuer,
+        format!("https://login.partner.microsoftonline.cn/{TENANT}/v2.0")
+    );
+    assert_eq!(
+        checked_cn.mailbox_hint.as_deref(),
+        Some("lin@contoso.partner.onmschina.cn")
+    );
+    assert_eq!(
+        global_verifier
+            .check(
+                &IdentityEvidence {
+                    access_token: &access,
+                    id_token: Some(&china_token),
+                    nonce: Some("n-cn"),
+                    client_id: china_client_id,
+                },
+                &NetRoute::default(),
+            )
+            .await
+            .err(),
+        Some(OAuthError::InvalidResponse),
+        "Global verifier must reject China 21Vianet issuer"
+    );
+
+    // 2. Global issuer is REJECTED on China verifier.
+    let global_token = fixture_token(json!({
+        "iss": format!("https://login.microsoftonline.com/{TENANT}/v2.0"),
+        "sub": "pairwise-global",
+        "aud": china_client_id,
+        "exp": 32_000_000_000u64,
+        "nonce": "n-g",
+        "tid": TENANT,
+        "oid": OBJECT,
+    }));
+    assert_eq!(
+        china_verifier
+            .check(
+                &IdentityEvidence {
+                    access_token: &access,
+                    id_token: Some(&global_token),
+                    nonce: Some("n-g"),
+                    client_id: china_client_id,
+                },
+                &NetRoute::default(),
+            )
+            .await
+            .err(),
+        Some(OAuthError::InvalidResponse),
+        "China verifier must reject global issuer"
+    );
+
+    // 3. Consumer MSA tenant GUID is REJECTED on China verifier even if `.cn` issuer is forged.
+    let forged_consumer_cn = fixture_token(json!({
+        "iss": format!("https://login.partner.microsoftonline.cn/{CONSUMER_TENANT}/v2.0"),
+        "sub": "pairwise-consumer",
+        "aud": china_client_id,
+        "exp": 32_000_000_000u64,
+        "nonce": "n-c",
+        "tid": CONSUMER_TENANT,
+        "oid": OBJECT,
+    }));
+    assert_eq!(
+        china_verifier
+            .check(
+                &IdentityEvidence {
+                    access_token: &access,
+                    id_token: Some(&forged_consumer_cn),
+                    nonce: Some("n-c"),
+                    client_id: china_client_id,
+                },
+                &NetRoute::default(),
+            )
+            .await
+            .err(),
+        Some(OAuthError::InvalidResponse)
+    );
+
+    // 4. `adapt_registration` MUST NEVER rewrite or downgrade a China BYO registration!
+    let china_reg = china_byo_graph_registration(china_client_id, None, false).unwrap();
+    assert!(
+        china_verifier
+            .adapt_registration(&china_reg, &checked_cn)
+            .is_none()
+    );
+    assert!(
+        global_verifier
+            .adapt_registration(&china_reg, &checked_cn)
+            .is_none()
+    );
+
+    server.abort();
 }

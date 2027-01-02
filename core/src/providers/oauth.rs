@@ -4,7 +4,7 @@
 use super::{gmail, microsoft};
 use crate::{
     AppError, ErrorCode, OAuthTokenProtocolPreference, ResolvedOAuthMailProtocol,
-    accounts::types::OAuthReauthorizationMode,
+    accounts::types::{MicrosoftCloud, OAuthReauthorizationMode},
     auth::{OAuthError, OAuthProvider, ProviderRegistration, VerifiedAuthorization},
     net::NetRoute,
     secrets::SecretValue,
@@ -42,6 +42,7 @@ pub(crate) struct VerifiedImportedToken {
 
 /// Provider-neutral input for verifying an imported OAuth refresh-token grant.
 pub(crate) struct ImportedTokenVerifyInput<'a> {
+    pub(crate) cloud: MicrosoftCloud,
     pub(crate) provider_id: &'a str,
     pub(crate) email_address: &'a str,
     pub(crate) client_id: &'a str,
@@ -113,7 +114,9 @@ pub(crate) fn grant_capabilities_for(
     provider_id: &str,
     registration_id: &str,
 ) -> OAuthGrantCapabilities {
-    if provider_id == gmail::PROVIDER_ID {
+    if provider_id == gmail::PROVIDER_ID
+        || microsoft::is_china_byo_registration_id(provider_id, registration_id)
+    {
         return OAuthGrantCapabilities {
             reauthorization: OAuthReauthorizationMode::Browser,
             can_send: true,
@@ -142,7 +145,7 @@ pub(crate) fn registration_requires_client_secret(
 }
 
 /// Whether `reauthorize_*` may rotate `client_id` / `client_registration_id`
-/// for this provider and registration pair.
+/// for this provider and registration pair. Never permits cross-cloud rotation.
 pub(crate) fn allows_client_rotation(
     provider_id: &str,
     old_registration_id: &str,
@@ -151,8 +154,22 @@ pub(crate) fn allows_client_rotation(
     if is_custom_client_provider(provider_id) {
         return true;
     }
-    microsoft::token_import::is_token_registration_id(provider_id, old_registration_id)
-        && microsoft::token_import::is_token_registration_id(provider_id, new_registration_id)
+    if microsoft::is_china_byo_registration_id(provider_id, old_registration_id)
+        && microsoft::is_china_byo_registration_id(provider_id, new_registration_id)
+    {
+        return true;
+    }
+    let Some(old_token) =
+        microsoft::token_import::parse_token_registration_id(provider_id, old_registration_id)
+    else {
+        return false;
+    };
+    let Some(new_token) =
+        microsoft::token_import::parse_token_registration_id(provider_id, new_registration_id)
+    else {
+        return false;
+    };
+    old_token.cloud == new_token.cloud
 }
 
 /// Provider hook for classifying protocol-level mail rejections (such as SMTP
@@ -179,6 +196,7 @@ pub(crate) async fn verify_imported_token(
     if microsoft::token_import::is_microsoft_provider_id(input.provider_id) {
         return microsoft::token_import::verify_imported_token(
             microsoft::token_import::VerifyMicrosoftTokenParams {
+                cloud: input.cloud,
                 provider_id: input.provider_id,
                 email_address: input.email_address,
                 client_id: input.client_id,
@@ -196,6 +214,15 @@ pub(crate) async fn verify_imported_token(
     Err(AppError::new(ErrorCode::Unsupported))
 }
 
+/// Extracts the cloud environment from an existing imported-token registration.
+pub(crate) fn saved_token_cloud(
+    provider_id: &str,
+    registration_id: &str,
+) -> Option<MicrosoftCloud> {
+    microsoft::token_import::parse_token_registration_id(provider_id, registration_id)
+        .map(|parsed| parsed.cloud)
+}
+
 /// Extracts a custom non-generic authority (e.g., single-tenant GUID or domain)
 /// from an existing imported-token registration so renewal tries it automatically
 /// when the caller leaves `tenant` blank.
@@ -210,7 +237,8 @@ pub(crate) fn saved_token_authority(provider_id: &str, registration_id: &str) ->
 }
 
 /// Reconstructs the reviewed policy registration for an existing OAuth binding
-/// (built-in active/legacy entry, Gmail BYO entry, or Microsoft imported-token entry).
+/// (built-in active/legacy entry, Gmail BYO entry, Microsoft 21Vianet BYO entry,
+/// or Microsoft imported-token entry).
 pub(crate) fn reconstruct_trusted_registration(
     provider_id: &str,
     registration_id: &str,
@@ -221,6 +249,13 @@ pub(crate) fn reconstruct_trusted_registration(
         return (reg.registration_id == registration_id)
             .then_some(reg)
             .ok_or(OAuthError::InvalidRegistration);
+    }
+    if microsoft::is_china_byo_registration_id(provider_id, registration_id) {
+        return microsoft::reconstruct_china_byo_registration(
+            provider_id,
+            registration_id,
+            client_id,
+        );
     }
     if microsoft::token_import::is_token_registration_id(provider_id, registration_id) {
         return microsoft::token_import::reconstruct_token_registration(
@@ -233,6 +268,24 @@ pub(crate) fn reconstruct_trusted_registration(
     (reg.client_id == client_id)
         .then(|| reg.clone())
         .ok_or(OAuthError::InvalidRegistration)
+}
+
+/// Resolves the authoritative Microsoft Graph base URL for an existing OAuth
+/// binding when it belongs to a reviewed Graph registration or carries a
+/// verified 21Vianet China Cloud issuer.
+pub(crate) fn authoritative_graph_base_url(binding: &crate::auth::GrantBinding) -> Option<String> {
+    match reconstruct_trusted_registration(
+        &binding.provider_id,
+        &binding.client_registration_id,
+        &binding.client_id,
+    ) {
+        Ok(reg) => reg.graph_base_url().map(|u| u.as_str().to_owned()),
+        Err(_) => binding
+            .issuer
+            .to_ascii_lowercase()
+            .starts_with("https://login.partner.microsoftonline.cn/")
+            .then(|| microsoft::CHINA_GRAPH_BASE_URL.to_owned()),
+    }
 }
 
 fn lookup_in<'a>(

@@ -6,6 +6,7 @@ import { t } from '@/i18n'
 import { formatAccountRouteSummary } from '@/features/settings/route-summary'
 import { SettingsDisclosure } from '@/features/settings/settings-layout'
 import { canSend, isGraphAccount, needsTrust } from './account-status'
+import { graphHostOfAccount, isMicrosoftChina21VianetAccount } from './microsoft-cloud'
 import { ProtocolOutcome } from './connection-verification'
 import type { VerificationState } from './use-connection-verification'
 
@@ -54,14 +55,20 @@ export function ConnectionDetails({ account, defaultNetworkRoute, verification, 
         ) : (
           <DetailRow label={t('accounts:outgoingServer')} value={t('accounts:msTokenNoSendNoticeShort')} />
         )}
-        </> : isGraphAccount(account) ? (
-          <DetailRow label={t('accounts:graphConnection')} value={`HTTPS · graph.microsoft.com · ${account.emailAddress}`}>
-            <ProtocolOutcome state={verification} protocol="graph" host="graph.microsoft.com" />
-          </DetailRow>
-        ) : (
+        </> : isGraphAccount(account) ? (() => {
+          const graphHost = graphHostOfAccount(account)
+          return (
+            <DetailRow label={t('accounts:graphConnection')} value={`HTTPS · ${graphHost} · ${account.emailAddress}`}>
+              <ProtocolOutcome state={verification} protocol="graph" host={graphHost} />
+            </DetailRow>
+          )
+        })() : (
           <DetailRow label={t('accounts:localContainer')} value={t('accounts:localContainerDetail')} />
         )}
         {'imap' in account || 'ews' in account || 'pop3' in account || isGraphAccount(account) ? <>
+          {isMicrosoftChina21VianetAccount(account) && (
+            <DetailRow label={t('accounts:msCloudLabel')} value={t('accounts:msCloudChina21Vianet')} />
+          )}
           <DetailRow label={t('accounts:credentials')} value={credentials(account, needsTrust(account))} />
           {account.authentication.kind === 'oauth2' && account.authentication.configuration.customClientId && (
             <DetailRow label={t('accounts:oauthClientIdLabel')} value={account.authentication.configuration.customClientId} />

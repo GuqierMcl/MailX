@@ -2151,9 +2151,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       folders.push(...buildFolders(account.id, emails, dataset.customFolders))
       return structuredClone(account)
     },
-    async beginOAuthAccount({ providerId, route, customClient }) {
+    async beginOAuthAccount({ providerId, route, customClient, cloud, clientId: rawChinaClientId, tenant: rawChinaTenant }) {
       if (!OAUTH_PROVIDER_IDS.includes(providerId)) throw new MailxClientError({ code: 'unsupported', message: '', field: null })
       if (providerId === 'gmail') {
+        if (cloud === 'china21Vianet') throw new MailxClientError({ code: 'validation', message: '', field: 'cloud' })
         const clientId = customClient?.clientId.trim() ?? ''
         const clientSecret = customClient?.clientSecret.trim() ?? ''
         if (!clientId || !/\.apps\.googleusercontent\.com$/i.test(clientId)) {
@@ -2165,9 +2166,31 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         return oauthSessions.begin({ kind: 'create', providerId, route, customClientId: clientId, hint: mockSignInAddress(providerId), mailbox: null, attempts: 0 })
       }
       if (customClient) throw new MailxClientError({ code: 'validation', message: '', field: 'customClient' })
+      if (cloud === 'china21Vianet') {
+        if (providerId !== 'microsoft-work') throw new MailxClientError({ code: 'validation', message: '', field: 'cloud' })
+        const trimmedClientId = rawChinaClientId?.trim().toLowerCase() ?? ''
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(trimmedClientId)) {
+          throw new MailxClientError({ code: 'validation', message: '', field: 'clientId' })
+        }
+        const authority = rawChinaTenant?.trim().toLowerCase() || 'organizations'
+        if (authority === 'common' || authority === 'consumers') {
+          throw new MailxClientError({ code: 'validation', message: '', field: 'tenant' })
+        }
+        return oauthSessions.begin({
+          kind: 'create',
+          providerId,
+          cloud: 'china21Vianet',
+          authority,
+          route,
+          customClientId: trimmedClientId,
+          hint: mockSignInAddress(providerId),
+          mailbox: null,
+          attempts: 0,
+        })
+      }
       return oauthSessions.begin({ kind: 'create', providerId, route, hint: mockSignInAddress(providerId), mailbox: null, attempts: 0 })
     },
-    async reauthorizeOAuthAccount({ providerId, accountId, expectedRevision, customClient }) {
+    async reauthorizeOAuthAccount({ providerId, accountId, expectedRevision, customClient, clientId: chinaClientId }) {
       const account = accounts.find((row) => row.id === accountId)
       if (!account) throw notFound()
       if (account.revision !== expectedRevision) throw new MailxClientError({ code: 'conflict', message: '', field: null })
@@ -2175,7 +2198,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         kind: 'reauthorize',
         providerId,
         accountId,
-        customClientId: customClient?.clientId.trim(),
+        customClientId: customClient?.clientId.trim() ?? chinaClientId?.trim().toLowerCase(),
       })
     },
     async finishOAuthAccount(sessionId) {
@@ -2238,9 +2261,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       return structuredClone(accounts[index])
     },
     async cancelOAuthAccount(sessionId) { oauthSessions.cancel(sessionId) },
-    async verifyOAuthTokenAccount({ providerId, emailAddress, clientId, refreshToken, protocol = 'auto', route }) {
+    async verifyOAuthTokenAccount({ providerId, cloud, emailAddress, clientId, refreshToken, protocol = 'auto', tenant, route }) {
       if (providerId !== 'microsoft-personal' && providerId !== 'microsoft-work') {
         throw new MailxClientError({ code: 'unsupported', message: '', field: null })
+      }
+      if (cloud === 'china21Vianet' && providerId !== 'microsoft-work') {
+        throw new MailxClientError({ code: 'validation', message: '', field: 'cloud' })
       }
       const trimmedEmail = emailAddress.trim()
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
@@ -2253,10 +2279,16 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (!refreshToken.trim()) {
         throw new MailxClientError({ code: 'validation', message: '', field: 'refreshToken' })
       }
+      const authority = tenant?.trim().toLowerCase() || (providerId === 'microsoft-personal' ? 'consumers' : 'organizations')
+      if (cloud === 'china21Vianet' && (authority === 'common' || authority === 'consumers')) {
+        throw new MailxClientError({ code: 'validation', message: '', field: 'tenant' })
+      }
       const resolvedProtocol = protocol === 'imapSmtp' ? 'imapSmtp' : 'graph'
       const handle = oauthSessions.begin({
         kind: 'create',
         providerId,
+        cloud,
+        authority,
         route,
         customClientId: trimmedClientId,
         hint: trimmedEmail,
@@ -2273,9 +2305,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         canSend: true,
       }
     },
-    async createOAuthTokenAccount({ providerId, emailAddress, clientId, refreshToken, protocol = 'auto', route, profile }) {
+    async createOAuthTokenAccount({ providerId, cloud, emailAddress, clientId, refreshToken, protocol = 'auto', tenant, route, profile }) {
       if (providerId !== 'microsoft-personal' && providerId !== 'microsoft-work') {
         throw new MailxClientError({ code: 'unsupported', message: '', field: null })
+      }
+      if (cloud === 'china21Vianet' && providerId !== 'microsoft-work') {
+        throw new MailxClientError({ code: 'validation', message: '', field: 'cloud' })
       }
       const trimmedEmail = emailAddress.trim()
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
@@ -2288,10 +2323,16 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (!refreshToken.trim()) {
         throw new MailxClientError({ code: 'validation', message: '', field: 'refreshToken' })
       }
+      const authority = tenant?.trim().toLowerCase() || (providerId === 'microsoft-personal' ? 'consumers' : 'organizations')
+      if (cloud === 'china21Vianet' && (authority === 'common' || authority === 'consumers')) {
+        throw new MailxClientError({ code: 'validation', message: '', field: 'tenant' })
+      }
       const resolvedProtocol = protocol === 'imapSmtp' ? 'imapSmtp' : 'graph'
       const session: CreateSession = {
         kind: 'create',
         providerId,
+        cloud,
+        authority,
         route,
         customClientId: trimmedClientId,
         hint: trimmedEmail,
@@ -6602,6 +6643,8 @@ function mockSignInAddress(providerId: string): string {
 type CreateSession = {
   kind: 'create'
   providerId: string
+  cloud?: 'global' | 'china21Vianet'
+  authority?: string
   route: RouteInput
   customClientId?: string
   importedToken?: { protocol: 'graph' | 'imapSmtp'; canWrite: boolean; canSend: boolean }
@@ -6684,10 +6727,16 @@ function oauthAccountFromSession(id: string, session: CreateSession, profile: Pi
   }
   if (session.importedToken) {
     const { protocol, canWrite, canSend } = session.importedToken
+    const isChina = session.cloud === 'china21Vianet'
+    const authority = session.authority ?? (providerId === 'microsoft-personal' ? 'consumers' : 'organizations')
     const config = {
       providerId,
-      issuer: 'https://login.microsoftonline.com/consumers/v2.0',
-      clientRegistrationId: `ms-token-v1:${providerId === 'microsoft-personal' ? 'personal' : 'work'}:${protocol === 'graph' ? 'g-rws' : 'i-rws'}:pub:consumers:0000000000000000`,
+      issuer: isChina
+        ? `https://login.partner.microsoftonline.cn/${authority}/v2.0`
+        : `https://login.microsoftonline.com/${authority}/v2.0`,
+      clientRegistrationId: isChina
+        ? `ms-token-cn-v1:work:${protocol === 'graph' ? 'g-rws' : 'i-rws'}:pub:${authority}:0000000000000000`
+        : `ms-token-v1:${providerId === 'microsoft-personal' ? 'personal' : 'work'}:${protocol === 'graph' ? 'g-rws' : 'i-rws'}:pub:${authority}:0000000000000000`,
       ...(session.customClientId ? { customClientId: session.customClientId } : {}),
       authorizationSubject: protocol === 'graph' ? `graph-inbox:mock-${id}` : `imap-mailbox:${address.toLowerCase()}`,
       targetMailboxResource: address,
@@ -6699,8 +6748,8 @@ function oauthAccountFromSession(id: string, session: CreateSession, profile: Pi
       return {
         ...accountFromConfig(id, 1, {
           ...profile, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null, offlineWindow: profile.offlineWindow ?? null, emailAddress: address, providerId, route: session.route,
-          imap: { host: 'outlook.office365.com', port: 993, tls: 'implicit', username: address },
-          smtp: { host: providerId === 'microsoft-personal' ? 'smtp-mail.outlook.com' : 'smtp.office365.com', port: 587, tls: 'startTls', username: address },
+          imap: { host: isChina ? 'partner.outlook.cn' : 'outlook.office365.com', port: 993, tls: 'implicit', username: address },
+          smtp: { host: isChina ? 'smtp.partner.outlook.cn' : providerId === 'microsoft-personal' ? 'smtp-mail.outlook.com' : 'smtp.office365.com', port: 587, tls: 'startTls', username: address },
           authentication: { kind: 'oauth2', configuration: config },
         }),
         authentication: {
@@ -6727,6 +6776,8 @@ function oauthAccountFromSession(id: string, session: CreateSession, profile: Pi
       },
     }
   }
+  const isChinaByo = session.cloud === 'china21Vianet'
+  const chinaAuthority = session.authority ?? 'organizations'
   return {
     ...accountFromConfig(id, 1, {
       ...profile, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null, offlineWindow: profile.offlineWindow ?? null, emailAddress: address, providerId, route: session.route,
@@ -6737,8 +6788,13 @@ function oauthAccountFromSession(id: string, session: CreateSession, profile: Pi
       kind: 'oauth2',
       configuration: {
         providerId,
-        issuer: 'https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0',
-        clientRegistrationId: `${providerId}-graph-v1`,
+        issuer: isChinaByo
+          ? 'https://login.partner.microsoftonline.cn/00000000-0000-0000-0000-000000000000/v2.0'
+          : 'https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0',
+        clientRegistrationId: isChinaByo
+          ? `ms-cn-byo-v1:pub:${chinaAuthority}:0000000000000000`
+          : `${providerId}-graph-v1`,
+        ...(isChinaByo && session.customClientId ? { customClientId: session.customClientId } : {}),
         authorizationSubject: '00000000-0000-0000-0000-000000000000/00000000-0000-0000-0000-000000000001',
         targetMailboxResource: address,
       },

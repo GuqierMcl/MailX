@@ -826,6 +826,7 @@ impl OAuthSession {
             login_hint,
         )
     }
+    #[cfg(test)]
     pub(crate) fn begin_mobile(
         provider: ProviderRegistration,
         login_hint: Option<&str>,
@@ -1047,24 +1048,35 @@ pub(crate) struct DeviceAuthorizationPrompt {
 /// that cannot receive browser `127.0.0.1` callbacks.
 pub(crate) struct DeviceCodeSession {
     provider: ProviderRegistration,
+    client_secret: Option<SecretValue>,
     device_code: SecretValue,
     interval: Duration,
     deadline: Instant,
 }
 
 impl DeviceCodeSession {
+    #[cfg(test)]
     pub(crate) async fn begin(
         provider: ProviderRegistration,
         route: &NetRoute,
     ) -> Result<(Self, DeviceAuthorizationPrompt), OAuthError> {
-        provider.validate()?;
         if provider.requires_client_secret {
             return Err(OAuthError::UnsupportedProvider);
         }
+        Self::begin_with_secret(provider, None, route).await
+    }
+
+    pub(crate) async fn begin_with_secret(
+        provider: ProviderRegistration,
+        client_secret: Option<SecretValue>,
+        route: &NetRoute,
+    ) -> Result<(Self, DeviceAuthorizationPrompt), OAuthError> {
+        provider.validate()?;
         let endpoint = provider
             .device_authorization_endpoint
             .as_ref()
             .ok_or(OAuthError::UnsupportedProvider)?;
+        validate_session_client_secret(&provider, &client_secret)?;
         let grant =
             transport::request_device_code(route, endpoint, &provider.client_id, &provider.scopes)
                 .await?;
@@ -1080,6 +1092,7 @@ impl DeviceCodeSession {
         Ok((
             Self {
                 provider,
+                client_secret,
                 device_code: grant.device_code,
                 interval: Duration::from_secs(interval_secs),
                 deadline,
@@ -1119,6 +1132,7 @@ impl DeviceCodeSession {
                 route,
                 &self.provider.token_endpoint,
                 &self.provider.client_id,
+                self.client_secret.as_ref(),
                 &self.device_code,
                 &self.provider.scopes,
             )
@@ -1129,7 +1143,8 @@ impl DeviceCodeSession {
                     self.interval =
                         (self.interval + Duration::from_secs(5)).min(Duration::from_secs(30));
                 }
-                transport::DeviceTokenPoll::Granted(exchange) => {
+                transport::DeviceTokenPoll::Granted(mut exchange) => {
+                    exchange.tokens.client_secret = self.client_secret;
                     return finalize_exchange(
                         self.provider,
                         exchange,

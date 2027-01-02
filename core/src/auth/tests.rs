@@ -2527,6 +2527,58 @@ fn granted_scopes_normalizes_single_resource_short_names_and_rejects_cross_origi
         ),
         Err(OAuthError::InvalidResponse)
     );
+
+    // 21Vianet China Cloud prefixes normalize short relative echoes and reject global cross-cloud echoes.
+    let required_cn_graph = vec![
+        "offline_access".to_owned(),
+        "https://microsoftgraph.chinacloudapi.cn/Mail.ReadWrite".to_owned(),
+        "https://microsoftgraph.chinacloudapi.cn/Mail.Send".to_owned(),
+    ];
+    let normalized_cn_graph = transport::granted_scopes(
+        Some(vec!["Mail.ReadWrite".to_owned(), "Mail.Send".to_owned()]),
+        &required_cn_graph,
+    )
+    .unwrap();
+    assert!(
+        normalized_cn_graph
+            .contains(&"https://microsoftgraph.chinacloudapi.cn/Mail.ReadWrite".to_owned())
+    );
+    assert_eq!(
+        transport::granted_scopes(
+            Some(vec![
+                "https://graph.microsoft.com/Mail.ReadWrite".to_owned(),
+                "https://graph.microsoft.com/Mail.Send".to_owned(),
+            ]),
+            &required_cn_graph,
+        ),
+        Err(OAuthError::InvalidResponse)
+    );
+
+    let required_cn_imap = vec![
+        "offline_access".to_owned(),
+        "https://partner.outlook.cn/IMAP.AccessAsUser.All".to_owned(),
+        "https://partner.outlook.cn/SMTP.Send".to_owned(),
+    ];
+    assert!(
+        transport::granted_scopes(
+            Some(vec![
+                "IMAP.AccessAsUser.All".to_owned(),
+                "SMTP.Send".to_owned()
+            ]),
+            &required_cn_imap,
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        transport::granted_scopes(
+            Some(vec![
+                "https://outlook.office.com/IMAP.AccessAsUser.All".to_owned(),
+                "https://outlook.office.com/SMTP.Send".to_owned(),
+            ]),
+            &required_cn_imap,
+        ),
+        Err(OAuthError::InvalidResponse)
+    );
 }
 
 #[tokio::test]
@@ -2575,5 +2627,257 @@ async fn refresh_probe_extracts_aadsts_codes_and_never_retains_error_description
             assert_eq!(suberror.as_deref(), Some("consent_required"));
         }
         other => panic!("expected OAuthRejected, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn confidential_device_code_session_sends_client_secret_preserves_secret_and_refreshes() {
+    let client_id = "11111111-2222-3333-4444-555555555555";
+    let tenant_id = "11111111-1111-1111-1111-111111111111";
+    let object_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let secret_value = "cn-device-secret-1";
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base_url = Url::parse(&format!("http://127.0.0.1:{port}/v1.0")).unwrap();
+    let device_url = Url::parse(&format!("http://127.0.0.1:{port}/devicecode")).unwrap();
+    let token_url = Url::parse(&format!("http://127.0.0.1:{port}/token")).unwrap();
+
+    let mut sec_reg = crate::providers::microsoft::china_byo_graph_registration(
+        client_id,
+        Some("contoso.partner.onmschina.cn"),
+        true,
+    )
+    .unwrap();
+    sec_reg.device_authorization_endpoint = Some(device_url.clone());
+    sec_reg.token_endpoint = token_url.clone();
+    sec_reg.mail_policy = MailEndpointPolicy::Graph {
+        graph_base_url: base_url.clone(),
+    };
+
+    let mut pub_reg = crate::providers::microsoft::china_byo_graph_registration(
+        client_id,
+        Some("contoso.partner.onmschina.cn"),
+        false,
+    )
+    .unwrap();
+    pub_reg.device_authorization_endpoint = Some(device_url);
+    pub_reg.token_endpoint = token_url;
+    pub_reg.mail_policy = MailEndpointPolicy::Graph {
+        graph_base_url: base_url.clone(),
+    };
+
+    // 1. Early validation: `sec` without secret fails; `pub` with secret is rejected.
+    assert!(matches!(
+        DeviceCodeSession::begin_with_secret(sec_reg.clone(), None, &NetRoute::default()).await,
+        Err(OAuthError::InvalidRegistration)
+    ));
+    assert!(matches!(
+        DeviceCodeSession::begin_with_secret(
+            pub_reg.clone(),
+            Some(SecretValue::new("unexpected".into())),
+            &NetRoute::default(),
+        )
+        .await,
+        Err(OAuthError::InvalidRegistration)
+    ));
+
+    let id_token = id_token::fixture_token(serde_json::json!({
+        "iss": format!("https://login.partner.microsoftonline.cn/{tenant_id}/v2.0"),
+        "sub": "pairwise-cn-dc",
+        "aud": client_id,
+        "exp": now() + 3600,
+        "tid": tenant_id,
+        "oid": object_id,
+        "email": "lin@contoso.partner.onmschina.cn"
+    }));
+    let scope_str = sec_reg.scopes.join(" ");
+    let device_ok = serde_json::json!({
+        "device_code": "dc-cn-1",
+        "user_code": "CNDC-1234",
+        "verification_uri": format!("http://127.0.0.1:{port}/link"),
+        "expires_in": 300,
+        "interval": 2
+    })
+    .to_string();
+    let token_ok = serde_json::json!({
+        "access_token": "cn-access-1",
+        "refresh_token": "cn-refresh-1",
+        "token_type": "Bearer",
+        "expires_in": 3600,
+        "scope": scope_str,
+        "id_token": id_token.expose_secret(),
+    })
+    .to_string();
+    let refresh_ok = serde_json::json!({
+        "access_token": "cn-access-refreshed",
+        "refresh_token": "cn-refresh-2",
+        "token_type": "Bearer",
+        "expires_in": 3600,
+        "scope": scope_str,
+    })
+    .to_string();
+    let me_ok = r#"{"mail":"lin@contoso.partner.onmschina.cn","userPrincipalName":"lin@contoso.partner.onmschina.cn"}"#.to_owned();
+    let inbox_ok = r#"{"id":"inbox-cn-1"}"#.to_owned();
+
+    let server = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mut bytes = Vec::new();
+            let mut chunk = [0u8; 2048];
+            let (method, path, body) = loop {
+                let n = stream.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break (String::new(), String::new(), String::new());
+                }
+                bytes.extend_from_slice(&chunk[..n]);
+                if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&bytes[..end]).to_string();
+                    let first = head.lines().next().unwrap_or("");
+                    let mut parts = first.split(' ');
+                    let method = parts.next().unwrap_or("").to_owned();
+                    let path = parts.next().unwrap_or("").to_owned();
+                    let len: usize = head
+                        .to_lowercase()
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length: "))
+                        .unwrap_or("0")
+                        .trim()
+                        .parse()
+                        .unwrap_or(0);
+                    if bytes.len() >= end + 4 + len {
+                        let body =
+                            String::from_utf8(bytes[end + 4..end + 4 + len].to_vec()).unwrap();
+                        break (method, path, body);
+                    }
+                }
+            };
+            if method.is_empty() {
+                continue;
+            }
+            let (status, resp_body) = match (method.as_str(), path.as_str()) {
+                ("POST", "/devicecode") => {
+                    seen.push((path, body));
+                    ("200 OK", device_ok.clone())
+                }
+                ("POST", "/token") => {
+                    let token_calls = seen.iter().filter(|(p, _)| p == "/token").count();
+                    let is_refresh = body.contains("grant_type=refresh_token");
+                    seen.push((path, body));
+                    if is_refresh {
+                        ("200 OK", refresh_ok.clone())
+                    } else if token_calls == 1 {
+                        // Pending poll for confidential client (`pub` poll is index 0).
+                        (
+                            "400 Bad Request",
+                            r#"{"error":"authorization_pending"}"#.into(),
+                        )
+                    } else {
+                        ("200 OK", token_ok.clone())
+                    }
+                }
+                ("GET", p) if p.starts_with("/v1.0/me?") => ("200 OK", me_ok.clone()),
+                ("GET", p) if p.starts_with("/v1.0/me/mailFolders/inbox") => {
+                    ("200 OK", inbox_ok.clone())
+                }
+                _ => ("404 Not Found", "{}".into()),
+            };
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                resp_body.len()
+            );
+            stream.write_all(reply.as_bytes()).await.unwrap();
+            if seen
+                .iter()
+                .any(|(_, b)| b.contains("grant_type=refresh_token"))
+            {
+                break;
+            }
+        }
+        seen
+    });
+
+    let verifier = crate::providers::microsoft::MicrosoftGraphVerifier {
+        graph_base_url: base_url,
+        cloud: crate::MicrosoftCloud::China21Vianet,
+    };
+
+    // 2. Public client device-code flow omits `client_secret` and stores None.
+    let (pub_session, _) =
+        DeviceCodeSession::begin_with_secret(pub_reg, None, &NetRoute::default())
+            .await
+            .unwrap();
+    let pub_auth = pub_session
+        .poll_complete(
+            &NetRoute::default(),
+            &verifier,
+            Some("lin@contoso.partner.onmschina.cn"),
+        )
+        .await
+        .unwrap()
+        .authorization()
+        .unwrap();
+    assert!(pub_auth.tokens.client_secret.is_none());
+
+    // 3. Confidential client device-code flow sends `client_secret` on polls, preserves it, and refreshes with it.
+    let (sec_session, _) = DeviceCodeSession::begin_with_secret(
+        sec_reg.clone(),
+        Some(SecretValue::new(secret_value.into())),
+        &NetRoute::default(),
+    )
+    .await
+    .unwrap();
+    let sec_auth = sec_session
+        .poll_complete(
+            &NetRoute::default(),
+            &verifier,
+            Some("lin@contoso.partner.onmschina.cn"),
+        )
+        .await
+        .unwrap()
+        .authorization()
+        .unwrap();
+    assert_eq!(
+        sec_auth
+            .tokens
+            .client_secret
+            .as_ref()
+            .map(SecretValue::expose_secret),
+        Some(secret_value)
+    );
+
+    let store: Arc<dyn crate::secrets::SecretStore> =
+        Arc::new(crate::secrets::test_support::MemorySecrets::default());
+    let mut expired = sec_auth.tokens;
+    expired.expires_at = 0;
+    store
+        .set("cn-dc-grant", &expired.encode_secret().unwrap())
+        .unwrap();
+    let manager = Arc::new(TokenManager::new(sec_reg, store, "cn-dc-grant".into()).unwrap());
+    let refreshed = manager.access_token(&NetRoute::default()).await.unwrap();
+    assert_eq!(refreshed.expose_secret(), "cn-access-refreshed");
+
+    let seen = server.await.unwrap();
+    // Request 0: pub /devicecode, Request 1: pub /token (no client_secret)
+    assert_eq!(seen[0].0, "/devicecode");
+    assert!(!seen[0].1.contains("client_secret="));
+    assert_eq!(seen[1].0, "/token");
+    assert!(!seen[1].1.contains("client_secret="));
+    // Request 2: sec /devicecode (no client_secret)
+    assert_eq!(seen[2].0, "/devicecode");
+    assert!(!seen[2].1.contains("client_secret="));
+    // Request 3: sec /token pending poll, Request 4: sec /token granted poll, Request 5: sec /token refresh
+    for idx in [3, 4, 5] {
+        assert_eq!(seen[idx].0, "/token", "request {idx}");
+        assert!(
+            seen[idx]
+                .1
+                .contains(&format!("client_secret={secret_value}")),
+            "request {idx} missing client_secret: {}",
+            seen[idx].1
+        );
     }
 }

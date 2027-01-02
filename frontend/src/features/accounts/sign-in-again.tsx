@@ -16,6 +16,16 @@ import { writeClipboardText } from '@/lib/clipboard'
 import { supports } from '@/lib/host/capabilities'
 import { clientFailure, type ClientFailure, type MailxClient, type OAuthDeviceCodePrompt } from '@/lib/mailx-client'
 import { isValidGoogleClientId, isValidGoogleClientSecret, MAX_GOOGLE_CLIENT_JSON_BYTES, parseGoogleOAuthClientJson } from './google-oauth-client-json'
+import {
+  CHINA_21VIANET_GRAPH_HOST,
+  CHINA_21VIANET_IMAP_HOST,
+  CHINA_21VIANET_LOGIN_HOST,
+  isConfidentialOAuthRegistration,
+  isMicrosoftChina21VianetAccount,
+  isMicrosoftChinaByoRegistration,
+  isValidChina21VianetTenantInput,
+  savedMicrosoftCustomTenant,
+} from './microsoft-cloud'
 import { isValidMicrosoftClientId, parseSingleMicrosoftTokenLine } from './microsoft-oauth-token-parser'
 import { signInNeeded } from './sign-in-state'
 
@@ -89,13 +99,19 @@ export function SignInAgain({ client, account, disabled = false, required = fals
 
   if (account.authentication.kind !== 'oauth2' || account.providerId === null) return null
   const providerId = account.providerId
+  const registrationId = account.authentication.configuration.clientRegistrationId
   const isImportedToken = account.authentication.configuration.reauthorization === 'importedToken'
   const isCustomOAuth = providerId === 'gmail'
+  const isChina21Vianet = isMicrosoftChina21VianetAccount(account)
+  const isChinaByo = isMicrosoftChinaByoRegistration(registrationId)
   const desktopSupported = isImportedToken || !isCustomOAuth || supports('customOAuthClient')
   const hasStoredClientSecret = account.authentication.imap.credentialConfigured
   const savedCustomClientId = account.authentication.configuration.customClientId ?? ''
-  const isConfidentialImportedToken = isImportedToken && account.authentication.configuration.clientRegistrationId.includes(':sec:')
-  const errorContext = { providerId }
+  const savedCustomTenant = savedMicrosoftCustomTenant(registrationId)
+  const isConfidentialRegistration = isConfidentialOAuthRegistration(registrationId)
+  const isConfidentialImportedToken = isImportedToken && isConfidentialRegistration
+  const chinaByoNeedsSecretDialog = isChinaByo && isConfidentialRegistration && !hasStoredClientSecret
+  const errorContext = { providerId, cloud: isChina21Vianet ? ('china21Vianet' as const) : ('global' as const) }
 
   function openClientDialog() {
     setClientId(savedCustomClientId)
@@ -103,8 +119,8 @@ export function SignInAgain({ client, account, disabled = false, required = fals
     setRefreshToken('')
     setShowRefreshToken(false)
     setClearSecret(false)
-    setTenant('')
-    setAdvancedOpen(isConfidentialImportedToken && !hasStoredClientSecret)
+    setTenant(savedCustomTenant)
+    setAdvancedOpen((isConfidentialImportedToken || (isChinaByo && isConfidentialRegistration)) && !hasStoredClientSecret)
     setDialogError(null)
     setJsonError(null)
     setClientDialogOpen(true)
@@ -153,6 +169,11 @@ export function SignInAgain({ client, account, disabled = false, required = fals
     }
     if (!trimmedRefresh) {
       setDialogError({ code: 'validation', field: 'refreshToken', message: '' })
+      return
+    }
+    if (isChina21Vianet && !isValidChina21VianetTenantInput(trimmedTenant)) {
+      setDialogError({ code: 'validation', field: 'tenant', message: '' })
+      setAdvancedOpen(true)
       return
     }
     const secretUpdate: OAuthClientSecretUpdate = clearSecret
@@ -228,7 +249,10 @@ export function SignInAgain({ client, account, disabled = false, required = fals
     }
   }
 
-  async function start(customClient?: { clientId: string; clientSecret: string }) {
+  async function start(
+    customClient?: { clientId: string; clientSecret: string },
+    chinaByoOverride?: { clientId: string; tenant: string; clientSecret: OAuthClientSecretUpdate },
+  ) {
     if (waiting) return
     const mine = { id: null as string | null, canceled: false }
     session.current = mine
@@ -243,6 +267,7 @@ export function SignInAgain({ client, account, disabled = false, required = fals
         accountId: account.id,
         expectedRevision: account.revision,
         ...(customClient ? { customClient } : {}),
+        ...(chinaByoOverride ?? {}),
       })
       mine.id = handle.sessionId
       if (mine.canceled) await client.cancelOAuthAccount(handle.sessionId).catch(() => undefined)
@@ -257,7 +282,7 @@ export function SignInAgain({ client, account, disabled = false, required = fals
     } catch (cause) {
       if (alive.current && !mine.canceled) {
         const failure = clientFailure(cause)
-        if (isCustomOAuth && !customClient && failure.code === 'secretMissing') {
+        if ((isCustomOAuth || isChinaByo) && !customClient && !chinaByoOverride && failure.code === 'secretMissing') {
           openClientDialog()
         } else {
           toast.error(t('accounts:signInAgainFailed'), { description: errorText(failure, errorContext) })
@@ -272,6 +297,39 @@ export function SignInAgain({ client, account, disabled = false, required = fals
         setWaiting(false)
       }
     }
+  }
+
+  function submitChinaByoClient() {
+    const trimmedId = clientId.trim()
+    const trimmedTenant = tenant.trim()
+    const trimmedSecret = clientSecret.trim()
+    setJsonError(null)
+    if (!isValidMicrosoftClientId(trimmedId)) {
+      setDialogError({ code: 'validation', field: 'clientId', message: '' })
+      return
+    }
+    if (!isValidChina21VianetTenantInput(trimmedTenant)) {
+      setDialogError({ code: 'validation', field: 'tenant', message: '' })
+      return
+    }
+    const secretUpdate: OAuthClientSecretUpdate = clearSecret
+      ? { action: 'clear' }
+      : trimmedSecret
+        ? { action: 'replace', value: trimmedSecret }
+        : { action: 'keep' }
+    if (isConfidentialRegistration && !hasStoredClientSecret && secretUpdate.action === 'keep') {
+      setDialogError({ code: 'validation', field: 'clientSecret', message: '' })
+      setAdvancedOpen(true)
+      return
+    }
+    setDialogError(null)
+    setClientSecret('')
+    setClientDialogOpen(false)
+    void start(undefined, {
+      clientId: trimmedId,
+      tenant: trimmedTenant,
+      clientSecret: secretUpdate,
+    })
   }
 
   function submitCustomClient() {
@@ -348,6 +406,14 @@ export function SignInAgain({ client, account, disabled = false, required = fals
               </DialogDescription>
             </DialogHeader>
             <div className="flex flex-col gap-4 py-1">
+              {isChina21Vianet && (
+                <div role="status" className="rounded-lg bg-foreground/[0.04] px-3 py-2 text-xs text-muted-foreground">
+                  {t('accounts:msChina21VianetEndpointBadge', {
+                    loginHost: CHINA_21VIANET_LOGIN_HOST,
+                    mailHost: isGraph ? CHINA_21VIANET_GRAPH_HOST : CHINA_21VIANET_IMAP_HOST,
+                  })}
+                </div>
+              )}
               <FieldSet disabled={updatingToken} aria-busy={updatingToken} className="gap-3.5">
                 <Field data-invalid={tokenClientIdInvalid}>
                   <FieldLabel htmlFor="reauth-ms-client-id" className="text-sm leading-snug font-medium">
@@ -474,14 +540,16 @@ export function SignInAgain({ client, account, disabled = false, required = fals
                           setTenant(event.target.value)
                           setDialogError(null)
                         }}
-                        placeholder="contoso.com"
+                        placeholder={isChina21Vianet ? 'contoso.partner.onmschina.cn' : 'contoso.com'}
                         autoComplete="off"
                         autoCapitalize="none"
                         spellCheck={false}
                         aria-invalid={tokenTenantInvalid}
                         className="h-8 text-xs"
                       />
-                      <FieldDescription>{t('accounts:msTokenTenantOptionalHint')}</FieldDescription>
+                      <FieldDescription>
+                        {t(isChina21Vianet ? 'accounts:msChina21VianetTenantHint' : 'accounts:msTokenTenantOptionalHint')}
+                      </FieldDescription>
                       {tokenTenantInvalid && (
                         <FieldError>{errorText(dialogError, errorContext)}</FieldError>
                       )}
@@ -535,13 +603,14 @@ export function SignInAgain({ client, account, disabled = false, required = fals
     )
   }
 
-  const idInvalid = dialogError?.field === 'customClient.clientId'
-  const secretInvalid = dialogError?.field === 'customClient.clientSecret'
+  const idInvalid = dialogError?.field === 'customClient.clientId' || dialogError?.field === 'clientId'
+  const secretInvalid = dialogError?.field === 'customClient.clientSecret' || dialogError?.field === 'clientSecret'
+  const chinaTenantInvalid = dialogError?.field === 'tenant'
 
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
-        {isCustomOAuth && hasStoredClientSecret && (
+        {((isCustomOAuth && hasStoredClientSecret) || (isChinaByo && !chinaByoNeedsSecretDialog)) && (
           <Button variant="outline" size="sm" disabled={disabled || !client.available} onClick={openClientDialog}>
             {t('accounts:oauthChangeClient')}
           </Button>
@@ -551,13 +620,143 @@ export function SignInAgain({ client, account, disabled = false, required = fals
           size="sm"
           disabled={disabled || !client.available}
           onClick={() => {
-            if (isCustomOAuth && !hasStoredClientSecret) openClientDialog()
+            if ((isCustomOAuth && !hasStoredClientSecret) || chinaByoNeedsSecretDialog) openClientDialog()
             else void start()
           }}
         >
           {t('accounts:signInAgain')}
         </Button>
       </div>
+      {isChinaByo && (
+        <Dialog open={clientDialogOpen} onOpenChange={(open) => {
+          if (open) setClientDialogOpen(true)
+          else closeClientDialog()
+        }}>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>{t('accounts:msChina21VianetChangeClientTitle')}</DialogTitle>
+              <DialogDescription>
+                {t('accounts:msChina21VianetChangeClientDescription', { address: account.emailAddress })}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex flex-col gap-4 py-1">
+              <div role="status" className="rounded-lg bg-foreground/[0.04] px-3 py-2 text-xs text-muted-foreground">
+                {t('accounts:msChina21VianetEndpointBadge', {
+                  loginHost: CHINA_21VIANET_LOGIN_HOST,
+                  mailHost: CHINA_21VIANET_GRAPH_HOST,
+                })}
+              </div>
+              <FieldSet className="gap-3.5">
+                <Field data-invalid={idInvalid}>
+                  <FieldLabel htmlFor="reauth-cn-client-id" className="text-sm leading-snug font-medium">
+                    {t('accounts:msChina21VianetClientIdLabel')}
+                  </FieldLabel>
+                  <Input
+                    id="reauth-cn-client-id"
+                    value={clientId}
+                    onChange={(event) => {
+                      setClientId(event.target.value)
+                      setDialogError(null)
+                    }}
+                    placeholder="00000000-0000-0000-0000-000000000000"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    data-gramm="false"
+                    aria-invalid={idInvalid}
+                    aria-describedby={idInvalid ? 'reauth-cn-client-id-error' : undefined}
+                    className="h-8 font-mono text-xs"
+                  />
+                  {idInvalid && <FieldError id="reauth-cn-client-id-error">{errorText(dialogError, errorContext)}</FieldError>}
+                </Field>
+                <Field data-invalid={chinaTenantInvalid}>
+                  <FieldLabel htmlFor="reauth-cn-tenant" className="text-sm leading-snug font-medium">
+                    {t('accounts:msChina21VianetTenantLabel')}
+                  </FieldLabel>
+                  <Input
+                    id="reauth-cn-tenant"
+                    value={tenant}
+                    onChange={(event) => {
+                      setTenant(event.target.value)
+                      setDialogError(null)
+                    }}
+                    placeholder="contoso.partner.onmschina.cn"
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    aria-invalid={chinaTenantInvalid}
+                    aria-describedby={chinaTenantInvalid ? 'reauth-cn-tenant-error' : undefined}
+                    className="h-8 text-xs"
+                  />
+                  <FieldDescription>{t('accounts:msChina21VianetTenantHint')}</FieldDescription>
+                  {chinaTenantInvalid && <FieldError id="reauth-cn-tenant-error">{errorText(dialogError, errorContext)}</FieldError>}
+                </Field>
+                <details
+                  open={advancedOpen}
+                  onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+                  className="group/ms-cn-reauth-adv rounded-lg bg-foreground/[0.025] px-3 py-2.5 text-xs"
+                >
+                  <summary className="flex cursor-pointer list-none items-center gap-2 font-medium text-foreground outline-none [&::-webkit-details-marker]:hidden">
+                    <span>{t('accounts:advancedSettings')}</span>
+                    <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} aria-hidden
+                      className="ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform group-open/ms-cn-reauth-adv:rotate-90" />
+                  </summary>
+                  <div className="mt-3 flex flex-col gap-3">
+                    {isConfidentialRegistration && (
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-xs text-muted-foreground">{t('accounts:msTokenClearClientSecret')}</span>
+                        <Switch checked={clearSecret} onCheckedChange={(checked) => {
+                          setClearSecret(checked)
+                          if (checked) setClientSecret('')
+                        }} />
+                      </div>
+                    )}
+                    {!clearSecret && (
+                      <Field data-invalid={secretInvalid}>
+                        <FieldLabel htmlFor="reauth-cn-client-secret" className="text-xs font-medium">
+                          {t('accounts:msTokenClientSecretOptionalLabel')}
+                        </FieldLabel>
+                        <Input
+                          id="reauth-cn-client-secret"
+                          type="password"
+                          value={clientSecret}
+                          onChange={(event) => {
+                            setClientSecret(event.target.value)
+                            setDialogError(null)
+                          }}
+                          placeholder={isConfidentialRegistration && hasStoredClientSecret
+                            ? t('accounts:msTokenKeepStoredSecretPlaceholder')
+                            : t('accounts:msTokenClientSecretOptionalPlaceholder')}
+                          autoComplete="new-password"
+                          autoCorrect="off"
+                          autoCapitalize="none"
+                          spellCheck={false}
+                          data-gramm="false"
+                          aria-invalid={secretInvalid}
+                          className="h-8 text-xs"
+                        />
+                        {secretInvalid && <FieldError>{errorText(dialogError, errorContext)}</FieldError>}
+                      </Field>
+                    )}
+                  </div>
+                </details>
+              </FieldSet>
+              {dialogError && !idInvalid && !secretInvalid && !chinaTenantInvalid && (
+                <ErrorNotice message={errorText(dialogError, errorContext)} />
+              )}
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={closeClientDialog}>
+                {t('accounts:cancelSignIn')}
+              </Button>
+              <Button type="button" onClick={submitChinaByoClient}>
+                {t('accounts:oauthChangeClientSubmit')}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
       {isCustomOAuth && (
         <Dialog open={clientDialogOpen} onOpenChange={(open) => {
           if (open) setClientDialogOpen(true)

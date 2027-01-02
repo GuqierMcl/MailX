@@ -6,12 +6,14 @@
 //! `crate::accounts`, and `crate::app` remain brand-neutral.
 
 use super::{
-    CONSUMER_TENANT, GRAPH_BASE_URL, GraphFolderIdResponse, GraphMeResponse, IMAP_HOST,
-    clean_mailbox_candidate, graph_endpoint_url, graph_get_with_retry, is_guid,
+    CHINA_GRAPH_BASE_URL, CHINA_IMAP_HOST, CHINA_LOGIN_BASE_URL, CHINA_SMTP_HOST, CONSUMER_TENANT,
+    GRAPH_BASE_URL, GraphFolderIdResponse, GraphMeResponse, IMAP_HOST, clean_mailbox_candidate,
+    expected_issuer_for_cloud, graph_endpoint_url, graph_get_with_retry, is_guid,
+    validate_china_authority,
 };
 use crate::{
     AppError, ErrorCode, OAuthTokenProtocolPreference, ResolvedOAuthMailProtocol,
-    accounts::types::{OAuthReauthorizationMode, TlsMode},
+    accounts::types::{MicrosoftCloud, OAuthReauthorizationMode, TlsMode},
     auth::{
         GrantBinding, MailEndpointPolicy, MailLoginPolicy, MailProtocolPolicy, OAuthError,
         ProviderRegistration, TokenSet, VerifiedAuthorization, address_shaped,
@@ -32,6 +34,7 @@ const WORK_PROVIDER_ID: &str = "microsoft-work";
 const PERSONAL_SMTP_HOST: &str = "smtp-mail.outlook.com";
 const WORK_SMTP_HOST: &str = "smtp.office365.com";
 const TOKEN_REG_PREFIX: &str = "ms-token-v1";
+const CHINA_TOKEN_REG_PREFIX: &str = "ms-token-cn-v1";
 const VERIFY_OVERALL_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_TOKEN_PROBE_REQUESTS: usize = 6;
 
@@ -42,6 +45,14 @@ const GRAPH_MAIL_READ_WRITE: &str = "https://graph.microsoft.com/Mail.ReadWrite"
 const GRAPH_MAIL_SEND: &str = "https://graph.microsoft.com/Mail.Send";
 const OUTLOOK_IMAP_SCOPE: &str = "https://outlook.office.com/IMAP.AccessAsUser.All";
 const OUTLOOK_SMTP_SCOPE: &str = "https://outlook.office.com/SMTP.Send";
+
+const CHINA_GRAPH_DEFAULT_SCOPE: &str = "https://microsoftgraph.chinacloudapi.cn/.default";
+const CHINA_OUTLOOK_DEFAULT_SCOPE: &str = "https://partner.outlook.cn/.default";
+const CHINA_GRAPH_MAIL_READ: &str = "https://microsoftgraph.chinacloudapi.cn/Mail.Read";
+const CHINA_GRAPH_MAIL_READ_WRITE: &str = "https://microsoftgraph.chinacloudapi.cn/Mail.ReadWrite";
+const CHINA_GRAPH_MAIL_SEND: &str = "https://microsoftgraph.chinacloudapi.cn/Mail.Send";
+const CHINA_OUTLOOK_IMAP_SCOPE: &str = "https://partner.outlook.cn/IMAP.AccessAsUser.All";
+const CHINA_OUTLOOK_SMTP_SCOPE: &str = "https://partner.outlook.cn/SMTP.Send";
 
 /// Finite set of explicitly requestable mail capability profiles for Microsoft
 /// token-imported accounts. Every profile contains only standard scopes that
@@ -112,26 +123,44 @@ impl MicrosoftTokenScopeProfile {
         }
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Global convenience wrapper used by tests")
+    )]
     pub(crate) fn scopes(self) -> Vec<String> {
+        self.scopes_for_cloud(MicrosoftCloud::Global)
+    }
+
+    pub(crate) fn scopes_for_cloud(self, cloud: MicrosoftCloud) -> Vec<String> {
+        let (mail_rw, mail_r, mail_send, imap_scope, smtp_scope) = match cloud {
+            MicrosoftCloud::Global => (
+                GRAPH_MAIL_READ_WRITE,
+                GRAPH_MAIL_READ,
+                GRAPH_MAIL_SEND,
+                OUTLOOK_IMAP_SCOPE,
+                OUTLOOK_SMTP_SCOPE,
+            ),
+            MicrosoftCloud::China21Vianet => (
+                CHINA_GRAPH_MAIL_READ_WRITE,
+                CHINA_GRAPH_MAIL_READ,
+                CHINA_GRAPH_MAIL_SEND,
+                CHINA_OUTLOOK_IMAP_SCOPE,
+                CHINA_OUTLOOK_SMTP_SCOPE,
+            ),
+        };
         match self {
-            Self::GraphReadWriteSend => vec![
-                "offline_access".into(),
-                GRAPH_MAIL_READ_WRITE.into(),
-                GRAPH_MAIL_SEND.into(),
-            ],
-            Self::GraphReadSend => vec![
-                "offline_access".into(),
-                GRAPH_MAIL_READ.into(),
-                GRAPH_MAIL_SEND.into(),
-            ],
-            Self::GraphReadWrite => vec!["offline_access".into(), GRAPH_MAIL_READ_WRITE.into()],
-            Self::GraphReadOnly => vec!["offline_access".into(), GRAPH_MAIL_READ.into()],
+            Self::GraphReadWriteSend => {
+                vec!["offline_access".into(), mail_rw.into(), mail_send.into()]
+            }
+            Self::GraphReadSend => vec!["offline_access".into(), mail_r.into(), mail_send.into()],
+            Self::GraphReadWrite => vec!["offline_access".into(), mail_rw.into()],
+            Self::GraphReadOnly => vec!["offline_access".into(), mail_r.into()],
             Self::ImapSmtp => vec![
                 "offline_access".into(),
-                OUTLOOK_IMAP_SCOPE.into(),
-                OUTLOOK_SMTP_SCOPE.into(),
+                imap_scope.into(),
+                smtp_scope.into(),
             ],
-            Self::ImapOnly => vec!["offline_access".into(), OUTLOOK_IMAP_SCOPE.into()],
+            Self::ImapOnly => vec!["offline_access".into(), imap_scope.into()],
         }
     }
 }
@@ -233,7 +262,30 @@ fn is_valid_tenant_domain(domain: &str) -> bool {
     })
 }
 
-fn registration_hash16(
+const fn token_reg_prefix(cloud: MicrosoftCloud) -> &'static str {
+    match cloud {
+        MicrosoftCloud::Global => TOKEN_REG_PREFIX,
+        MicrosoftCloud::China21Vianet => CHINA_TOKEN_REG_PREFIX,
+    }
+}
+
+pub(crate) fn validate_authority_for_cloud(
+    raw: &str,
+    cloud: MicrosoftCloud,
+) -> Result<String, OAuthError> {
+    match cloud {
+        MicrosoftCloud::Global => validate_authority(raw),
+        MicrosoftCloud::China21Vianet => {
+            if raw.trim().is_empty() {
+                return Err(OAuthError::InvalidRegistration);
+            }
+            validate_china_authority(Some(raw))
+        }
+    }
+}
+
+fn registration_hash16_for_cloud(
+    cloud: MicrosoftCloud,
     provider_id: &str,
     profile: MicrosoftTokenScopeProfile,
     requires_client_secret: bool,
@@ -243,9 +295,10 @@ fn registration_hash16(
     // Note: this hash binds `client_id` and policy parameters into a deterministic
     // registration ID to catch accidental drift/corruption. It is NOT a tamper
     // boundary against someone with direct SQLite write access.
+    let prefix = token_reg_prefix(cloud);
     let secret_slug = if requires_client_secret { "sec" } else { "pub" };
     let material = format!(
-        "{TOKEN_REG_PREFIX}|{provider_id}|{}|{secret_slug}|{authority}|{client_id}",
+        "{prefix}|{provider_id}|{}|{secret_slug}|{authority}|{client_id}",
         profile.slug()
     );
     let digest = Sha256::digest(material.as_bytes());
@@ -257,32 +310,39 @@ fn registration_hash16(
     hex
 }
 
-pub(crate) fn token_registration_id(
+pub(crate) fn token_registration_id_for_cloud(
+    cloud: MicrosoftCloud,
     provider_id: &str,
     profile: MicrosoftTokenScopeProfile,
     requires_client_secret: bool,
     authority: &str,
     client_id: &str,
 ) -> Result<String, OAuthError> {
+    if cloud == MicrosoftCloud::China21Vianet && provider_id != WORK_PROVIDER_ID {
+        return Err(OAuthError::UnsupportedProvider);
+    }
     let p_slug = provider_slug(provider_id).ok_or(OAuthError::UnsupportedProvider)?;
-    let authority = validate_authority(authority)?;
+    let authority = validate_authority_for_cloud(authority, cloud)?;
     let client_id = validate_client_id(client_id)?;
     let secret_slug = if requires_client_secret { "sec" } else { "pub" };
-    let hash = registration_hash16(
+    let hash = registration_hash16_for_cloud(
+        cloud,
         provider_id,
         profile,
         requires_client_secret,
         &authority,
         &client_id,
     );
+    let prefix = token_reg_prefix(cloud);
     Ok(format!(
-        "{TOKEN_REG_PREFIX}:{p_slug}:{}:{secret_slug}:{authority}:{hash}",
+        "{prefix}:{p_slug}:{}:{secret_slug}:{authority}:{hash}",
         profile.slug()
     ))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedTokenRegistrationId {
+    pub(crate) cloud: MicrosoftCloud,
     pub(crate) provider_id: &'static str,
     pub(crate) profile: MicrosoftTokenScopeProfile,
     pub(crate) requires_client_secret: bool,
@@ -301,12 +361,19 @@ pub(crate) fn parse_token_registration_id(
     let secret_slug = parts.next()?;
     let authority = parts.next()?;
     let hash16 = parts.next()?;
-    if parts.next().is_some() || prefix != TOKEN_REG_PREFIX {
+    if parts.next().is_some() {
         return None;
     }
-    let canonical_provider = match p_slug {
-        "personal" if provider_id == PERSONAL_PROVIDER_ID => PERSONAL_PROVIDER_ID,
-        "work" if provider_id == WORK_PROVIDER_ID => WORK_PROVIDER_ID,
+    let cloud = match prefix {
+        TOKEN_REG_PREFIX => MicrosoftCloud::Global,
+        CHINA_TOKEN_REG_PREFIX => MicrosoftCloud::China21Vianet,
+        _ => return None,
+    };
+    let canonical_provider = match (cloud, p_slug) {
+        (MicrosoftCloud::Global, "personal") if provider_id == PERSONAL_PROVIDER_ID => {
+            PERSONAL_PROVIDER_ID
+        }
+        (_, "work") if provider_id == WORK_PROVIDER_ID => WORK_PROVIDER_ID,
         _ => return None,
     };
     let profile = MicrosoftTokenScopeProfile::from_slug(profile_slug)?;
@@ -315,7 +382,7 @@ pub(crate) fn parse_token_registration_id(
         "sec" => true,
         _ => return None,
     };
-    let authority = validate_authority(authority).ok()?;
+    let authority = validate_authority_for_cloud(authority, cloud).ok()?;
     if hash16.len() != 16
         || !hash16
             .bytes()
@@ -324,6 +391,7 @@ pub(crate) fn parse_token_registration_id(
         return None;
     }
     Some(ParsedTokenRegistrationId {
+        cloud,
         provider_id: canonical_provider,
         profile,
         requires_client_secret,
@@ -354,7 +422,29 @@ pub(crate) fn grant_capabilities_for_token(
     })
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Global convenience wrapper used by tests")
+)]
 pub(crate) fn custom_token_registration(
+    provider_id: &str,
+    profile: MicrosoftTokenScopeProfile,
+    requires_client_secret: bool,
+    authority: &str,
+    client_id: &str,
+) -> Result<ProviderRegistration, OAuthError> {
+    custom_token_registration_for_cloud(
+        MicrosoftCloud::Global,
+        provider_id,
+        profile,
+        requires_client_secret,
+        authority,
+        client_id,
+    )
+}
+
+pub(crate) fn custom_token_registration_for_cloud(
+    cloud: MicrosoftCloud,
     provider_id: &str,
     profile: MicrosoftTokenScopeProfile,
     requires_client_secret: bool,
@@ -367,7 +457,7 @@ pub(crate) fn custom_token_registration(
         requires_client_secret,
         authority,
         client_id,
-        &TokenImportEndpoints::production(),
+        &TokenImportEndpoints::for_cloud(cloud),
     )
 }
 
@@ -382,9 +472,13 @@ fn custom_token_registration_with_endpoints(
     if !is_microsoft_provider_id(provider_id) {
         return Err(OAuthError::UnsupportedProvider);
     }
-    let authority = validate_authority(authority)?;
+    if endpoints.cloud == MicrosoftCloud::China21Vianet && provider_id != WORK_PROVIDER_ID {
+        return Err(OAuthError::UnsupportedProvider);
+    }
+    let authority = validate_authority_for_cloud(authority, endpoints.cloud)?;
     let client_id = validate_client_id(client_id)?;
-    let registration_id = token_registration_id(
+    let registration_id = token_registration_id_for_cloud(
+        endpoints.cloud,
         provider_id,
         profile,
         requires_client_secret,
@@ -393,11 +487,7 @@ fn custom_token_registration_with_endpoints(
     )?;
     let auth_url = endpoints.authorize_url(&authority)?;
     let token_url = endpoints.token_url(&authority)?;
-    let smtp_host = if provider_id == PERSONAL_PROVIDER_ID {
-        PERSONAL_SMTP_HOST
-    } else {
-        WORK_SMTP_HOST
-    };
+    let smtp_host = endpoints.smtp_host(provider_id);
     let mail_policy = match profile.protocol() {
         ResolvedOAuthMailProtocol::Graph => MailEndpointPolicy::Graph {
             graph_base_url: endpoints.graph_base_url.clone(),
@@ -425,7 +515,7 @@ fn custom_token_registration_with_endpoints(
         authorization_endpoint: auth_url,
         token_endpoint: token_url,
         device_authorization_endpoint: None,
-        scopes: profile.scopes(),
+        scopes: profile.scopes_for_cloud(endpoints.cloud),
         resource: None,
         allowed_targets: vec![],
         redirect_path: String::new(),
@@ -447,7 +537,8 @@ pub(crate) fn reconstruct_token_registration(
     let parsed = parse_token_registration_id(provider_id, registration_id)
         .ok_or(OAuthError::InvalidRegistration)?;
     let normalized_client_id = validate_client_id(client_id)?;
-    let expected = registration_hash16(
+    let expected = registration_hash16_for_cloud(
+        parsed.cloud,
         parsed.provider_id,
         parsed.profile,
         parsed.requires_client_secret,
@@ -457,19 +548,24 @@ pub(crate) fn reconstruct_token_registration(
     if parsed.hash16 != expected {
         return Err(OAuthError::InvalidRegistration);
     }
-    custom_token_registration(
+    let reg = custom_token_registration_for_cloud(
+        parsed.cloud,
         parsed.provider_id,
         parsed.profile,
         parsed.requires_client_secret,
         &parsed.authority,
         &normalized_client_id,
-    )
+    )?;
+    (reg.registration_id == registration_id)
+        .then_some(reg)
+        .ok_or(OAuthError::InvalidRegistration)
 }
 
 /// Endpoint overrides used only in `#[cfg(test)]` loopback tests; production
-/// always uses the static official Microsoft hosts.
+/// always uses the static official Microsoft Global or 21Vianet China hosts.
 #[derive(Clone)]
 pub(crate) struct TokenImportEndpoints {
+    pub(crate) cloud: MicrosoftCloud,
     pub(crate) login_base_url: String,
     pub(crate) graph_base_url: Url,
     pub(crate) imap_host: String,
@@ -478,13 +574,39 @@ pub(crate) struct TokenImportEndpoints {
 }
 
 impl TokenImportEndpoints {
-    pub(crate) fn production() -> Self {
-        Self {
-            login_base_url: "https://login.microsoftonline.com".into(),
-            graph_base_url: Url::parse(GRAPH_BASE_URL).expect("static Microsoft Graph base URL"),
-            imap_host: IMAP_HOST.into(),
-            imap_port: 993,
-            imap_tls: TlsMode::Implicit,
+    pub(crate) fn for_cloud(cloud: MicrosoftCloud) -> Self {
+        match cloud {
+            MicrosoftCloud::Global => Self {
+                cloud,
+                login_base_url: "https://login.microsoftonline.com".into(),
+                graph_base_url: Url::parse(GRAPH_BASE_URL)
+                    .expect("static Microsoft Graph base URL"),
+                imap_host: IMAP_HOST.into(),
+                imap_port: 993,
+                imap_tls: TlsMode::Implicit,
+            },
+            MicrosoftCloud::China21Vianet => Self {
+                cloud,
+                login_base_url: CHINA_LOGIN_BASE_URL.into(),
+                graph_base_url: Url::parse(CHINA_GRAPH_BASE_URL)
+                    .expect("static China Microsoft Graph base URL"),
+                imap_host: CHINA_IMAP_HOST.into(),
+                imap_port: 993,
+                imap_tls: TlsMode::Implicit,
+            },
+        }
+    }
+
+    fn smtp_host(&self, provider_id: &str) -> &'static str {
+        match self.cloud {
+            MicrosoftCloud::China21Vianet => CHINA_SMTP_HOST,
+            MicrosoftCloud::Global => {
+                if provider_id == PERSONAL_PROVIDER_ID {
+                    PERSONAL_SMTP_HOST
+                } else {
+                    WORK_SMTP_HOST
+                }
+            }
         }
     }
 
@@ -502,6 +624,7 @@ impl TokenImportEndpoints {
 }
 
 pub(crate) struct VerifyMicrosoftTokenParams<'a> {
+    pub(crate) cloud: MicrosoftCloud,
     pub(crate) provider_id: &'a str,
     pub(crate) email_address: &'a str,
     pub(crate) client_id: &'a str,
@@ -650,13 +773,20 @@ fn oauth_to_app_error(error: OAuthError) -> AppError {
 /// Classifies raw echoed scopes into a standard explicitly-requestable Graph profile.
 /// Rejects `Mail.ReadBasic` (cannot fetch `/$value` MIME) and `.Shared`-only scopes
 /// so subsequent explicit-scope refreshes never fail and wipe the refresh token.
-pub(crate) fn classify_graph_scopes(raw_scopes: &[String]) -> Option<MicrosoftTokenScopeProfile> {
+pub(crate) fn classify_graph_scopes_for_cloud(
+    raw_scopes: &[String],
+    cloud: MicrosoftCloud,
+) -> Option<MicrosoftTokenScopeProfile> {
+    let expected_prefix = match cloud {
+        MicrosoftCloud::Global => "https://graph.microsoft.com/",
+        MicrosoftCloud::China21Vianet => "https://microsoftgraph.chinacloudapi.cn/",
+    };
     let mut has_read_write = false;
     let mut has_read = false;
     let mut has_send = false;
     for raw in raw_scopes {
         let lower = raw.trim().to_ascii_lowercase();
-        let name = if let Some(rest) = lower.strip_prefix("https://graph.microsoft.com/") {
+        let name = if let Some(rest) = lower.strip_prefix(expected_prefix) {
             rest
         } else if !lower.contains("://") {
             lower.as_str()
@@ -680,19 +810,35 @@ pub(crate) fn classify_graph_scopes(raw_scopes: &[String]) -> Option<MicrosoftTo
 }
 
 /// Classifies raw echoed scopes into an Exchange Online IMAP/SMTP profile.
-pub(crate) fn classify_imap_scopes(raw_scopes: &[String]) -> Option<MicrosoftTokenScopeProfile> {
+pub(crate) fn classify_imap_scopes_for_cloud(
+    raw_scopes: &[String],
+    cloud: MicrosoftCloud,
+) -> Option<MicrosoftTokenScopeProfile> {
     let mut has_imap = false;
     let mut has_smtp = false;
     for raw in raw_scopes {
         let lower = raw.trim().to_ascii_lowercase();
-        let name = if let Some(rest) = lower.strip_prefix("https://outlook.office.com/") {
-            rest
-        } else if let Some(rest) = lower.strip_prefix("https://outlook.office365.com/") {
-            rest
-        } else if !lower.contains("://") {
-            lower.as_str()
-        } else {
-            continue;
+        let name = match cloud {
+            MicrosoftCloud::Global => {
+                if let Some(rest) = lower.strip_prefix("https://outlook.office.com/") {
+                    rest
+                } else if let Some(rest) = lower.strip_prefix("https://outlook.office365.com/") {
+                    rest
+                } else if !lower.contains("://") {
+                    lower.as_str()
+                } else {
+                    continue;
+                }
+            }
+            MicrosoftCloud::China21Vianet => {
+                if let Some(rest) = lower.strip_prefix("https://partner.outlook.cn/") {
+                    rest
+                } else if !lower.contains("://") {
+                    lower.as_str()
+                } else {
+                    continue;
+                }
+            }
         };
         match name {
             "imap.accessasuser.all" => has_imap = true,
@@ -822,11 +968,17 @@ async fn probe_graph_on_authority(
     let Ok(token_url) = ctx.endpoints.token_url(authority) else {
         return ProbeStepOutcome::Fatal(AppError::new(ErrorCode::Unsupported));
     };
+    let default_scope = match ctx.endpoints.cloud {
+        MicrosoftCloud::Global => GRAPH_DEFAULT_SCOPE,
+        MicrosoftCloud::China21Vianet => CHINA_GRAPH_DEFAULT_SCOPE,
+    };
     let mut saw_no_mail_scope = false;
-    for scope in [Some(GRAPH_DEFAULT_SCOPE), None] {
+    for scope in [Some(default_scope), None] {
         match run_single_probe(ctx, &token_url, latest_refresh, scope, budget).await {
             Ok(resp) => {
-                if let Some(profile) = classify_graph_scopes(&resp.raw_scopes) {
+                if let Some(profile) =
+                    classify_graph_scopes_for_cloud(&resp.raw_scopes, ctx.endpoints.cloud)
+                {
                     return ProbeStepOutcome::Matched(ProbeCandidate {
                         authority: authority.to_owned(),
                         profile,
@@ -863,17 +1015,31 @@ async fn probe_imap_on_authority(
     let Ok(token_url) = ctx.endpoints.token_url(authority) else {
         return ProbeStepOutcome::Fatal(AppError::new(ErrorCode::Unsupported));
     };
-    let imap_smtp_scope = format!("offline_access {OUTLOOK_IMAP_SCOPE} {OUTLOOK_SMTP_SCOPE}");
-    let imap_only_scope = format!("offline_access {OUTLOOK_IMAP_SCOPE}");
+    let (default_scope, imap_scope, smtp_scope) = match ctx.endpoints.cloud {
+        MicrosoftCloud::Global => (
+            OUTLOOK_DEFAULT_SCOPE,
+            OUTLOOK_IMAP_SCOPE,
+            OUTLOOK_SMTP_SCOPE,
+        ),
+        MicrosoftCloud::China21Vianet => (
+            CHINA_OUTLOOK_DEFAULT_SCOPE,
+            CHINA_OUTLOOK_IMAP_SCOPE,
+            CHINA_OUTLOOK_SMTP_SCOPE,
+        ),
+    };
+    let imap_smtp_scope = format!("offline_access {imap_scope} {smtp_scope}");
+    let imap_only_scope = format!("offline_access {imap_scope}");
     let scopes: [Option<&str>; 3] = [
-        Some(OUTLOOK_DEFAULT_SCOPE),
+        Some(default_scope),
         Some(&imap_smtp_scope),
         Some(&imap_only_scope),
     ];
     for scope in scopes {
         match run_single_probe(ctx, &token_url, latest_refresh, scope, budget).await {
             Ok(resp) => {
-                if let Some(profile) = classify_imap_scopes(&resp.raw_scopes) {
+                if let Some(profile) =
+                    classify_imap_scopes_for_cloud(&resp.raw_scopes, ctx.endpoints.cloud)
+                {
                     return ProbeStepOutcome::Matched(ProbeCandidate {
                         authority: authority.to_owned(),
                         profile,
@@ -898,6 +1064,7 @@ struct ParsedIdInfo {
 fn validate_optional_id_token(
     id_token: Option<&SecretValue>,
     client_id: &str,
+    cloud: MicrosoftCloud,
 ) -> Result<Option<ParsedIdInfo>, OAuthError> {
     let Some(token) = id_token else {
         return Ok(None);
@@ -907,8 +1074,11 @@ fn validate_optional_id_token(
     let object = claims.string("oid").ok_or(OAuthError::InvalidResponse)?;
     if !is_guid(tenant)
         || !is_guid(object)
-        || claims.issuer != format!("https://login.microsoftonline.com/{tenant}/v2.0")
+        || claims.issuer != expected_issuer_for_cloud(cloud, tenant)
     {
+        return Err(OAuthError::InvalidResponse);
+    }
+    if cloud == MicrosoftCloud::China21Vianet && tenant.eq_ignore_ascii_case(CONSUMER_TENANT) {
         return Err(OAuthError::InvalidResponse);
     }
     let hint = clean_mailbox_candidate(claims.string("email"))
@@ -1036,7 +1206,8 @@ fn email_domain_authority(mailbox: &str) -> Option<String> {
 pub(crate) async fn verify_imported_token(
     params: VerifyMicrosoftTokenParams<'_>,
 ) -> Result<VerifiedImportedToken, AppError> {
-    verify_imported_token_with_endpoints(params, &TokenImportEndpoints::production()).await
+    let endpoints = TokenImportEndpoints::for_cloud(params.cloud);
+    verify_imported_token_with_endpoints(params, &endpoints).await
 }
 
 pub(crate) async fn verify_imported_token_with_endpoints(
@@ -1045,6 +1216,12 @@ pub(crate) async fn verify_imported_token_with_endpoints(
 ) -> Result<VerifiedImportedToken, AppError> {
     if !is_microsoft_provider_id(params.provider_id) {
         return Err(AppError::new(ErrorCode::Unsupported));
+    }
+    if params.cloud != endpoints.cloud {
+        return Err(AppError::new(ErrorCode::Internal));
+    }
+    if params.cloud == MicrosoftCloud::China21Vianet && params.provider_id != WORK_PROVIDER_ID {
+        return Err(AppError::validation("cloud"));
     }
     let mailbox =
         address_shaped(params.email_address).ok_or_else(|| AppError::validation("emailAddress"))?;
@@ -1055,7 +1232,10 @@ pub(crate) async fn verify_imported_token_with_endpoints(
     let client_secret = validate_optional_client_secret(params.client_secret)
         .map_err(|_| AppError::validation("clientSecret"))?;
     let pinned_authority = match params.tenant.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => Some(validate_authority(raw).map_err(|_| AppError::validation("tenant"))?),
+        Some(raw) => Some(
+            validate_authority_for_cloud(raw, params.cloud)
+                .map_err(|_| AppError::validation("tenant"))?,
+        ),
         None => None,
     };
 
@@ -1090,9 +1270,11 @@ async fn verify_imported_token_inner(
     } else {
         params
             .preferred_authority
-            .and_then(|raw| validate_authority(raw).ok())
+            .and_then(|raw| validate_authority_for_cloud(raw, params.cloud).ok())
     };
-    let default_authority = if params.provider_id == PERSONAL_PROVIDER_ID {
+    let default_authority = if params.cloud == MicrosoftCloud::China21Vianet {
+        "organizations".to_owned()
+    } else if params.provider_id == PERSONAL_PROVIDER_ID {
         "consumers".to_owned()
     } else {
         "organizations".to_owned()
@@ -1131,6 +1313,17 @@ async fn verify_imported_token_inner(
 
         let mut push_fallback = |prefer_consumers: bool, prefer_email_domain: bool| {
             if tenant_pinned {
+                return;
+            }
+            if params.cloud == MicrosoftCloud::China21Vianet {
+                // 21Vianet hosts organizational tenants only: never probe `/consumers` or `/common`.
+                if prefer_email_domain
+                    && let Some(domain) = &email_domain
+                    && !tried_authorities.contains(domain)
+                    && !authorities_to_try.contains(domain)
+                {
+                    authorities_to_try.push(domain.clone());
+                }
                 return;
             }
             let mut next = Vec::new();
@@ -1288,12 +1481,16 @@ async fn verify_imported_token_inner(
         last_error.unwrap_or_else(|| AppError::new(ErrorCode::OAuthMailboxRefused))
     })?;
 
-    let probe_id_info = validate_optional_id_token(candidate.id_token.as_ref(), client_id)
-        .map_err(oauth_to_app_error)?;
+    let probe_id_info =
+        validate_optional_id_token(candidate.id_token.as_ref(), client_id, params.cloud)
+            .map_err(oauth_to_app_error)?;
 
     // Determine effective provider_id (auto-adapting personal vs work on new
-    // account imports while keeping existing provider_id locked on reauth).
-    let effective_provider_id = if params.allow_provider_adaptation {
+    // global account imports while keeping existing provider_id locked on reauth
+    // and locking China 21Vianet to `microsoft-work`).
+    let effective_provider_id = if params.cloud == MicrosoftCloud::China21Vianet {
+        WORK_PROVIDER_ID
+    } else if params.allow_provider_adaptation {
         if let Some(ref info) = probe_id_info {
             if info.tid.eq_ignore_ascii_case(CONSUMER_TENANT) {
                 PERSONAL_PROVIDER_ID
@@ -1336,7 +1533,7 @@ async fn verify_imported_token_inner(
     .map_err(oauth_to_app_error)?;
 
     let final_id_info = match final_id_token.as_ref() {
-        Some(token) => validate_optional_id_token(Some(token), client_id)
+        Some(token) => validate_optional_id_token(Some(token), client_id, params.cloud)
             .map_err(oauth_to_app_error)?
             .or(probe_id_info),
         None => probe_id_info,
@@ -1368,12 +1565,9 @@ async fn verify_imported_token_inner(
         }
     };
 
-    let issuer = final_id_info.map(|info| info.issuer).unwrap_or_else(|| {
-        format!(
-            "https://login.microsoftonline.com/{}/v2.0",
-            candidate.authority
-        )
-    });
+    let issuer = final_id_info
+        .map(|info| info.issuer)
+        .unwrap_or_else(|| expected_issuer_for_cloud(params.cloud, &candidate.authority));
 
     let authorization = VerifiedAuthorization {
         binding: GrantBinding {
@@ -1636,7 +1830,16 @@ mod tests {
     }
 
     fn mock_endpoints(http_port: u16, imap_port: u16) -> TokenImportEndpoints {
+        mock_endpoints_for_cloud(MicrosoftCloud::Global, http_port, imap_port)
+    }
+
+    fn mock_endpoints_for_cloud(
+        cloud: MicrosoftCloud,
+        http_port: u16,
+        imap_port: u16,
+    ) -> TokenImportEndpoints {
         TokenImportEndpoints {
+            cloud,
             login_base_url: format!("http://127.0.0.1:{http_port}"),
             graph_base_url: Url::parse(&format!("http://127.0.0.1:{http_port}/v1.0")).unwrap(),
             imap_host: "127.0.0.1".into(),
@@ -1733,6 +1936,7 @@ mod tests {
         // 1. Single-tenant org fallback on AADSTS50194 -> /contoso.com, full g-rws, rotated refresh persisted.
         let full = verify_imported_token_with_endpoints(
             VerifyMicrosoftTokenParams {
+                cloud: MicrosoftCloud::Global,
                 provider_id: WORK_PROVIDER_ID,
                 email_address: "alice@contoso.com",
                 client_id: CLIENT_A,
@@ -1770,6 +1974,7 @@ mod tests {
         // 2. Bare Mail.Read-only token where /me returns 403 and no id_token -> g-r succeeds with can_write=false, can_send=false.
         let readonly = verify_imported_token_with_endpoints(
             VerifyMicrosoftTokenParams {
+                cloud: MicrosoftCloud::Global,
                 provider_id: PERSONAL_PROVIDER_ID,
                 email_address: "bob@outlook.com",
                 client_id: CLIENT_A,
@@ -1806,6 +2011,7 @@ mod tests {
         // 3. /me mismatch with claimed email -> OAuthMailboxRefused.
         let mismatch = verify_imported_token_with_endpoints(
             VerifyMicrosoftTokenParams {
+                cloud: MicrosoftCloud::Global,
                 provider_id: WORK_PROVIDER_ID,
                 email_address: "wrong@contoso.com",
                 client_id: CLIENT_A,
@@ -1827,6 +2033,7 @@ mod tests {
         // 4. Even when /me returns 403 (at-ro-final), /users/{email}/mailFolders/inbox returning a DIFFERENT inbox ID rejects!
         let users_mismatch = verify_imported_token_with_endpoints(
             VerifyMicrosoftTokenParams {
+                cloud: MicrosoftCloud::Global,
                 provider_id: WORK_PROVIDER_ID,
                 email_address: "wrong@contoso.com",
                 client_id: CLIENT_A,
@@ -2007,6 +2214,7 @@ mod tests {
         // 1. Auto mode: Graph grants only User.Read (rotates RT) -> falls through to IMAP i-rws with rotated RT.
         let auto_imap = verify_imported_token_with_endpoints(
             VerifyMicrosoftTokenParams {
+                cloud: MicrosoftCloud::Global,
                 provider_id: PERSONAL_PROVIDER_ID,
                 email_address: "lin@outlook.com",
                 client_id: CLIENT_A,
@@ -2043,6 +2251,7 @@ mod tests {
         // 2. IMAP-only (no SMTP.Send) -> Graph 65001 falls back to IMAP i-r with can_send=false.
         let imap_only = verify_imported_token_with_endpoints(
             VerifyMicrosoftTokenParams {
+                cloud: MicrosoftCloud::Global,
                 provider_id: PERSONAL_PROVIDER_ID,
                 email_address: "lin@outlook.com",
                 client_id: CLIENT_A,
@@ -2067,6 +2276,314 @@ mod tests {
                 .registration_id
                 .starts_with("ms-token-v1:personal:i-r:pub:consumers:")
         );
+
+        http_task.abort();
+        imap_task.abort();
+    }
+
+    #[test]
+    fn china_21vianet_token_registration_id_round_trips_and_rejects_personal_or_common() {
+        for profile in [
+            MicrosoftTokenScopeProfile::GraphReadWriteSend,
+            MicrosoftTokenScopeProfile::GraphReadOnly,
+            MicrosoftTokenScopeProfile::ImapSmtp,
+            MicrosoftTokenScopeProfile::ImapOnly,
+        ] {
+            let reg = custom_token_registration_for_cloud(
+                MicrosoftCloud::China21Vianet,
+                WORK_PROVIDER_ID,
+                profile,
+                false,
+                "contoso.partner.onmschina.cn",
+                CLIENT_A,
+            )
+            .unwrap();
+            assert!(reg.registration_id.starts_with(&format!(
+                "ms-token-cn-v1:work:{}:pub:contoso.partner.onmschina.cn:",
+                profile.slug()
+            )));
+            assert_eq!(
+                reg.token_endpoint.as_str(),
+                "https://login.partner.microsoftonline.cn/contoso.partner.onmschina.cn/oauth2/v2.0/token"
+            );
+            match profile.protocol() {
+                ResolvedOAuthMailProtocol::Graph => {
+                    assert_eq!(
+                        reg.graph_base_url().map(Url::as_str),
+                        Some("https://microsoftgraph.chinacloudapi.cn/v1.0")
+                    );
+                    assert!(reg.scopes.iter().all(|s| s == "offline_access"
+                        || s.starts_with("https://microsoftgraph.chinacloudapi.cn/")));
+                }
+                ResolvedOAuthMailProtocol::ImapSmtp => {
+                    let (imap, smtp) = reg.mail_connections("lin@contoso.partner.onmschina.cn");
+                    assert_eq!(
+                        (imap.host.as_str(), imap.port, imap.tls),
+                        ("partner.outlook.cn", 993, TlsMode::Implicit)
+                    );
+                    assert_eq!(
+                        (smtp.host.as_str(), smtp.port, smtp.tls),
+                        ("smtp.partner.outlook.cn", 587, TlsMode::StartTls)
+                    );
+                    assert!(
+                        reg.scopes.iter().all(|s| s == "offline_access"
+                            || s.starts_with("https://partner.outlook.cn/"))
+                    );
+                }
+            }
+            let reconstructed =
+                reconstruct_token_registration(WORK_PROVIDER_ID, &reg.registration_id, CLIENT_A)
+                    .unwrap();
+            assert_eq!(reconstructed.registration_id, reg.registration_id);
+            assert_eq!(reconstructed.token_endpoint, reg.token_endpoint);
+            assert_eq!(reconstructed.scopes, reg.scopes);
+        }
+
+        // Personal + China21Vianet and common/consumers authorities are strictly rejected.
+        assert!(
+            custom_token_registration_for_cloud(
+                MicrosoftCloud::China21Vianet,
+                PERSONAL_PROVIDER_ID,
+                MicrosoftTokenScopeProfile::GraphReadWriteSend,
+                false,
+                "organizations",
+                CLIENT_A,
+            )
+            .is_err()
+        );
+        for bad_authority in ["common", "consumers", CONSUMER_TENANT] {
+            assert!(
+                custom_token_registration_for_cloud(
+                    MicrosoftCloud::China21Vianet,
+                    WORK_PROVIDER_ID,
+                    MicrosoftTokenScopeProfile::GraphReadWriteSend,
+                    false,
+                    bad_authority,
+                    CLIENT_A,
+                )
+                .is_err(),
+                "{bad_authority}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn verify_imported_token_china_21vianet_graph_and_imap_loopback_and_issuer_isolation() {
+        use crate::auth::id_token::fixture_token;
+        use serde_json::json;
+
+        let seen_paths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_paths_clone = seen_paths.clone();
+        let (imap_port, imap_task) =
+            spawn_imap_xoauth2_mock("lin@contoso.partner.onmschina.cn", "at-cn-imap").await;
+
+        let valid_cn_id_token = fixture_token(json!({
+            "iss": format!("https://login.partner.microsoftonline.cn/{TENANT_GUID}/v2.0"),
+            "sub": "cn-sub",
+            "aud": CLIENT_A,
+            "exp": 32_000_000_000u64,
+            "tid": TENANT_GUID,
+            "oid": "bbbbbbbb-cccc-dddd-eeee-ffffffffffff",
+            "email": "lin@contoso.partner.onmschina.cn",
+        }))
+        .expose_secret()
+        .to_owned();
+        let cross_cloud_global_id_token = fixture_token(json!({
+            "iss": format!("https://login.microsoftonline.com/{TENANT_GUID}/v2.0"),
+            "sub": "global-sub",
+            "aud": CLIENT_A,
+            "exp": 32_000_000_000u64,
+            "tid": TENANT_GUID,
+            "oid": "bbbbbbbb-cccc-dddd-eeee-ffffffffffff",
+            "email": "lin@contoso.partner.onmschina.cn",
+        }))
+        .expose_secret()
+        .to_owned();
+
+        let (http_port, http_task) = spawn_http_mock(move |_method, path, _auth, body| {
+            seen_paths_clone.lock().unwrap().push(path.to_owned());
+            if path.ends_with("/oauth2/v2.0/token") {
+                let form: std::collections::HashMap<String, String> =
+                    url::form_urlencoded::parse(body.as_bytes())
+                        .into_owned()
+                        .collect();
+                let scope = form.get("scope").cloned().unwrap_or_default();
+                let rt = form.get("refresh_token").cloned().unwrap_or_default();
+
+                // Single-tenant 21Vianet app rejects /organizations with AADSTS50194 -> falls back ONLY to email domain.
+                if path.starts_with("/organizations/") && rt == "rt-cn-single-tenant" {
+                    return (
+                        400,
+                        r#"{"error":"unauthorized_client","error_codes":[50194]}"#.to_owned(),
+                    );
+                }
+
+                // Cross-cloud global issuer id_token returned on a China cloud probe must be rejected!
+                if rt == "rt-cross-cloud-iss" {
+                    return (
+                        200,
+                        format!(
+                            r#"{{"access_token":"at-bad","refresh_token":"rt-cross-cloud-iss","id_token":"{cross_cloud_global_id_token}","token_type":"Bearer","expires_in":3600,"scope":"https://microsoftgraph.chinacloudapi.cn/Mail.ReadWrite https://microsoftgraph.chinacloudapi.cn/Mail.Send"}}"#
+                        ),
+                    );
+                }
+
+                // 21Vianet IMAP token (`partner.outlook.cn` scopes).
+                if rt.starts_with("rt-cn-imap") {
+                    if scope.contains("microsoftgraph.chinacloudapi.cn/.default") {
+                        return (
+                            400,
+                            r#"{"error":"invalid_grant","error_codes":[65001]}"#.to_owned(),
+                        );
+                    }
+                    assert!(
+                        scope.is_empty() || scope.contains("partner.outlook.cn"),
+                        "unexpected China IMAP scope request: {scope}"
+                    );
+                    return (
+                        200,
+                        r#"{"access_token":"at-cn-imap","refresh_token":"rt-cn-imap-rot","token_type":"Bearer","expires_in":3600,"scope":"https://partner.outlook.cn/IMAP.AccessAsUser.All https://partner.outlook.cn/SMTP.Send"}"#.to_owned(),
+                    );
+                }
+
+                // 21Vianet Graph token (short echoed scopes normalized against microsoftgraph.chinacloudapi.cn).
+                assert!(
+                    scope.contains("microsoftgraph.chinacloudapi.cn"),
+                    "unexpected China Graph scope request: {scope}"
+                );
+                return (
+                    200,
+                    format!(
+                        r#"{{"access_token":"at-cn-graph","refresh_token":"rt-cn-graph-rot","id_token":"{valid_cn_id_token}","token_type":"Bearer","expires_in":3600,"scope":"Mail.ReadWrite Mail.Send"}}"#
+                    ),
+                );
+            }
+            if path.starts_with("/v1.0/me/mailFolders/inbox") {
+                return (200, r#"{"id":"CN-INBOX-1"}"#.to_owned());
+            }
+            if path.starts_with("/v1.0/me?") {
+                return (
+                    200,
+                    r#"{"mail":"lin@contoso.partner.onmschina.cn","userPrincipalName":"lin@contoso.partner.onmschina.cn"}"#.to_owned(),
+                );
+            }
+            (404, r#"{"error":{"code":"NotFound"}}"#.to_owned())
+        })
+        .await;
+
+        let endpoints =
+            mock_endpoints_for_cloud(MicrosoftCloud::China21Vianet, http_port, imap_port);
+
+        // 1. Personal + China21Vianet is rejected immediately before network probing.
+        let personal_err = verify_imported_token_with_endpoints(
+            VerifyMicrosoftTokenParams {
+                cloud: MicrosoftCloud::China21Vianet,
+                provider_id: PERSONAL_PROVIDER_ID,
+                email_address: "lin@outlook.com",
+                client_id: CLIENT_A,
+                refresh_token: &SecretValue::new("rt-cn-single-tenant".into()),
+                client_secret: None,
+                protocol: OAuthTokenProtocolPreference::Auto,
+                tenant: None,
+                preferred_authority: None,
+                route: &NetRoute::default(),
+                allow_provider_adaptation: true,
+            },
+            &endpoints,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(personal_err.code, ErrorCode::Validation);
+        assert_eq!(personal_err.field.as_deref(), Some("cloud"));
+
+        // 2. Single-tenant 21Vianet Graph token verifies via domain fallback and never probes /consumers or /common.
+        let cn_graph = verify_imported_token_with_endpoints(
+            VerifyMicrosoftTokenParams {
+                cloud: MicrosoftCloud::China21Vianet,
+                provider_id: WORK_PROVIDER_ID,
+                email_address: "lin@contoso.partner.onmschina.cn",
+                client_id: CLIENT_A,
+                refresh_token: &SecretValue::new("rt-cn-single-tenant".into()),
+                client_secret: None,
+                protocol: OAuthTokenProtocolPreference::Auto,
+                tenant: None,
+                preferred_authority: None,
+                route: &NetRoute::default(),
+                allow_provider_adaptation: true,
+            },
+            &endpoints,
+        )
+        .await
+        .expect("China 21Vianet Graph token should verify");
+        assert_eq!(cn_graph.protocol, ResolvedOAuthMailProtocol::Graph);
+        assert!(
+            cn_graph
+                .registration
+                .registration_id
+                .starts_with("ms-token-cn-v1:work:g-rws:pub:contoso.partner.onmschina.cn:")
+        );
+        assert_eq!(
+            cn_graph.authorization.binding.issuer,
+            format!("https://login.partner.microsoftonline.cn/{TENANT_GUID}/v2.0")
+        );
+        {
+            let paths = seen_paths.lock().unwrap();
+            assert!(
+                paths
+                    .iter()
+                    .all(|p| !p.starts_with("/consumers/") && !p.starts_with("/common/"))
+            );
+        }
+
+        // 3. 21Vianet Auto mode falls back to 21Vianet IMAP (`partner.outlook.cn` scopes) cleanly.
+        let cn_imap = verify_imported_token_with_endpoints(
+            VerifyMicrosoftTokenParams {
+                cloud: MicrosoftCloud::China21Vianet,
+                provider_id: WORK_PROVIDER_ID,
+                email_address: "lin@contoso.partner.onmschina.cn",
+                client_id: CLIENT_A,
+                refresh_token: &SecretValue::new("rt-cn-imap".into()),
+                client_secret: None,
+                protocol: OAuthTokenProtocolPreference::Auto,
+                tenant: None,
+                preferred_authority: None,
+                route: &NetRoute::default(),
+                allow_provider_adaptation: true,
+            },
+            &endpoints,
+        )
+        .await
+        .expect("China 21Vianet IMAP token should verify");
+        assert_eq!(cn_imap.protocol, ResolvedOAuthMailProtocol::ImapSmtp);
+        assert!(
+            cn_imap
+                .registration
+                .registration_id
+                .starts_with("ms-token-cn-v1:work:i-rws:pub:organizations:")
+        );
+
+        // 4. Global `login.microsoftonline.com` id_token issuer on a China Cloud token verification is rejected!
+        let cross_iss_err = verify_imported_token_with_endpoints(
+            VerifyMicrosoftTokenParams {
+                cloud: MicrosoftCloud::China21Vianet,
+                provider_id: WORK_PROVIDER_ID,
+                email_address: "lin@contoso.partner.onmschina.cn",
+                client_id: CLIENT_A,
+                refresh_token: &SecretValue::new("rt-cross-cloud-iss".into()),
+                client_secret: None,
+                protocol: OAuthTokenProtocolPreference::Graph,
+                tenant: None,
+                preferred_authority: None,
+                route: &NetRoute::default(),
+                allow_provider_adaptation: true,
+            },
+            &endpoints,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(cross_iss_err.code, ErrorCode::OAuthInvalidResponse);
 
         http_task.abort();
         imap_task.abort();
