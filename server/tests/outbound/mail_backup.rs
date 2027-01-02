@@ -553,6 +553,7 @@ async fn automatic_backup_before_login_respects_pause_across_restarts() {
         let completed = pop3_rounds(&seen);
         seen.deliver(fake_pop3::TestMessage::new(name, &sample()));
         h = Harness::open(data, config);
+        wait_for_ready(&h.app).await;
         wait_for_pop3_round(&seen, completed).await;
         let observed = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
