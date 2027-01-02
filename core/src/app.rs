@@ -1123,7 +1123,27 @@ impl MailxCore {
                 let order_changed =
                     previous.is_none_or(|prev| &prev.layout.account_order != next_order);
                 if order_changed {
-                    self.notify_e2ee_dirty(record_kinds::ACCOUNT_ORDER, "singleton", false);
+                    self.notify_account_order_dirty();
+                }
+            }
+            if layout.account_groups.is_some() || layout.account_tree_order.is_some() {
+                let groups_changed = match previous {
+                    Some(prev) => {
+                        let next_groups = layout
+                            .account_groups
+                            .as_ref()
+                            .unwrap_or(&prev.layout.account_groups);
+                        let next_tree = layout
+                            .account_tree_order
+                            .as_ref()
+                            .unwrap_or(&prev.layout.account_tree_order);
+                        next_groups != &prev.layout.account_groups
+                            || next_tree != &prev.layout.account_tree_order
+                    }
+                    None => true,
+                };
+                if groups_changed {
+                    self.notify_account_groups_dirty();
                 }
             }
             if let Some(next_sidebar) = layout.sidebar.as_ref() {
@@ -1168,6 +1188,24 @@ impl MailxCore {
     pub fn notify_profiles_dirty(&self) {
         self.notify_e2ee_dirty(
             crate::e2ee_sync::model::record_kinds::PREF_PROFILES,
+            "singleton",
+            false,
+        );
+    }
+
+    /// Called after account removal or settings edit changes `layout.account_order`.
+    pub fn notify_account_order_dirty(&self) {
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::ACCOUNT_ORDER,
+            "singleton",
+            false,
+        );
+    }
+
+    /// Called after saving account groups or tree order, including account removal.
+    pub fn notify_account_groups_dirty(&self) {
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::ACCOUNT_GROUPS,
             "singleton",
             false,
         );

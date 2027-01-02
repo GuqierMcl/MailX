@@ -164,4 +164,39 @@ describe('AppearancePane sidebar customization', () => {
       appearance: { ...DEFAULT_APPEARANCE, sidebarFolderStyle: 'tree' as never },
     })).rejects.toMatchObject({ failure: { field: 'appearance.sidebarFolderStyle' } })
   })
+
+  it('preserves layout.accountGroups and layout.accountTreeOrder when resetting sidebar layout to defaults', async () => {
+    const client = createMockClient()
+    const [first, second] = await client.listAccounts()
+    const group = {
+      id: '11111111-1111-4111-8111-111111111111',
+      name: '工作组',
+      color: '#2563eb',
+      accountIds: [first.id],
+    }
+    const treeOrder = [`group:${group.id}`, `account:${second.id}`]
+    await client.updateSettings({
+      layout: {
+        accountGroups: [group],
+        accountTreeOrder: treeOrder,
+        sidebar: {
+          header: ['inbox'],
+          main: ['unread', 'starred', 'drafts', 'sent', 'contacts'],
+          more: ['archived', 'junk', 'trash'],
+          hidden: ['now'],
+        },
+      },
+    })
+
+    const { root } = await renderAppearance(client)
+    const reset = within(root).getByRole('button', { name: '恢复默认' })
+    expect(reset).toBeEnabled()
+    await userEvent.click(reset)
+    await waitFor(() => expect(within(root).getByRole('button', { name: '恢复默认' })).toBeDisabled())
+
+    const saved = (await client.getSettings()).settings.layout
+    expect(saved.sidebar).toMatchObject({ header: [], main: [], more: [], hidden: [] })
+    expect(saved.accountGroups).toEqual([group])
+    expect(saved.accountTreeOrder).toEqual(treeOrder)
+  })
 })

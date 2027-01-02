@@ -239,6 +239,7 @@ fn main() {
         RemoteImageStatus,
         SecuritySettings,
         ReadingMode,
+        AccountGroup,
         SidebarSettings,
         LayoutSettings,
         LayoutSettingsPatch,

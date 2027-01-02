@@ -53,6 +53,7 @@ import { ProfileFields } from './profile-fields'
 import { SenderAddresses } from './sender-addresses'
 import { SpecialFoldersDisclosure } from './special-folders-section'
 import { hasRemoteServerFolders } from '@/features/mail/folder-capabilities'
+import { syncAccountTreeWithAccountOrder } from '@/features/mail/account-groups'
 import { useAccount } from './use-account'
 import { RemoveAccountDialog } from './remove-account-dialog'
 
@@ -156,10 +157,29 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
                   <SidebarGroupContent>
                     <SortableAccountList accounts={visibleAccounts} activeId={showProfiles ? null : activeId} syncStates={syncStates} disabled={removing}
                       reorderDisabled={removing || order.isPending || !settings.data}
-                      onSelect={(id) => { setShowProfiles(false); setSelectedId(id) }} onReorder={(accountOrder) => order.mutateAsync({ accountOrder }).catch((cause: unknown) => {
-                        toast.error(t('accounts:accountOrderNotSaved'), { description: errorText(cause) })
-                        throw cause
-                      })} />
+                      onSelect={(id) => { setShowProfiles(false); setSelectedId(id) }} onReorder={(accountOrder) => {
+                        const currentGroups = settings.data?.settings.layout.accountGroups ?? []
+                        const currentTree = settings.data?.settings.layout.accountTreeOrder ?? []
+                        const patch = currentGroups.length > 0
+                          ? (() => {
+                              const synced = syncAccountTreeWithAccountOrder({
+                                allRemoteAccounts: remoteAccounts,
+                                accountOrder,
+                                accountGroups: currentGroups,
+                                accountTreeOrder: currentTree,
+                              })
+                              return {
+                                accountOrder: synced.accountOrder,
+                                accountGroups: synced.accountGroups,
+                                accountTreeOrder: synced.accountTreeOrder,
+                              }
+                            })()
+                          : (currentTree.length > 0 ? { accountOrder, accountTreeOrder: [] } : { accountOrder })
+                        return order.mutateAsync(patch).catch((cause: unknown) => {
+                          toast.error(t('accounts:accountOrderNotSaved'), { description: errorText(cause) })
+                          throw cause
+                        })
+                      }} />
                   </SidebarGroupContent>
                 </SidebarGroup>
               </SidebarContent>

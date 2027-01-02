@@ -9,6 +9,7 @@ export const MAIL_DRAG_TYPE = 'mail-item'
 export const PINNED_DRAG_TYPE = 'pinned-folder'
 export const TAG_DRAG_TYPE = 'sidebar-tag'
 export const ACCOUNT_DRAG_TYPE = 'sidebar-account'
+export const GROUP_DRAG_TYPE = 'sidebar-account-group'
 
 export function siblingDragType(groupKey: string): string {
   return `sibling:${groupKey}`
@@ -80,6 +81,21 @@ export type TagDragData = {
 export type AccountDragData = {
   kind: 'sidebar-account'
   account: Account
+  groupId: string | null
+}
+
+export type GroupDragData = {
+  kind: 'sidebar-account-group'
+  groupId: string
+}
+
+export type AccountUngroupDropData = {
+  kind: 'account-ungroup-drop'
+}
+
+export type AccountGroupJoinDropData = {
+  kind: 'account-group-join'
+  groupId: string
 }
 
 export type SiblingDragData =
@@ -117,7 +133,7 @@ export type SidebarDropData = {
 
 export type AutoExpandDropData = {
   kind: 'auto-expand'
-  targetType: 'account' | 'folder' | 'more' | 'section'
+  targetType: 'account' | 'account-group' | 'folder' | 'more' | 'section'
   id: string
 }
 

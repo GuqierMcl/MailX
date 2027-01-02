@@ -18,10 +18,19 @@ use std::sync::Mutex;
 use ts_rs::TS;
 use uuid::Uuid;
 
+mod account_groups;
 mod assistant;
 mod now;
 mod profiles;
 mod sidebar;
+pub use account_groups::{
+    AccountGroup, MAX_ACCOUNT_GROUP_NAME_CHARS, MAX_ACCOUNT_GROUPS, MAX_ACCOUNT_TREE_ORDER,
+};
+use account_groups::{
+    deserialize_account_groups, deserialize_account_groups_patch, deserialize_account_tree_order,
+    deserialize_account_tree_order_patch, normalize_account_groups, normalize_account_tree_order,
+    sanitize_account_groups, sanitize_account_tree_order,
+};
 pub use assistant::{
     ActionItemSettings, AssistantMode, AssistantSendMode, AssistantSettings, EmailSummarySettings,
     MAX_INSTRUCTIONS_CHARS, MAX_SUMMARY_SENDERS, SummaryLanguage, SummaryStyle,
@@ -826,7 +835,7 @@ pub enum NotificationSound {
 const MAX_MUTED_ACCOUNTS: usize = 256;
 pub const MAX_MUTED_SENDERS: usize = 500;
 const MAX_ACCOUNT_ID_CHARS: usize = 128;
-const MAX_ACCOUNT_ORDER: usize = 256;
+pub(crate) const MAX_ACCOUNT_ORDER: usize = 256;
 
 /// New-mail notifications. Every host applies `enabled`, `muted_accounts`,
 /// `muted_senders` and `show_preview` the same way (see `NewMail::for_delivery`);
@@ -1114,6 +1123,22 @@ pub struct LayoutSettings {
     /// Display order only; unknown account ids are ignored by the UI.
     #[serde(deserialize_with = "deserialize_account_order")]
     pub account_order: Vec<String>,
+    /// Custom collapsible account groups in the Mailboxes sidebar section.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_account_groups"
+    )]
+    #[ts(as = "Option<Vec<AccountGroup>>", optional)]
+    pub account_groups: Vec<AccountGroup>,
+    /// Top-level interleaved order of `group:<uuid>` and ungrouped `account:<uuid>` tokens.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_account_tree_order"
+    )]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub account_tree_order: Vec<String>,
     /// User placement and ordering of top-level sidebar views.
     pub sidebar: SidebarSettings,
 }
@@ -1130,6 +1155,8 @@ impl Default for LayoutSettings {
             contacts_list_width: CONTACTS_LIST_WIDTH_DEFAULT,
             context_inspector_open: false,
             account_order: Vec::new(),
+            account_groups: Vec::new(),
+            account_tree_order: Vec::new(),
             sidebar: SidebarSettings::default(),
         }
     }
@@ -1149,6 +1176,25 @@ impl LayoutSettings {
             }
         }
         Some(order)
+    }
+
+    pub(crate) fn normalized_account_groups(&self) -> Option<Vec<AccountGroup>> {
+        normalize_account_groups(&self.account_groups)
+    }
+
+    pub(crate) fn normalized_account_tree_order(
+        &self,
+        groups: &[AccountGroup],
+    ) -> Option<Vec<String>> {
+        normalize_account_tree_order(&self.account_tree_order, groups)
+    }
+
+    pub(crate) fn sanitized_account_groups(&self) -> Vec<AccountGroup> {
+        sanitize_account_groups(&self.account_groups)
+    }
+
+    pub(crate) fn sanitized_account_tree_order(&self, groups: &[AccountGroup]) -> Vec<String> {
+        sanitize_account_tree_order(&self.account_tree_order, groups)
     }
 }
 
@@ -1192,6 +1238,12 @@ pub struct LayoutSettingsPatch {
     #[serde(default, deserialize_with = "deserialize_order_patch")]
     #[ts(optional)]
     pub account_order: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_account_groups_patch")]
+    #[ts(optional)]
+    pub account_groups: Option<Vec<AccountGroup>>,
+    #[serde(default, deserialize_with = "deserialize_account_tree_order_patch")]
+    #[ts(optional)]
+    pub account_tree_order: Option<Vec<String>>,
     #[ts(optional)]
     pub sidebar: Option<SidebarSettings>,
 }
@@ -1214,6 +1266,12 @@ impl LayoutSettingsPatch {
             account_order: self
                 .account_order
                 .unwrap_or_else(|| current.account_order.clone()),
+            account_groups: self
+                .account_groups
+                .unwrap_or_else(|| current.account_groups.clone()),
+            account_tree_order: self
+                .account_tree_order
+                .unwrap_or_else(|| current.account_tree_order.clone()),
             sidebar: self.sidebar.unwrap_or_else(|| current.sidebar.clone()),
         }
     }
@@ -1231,6 +1289,8 @@ impl From<LayoutSettings> for LayoutSettingsPatch {
             contacts_list_width: Some(settings.contacts_list_width),
             context_inspector_open: Some(settings.context_inspector_open),
             account_order: Some(settings.account_order),
+            account_groups: Some(settings.account_groups),
+            account_tree_order: Some(settings.account_tree_order),
             sidebar: Some(settings.sidebar),
         }
     }
@@ -2680,6 +2740,16 @@ pub struct SettingsSnapshot {
     pub revision: u64,
 }
 
+/// Result of cleaning up preference references to a deleted account.
+#[derive(Clone, Debug)]
+pub struct RemovedAccountPreferences {
+    pub snapshot: SettingsSnapshot,
+    pub profiles_changed: bool,
+    pub archive_modes_changed: bool,
+    pub account_order_changed: bool,
+    pub account_groups_changed: bool,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsChanged {
@@ -2788,11 +2858,22 @@ impl AppSettings {
         {
             return Err(AppError::validation("layout.contactsListWidth"));
         }
+        let account_order = self
+            .layout
+            .normalized_order()
+            .ok_or_else(|| AppError::validation("layout.accountOrder"))?;
+        let account_groups = self
+            .layout
+            .normalized_account_groups()
+            .ok_or_else(|| AppError::validation("layout.accountGroups"))?;
+        let account_tree_order = self
+            .layout
+            .normalized_account_tree_order(&account_groups)
+            .ok_or_else(|| AppError::validation("layout.accountTreeOrder"))?;
         let layout = LayoutSettings {
-            account_order: self
-                .layout
-                .normalized_order()
-                .ok_or_else(|| AppError::validation("layout.accountOrder"))?,
+            account_order,
+            account_groups,
+            account_tree_order,
             sidebar: self.layout.sidebar.normalized(),
             ..self.layout
         };
@@ -2956,26 +3037,32 @@ impl AppSettings {
             translation: self.translation.sanitized(),
             assistant: self.assistant.sanitized(),
             ai: self.ai.sanitized(),
-            layout: LayoutSettings {
-                nav_width: self.layout.nav_width.clamp(NAV_WIDTH_MIN, NAV_WIDTH_MAX),
-                nav_collapsed: self.layout.nav_collapsed,
-                list_width: self.layout.list_width.clamp(LIST_WIDTH_MIN, LIST_WIDTH_MAX),
-                reader_collapsed: self.layout.reader_collapsed,
-                reading_mode: match self.layout.reading_mode {
-                    ReadingMode::Invalid => ReadingMode::default(),
-                    mode => mode,
-                },
-                assistant_width: self
-                    .layout
-                    .assistant_width
-                    .clamp(ASSISTANT_WIDTH_MIN, ASSISTANT_WIDTH_MAX),
-                contacts_list_width: self
-                    .layout
-                    .contacts_list_width
-                    .clamp(CONTACTS_LIST_WIDTH_MIN, CONTACTS_LIST_WIDTH_MAX),
-                context_inspector_open: self.layout.context_inspector_open,
-                account_order: self.layout.normalized_order().unwrap_or_default(),
-                sidebar: self.layout.sidebar.normalized(),
+            layout: {
+                let account_groups = self.layout.sanitized_account_groups();
+                let account_tree_order = self.layout.sanitized_account_tree_order(&account_groups);
+                LayoutSettings {
+                    nav_width: self.layout.nav_width.clamp(NAV_WIDTH_MIN, NAV_WIDTH_MAX),
+                    nav_collapsed: self.layout.nav_collapsed,
+                    list_width: self.layout.list_width.clamp(LIST_WIDTH_MIN, LIST_WIDTH_MAX),
+                    reader_collapsed: self.layout.reader_collapsed,
+                    reading_mode: match self.layout.reading_mode {
+                        ReadingMode::Invalid => ReadingMode::default(),
+                        mode => mode,
+                    },
+                    assistant_width: self
+                        .layout
+                        .assistant_width
+                        .clamp(ASSISTANT_WIDTH_MIN, ASSISTANT_WIDTH_MAX),
+                    contacts_list_width: self
+                        .layout
+                        .contacts_list_width
+                        .clamp(CONTACTS_LIST_WIDTH_MIN, CONTACTS_LIST_WIDTH_MAX),
+                    context_inspector_open: self.layout.context_inspector_open,
+                    account_order: self.layout.normalized_order().unwrap_or_default(),
+                    account_groups,
+                    account_tree_order,
+                    sidebar: self.layout.sidebar.normalized(),
+                }
             },
             appearance: AppearanceSettings {
                 accent_color: normalize_accent_color(&appearance.accent_color)
@@ -3398,6 +3485,66 @@ impl SettingsStore {
             recovered: false,
         };
         Ok(Some(state.snapshot(self.system_locale)))
+    }
+
+    /// Removes a deleted account from profiles, `mail.account_archive_modes`,
+    /// `layout.account_order`, `layout.account_groups`, and
+    /// `layout.account_tree_order` under one lock.
+    pub fn remove_account_references(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<RemovedAccountPreferences>, AppError> {
+        let account_uuid =
+            Uuid::parse_str(account_id).map_err(|_| AppError::validation("accountId"))?;
+        let canonical = account_uuid.to_string();
+        let tree_token = format!("account:{canonical}");
+        let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let mut settings = state.settings.clone();
+        let profiles_changed = settings.profiles.remove_account(account_uuid);
+        let archive_modes_changed = settings
+            .mail
+            .account_archive_modes
+            .remove(&canonical)
+            .is_some();
+        let prev_order_len = settings.layout.account_order.len();
+        settings
+            .layout
+            .account_order
+            .retain(|id| !id.eq_ignore_ascii_case(&canonical));
+        let account_order_changed = settings.layout.account_order.len() != prev_order_len;
+        let mut account_groups_changed = false;
+        for group in &mut settings.layout.account_groups {
+            let prev_len = group.account_ids.len();
+            group.account_ids.retain(|id| *id != account_uuid);
+            account_groups_changed |= group.account_ids.len() != prev_len;
+        }
+        let prev_tree_len = settings.layout.account_tree_order.len();
+        settings
+            .layout
+            .account_tree_order
+            .retain(|token| !token.eq_ignore_ascii_case(&tree_token));
+        account_groups_changed |= settings.layout.account_tree_order.len() != prev_tree_len;
+        if !profiles_changed
+            && !archive_modes_changed
+            && !account_order_changed
+            && !account_groups_changed
+        {
+            return Ok(None);
+        }
+        write_file(&self.directory, &settings)?;
+        *state = State {
+            revision: state.revision.saturating_add(1),
+            settings,
+            stored: true,
+            recovered: false,
+        };
+        Ok(Some(RemovedAccountPreferences {
+            snapshot: state.snapshot(self.system_locale),
+            profiles_changed,
+            archive_modes_changed,
+            account_order_changed,
+            account_groups_changed,
+        }))
     }
 
     /// Remembers the native close prompt's choice without replacing a general
