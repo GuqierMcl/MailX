@@ -19,7 +19,6 @@ import type {
   StagedTemplateAttachment,
   SystemFont,
   VerificationCodeCopyOutcome,
-  VerificationCodeStatus,
 } from '@/generated/accounts'
 import type { StartupStatus } from '@/generated/startup'
 import type {
@@ -36,10 +35,11 @@ import {
   getActiveCsrfToken,
   handleWebSessionError,
   WebAuthApiError,
+  withNotificationTimeout,
 } from '@/features/web-auth/auth-api'
 import { t } from '@/i18n'
 import { createCoreRpcMethods } from './core-rpc-client'
-import { writeClipboardText } from './clipboard'
+import { beginClipboardCopy, writeClipboardText } from './clipboard'
 import {
   HOST_EVENTS,
   MailxClientError,
@@ -81,6 +81,10 @@ export function dispatchWebNotificationOpen(request: NotificationOpen): void {
   webNotificationOpenListeners.forEach((listener) => listener(request))
 }
 
+export function dispatchWebVerificationCopied(client: MailxClient, outcome: VerificationCodeCopyOutcome) {
+  httpClientSseHubs.get(client)?.verificationCopied(outcome)
+}
+
 export function subscribeWebExports(client: MailxClient, listener: (event: { settings?: boolean; files?: boolean }) => void) {
   return httpClientSseHubs.get(client)?.subscribe<{ settings?: boolean; files?: boolean }>('attachment-export', listener)
 }
@@ -92,6 +96,10 @@ export function subscribeWebNewMail(
   const hub = httpClientSseHubs.get(client)
   if (!hub) return () => undefined
   return hub.subscribe<NewMail>('mailx://new-mail', listener)
+}
+
+export function subscribeWebNotice(client: MailxClient, listener: (notice: unknown) => void) {
+  return httpClientSseHubs.get(client)?.subscribe('mailx-notice', listener)
 }
 
 /** Observe the mounted Web workspace without opening or keeping an event stream alive. */
@@ -134,6 +142,17 @@ async function copyTextOrThrow(text: string): Promise<void> {
   if (!(await writeClipboardText(text))) {
     throw new MailxClientError({ code: 'internal', message: t('common:copyFailed'), field: 'clipboard.write' })
   }
+}
+
+/** Both Web copy paths must recheck the exact recognition without fetching mail. */
+export async function currentWebVerificationCode(client: Pick<MailxClient, 'getVerificationCode'>,
+  emailId: string, recognitionId: string, signal?: AbortSignal) {
+  const status = await client.getVerificationCode(emailId, false, signal)
+  if (status.state !== 'ready' || typeof status.code !== 'string' || !status.code.trim() ||
+      status.emailId !== emailId || status.recognitionId !== recognitionId) {
+    throw new MailxClientError({ code: 'notFound', message: t('errors:notFound'), field: null })
+  }
+  return status.code
 }
 
 function unsupportedInWeb<T>(): Promise<T> {
@@ -404,6 +423,14 @@ export class SseHub {
     this.generation += 1
     const es = new EventSource('/api/v1/events', { withCredentials: true })
     this.source = es
+    es.addEventListener('mailx-notice', (ev: MessageEvent) => {
+      if (this.source !== es) return
+      try {
+        this.dispatch('mailx-notice', JSON.parse(String(ev.data)))
+      } catch {
+        // A malformed notice must never fall back to the old mail preview.
+      }
+    })
     es.addEventListener('mailx-state', (ev: MessageEvent) => {
       if (this.source !== es) return
       try {
@@ -502,6 +529,11 @@ export class SseHub {
 
   private dispatchResync(): void {
     this.dispatch(HOST_EVENTS.resync, undefined)
+  }
+
+  // Reuse the workbench's notification outcome and undo path in this tab only.
+  verificationCopied(outcome: VerificationCodeCopyOutcome) {
+    this.dispatch(HOST_EVENTS.verificationCodeCopied, outcome)
   }
 
   private dispatch(event: string, payload: unknown): void {
@@ -854,14 +886,20 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
 
     // --- Browser Clipboard Verification Code Copy & Attachment Downloads ---
     async copyVerificationCode(emailId, recognitionId): Promise<VerificationCodeCopyOutcome> {
-      const status = await rpc<VerificationCodeStatus>('emails_verification_code_status', {
-        emailId,
-        allowFetch: false,
-      })
-      if (status.state !== 'ready' || !status.code || status.emailId !== emailId || status.recognitionId !== recognitionId) {
-        throw new MailxClientError({ code: 'notFound', message: t('errors:notFound'), field: null })
+      const controller = new AbortController()
+      const stop = beginClipboardCopy(controller)
+      let text: string
+      try {
+        text = await withNotificationTimeout(controller.signal,
+          signal => currentWebVerificationCode(core, emailId, recognitionId, signal))
+      } catch (error) {
+        controller.signal.throwIfAborted()
+        throw error
+      } finally {
+        stop()
       }
-      await copyTextOrThrow(status.code)
+      controller.signal.throwIfAborted()
+      await copyTextOrThrow(text)
       return rpc<VerificationCodeCopyOutcome>('emails_copy_verification_code', { emailId, recognitionId })
     },
     undoVerificationCodeDelete: (batchId) => rpc<void>('emails_undo_verification_code_delete', { batchId }),

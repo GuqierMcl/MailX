@@ -32,6 +32,36 @@ describe('toast wall-clock expiry', () => {
     vi.useRealTimers()
   })
 
+  it.each(['hover', 'keyboard'])('keeps absolute deadlines while %s pauses regular toasts', async interaction => {
+    render(<Toaster />)
+    act(() => {
+      toast.info('Regular', { timeout: 800 })
+      toast.info('Fixed', { expiresAt: Date.now() + 1000, action: { label: 'Undo', onClick: vi.fn() } })
+    })
+    if (interaction === 'hover') fireEvent.mouseEnter(screen.getByLabelText('通知'))
+    else act(() => screen.getByRole('button', { name: 'Undo' }).focus())
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
+    await flushToastRemoval()
+    expect(screen.queryByText('Fixed')).not.toBeInTheDocument()
+    expect(screen.getByText('Regular')).toBeInTheDocument()
+    fireEvent.blur(window)
+    await act(async () => { await vi.advanceTimersByTimeAsync(900) })
+    expect(screen.queryByText('Regular')).not.toBeInTheDocument()
+  })
+
+  it('removes an overdue fixed action on resume after background timers were throttled', async () => {
+    render(<Toaster />)
+    act(() => { toast.info('Fixed', { expiresAt: Date.now() + 1000 }) })
+    fireEvent.mouseEnter(screen.getByLabelText('通知'))
+    setVisibilityState('hidden')
+    fireEvent(document, new Event('visibilitychange'))
+    vi.setSystemTime(Date.now() + 1100)
+    setVisibilityState('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    await flushToastRemoval()
+    expect(screen.queryByText('Fixed')).not.toBeInTheDocument()
+  })
+
   it('auto-dismisses foreground toasts after their timeout', async () => {
     render(<Toaster />)
     act(() => {

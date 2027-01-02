@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
 import { useTranslation } from 'react-i18next'
-import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { DragDropProvider, DragOverlay } from '@dnd-kit/react'
 import { Accessibility } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -24,6 +24,7 @@ import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/r
 import type { Account, AccountSyncState, ChatContext, ConversationPage, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailCategoryDef, MailProfile, MailTag, OutboxItem, ReminderViewFilter, SidebarSettings } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
+import { webTransport } from '@/lib/host/env'
 import { usePanelRef, type PanelImperativeHandle } from 'react-resizable-panels'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { cachedAppearance } from '@/lib/appearance'
@@ -45,7 +46,7 @@ import { RemoveLocalCopyDialog } from './email-view'
 import { MailReaderPane } from './mail-reader-pane'
 import { TranslationConsentDialog } from './translation/translation-consent-dialog'
 import { emailQuery } from './format'
-import { NAV_DEFAULT } from '@/features/shell/nav-width'
+import { NAV_DEFAULT, NAV_RAIL } from '@/features/shell/nav-width'
 import { clampListWidth, LIST_DEFAULT, LIST_MIN, READER_MIN } from '@/features/shell/layout-defaults'
 import { TitleBarActions } from '@/features/window-chrome/title-bar'
 import { ShellLayout } from '@/features/shell/shell-layout'
@@ -223,6 +224,57 @@ const NO_IDS: string[] = []
 const NO_FOLDERS: Folder[] = []
 const NO_PROFILES: MailProfile[] = []
 
+const SPLIT_MIN = LIST_MIN + READER_MIN
+
+// Until the panels mount, allow for the folded rail and both shell gutters.
+function subscribeWebWidth(onChange: () => void) {
+  if (!webTransport) return () => {}
+  window.addEventListener('resize', onChange)
+  return () => window.removeEventListener('resize', onChange)
+}
+
+function needsSinglePane() {
+  return webTransport && window.innerWidth < NAV_RAIL + SPLIT_MIN + 16
+}
+
+function useReaderGroup() {
+  const readerGroup = useRef<HTMLDivElement>(null)
+  const disconnect = useRef<(() => void) | null>(null)
+  const [narrow, setNarrow] = useState<boolean | null>(null)
+  const fallback = useSyncExternalStore(subscribeWebWidth, needsSinglePane, () => false)
+  // Expanding or dragging the sidebar changes the room for mail without resizing the tab.
+  // Measure the island, independent of the minimum width held by the split itself.
+  const attachWebGroup = useCallback((group: HTMLDivElement | null) => {
+    disconnect.current?.()
+    disconnect.current = null
+    readerGroup.current = group
+    const island = group?.parentElement
+    if (!island || typeof ResizeObserver !== 'function') {
+      setNarrow(null)
+      return
+    }
+    const measure = (width: number) => setNarrow(width > 0 ? width < SPLIT_MIN : null)
+    measure(island.clientWidth)
+    // Changing the panel layout during resize delivery can invalidate the panel library's
+    // own observations. Apply only the latest measurement on the next frame.
+    let frame: number | null = null
+    const observer = new ResizeObserver(([entry]) => {
+      if (readerGroup.current !== group) return
+      if (frame !== null) cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        frame = null
+        measure(entry.contentRect.width)
+      })
+    })
+    observer.observe(island)
+    disconnect.current = () => {
+      observer.disconnect()
+      if (frame !== null) cancelAnimationFrame(frame)
+    }
+  }, [])
+  return { readerGroup, attachWebGroup, narrowWeb: narrow ?? fallback }
+}
+
 function useRefetchErrorNotice(
   client: MailxClient,
   active: boolean,
@@ -307,7 +359,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const [readerFold, setReaderFold] = useState<ReaderFold | null>(null)
   const readerFoldTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const syncedReaderPanel = useRef<PanelImperativeHandle | null>(null)
-  const readerGroup = useRef<HTMLDivElement>(null)
+  const { readerGroup, attachWebGroup, narrowWeb } = useReaderGroup()
   const readerOpenShare = useRef(0)
   const clearReaderFold = useCallback(() => {
     if (readerFoldTimer.current !== null) {
@@ -529,7 +581,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const [contactsSession, setContactsSession] = useState<ContactsSessionState>(INITIAL_CONTACTS_SESSION)
   const [contactReturnTarget, setContactReturnTarget] = useState<{ label: string } | null>(null)
   const [contextAnchorStack, setContextAnchorStack] = useState<ContextAnchor[]>([])
-  const singleReading = settingsQuery.data?.settings.layout.readingMode === 'single'
+  const singleReading = narrowWeb || settingsQuery.data?.settings.layout.readingMode === 'single'
   // With the island open, list and reader take turns as in single-pane mode, without touching the saved choice.
   const oneAtATime = singleReading || assistantShown
   const singlePane = oneAtATime && isMailView(mailbox)
@@ -575,7 +627,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
     if (collapse) reader.collapse()
     else reader.expand()
-  }, [layoutReady, readerCollapsed, readerPanel, nowPage, singlePane, contactsPage, reducedMotion])
+  }, [layoutReady, readerCollapsed, readerPanel, readerGroup, nowPage, singlePane, contactsPage, reducedMotion])
   // A fold in flight yields to anything else that changes the width: dragging or nudging the
   // handle, resizing the window, or the sidebar folding beside the group. Letting go of the
   // held width at once keeps those interactions direct instead of trailing the glide.
@@ -602,7 +654,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       window.removeEventListener('resize', abort)
       observer?.disconnect()
     }
-  }, [foldingReader, clearReaderFold])
+  }, [foldingReader, clearReaderFold, readerGroup])
   // A fold dropped while rendering (changing views, reduced motion) leaves its timer behind;
   // clear it once the state is gone so it cannot fire against a later fold.
   useEffect(() => {
@@ -2625,10 +2677,23 @@ export function Workbench({ client }: { client: MailxClient }) {
     tagMany: (items, tagId, attach) => toggleTagForIds(items.map((item) => item.id), tagId, attach, items.length > 1),
     createAndTagMany: (items, name, color) => createAndApplyTagForIds(items.map((item) => item.id), name, color, items.length > 1),
   })
+  const closeReader = useCallback(() => {
+    setContextAnchorStack([])
+    setOpened(null)
+    setThreadSession(null)
+  }, [])
   const pendingNotificationRef = useRef<{ accountId: string; emailId?: string | null; outboxId?: string | null } | null>(null)
   const [notificationListenerReady, setNotificationListenerReady] = useState(false)
   const openNotification = useCallback(({ accountId, emailId, outboxId }: { accountId: string; emailId?: string | null; outboxId?: string | null }) => {
     if (settingsQuery.isPending && !emailId) return false
+    // A Web Push click may have no visible single message to open.
+    if (webTransport && accountId === '' && !emailId && !outboxId) {
+      setSearch(EMPTY_SEARCH)
+      setFilter('all')
+      closeReader()
+      showMailbox(INITIAL_MAILBOX)
+      return true
+    }
     if (outboxId) {
       selectOutboxItem(outboxId, accountId)
       return true
@@ -2663,7 +2728,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       showMailbox({ kind: 'folder', folder: inbox })
     })
     return true
-  }, [exitAnySelection, leaveInlineFor, openOutsideProfile, readerCollapsed, selectOutboxItem, settingsQuery.isPending, showMailbox, singleReading])
+  }, [closeReader, exitAnySelection, leaveInlineFor, openOutsideProfile, readerCollapsed, selectOutboxItem, settingsQuery.isPending, showMailbox, singleReading])
   useEffect(() => {
     let active = true
     const ready = () => { if (active) setNotificationListenerReady(true) }
@@ -3027,11 +3092,6 @@ export function Workbench({ client }: { client: MailxClient }) {
   const saveThreadUiState = useCallback((state: SavedThreadUiState) => {
     const session = threadStateRef.current.threadSession
     if (session) savedThreadStates.current.set(session.sessionId, state)
-  }, [])
-  const closeReader = useCallback(() => {
-    setContextAnchorStack([])
-    setOpened(null)
-    setThreadSession(null)
   }, [])
   const handleMailto = useCallback((mailtoUrl: string, accountId?: string | null) => {
     const prefill = parseMailtoUrl(mailtoUrl)
@@ -4896,7 +4956,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         onNavChange={saveLayout}
         nav={<MailSidebar {...sidebarProps} loading={treeLoading} />}
         rail={<MailRail {...sidebarProps} />}
-        asideRoom={assistantShown ? { aside: assistantWidth, content: mailView ? READER_MIN : LIST_MIN + READER_MIN } : undefined}
+        asideRoom={assistantShown ? { aside: assistantWidth, content: mailView ? READER_MIN : SPLIT_MIN } : undefined}
         aside={assistantShown ? (overlay) => (
           <FailureBoundary area="assistant" onFailure={reportFailureTo(client)}>
           <AssistantIsland
@@ -5224,7 +5284,9 @@ export function Workbench({ client }: { client: MailxClient }) {
         <ResizablePanelGroup
           orientation="horizontal"
           disabled={singlePane}
-          elementRef={readerGroup}
+          elementRef={webTransport ? attachWebGroup : readerGroup}
+          // Keep both minimums valid until the next frame switches the Web layout.
+          style={webTransport && mailView && !singlePane ? { minWidth: SPLIT_MIN } : undefined}
           className={cn(
             'min-h-0',
             // The panels share one flex row, so easing their grow ratio folds the
@@ -5793,6 +5855,8 @@ export function Workbench({ client }: { client: MailxClient }) {
             )}
             onResize={(size) => {
               if (singlePane) return
+              // The panel library can report a collapse before the group observer's render.
+              if (webTransport && mailView && (readerGroup.current?.parentElement?.clientWidth ?? 0) < SPLIT_MIN) return
               const collapsed = readerPanel.current?.isCollapsed() ?? false
               if (collapsed !== readerCollapsed) setReaderCollapsed(collapsed)
               // Keep the share the reader opens back to current while it is open.

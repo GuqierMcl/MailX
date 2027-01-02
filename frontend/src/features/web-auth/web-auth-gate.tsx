@@ -4,6 +4,7 @@ import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { rememberPushInboxForOidc } from '@/features/notifications/web-push-notices'
 import { setPendingWebPostSetupOnboarding } from '@/features/onboarding/onboarding-storage'
 import { randomUuid } from '@/lib/uuid'
 import { HistoryAlertContext, type HistoryAlertTarget, WebInstanceSecurityContext, WebSessionContext } from './web-instance-security-context'
@@ -205,6 +206,7 @@ export function WebAuthGate({
               onClick={() => {
                 const currentPath = window.location.pathname + window.location.search
                 const loginUrl = '/api/v1/auth/oidc/login'
+                rememberPushInboxForOidc()
                 window.location.assign(
                   currentPath === '/' ? loginUrl : `${loginUrl}?return_to=${encodeURIComponent(currentPath)}`,
                 )

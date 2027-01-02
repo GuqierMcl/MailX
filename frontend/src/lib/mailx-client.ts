@@ -613,7 +613,7 @@ export interface MailxClient {
   discardMoveFlag(request: DiscardMoveFlag): Promise<boolean>
   clearMovePin(request: MoveOriginal): Promise<boolean>
   /** Shared local recognition; only explicit bounded candidate reads may fetch. */
-  getVerificationCode(emailId: string, allowFetch: boolean): Promise<VerificationCodeStatus>
+  getVerificationCode(emailId: string, allowFetch: boolean, signal?: AbortSignal): Promise<VerificationCodeStatus>
   copyVerificationCode(emailId: string, recognitionId: string): Promise<VerificationCodeCopyOutcome>
   undoVerificationCodeDelete(batchId: string): Promise<void>
   /** Copies performed from system notifications, without exposing code values. */

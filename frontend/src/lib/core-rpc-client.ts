@@ -484,8 +484,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
     saveMoveOriginal: (request: SaveMoveOriginal) => call<string | null>('emails_save_move_original', { request }),
     discardMoveFlag: (request: DiscardMoveFlag) => call<boolean>('emails_discard_move_flag', { request }),
     clearMovePin: (request: MoveOriginal) => call<boolean>('emails_clear_move_pin', { request }),
-    getVerificationCode: (emailId: string, allowFetch: boolean) =>
-      call<VerificationCodeStatus>('emails_verification_code_status', { emailId, allowFetch }),
+    getVerificationCode: (emailId: string, allowFetch: boolean, signal?: AbortSignal) =>
+      call<VerificationCodeStatus>('emails_verification_code_status', { emailId, allowFetch }, signal),
     onVerificationCodeCopied: (listener: (outcome: VerificationCodeCopyOutcome) => void) =>
       subscribe<VerificationCodeCopyOutcome>(HOST_EVENTS.verificationCodeCopied, listener),
     onVerificationCodeChanged: (listener: (change: { emailIds: string[] }) => void) =>

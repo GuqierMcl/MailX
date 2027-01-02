@@ -27,13 +27,15 @@ import { mailKeys } from '@/lib/query-client'
 import { loadMailTree } from '@/features/mail/mail-tree'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
 import { useSettings, useUpdateBadge, useUpdateNotifications } from './settings-queries'
+import { WebPushSettings } from './web-push-settings'
 
 /** MailX plays these itself; the others belong to the system or are silent. */
 const OWN_SOUNDS: NotificationSound[] = ['chime', 'ding', 'droplet', 'bubble', 'marimba', 'sparkle', 'knock', 'chord']
 
-export function NotificationsPane({ client, onManageMutedSenders }: {
+export function NotificationsPane({ client, onManageMutedSenders, onManageTargets }: {
   client: MailxClient
   onManageMutedSenders?: () => void
+  onManageTargets?: () => void
 }) {
   useTranslation()
   const SOUNDS: Record<NotificationSound, string> = {
@@ -159,7 +161,10 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
           }}
         />
       </SettingsRow>
-      <SettingsRow label={t('settings:showPreview')} description={t('settings:notificationPreviewHint')} htmlFor="notifications.showPreview" anchor="notifications.preview">
+      <SettingsRow label={t('settings:showPreview')} description={<>
+        {t('settings:notificationPreviewHint')}
+        {onManageTargets && <span className="block">{t('settings:webPush.previewWarning')}</span>}
+      </>} htmlFor="notifications.showPreview" anchor="notifications.preview">
         <Switch id="notifications.showPreview" checked={notifications.showPreview} disabled={off}
           onCheckedChange={(showPreview) => update.mutate({ showPreview })} />
       </SettingsRow>
@@ -249,6 +254,11 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
           />
         </SettingsRow>
       )}
+      {onManageTargets && (
+        <SettingsRow label={t('settings:externalNotifications.title')} description={t('settings:externalNotifications.hint')}>
+          <Button variant="outline" size="sm" onClick={onManageTargets}>{t('settings:externalNotifications.manage')}</Button>
+        </SettingsRow>
+      )}
       {onManageMutedSenders && (
         <SettingsRow
           label={t('settings:mutedSendersRow')}
@@ -264,6 +274,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
       )}
       <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'scope', 'priorityOnly', 'trayFlash', 'actions', 'sound']} />
     </SettingsGroup>
+    {onManageTargets && <WebPushSettings client={client} syncPermission={setBrowserPermission} />}
     <SettingsGroup
       title={t('settings:remindersAndFollowUps')}
       description={t('settings:remindersAndFollowUpsDescription')}

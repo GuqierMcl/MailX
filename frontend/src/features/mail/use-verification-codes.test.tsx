@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from '@/test/render'
 import { describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
 import { Toaster } from '@/components/ui/toast'
+import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
 import { t } from '@/i18n'
 import { mailKeys } from '@/lib/query-client'
 import type { EmailSummary, VerificationCodeCopyOutcome } from '@/generated/accounts'
@@ -101,6 +102,33 @@ describe('verification code requests', () => {
 })
 
 describe('shared copy outcomes', () => {
+  it('clears the busy state quietly when another Web copy supersedes the lookup', async () => {
+    const client = testClient(), onHidden = vi.fn()
+    client.copyVerificationCode.mockRejectedValue(new DOMException('Superseded', 'AbortError'))
+    render(<WebInstanceSecurityContext.Provider value={{ csrfToken: 'token' }}>
+      <Harness client={client} onHidden={onHidden} />
+    </WebInstanceSecurityContext.Provider>)
+    const copy = screen.getByRole('button', { name: 'copy' })
+    fireEvent.click(copy)
+    await waitFor(() => expect(copy).toBeEnabled())
+    expect(client.copyVerificationCode).toHaveBeenCalledOnce()
+    expect(onHidden).not.toHaveBeenCalled()
+    expect(screen.queryByText(t('mail:verificationCopyFailed'))).not.toBeInTheDocument()
+  })
+
+  it.each(['invalid', 'expired'])('skips an %s undo deadline after a manual Web copy', async deadline => {
+    const client = testClient(), onHidden = vi.fn()
+    const undoUntil = deadline === 'invalid' ? 'invalid' : new Date(Date.now() - 1).toISOString()
+    client.copyVerificationCode.mockResolvedValue({ ...result, cleanup: 'queued',
+      deletion: { batchId: 'batch', undoUntil, permanent: false, skippedIds: [] } })
+    render(<WebInstanceSecurityContext.Provider value={{ csrfToken: 'token' }}>
+      <Harness client={client} onHidden={onHidden} />
+    </WebInstanceSecurityContext.Provider>)
+    fireEvent.click(screen.getByRole('button', { name: 'copy' }))
+    await waitFor(() => expect(onHidden).toHaveBeenCalledOnce())
+    expect(screen.queryByRole('button', { name: t('mail:undo') })).not.toBeInTheDocument()
+  })
+
   it('applies a background notification cleanup without copying a second time', async () => {
     const client = testClient(), onHidden = vi.fn()
     let copied: (outcome: VerificationCodeCopyOutcome) => void = () => undefined

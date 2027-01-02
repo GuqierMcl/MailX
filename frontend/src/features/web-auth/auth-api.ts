@@ -1,5 +1,7 @@
 import type { StartupStatus } from '@/generated/startup'
 import { setStorageInstance } from '@/lib/instance-storage'
+import type { NotificationRequest } from './notification-api'
+import type { WebPushRequest } from './web-push-api'
 
 export interface WebOwner {
   email: string
@@ -253,30 +255,10 @@ export function subscribeWebSessionExpired(listener: () => void): () => void {
   }
 }
 
-async function authRequest<T>(path: string, init?: RequestInit, confirmWrite?: (data: T | undefined) => boolean): Promise<T> {
-  const requestToken = activeCsrfToken
-  const method = (init?.method ?? 'GET').toUpperCase()
-  const headers = new Headers(init?.headers)
-  if (!headers.has('Accept')) {
-    headers.set('Accept', 'application/json')
-  }
-  if (method !== 'GET' && method !== 'HEAD') {
-    if (activeCsrfToken && !headers.has('X-CSRF-Token')) {
-      headers.set('X-CSRF-Token', activeCsrfToken)
-    }
-    if (init?.body && typeof init.body === 'string' && !headers.has('Content-Type')) {
-      headers.set('Content-Type', 'application/json')
-    }
-  }
-
+async function fetchEnvelope<T>(path: string, init: RequestInit) {
   let response: Response
   try {
-    response = await fetch(path, {
-      ...init,
-      method,
-      headers,
-      credentials: 'same-origin',
-    })
+    response = await fetch(path, init)
   } catch {
     throw new WebAuthApiError('transport', 'Network request failed')
   }
@@ -292,6 +274,49 @@ async function authRequest<T>(path: string, init?: RequestInit, confirmWrite?: (
     }
     body = null
   }
+  return { response, body }
+}
+
+// The same deadline covers both headers and the body. A late response must not
+// change session state after the caller has moved on to a read-only check.
+export async function withNotificationTimeout<T>(caller: AbortSignal | null | undefined,
+  run: (signal: AbortSignal) => Promise<T>, timeoutMs = NOTIFICATION_TIMEOUT_MS) {
+  if (caller?.aborted) throw new WebAuthApiError('transport', 'Request cancelled')
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  caller?.addEventListener('abort', abort, { once: true })
+  const timeout = window.setTimeout(abort, timeoutMs)
+  try {
+    const interrupted = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener('abort', () => reject(new WebAuthApiError('transport', 'Request interrupted')), { once: true })
+    })
+    return await Promise.race([run(controller.signal), interrupted])
+  } finally {
+    window.clearTimeout(timeout)
+    caller?.removeEventListener('abort', abort)
+  }
+}
+
+async function authRequest<T>(path: string, init?: RequestInit, confirmWrite?: (data: T | undefined) => boolean,
+  timeoutMs?: number): Promise<T> {
+  const requestToken = activeCsrfToken
+  const method = (init?.method ?? 'GET').toUpperCase()
+  const headers = new Headers(init?.headers)
+  if (!headers.has('Accept')) {
+    headers.set('Accept', 'application/json')
+  }
+  if (method !== 'GET' && method !== 'HEAD') {
+    if (activeCsrfToken && !headers.has('X-CSRF-Token')) {
+      headers.set('X-CSRF-Token', activeCsrfToken)
+    }
+    if (init?.body && typeof init.body === 'string' && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json')
+    }
+  }
+
+  const request: RequestInit = { ...init, method, headers, credentials: 'same-origin' }
+  const { response, body } = timeoutMs == null ? await fetchEnvelope<T>(path, request)
+    : await withNotificationTimeout(request.signal, signal => fetchEnvelope<T>(path, { ...request, signal }), timeoutMs)
 
   // A gateway can return an error after a write commits. Only an explicit
   // failure or the expected confirmation establishes the outcome.
@@ -325,15 +350,46 @@ export type InstanceUpdate =
   | { command: 'instance_begin_access'; input: { revision: number; access: InstanceAccess } }
   | { command: 'instance_confirm_access' | 'instance_cancel_access'; input: { revision: number; id: string } }
 
+// Tests also wait for the server to contact the destination. Keep deadlines
+// exhaustive for notification RPCs without affecting other instance commands.
+const NOTIFICATION_TIMEOUT_MS = 15_000
+const NOTIFICATION_TEST_TIMEOUT_MS = 35_000
+const notificationTimeouts = new Map(Object.entries({
+  instance_list_notification_targets: NOTIFICATION_TIMEOUT_MS,
+  instance_save_notification_target: NOTIFICATION_TIMEOUT_MS,
+  instance_enable_notification_target: NOTIFICATION_TIMEOUT_MS,
+  instance_disable_notification_target: NOTIFICATION_TIMEOUT_MS,
+  instance_reconfirm_notification_target: NOTIFICATION_TIMEOUT_MS,
+  instance_delete_notification_target: NOTIFICATION_TIMEOUT_MS,
+  instance_test_notification_target: NOTIFICATION_TEST_TIMEOUT_MS,
+  instance_get_web_push: NOTIFICATION_TIMEOUT_MS,
+  instance_prepare_web_push: NOTIFICATION_TIMEOUT_MS,
+  instance_register_web_push: NOTIFICATION_TIMEOUT_MS,
+  instance_test_web_push: NOTIFICATION_TEST_TIMEOUT_MS,
+  instance_revoke_web_push: NOTIFICATION_TIMEOUT_MS,
+  instance_set_web_push_verification_mode: NOTIFICATION_TIMEOUT_MS,
+  instance_reduce_web_push_verification_mode: NOTIFICATION_TIMEOUT_MS,
+  instance_prepare_web_push_copy: NOTIFICATION_TIMEOUT_MS,
+  instance_complete_web_push_copy: NOTIFICATION_TIMEOUT_MS,
+  instance_ack_web_push_focus: NOTIFICATION_TIMEOUT_MS,
+  instance_claim_web_notice: NOTIFICATION_TIMEOUT_MS,
+  instance_resolve_web_push_click: NOTIFICATION_TIMEOUT_MS,
+} satisfies Record<NotificationRequest['command'] | WebPushRequest['command'], number>))
+
 // These host commands also work while the mail core is unavailable.
-async function instanceRpc<T>(csrfToken: string, update?: InstanceUpdate | OidcUpdate | McpUpdate, signal?: AbortSignal) {
+export async function instanceRpc<T>(
+  csrfToken: string,
+  update?: InstanceUpdate | OidcUpdate | McpUpdate | NotificationRequest | WebPushRequest,
+  signal?: AbortSignal,
+  confirmWrite?: (data: T | undefined) => boolean,
+) {
   if (!csrfToken || csrfToken !== activeCsrfToken) throw new WebAuthApiError('csrf_invalid', 'Session changed')
   const command = update?.command ?? 'instance_get_settings'
   const input = update?.input
   const result = await authRequest<T>('/api/v1/rpc/' + command, {
     method: 'POST', cache: 'no-store', redirect: 'error', signal,
-    body: JSON.stringify(input && 'proof' in input ? { ...input, proof: localCredentials(input.proof) } : input ?? {}),
-  })
+    body: JSON.stringify(input && 'proof' in input && input.proof ? { ...input, proof: localCredentials(input.proof) } : input ?? {}),
+  }, confirmWrite, notificationTimeouts.get(command))
   if (csrfToken !== activeCsrfToken) throw new WebAuthApiError('csrf_invalid', 'Session changed')
   return result
 }

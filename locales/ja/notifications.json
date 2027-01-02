@@ -37,5 +37,10 @@
   "actionFailedHint": "MailX でメッセージの現在の状態を確認してください。",
   "actionUnavailable": "この操作は実行できません",
   "actionUnavailableHint": "メッセージが変更されたか、この通知の有効期限が切れた可能性があります。",
-  "test": "テスト通知です。新着メッセージはこのように通知されます。"
+  "test": "テスト通知です。新着メッセージはこのように通知されます。",
+  "pushCopyPrompt": "通知の確認コードをコピーしますか？",
+  "pushCopyWaiting": "通知を確認中…",
+  "pushCopyTimeout": "通知の確認がタイムアウトしました。",
+  "pushCopyRetry": "コピーを再試行",
+  "pushCopyUnconfirmed": "確認コードをコピーしました。MailX でメールの処理状況を確認してください。"
 }

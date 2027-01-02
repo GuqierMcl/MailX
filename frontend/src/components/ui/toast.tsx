@@ -27,7 +27,8 @@ const MAX_VISIBLE = 4
 
 type DeadlineEntry = {
   expiresAt: number
-  remainingMs: number
+  // Absolute deadlines keep running while ordinary toasts are paused.
+  remainingMs: number | null
 }
 
 const deadlines = new Map<string, DeadlineEntry>()
@@ -50,12 +51,13 @@ function clearSweepTimer() {
 
 function scheduleNextSweep() {
   clearSweepTimer()
-  if (viewportPaused || deadlines.size === 0) return
   let minExpiresAt = Number.POSITIVE_INFINITY
   for (const entry of deadlines.values()) {
+    if (viewportPaused && entry.remainingMs !== null) continue
     if (entry.expiresAt < minExpiresAt) minExpiresAt = entry.expiresAt
   }
-  const delay = Math.max(minExpiresAt - Date.now(), 0)
+  if (!Number.isFinite(minExpiresAt)) return
+  const delay = Math.min(Math.max(minExpiresAt - Date.now(), 0), 2_147_483_647)
   sweepTimer = setTimeout(() => {
     sweepTimer = null
     sweepExpiredToasts(false)
@@ -63,11 +65,11 @@ function scheduleNextSweep() {
 }
 
 function sweepExpiredToasts(instant = false) {
-  if (viewportPaused) return
   const now = Date.now()
   const useInstant = instant || !isDocumentVisible()
   const expiredIds: string[] = []
   for (const [id, entry] of deadlines) {
+    if (viewportPaused && entry.remainingMs !== null) continue
     if (entry.expiresAt <= now) expiredIds.push(id)
   }
   for (const id of expiredIds) {
@@ -82,16 +84,16 @@ function syncViewportPause() {
   const shouldPause = (viewportHovered || viewportFocused) && isDocumentVisible()
   if (shouldPause && !viewportPaused) {
     viewportPaused = true
-    clearSweepTimer()
     const now = Date.now()
     for (const entry of deadlines.values()) {
-      entry.remainingMs = Math.max(entry.expiresAt - now, 0)
+      if (entry.remainingMs !== null) entry.remainingMs = Math.max(entry.expiresAt - now, 0)
     }
+    scheduleNextSweep()
   } else if (!shouldPause && viewportPaused) {
     viewportPaused = false
     const now = Date.now()
     for (const entry of deadlines.values()) {
-      entry.expiresAt = now + entry.remainingMs
+      if (entry.remainingMs !== null) entry.expiresAt = now + entry.remainingMs
     }
     sweepExpiredToasts(false)
   }
@@ -102,6 +104,8 @@ type ToastAction = { label: string; onClick: () => void }
 type Options = {
   description?: string
   timeout?: number
+  /** Absolute Unix milliseconds override timeout and cannot be paused. */
+  expiresAt?: number
   /** One primary button on the toast; clicking runs it and dismisses the toast. */
   action?: ToastAction
   /** Optional secondary inline actions rendered below the toast message (e.g. escalate to sender/domain). */
@@ -109,8 +113,13 @@ type Options = {
 }
 
 function show(kind: Kind, title: string, options: Options = {}) {
-  const action = options.action
-  const extraActions = options.extraActions
+  const expiresAt = options.expiresAt !== undefined && !Number.isFinite(options.expiresAt) ? 0 : options.expiresAt
+  // A suspended tab may receive an input event before its overdue timer.
+  const guard = (action: ToastAction) => expiresAt === undefined ? action : {
+    ...action, onClick: () => { if (Date.now() < expiresAt) action.onClick() },
+  }
+  const action = options.action && guard(options.action)
+  const extraActions = options.extraActions?.map(guard)
   const timeout = options.timeout ?? TIMEOUT_MS[kind]
   const id: string = toastManager.add({
     title,
@@ -134,8 +143,10 @@ function show(kind: Kind, title: string, options: Options = {}) {
       ? { children: action.label, onClick: () => { toast.close(id); action.onClick() } }
       : undefined,
   })
-  if (timeout > 0) {
-    deadlines.set(id, { expiresAt: Date.now() + timeout, remainingMs: timeout })
+  if (expiresAt !== undefined || timeout > 0) {
+    deadlines.set(id, expiresAt === undefined
+      ? { expiresAt: Date.now() + timeout, remainingMs: timeout }
+      : { expiresAt, remainingMs: null })
     scheduleNextSweep()
   }
   return id

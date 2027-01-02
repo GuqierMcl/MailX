@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueries, useQueryClient } from '@tanstack/react-query'
 import type { EmailSummary, UiArea, VerificationCodeCopyOutcome, VerificationCodeStatus } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
+import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
 import { mailKeys, verificationCodeKeys } from '@/lib/query-client'
 import { reportFailureTo } from '@/lib/report-failure'
 import { errorText } from '@/i18n/errors'
@@ -54,6 +55,7 @@ export function codeRequestLimiter(limit = 2) {
 /** The list, current reader and background notification results share one UI controller. */
 export function useVerificationCodes(client: MailxClient, reader: EmailSummary | null, sourceIdentity: string, onHidden: (email: { id: string }) => void): VerificationCodes {
   const queryClient = useQueryClient()
+  const webSession = useContext(WebInstanceSecurityContext) !== null
   const [visible, setVisible] = useState<VerificationTarget[]>([])
   const limit = useMemo(() => codeRequestLimiter(), [])
   const busyRef = useRef(new Set<string>())
@@ -143,19 +145,28 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
     if (!announce) return
     if (outcome.cleanup === 'queued' && outcome.deletion) {
       const deletion = outcome.deletion
-      const duration = Date.parse(deletion.undoUntil) - Date.now()
+      const expiresAt = Date.parse(deletion.undoUntil)
+      const duration = expiresAt - Date.now()
+      if (webSession && (!Number.isFinite(duration) || duration <= 0)) return
+      const timing = webSession
+        ? { expiresAt }
+        : { timeout: Number.isFinite(duration) ? Math.max(0, Math.min(duration, 60_000)) : 0 }
       toast.info(t('mail:verificationCopiedAndTrashed'), {
-        timeout: Number.isFinite(duration) ? Math.max(0, Math.min(duration, 60_000)) : 0,
+        ...timing,
         action: { label: t('mail:undo'), onClick: () => void undo(deletion.batchId) },
       })
     } else if (outcome.cleanup === 'unavailable') toast.info(t('mail:verificationCopiedKept'))
     else if (outcome.cleanup === 'failed') toast.error(t('mail:verificationCleanupFailed'))
     else toast.info(t('mail:verificationCopied'))
-  }, [onHidden, queryClient, refresh, undo])
+  }, [onHidden, queryClient, refresh, undo, webSession])
   useEffect(() => client.onVerificationCodeChanged(({ emailIds }) => refresh(emailIds)), [client, refresh])
   useEffect(() => client.onVerificationCodeCopied((outcome) => {
-    finish(outcome, document.visibilityState === 'visible' && document.hasFocus())
-  }), [client, finish])
+    const focused = document.visibilityState === 'visible' && document.hasFocus()
+    // Web push completion is local to the initiating tab. Keep its undo
+    // available until the original deadline if the tab blurred during the RPC.
+    const queuedHere = webSession && outcome.cleanup === 'queued'
+    finish(outcome, queuedHere || focused)
+  }), [client, finish, webSession])
 
   const copy = useCallback(async (emailId: string, recognitionId: string) => {
     if (busyRef.current.has(emailId)) return
@@ -174,13 +185,14 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
         setCopiedIds((current) => { const next = new Set(current); next.delete(key); return next })
       }, COPIED_MS))
     } catch (error) {
+      if (webSession && error instanceof DOMException && error.name === 'AbortError') return
       toast.error(t('mail:verificationCopyFailed'), { description: errorText(error) })
       void queryClient.invalidateQueries({ queryKey: verificationCodeKeys.email(emailId) })
     } finally {
       busyRef.current.delete(emailId)
       setBusyIds(new Set(busyRef.current))
     }
-  }, [client, finish, queryClient])
+  }, [client, finish, queryClient, webSession])
   const reportFailure = useMemo(() => reportFailureTo(client), [client])
   // A stable result: it is published to the list, the Now page and the reader only when it changed.
   return useMemo((): VerificationCodes => ({

@@ -100,6 +100,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'notifications.remindersSystem', section: 'notifications', labelKey: 'remindersSystemNotification', descriptionKey: 'remindersSystemNotificationHint', keywords: 'reminders system notification 提醒 系统 通知' },
   { id: 'notifications.remindersBanner', section: 'notifications', labelKey: 'remindersInAppBanner', descriptionKey: 'remindersInAppBannerHint', keywords: 'reminder banner 提醒 横幅' },
   { id: 'notifications.remindersTrayFlash', section: 'notifications', labelKey: 'remindersTrayFlash', descriptionKey: 'remindersTrayFlashHint', keywords: 'reminder tray flash 提醒 托盘 闪烁', capability: 'trayFlash' },
+  { id: 'notifications.webPush', section: 'notifications', labelKey: 'webPush.title', descriptionKey: 'webPush.hint', keywords: 'Web Push PWA verification codes 主屏幕 后台 验证码' },
   { id: 'notifications.byAccount', section: 'notifications', labelKey: 'byAccount', descriptionKey: 'byAccountDescription', keywords: 'mute account 按账号 静音' },
   { id: 'notifications.badgeShow', section: 'notifications', labelKey: 'appBadgeShow', descriptionKey: 'appBadgeHint', keywords: 'app badge unread dock taskbar 角标 未读 图标' },
   { id: 'notifications.badgeReminders', section: 'notifications', labelKey: 'appBadgeIncludeReminders', descriptionKey: 'appBadgeIncludeRemindersHint', keywords: 'badge reminders 角标 提醒' },
@@ -250,6 +251,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'webAccount.history', section: 'webAccount', labelKey: 'webHistoryTitle', keywords: 'sign-in login history IP 登录 记录 历史 失败' },
 
   // Self-hosted server instance (self-hosted Web only)
+  { id: 'server.notifications', section: 'server', labelKey: 'externalNotifications.title', descriptionKey: 'externalNotifications.hint', keywords: 'Webhook Feishu WeCom Telegram Bark ntfy 飞书 企业微信 群机器人' },
   { id: 'server.exports', section: 'server', labelKey: 'exports.title', keywords: 'NAS attachment exports 共享目录 附件 转存' },
   { id: 'server.exports.folder', section: 'server', labelKey: 'exports.default', keywords: 'default folder migration 默认目录 迁移' },
   { id: 'server.exports.directories', section: 'server', labelKey: 'exports.directories', keywords: 'favorite directories 常用目录 收藏 新建目录' },

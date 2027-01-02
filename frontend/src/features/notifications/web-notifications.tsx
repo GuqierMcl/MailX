@@ -9,6 +9,9 @@ import { dispatchWebNotificationOpen, subscribeWebNewMail } from '@/lib/http-cli
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from './defaults'
+import { activePushWorker } from './browser-push'
+import { watchPushClicks, watchWebNotices } from './web-push-notices'
+import { useWatchWebPush } from './web-push-status'
 import {
   browserNotificationPermission,
   computeWebBadgeCount,
@@ -18,17 +21,13 @@ import {
   type WebNotificationPayload,
 } from './web-notification-model'
 
+function focusedQuietly(settings: NotificationSettings): boolean {
+  return !settings.whenFocused && typeof document !== 'undefined' &&
+    document.visibilityState === 'visible' && document.hasFocus()
+}
+
 function shouldDeliverNow(settings: NotificationSettings): boolean {
-  if (browserNotificationPermission() !== 'granted') return false
-  if (
-    !settings.whenFocused &&
-    typeof document !== 'undefined' &&
-    document.visibilityState === 'visible' &&
-    document.hasFocus()
-  ) {
-    return false
-  }
-  return true
+  return browserNotificationPermission() === 'granted' && !focusedQuietly(settings)
 }
 
 function showBrowserNotification(payload: WebNotificationPayload, iconUrl: string): void {
@@ -45,7 +44,13 @@ function showBrowserNotification(payload: WebNotificationPayload, iconUrl: strin
       notification.close()
     }
   } catch {
-    // Browser blocked or revoked notification construction at runtime.
+    // Mobile browsers may support only persistent notifications. Only the
+    // server-claimed, count-only fallback can go through the push worker.
+    if (payload.open?.accountId === '' && payload.tag.startsWith('mailx-push-')) {
+      void activePushWorker().then(worker => worker?.showNotification(payload.title, {
+        body: payload.body, tag: payload.tag,
+      })).catch(() => {})
+    }
   }
 }
 
@@ -54,7 +59,15 @@ function showBrowserNotification(payload: WebNotificationPayload, iconUrl: strin
  * `Notification` delivery in sync for the self-hosted Web host.
  */
 export function WebNotificationsSync({ client }: { client: MailxClient }) {
-  const { data: settingsSnapshot } = useSettings(client)
+  const { token, query: push } = useWatchWebPush()
+  const { refetch } = push
+  const { data: settingsSnapshot, isError: settingsFailed } = useSettings(client)
+  const checked = settingsSnapshot && !settingsFailed && !push.isError && !push.isFetching &&
+    push.data?.available && !push.data.browser.failed ? push.data : null
+  const pushRef = useRef(checked)
+  useEffect(() => {
+    pushRef.current = checked
+  }, [checked])
   const { data: tree } = useQuery({
     queryKey: mailKeys.tree(),
     queryFn: () => loadMailTree(client),
@@ -87,7 +100,34 @@ export function WebNotificationsSync({ client }: { client: MailxClient }) {
   }, [unreadCount, baseTitle])
 
   useEffect(() => {
-    const stopNewMail = subscribeWebNewMail(client, (mail) => {
+    if (!token) return
+    const stopNotices = watchWebNotices(client, token,
+      () => focusedQuietly(notificationsRef.current),
+      () => {
+        const status = pushRef.current
+        return !!status?.current && status.current.endpointHash === status.browser.hash &&
+          notificationsRef.current.enabled && shouldDeliverNow(notificationsRef.current)
+      },
+      payload => showBrowserNotification(payload, notificationIcon))
+    const stopClicks = watchPushClicks(client, token)
+    return () => {
+      stopNotices()
+      stopClicks()
+    }
+  }, [client, token, notificationIcon])
+
+  useEffect(() => {
+    let active = true
+    const stopNewMail = subscribeWebNewMail(client, async mail => {
+      const status = pushRef.current
+      if (!status) return
+      if (status.current?.sources.some(source => source.accountId === mail.accountId)) {
+        // The server selected the page path. A different device or a 410 may
+        // have revoked the cached binding while this tab stayed open.
+        const latest = await refetch({ cancelRefetch: false })
+        if (!active || latest.isError || !latest.data?.available || latest.data.browser.failed ||
+            latest.data.current?.sources.some(source => source.accountId === mail.accountId)) return
+      }
       const current = notificationsRef.current
       if (!shouldDeliverNow(current)) return
       const payload = formatWebNewMailNotification(mail, current)
@@ -106,11 +146,12 @@ export function WebNotificationsSync({ client }: { client: MailxClient }) {
       if (payload) showBrowserNotification(payload, notificationIcon)
     })
     return () => {
+      active = false
       stopNewMail()
       stopSnooze()
       stopReminders()
     }
-  }, [client, notificationIcon])
+  }, [client, notificationIcon, refetch, token])
 
   return null
 }
