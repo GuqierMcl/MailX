@@ -564,6 +564,17 @@ export function selectAllRowMemberIds(
   return next;
 }
 
+/** Keep only previously selected members present in the current loaded rows. */
+export function retainSelectedIds(
+  emails: readonly EmailSummary[],
+  selectedIds: Set<string>,
+): Set<string> {
+  if (!selectedIds.size) return selectedIds;
+  const members = collectSelectedMembers(emails, selectedIds);
+  if (members.length === selectedIds.size) return selectedIds;
+  return new Set(members.map((member) => member.id));
+}
+
 /** Collects unique selected `SelectedEmail` entries across the listed rows. */
 export function collectSelectedMembers(
   emails: readonly EmailSummary[],

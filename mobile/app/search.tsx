@@ -1,6 +1,7 @@
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -19,11 +20,7 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { FlashList } from "@shopify/flash-list";
-import {
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -51,6 +48,7 @@ import {
 } from "@/features/mail/MailRow";
 import { SnoozeSheet } from "@/features/mail/SnoozeSheet";
 import { UndoToast } from "@/features/mail/UndoToast";
+import { useEmailPagination } from "@/features/mail/useEmailPagination";
 import { useListVerificationCodes } from "@/features/mail/useListVerificationCodes";
 import { getAvatarInitial, getTintedAvatarColors } from "@/lib/avatar";
 import {
@@ -216,17 +214,14 @@ export default function SearchScreen() {
     ],
   );
 
-  const emailsQuery = useInfiniteQuery({
-    queryKey: ["emails", "search", searchEmailQuery],
-    queryFn: ({ pageParam }) =>
-      mobileClient.emailsList({
-        ...searchEmailQuery,
-        cursor: (pageParam as string | null) ?? null,
-      }),
-    initialPageParam: null as string | null,
-    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
-    enabled: ready && accounts.length > 0 && hasActiveQuery && !searchingDrafts,
-  });
+  const emailsQuery = useEmailPagination(
+    "search",
+    searchEmailQuery,
+    ready && accounts.length > 0 && hasActiveQuery && !searchingDrafts,
+  );
+
+  const { canAct, beginAction } = emailsQuery;
+  useLayoutEffect(() => setSnoozeTarget(null), [canAct]);
 
   const draftsScopeAccountId =
     scope.kind === "drafts" ? (scope.accountId ?? null) : null;
@@ -341,10 +336,13 @@ export default function SearchScreen() {
   );
 
   const executeDelete = useCallback(
-    async (ids: string[], confirmedPermanent = false) => {
+    async (ids: string[], confirmation?: () => boolean) => {
+      if (confirmation && !confirmation()) return;
+      const stillValid = confirmation ?? beginAction(ids);
+      if (!stillValid) return;
       try {
         const result = await mobileClient.emailDelete(ids, {
-          confirmedPermanent,
+          confirmedPermanent: Boolean(confirmation),
           partial: ids.length > 1,
         });
         invalidateMail();
@@ -366,6 +364,7 @@ export default function SearchScreen() {
           error instanceof MailxApiError &&
           error.code === "confirmationRequired"
         ) {
+          if (!stillValid()) return;
           Alert.alert(
             t("mail:permanentDeleteTitle", {
               defaultValue: "Delete permanently?",
@@ -382,7 +381,7 @@ export default function SearchScreen() {
               {
                 text: t("mail:actions.delete", { defaultValue: "Delete" }),
                 style: "destructive",
-                onPress: () => void executeDelete(ids, true),
+                onPress: () => void executeDelete(ids, stillValid),
               },
             ],
           );
@@ -391,11 +390,12 @@ export default function SearchScreen() {
         showToast(formatMobileError(error, t));
       }
     },
-    [invalidateMail, showToast, t],
+    [beginAction, invalidateMail, showToast, t],
   );
 
   const handleSwipeAction = useCallback(
     async (email: EmailSummary, action: SupportedMobileSwipeAction) => {
+      if (!canAct([email.id])) return;
       try {
         switch (action) {
           case "read":
@@ -431,10 +431,10 @@ export default function SearchScreen() {
             break;
           }
           case "delete":
-            await executeDelete([email.id], false);
+            await executeDelete([email.id]);
             break;
           case "snooze":
-            setSnoozeTarget(email);
+            if (beginAction([email.id])) setSnoozeTarget(email);
             break;
           case "setAside": {
             const outcome = await mobileClient.emailSetAside([email.id], false);
@@ -465,7 +465,7 @@ export default function SearchScreen() {
         showToast(formatMobileError(error, t));
       }
     },
-    [executeDelete, invalidateMail, showToast, t],
+    [beginAction, canAct, executeDelete, invalidateMail, showToast, t],
   );
 
   const handleViewableItemsChanged = useRef(
@@ -1079,7 +1079,7 @@ export default function SearchScreen() {
         )
       ) : emailsQuery.isLoading ? (
         <MailListSkeleton />
-      ) : emailsQuery.isError ? (
+      ) : emailsQuery.isError || emailsQuery.stopped ? (
         <View style={styles.idleCentered}>
           <Ionicons
             name="alert-circle-outline"
@@ -1087,12 +1087,14 @@ export default function SearchScreen() {
             color={palette.destructive}
           />
           <Text style={[styles.idleHintText, { color: palette.textMuted }]}>
-            {formatMobileError(emailsQuery.error, t)}
+            {emailsQuery.stopped
+              ? t("mail:groupingChanged")
+              : formatMobileError(emailsQuery.error, t)}
           </Text>
           <GlassButton
             compact
             active
-            onPress={() => void emailsQuery.refetch()}
+            onPress={() => void emailsQuery.retry()}
             label={t("common:retry", { defaultValue: "Retry" })}
             accessibilityLabel={t("common:retry", { defaultValue: "Retry" })}
           />
@@ -1118,11 +1120,7 @@ export default function SearchScreen() {
           keyboardDismissMode="on-drag"
           onViewableItemsChanged={handleViewableItemsChanged}
           viewabilityConfig={{ itemVisiblePercentThreshold: 30 }}
-          onEndReached={() => {
-            if (emailsQuery.hasNextPage && !emailsQuery.isFetchingNextPage) {
-              void emailsQuery.fetchNextPage();
-            }
-          }}
+          onEndReached={emailsQuery.loadMore}
           onEndReachedThreshold={0.4}
           contentContainerStyle={{
             paddingBottom: insets.bottom + 24,
@@ -1202,7 +1200,7 @@ export default function SearchScreen() {
         isSetAside={isSetAsideView}
         weekStartsOn={weekStartsOn}
         onPickDate={(date) => {
-          if (!snoozeTarget) return;
+          if (!snoozeTarget || !canAct([snoozeTarget.id])) return;
           const targetId = snoozeTarget.id;
           void mobileClient
             .emailSnooze([targetId], date.toISOString(), false)
@@ -1232,7 +1230,7 @@ export default function SearchScreen() {
             .catch((error: unknown) => showToast(formatMobileError(error, t)));
         }}
         onSetAside={() => {
-          if (!snoozeTarget) return;
+          if (!snoozeTarget || !canAct([snoozeTarget.id])) return;
           const targetId = snoozeTarget.id;
           void mobileClient
             .emailSetAside([targetId], false)
@@ -1266,6 +1264,7 @@ export default function SearchScreen() {
         onUnsnooze={
           snoozeTarget?.snoozedUntil
             ? () => {
+                if (!canAct([snoozeTarget.id])) return;
                 const targetId = snoozeTarget.id;
                 void mobileClient
                   .emailUnsnooze([targetId], false)

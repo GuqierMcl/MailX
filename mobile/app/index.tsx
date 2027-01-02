@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -13,12 +20,7 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { FlashList } from "@shopify/flash-list";
-import {
-  useInfiniteQuery,
-  useQueries,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
 import { useRouter } from "expo-router";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
@@ -29,6 +31,7 @@ import { useTranslation } from "react-i18next";
 import type {
   ConversationMode,
   DraftSummary,
+  EmailPage,
   EmailSummary,
   Folder,
   ListDensity,
@@ -60,6 +63,7 @@ import { OutboxDetailSheet } from "@/features/mail/OutboxDetailSheet";
 import { SnoozeSheet } from "@/features/mail/SnoozeSheet";
 import { TagFormSheet, TagPickerSheet } from "@/features/mail/TagPickerSheet";
 import { UndoToast } from "@/features/mail/UndoToast";
+import { useEmailPagination } from "@/features/mail/useEmailPagination";
 import { useListVerificationCodes } from "@/features/mail/useListVerificationCodes";
 import { getAvatarInitial, getTintedAvatarColors } from "@/lib/avatar";
 import { canAccountSend } from "@/lib/compose-helpers";
@@ -79,6 +83,7 @@ import {
   getMailRowMetrics,
   isRowSelected,
   resolveRowMembers,
+  retainSelectedIds,
   selectAllRowMemberIds,
   shouldShowRowDivider,
   toggleRowSelectionIds,
@@ -159,7 +164,6 @@ export default function InboxScreen() {
 
   // Multi-select batch state
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const selectionMode = selectedIds.size > 0;
   const [moveModalVisible, setMoveModalVisible] = useState(false);
   const [batchMoreVisible, setBatchMoreVisible] = useState(false);
   const [snoozeRequest, setSnoozeRequest] = useState<{
@@ -198,16 +202,6 @@ export default function InboxScreen() {
     setListFilters(EMPTY_MAIL_LIST_FILTERS);
     setFilterSheetVisible(false);
   }, [scope]);
-
-  // Android hardware / gesture back closes multi-select cleanly
-  useEffect(() => {
-    if (Platform.OS !== "android" || !selectionMode) return;
-    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-      setSelectedIds(new Set());
-      return true;
-    });
-    return () => sub.remove();
-  }, [selectionMode]);
 
   const accountsById = useMemo(() => {
     const map = new Map(accounts.map((acc) => [acc.id, acc]));
@@ -275,17 +269,36 @@ export default function InboxScreen() {
         ? scope.accountId
         : null;
 
-  const emailsQuery = useInfiniteQuery({
-    queryKey: ["emails", baseQuery],
-    queryFn: ({ pageParam }) =>
-      mobileClient.emailsList({
-        ...baseQuery,
-        cursor: (pageParam as string | null) ?? null,
-      }),
-    initialPageParam: null as string | null,
-    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
-    enabled: ready && accounts.length > 0 && !isDraftsScope && !isOutboxScope,
-  });
+  const onPagesLoaded = useCallback((pages: readonly EmailPage[]) => {
+    setSelectedIds((ids) =>
+      ids.size ? retainSelectedIds(pages.flatMap((page) => page.items), ids) : ids,
+    );
+  }, []);
+  const emailsQuery = useEmailPagination(
+    "list",
+    baseQuery,
+    ready && accounts.length > 0 && !isDraftsScope && !isOutboxScope,
+    onPagesLoaded,
+  );
+  const { canAct, beginAction } = emailsQuery;
+  const selectionMode = !emailsQuery.recovering && selectedIds.size > 0;
+  // A sheet opened for the old selection must not submit just the remaining IDs.
+  useLayoutEffect(() => {
+    setMoveModalVisible(false);
+    setBatchMoreVisible(false);
+    setSnoozeRequest(null);
+    setTagPickerRequest(null);
+  }, [canAct, selectedIds]);
+
+  // Android hardware / gesture back closes multi-select cleanly
+  useEffect(() => {
+    if (Platform.OS !== "android" || !selectionMode) return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      setSelectedIds(new Set());
+      return true;
+    });
+    return () => sub.remove();
+  }, [selectionMode]);
 
   const activeOutboxQuery = useQuery({
     queryKey: ["outbox", "active"],
@@ -786,8 +799,8 @@ export default function InboxScreen() {
   }, [attentionOutboxItems, busyActionId, invalidateMail, setScope, showToast, t]);
 
   const handleToggleSelection = useCallback((email: EmailSummary) => {
-    setSelectedIds((prev) => toggleRowSelectionIds(prev, email));
-  }, []);
+    if (canAct()) setSelectedIds((prev) => toggleRowSelectionIds(prev, email));
+  }, [canAct]);
 
   const handleRowPress = useCallback(
     (email: EmailSummary) => {
@@ -801,14 +814,17 @@ export default function InboxScreen() {
   );
 
   const executeDelete = useCallback(
-    async (ids: string[], confirmedPermanent = false) => {
+    async (ids: string[], confirmation?: () => boolean) => {
+      if (confirmation && !confirmation()) return;
+      const stillValid = confirmation ?? beginAction(ids);
+      if (!stillValid) return;
       try {
         const result = await mobileClient.emailDelete(ids, {
-          confirmedPermanent,
+          confirmedPermanent: Boolean(confirmation),
           partial: ids.length > 1,
         });
         invalidateMail();
-        setSelectedIds(new Set());
+        if (canAct()) setSelectedIds(new Set());
         showToast(
           result.permanent
             ? t("mail:deletedPermanently", { defaultValue: "Deleted permanently" })
@@ -827,6 +843,7 @@ export default function InboxScreen() {
           error instanceof MailxApiError &&
           error.code === "confirmationRequired"
         ) {
+          if (!stillValid()) return;
           Alert.alert(
             t("mail:permanentDeleteTitle", {
               defaultValue: "Delete permanently?",
@@ -843,7 +860,7 @@ export default function InboxScreen() {
               {
                 text: t("mail:actions.delete", { defaultValue: "Delete" }),
                 style: "destructive",
-                onPress: () => void executeDelete(ids, true),
+                onPress: () => void executeDelete(ids, stillValid),
               },
             ],
           );
@@ -852,12 +869,13 @@ export default function InboxScreen() {
         showToast(formatMobileError(error, t));
       }
     },
-    [invalidateMail, showToast, t],
+    [beginAction, canAct, invalidateMail, showToast, t],
   );
 
   const handleSwipeAction = useCallback(
     async (email: EmailSummary, action: SupportedMobileSwipeAction) => {
       const members = resolveRowMembers(email);
+      if (!canAct(members.map((member) => member.id))) return;
       const serverMembers = members.filter((member) => !member.localOnly);
       try {
         switch (action) {
@@ -935,8 +953,10 @@ export default function InboxScreen() {
           }
           case "snooze": {
             if (serverMembers.length === 0) return;
+            const ids = serverMembers.map((member) => member.id);
+            if (!beginAction(ids)) return;
             setSnoozeRequest({
-              ids: serverMembers.map((member) => member.id),
+              ids,
               currentUntil: email.snoozedUntil ?? null,
               isSetAside: scope.kind === "setAside",
             });
@@ -995,17 +1015,14 @@ export default function InboxScreen() {
             break;
           }
           case "delete":
-            await executeDelete(
-              members.map((member) => member.id),
-              false,
-            );
+            await executeDelete(members.map((member) => member.id));
             break;
         }
       } catch (error: unknown) {
         showToast(formatMobileError(error, t));
       }
     },
-    [executeDelete, invalidateMail, scope.kind, showToast, t],
+    [beginAction, canAct, executeDelete, invalidateMail, scope.kind, showToast, t],
   );
 
   const selectedMembers = useMemo(
@@ -1020,7 +1037,11 @@ export default function InboxScreen() {
       : null;
   }, [selectedMembers]);
 
+  const canUseSelection = () =>
+    selectedMembers.length === selectedIds.size && canAct([...selectedIds]);
+
   const handleBatchFlag = async (flag: "read" | "starred") => {
+    if (!canUseSelection()) return;
     const serverMembers = selectedMembers.filter((member) => !member.localOnly);
     if (serverMembers.length === 0) {
       setSelectedIds(new Set());
@@ -1037,13 +1058,14 @@ export default function InboxScreen() {
         wanted,
       );
       invalidateMail();
-      setSelectedIds(new Set());
+      if (canAct()) setSelectedIds(new Set());
     } catch (error: unknown) {
       showToast(formatMobileError(error, t));
     }
   };
 
   const handleBatchArchive = async () => {
+    if (!canUseSelection()) return;
     const serverMembers = selectedMembers.filter((member) => !member.localOnly);
     if (serverMembers.length === 0) {
       setSelectedIds(new Set());
@@ -1056,7 +1078,7 @@ export default function InboxScreen() {
         ? await mobileClient.emailUnarchive(ids, true)
         : await mobileClient.emailArchive(ids, true);
       invalidateMail();
-      setSelectedIds(new Set());
+      if (canAct()) setSelectedIds(new Set());
       showToast(
         isArchivedScope
           ? t("mail:movedToInbox", { defaultValue: "Moved to Inbox" })
@@ -1076,6 +1098,7 @@ export default function InboxScreen() {
   };
 
   const handleBatchMove = async (target: Folder) => {
+    if (!canUseSelection()) return;
     const serverMembers = selectedMembers.filter((member) => !member.localOnly);
     setMoveModalVisible(false);
     if (serverMembers.length === 0) {
@@ -1086,7 +1109,7 @@ export default function InboxScreen() {
     try {
       const moved = await mobileClient.emailMove(ids, target.id, true);
       invalidateMail();
-      setSelectedIds(new Set());
+      if (canAct()) setSelectedIds(new Set());
       showToast(
         t("mail:movedToFolder", {
           folder: target.name,
@@ -1525,7 +1548,7 @@ export default function InboxScreen() {
               <GlassButton
                 compact
                 onPress={() =>
-                  setSelectedIds(selectAllRowMemberIds(emails, 500))
+                  canAct() && setSelectedIds(selectAllRowMemberIds(emails, 500))
                 }
                 label={t("mail:selectAll", { defaultValue: "All" })}
                 accessibilityLabel={t("mail:selectAll", { defaultValue: "All" })}
@@ -2577,6 +2600,21 @@ export default function InboxScreen() {
         )
       ) : emailsQuery.isLoading ? (
         <MailListSkeleton />
+      ) : emailsQuery.stopped || emailsQuery.recoveryFailed ? (
+        <View style={[styles.centered, styles.errorPad]}>
+          <Text style={[styles.emptyTitle, { color: palette.text }]}>
+            {emailsQuery.stopped
+              ? t("mail:groupingChanged")
+              : formatMobileError(emailsQuery.error, t)}
+          </Text>
+          <GlassButton
+            compact
+            active
+            onPress={() => void emailsQuery.retry()}
+            label={t("common:retry")}
+            accessibilityLabel={t("common:retry")}
+          />
+        </View>
       ) : rows.length === 0 ? (
         <View style={[styles.centered, styles.errorPad]}>
           <Ionicons
@@ -2622,11 +2660,7 @@ export default function InboxScreen() {
           getItemType={(item) => item.kind}
           onViewableItemsChanged={handleViewableItemsChanged}
           viewabilityConfig={{ itemVisiblePercentThreshold: 30 }}
-          onEndReached={() => {
-            if (emailsQuery.hasNextPage && !emailsQuery.isFetchingNextPage) {
-              void emailsQuery.fetchNextPage();
-            }
-          }}
+          onEndReached={emailsQuery.loadMore}
           onEndReachedThreshold={0.4}
           contentContainerStyle={{
             paddingBottom: insets.bottom + (selectionMode ? 96 : 88),
@@ -2759,11 +2793,8 @@ export default function InboxScreen() {
             <GlassDockAction
               destructive
               onPress={() => {
-                const ids =
-                  selectedMembers.length > 0
-                    ? selectedMembers.map((member) => member.id)
-                    : Array.from(selectedIds);
-                void executeDelete(ids, false);
+                if (selectedMembers.length !== selectedIds.size) return;
+                void executeDelete(selectedMembers.map((member) => member.id));
               }}
               accessibilityLabel={t("mail:actions.delete", {
                 defaultValue: "Delete",
@@ -2777,7 +2808,9 @@ export default function InboxScreen() {
               }
             />
             <GlassDockAction
-              onPress={() => setBatchMoreVisible(true)}
+              onPress={() => {
+                if (beginAction([...selectedIds])) setBatchMoreVisible(true);
+              }}
               accessibilityLabel={t("mail:actions.more", {
                 defaultValue: "More actions",
               })}
@@ -2872,13 +2905,17 @@ export default function InboxScreen() {
         cardStyle={styles.sheetCard}
       >
         {({ closeThen }) => {
+          const openForSelection = (open: () => void) =>
+            closeThen(() => {
+              if (canUseSelection()) open();
+            });
           const serverMembers = selectedMembers.filter((m) => !m.localOnly);
           return (
             <View style={styles.sheetList}>
               {serverMembers.length > 0 ? (
                 <Pressable
                   onPress={() =>
-                    closeThen(() =>
+                    openForSelection(() =>
                       setSnoozeRequest({
                         ids: serverMembers.map((m) => m.id),
                         currentUntil:
@@ -2913,7 +2950,7 @@ export default function InboxScreen() {
               {selectedMembers.length > 0 ? (
                 <Pressable
                   onPress={() =>
-                    closeThen(() =>
+                    openForSelection(() =>
                       setTagPickerRequest({
                         ids: selectedMembers.map((m) => m.id),
                         targets: selectedMembers.map((m) => ({
@@ -2944,7 +2981,7 @@ export default function InboxScreen() {
 
               {selectedAccountId ? (
                 <Pressable
-                  onPress={() => closeThen(() => setMoveModalVisible(true))}
+                  onPress={() => openForSelection(() => setMoveModalVisible(true))}
                   style={({ pressed }) => [
                     styles.sheetRow,
                     pressed
@@ -2982,13 +3019,13 @@ export default function InboxScreen() {
         isSetAside={Boolean(snoozeRequest?.isSetAside)}
         weekStartsOn={settings?.settings.appearance.weekStartsOn ?? "monday"}
         onPickDate={(date) => {
-          if (!snoozeRequest || snoozeRequest.ids.length === 0) return;
+          if (!snoozeRequest || !canAct(snoozeRequest.ids)) return;
           const { ids, clearSelection } = snoozeRequest;
           void mobileClient
             .emailSnooze(ids, date.toISOString(), ids.length > 1)
             .then((outcome) => {
               invalidateMail();
-              if (clearSelection) setSelectedIds(new Set());
+              if (clearSelection && canAct()) setSelectedIds(new Set());
               if (outcome.changedCount > 0) {
                 showToast(
                   outcome.changedCount > 1
@@ -3018,13 +3055,13 @@ export default function InboxScreen() {
             .catch((error: unknown) => showToast(formatMobileError(error, t)));
         }}
         onSetAside={() => {
-          if (!snoozeRequest || snoozeRequest.ids.length === 0) return;
+          if (!snoozeRequest || !canAct(snoozeRequest.ids)) return;
           const { ids, clearSelection } = snoozeRequest;
           void mobileClient
             .emailSetAside(ids, ids.length > 1)
             .then((outcome) => {
               invalidateMail();
-              if (clearSelection) setSelectedIds(new Set());
+              if (clearSelection && canAct()) setSelectedIds(new Set());
               if (outcome.changedCount > 0) {
                 showToast(
                   outcome.changedCount > 1
@@ -3060,12 +3097,13 @@ export default function InboxScreen() {
         onUnsetAside={
           snoozeRequest?.isSetAside
             ? () => {
+                if (!canAct(snoozeRequest.ids)) return;
                 const { ids, clearSelection } = snoozeRequest;
                 void mobileClient
                   .emailUnsetAside(ids, ids.length > 1)
                   .then((outcome) => {
                     invalidateMail();
-                    if (clearSelection) setSelectedIds(new Set());
+                    if (clearSelection && canAct()) setSelectedIds(new Set());
                     showToast(
                       outcome.changedCount > 1
                         ? t("mail:snooze.unsetAsideBatch", {
@@ -3096,12 +3134,13 @@ export default function InboxScreen() {
         onUnsnooze={
           snoozeRequest?.currentUntil
             ? () => {
+                if (!canAct(snoozeRequest.ids)) return;
                 const { ids, clearSelection } = snoozeRequest;
                 void mobileClient
                   .emailUnsnooze(ids, ids.length > 1)
                   .then((outcome) => {
                     invalidateMail();
-                    if (clearSelection) setSelectedIds(new Set());
+                    if (clearSelection && canAct()) setSelectedIds(new Set());
                     showToast(
                       t("mail:snooze.unsnoozedDone", {
                         defaultValue: "Snooze canceled",
@@ -3132,7 +3171,7 @@ export default function InboxScreen() {
         tags={tagsQuery.data ?? []}
         targets={tagPickerRequest?.targets ?? []}
         onApplyDiff={async (addTagIds, removeTagIds) => {
-          if (!tagPickerRequest || tagPickerRequest.ids.length === 0) return;
+          if (!tagPickerRequest || !canAct(tagPickerRequest.ids)) return;
           await mobileClient.emailSetTags(
             {
               emailIds: tagPickerRequest.ids,
@@ -3142,6 +3181,8 @@ export default function InboxScreen() {
             tagPickerRequest.ids.length > 1,
           );
           // Update local picker targets optimistically while query invalidates
+          invalidateMail();
+          if (!canAct()) return;
           setTagPickerRequest((prev) =>
             prev
               ? {
@@ -3155,11 +3196,16 @@ export default function InboxScreen() {
                 }
               : null,
           );
-          invalidateMail();
         }}
         onCreateAndApply={async (name, color) => {
-          if (!tagPickerRequest || tagPickerRequest.ids.length === 0) return;
+          if (!tagPickerRequest) return;
+          const stillValid = beginAction(tagPickerRequest.ids);
+          if (!stillValid) return;
           const created = await mobileClient.tagCreate({ name, color });
+          if (!stillValid()) {
+            void queryClient.invalidateQueries({ queryKey: ["tags"] });
+            return;
+          }
           await mobileClient.emailSetTags(
             {
               emailIds: tagPickerRequest.ids,
@@ -3168,6 +3214,8 @@ export default function InboxScreen() {
             },
             tagPickerRequest.ids.length > 1,
           );
+          invalidateMail();
+          if (!canAct()) return;
           setTagPickerRequest((prev) =>
             prev
               ? {
@@ -3181,7 +3229,6 @@ export default function InboxScreen() {
                 }
               : null,
           );
-          invalidateMail();
         }}
       />
 

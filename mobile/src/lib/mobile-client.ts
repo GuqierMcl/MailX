@@ -1,9 +1,8 @@
 import { uuid } from "expo";
+import { unwrapApiResult } from "./api-result";
 import type {
   Account,
   AccountSyncState,
-  ApiResult,
-  AppError,
   BeginOAuthAccount,
   BeginOAuthReauthorization,
   ConfirmOAuthMailbox,
@@ -14,7 +13,6 @@ import type {
   E2eeMergePreview,
   E2eeMergeStrategy,
   E2eeSyncChanged,
-  ErrorCode,
   InlineImage,
   OAuthSignInResult,
   OutboxChanged,
@@ -152,35 +150,7 @@ export type BridgeEventEnvelope = {
   event: CoreEventPayload;
 };
 
-export class MailxApiError extends Error {
-  readonly code: ErrorCode;
-  readonly field: string | null;
-  readonly requestId: string;
-
-  constructor(error: AppError, requestId: string) {
-    super(error.message || error.code);
-    this.name = "MailxApiError";
-    this.code = error.code;
-    this.field = error.field;
-    this.requestId = requestId;
-  }
-}
-
-export function unwrapApiResult<T>(rawJson: string): T {
-  let parsed: ApiResult<T>;
-  try {
-    parsed = JSON.parse(rawJson) as ApiResult<T>;
-  } catch {
-    throw new MailxApiError(
-      { code: "internal", message: "Invalid JSON from native core", field: null },
-      "parse-error",
-    );
-  }
-  if (parsed.ok) {
-    return parsed.data;
-  }
-  throw new MailxApiError(parsed.error, parsed.requestId);
-}
+export { MailxApiError, unwrapApiResult } from "./api-result";
 
 export {
   ANDROID_BODY_ORIGIN_PREFIX,
