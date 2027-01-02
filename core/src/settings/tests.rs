@@ -416,6 +416,23 @@ fn language_commit_is_versioned_and_invalid_input_leaves_it_untouched() {
             .revision,
         0
     );
+
+    for (code, expected) in [
+        ("zh-TW", SupportedLocale::ZhTw),
+        ("ja", SupportedLocale::Ja),
+    ] {
+        let updated = store
+            .patch(SettingsPatch {
+                general: Some(GeneralSettings {
+                    language: code.into(),
+                    ..GeneralSettings::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(updated.settings.general.language, code);
+        assert_eq!(updated.effective_locale, expected);
+    }
 }
 
 #[test]

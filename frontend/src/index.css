@@ -95,6 +95,26 @@
     "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", system-ui, sans-serif;
 }
 
+:root:lang(zh-TW) {
+  --app-font-sans: "Inter Variable", "PingFang TC", "Heiti TC", "Microsoft JhengHei UI",
+    "Microsoft JhengHei", "Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC", system-ui, sans-serif;
+}
+
+:root[data-os='windows']:lang(zh-TW) {
+  --app-font-sans: "Inter Variable", "Microsoft JhengHei UI", "Microsoft JhengHei", "PingFang TC",
+    "Heiti TC", "Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC", system-ui, sans-serif;
+}
+
+:root:lang(ja) {
+  --app-font-sans: "Inter Variable", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI",
+    "Yu Gothic", "Meiryo UI", "Meiryo", "Noto Sans CJK JP", "Noto Sans JP", "Source Han Sans JP", system-ui, sans-serif;
+}
+
+:root[data-os='windows']:lang(ja) {
+  --app-font-sans: "Inter Variable", "Yu Gothic UI", "Yu Gothic", "Meiryo UI", "Meiryo",
+    "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Noto Sans JP", "Source Han Sans JP", system-ui, sans-serif;
+}
+
 body { margin: 0; min-width: 320px; }
 
 /* macOS drops its stem darkening on grayscale text once `antialiased` is set, so

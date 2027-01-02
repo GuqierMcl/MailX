@@ -72,7 +72,73 @@ export const WINDOWS_INTERFACE_FONTS = [
   'sans-serif',
 ]
 
-export function defaultInterfaceFonts(platform: HostOs = os): string[] {
+export const DEFAULT_INTERFACE_FONTS_ZH_TW = [
+  'Inter Variable',
+  'PingFang TC',
+  'Heiti TC',
+  'Microsoft JhengHei UI',
+  'Microsoft JhengHei',
+  'Noto Sans CJK TC',
+  'Noto Sans TC',
+  'Source Han Sans TC',
+  'system-ui',
+  'sans-serif',
+]
+
+export const WINDOWS_INTERFACE_FONTS_ZH_TW = [
+  'Inter Variable',
+  'Microsoft JhengHei UI',
+  'Microsoft JhengHei',
+  'PingFang TC',
+  'Heiti TC',
+  'Noto Sans CJK TC',
+  'Noto Sans TC',
+  'Source Han Sans TC',
+  'system-ui',
+  'sans-serif',
+]
+
+export const DEFAULT_INTERFACE_FONTS_JA = [
+  'Inter Variable',
+  'Hiragino Sans',
+  'Hiragino Kaku Gothic ProN',
+  'Yu Gothic UI',
+  'Yu Gothic',
+  'Meiryo UI',
+  'Meiryo',
+  'Noto Sans CJK JP',
+  'Noto Sans JP',
+  'Source Han Sans JP',
+  'system-ui',
+  'sans-serif',
+]
+
+export const WINDOWS_INTERFACE_FONTS_JA = [
+  'Inter Variable',
+  'Yu Gothic UI',
+  'Yu Gothic',
+  'Meiryo UI',
+  'Meiryo',
+  'Hiragino Sans',
+  'Hiragino Kaku Gothic ProN',
+  'Noto Sans CJK JP',
+  'Noto Sans JP',
+  'Source Han Sans JP',
+  'system-ui',
+  'sans-serif',
+]
+
+export function defaultInterfaceFonts(
+  platform: HostOs = os,
+  locale: string = typeof document !== 'undefined' ? document.documentElement.lang : '',
+): string[] {
+  const normalized = locale.trim().toLowerCase()
+  if (normalized === 'zh-tw') {
+    return platform === 'windows' ? WINDOWS_INTERFACE_FONTS_ZH_TW : DEFAULT_INTERFACE_FONTS_ZH_TW
+  }
+  if (normalized === 'ja' || normalized.startsWith('ja-')) {
+    return platform === 'windows' ? WINDOWS_INTERFACE_FONTS_JA : DEFAULT_INTERFACE_FONTS_JA
+  }
   return platform === 'windows' ? WINDOWS_INTERFACE_FONTS : DEFAULT_INTERFACE_FONTS
 }
 
@@ -177,6 +243,7 @@ const ACCENT_PROPERTIES = ['--primary', '--ring', '--sidebar-primary', '--sideba
 const ACCENT_FOREGROUND_PROPERTIES = ['--primary-foreground', '--sidebar-primary-foreground']
 
 let stopFollowingSystem: (() => void) | undefined
+let activeInterfaceFont = ''
 
 function applyTheme(theme: ThemeMode) {
   stopFollowingSystem?.()
@@ -218,9 +285,18 @@ export function applyAppearance(appearance: AppearanceSettings) {
   } else {
     style.removeProperty('--mail-selection-accent')
   }
+  activeInterfaceFont = appearance.interfaceFont
   style.setProperty('--app-font-sans', fontFamilyCss(appearance.interfaceFont))
   const px = clampInterfaceFontSize(appearance.interfaceFontSize)
   style.fontSize = px === INTERFACE_FONT_SIZE_DEFAULT ? '' : `${px}px`
+}
+
+/** Recomputes the active interface font stack after `document.documentElement.lang` changes. */
+export function refreshInterfaceFont() {
+  if (typeof document === 'undefined') return
+  const style = document.documentElement.style
+  if (!style.getPropertyValue('--app-font-sans')) return
+  style.setProperty('--app-font-sans', fontFamilyCss(activeInterfaceFont))
 }
 
 export function appearanceCacheKey() {

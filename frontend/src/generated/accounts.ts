@@ -1821,9 +1821,9 @@ maxConnections: number,
  */
 excludedAccounts: Array<string>, };
 
-export type LanguagePreference = "system" | "zh-CN" | "en";
+export type LanguagePreference = "system" | "zh-CN" | "en" | "zh-TW" | "ja";
 
-export type SupportedLocale = "zh-CN" | "en";
+export type SupportedLocale = "zh-CN" | "en" | "zh-TW" | "ja";
 
 export type CloseBehavior = "ask" | "background" | "quit";
 

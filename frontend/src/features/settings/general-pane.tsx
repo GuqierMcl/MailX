@@ -8,6 +8,7 @@ import type { CloseBehavior, LanguagePreference, StartupView } from '@/generated
 import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { errorText } from '@/i18n/errors'
+import { LOCALE_LABELS } from '@/i18n/locale'
 import { useLifecycle } from '@/features/lifecycle/lifecycle-context'
 import { SettingsGroup, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import { useSettings, useUpdateGeneral } from './settings-queries'
@@ -21,7 +22,7 @@ export function GeneralPane({ client }: { client: MailxClient }) {
   const lifecycle = useLifecycle()
   const [quitError, setQuitError] = useState<unknown>(null)
   const [quitPending, setQuitPending] = useState(false)
-  const items = { system: t('system'), 'zh-CN': '简体中文', en: 'English' }
+  const items: Record<LanguagePreference, string> = { system: t('system'), ...LOCALE_LABELS }
   const startupItems: Record<StartupView, string> = { inbox: t('startupInbox'), now: t('startupNow') }
   const snapshot = lifecycle?.snapshot
   const closeItems: Record<CloseBehavior, string> = {

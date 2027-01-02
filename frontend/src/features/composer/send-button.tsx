@@ -151,11 +151,13 @@ export function SendButton({ subjectEmpty, scheduled = false, disabled, onPrepar
             : (subjectEmpty ? 'composer:send.confirmEmptySubject' : 'composer:send.confirm'),
         )
       : t(scheduled ? 'composer:send.schedule' : 'composer:send.send')
-  const isEn = i18n.resolvedLanguage === 'en'
+  const lang = i18n.resolvedLanguage
+  const isEn = lang === 'en'
+  const isJa = lang === 'ja'
   const widthClass = confirming
     ? scheduled
-      ? (isEn ? (subjectEmpty ? 'w-64' : 'w-44') : (subjectEmpty ? 'w-44' : 'w-32'))
-      : (isEn ? (subjectEmpty ? 'w-60' : 'w-36') : (subjectEmpty ? 'w-36' : 'w-24'))
+      ? (isEn ? (subjectEmpty ? 'w-64' : 'w-44') : isJa ? (subjectEmpty ? 'w-48' : 'w-32') : (subjectEmpty ? 'w-44' : 'w-32'))
+      : (isEn ? (subjectEmpty ? 'w-60' : 'w-36') : isJa ? (subjectEmpty ? 'w-48' : 'w-28') : (subjectEmpty ? 'w-36' : 'w-24'))
     : scheduled
       ? (isEn ? 'w-32' : 'w-24')
       : (isEn ? 'w-24' : 'w-16')

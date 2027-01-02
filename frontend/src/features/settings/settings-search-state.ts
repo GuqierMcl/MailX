@@ -1,21 +1,14 @@
 import { createContext, useCallback, useId, useMemo, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useIsMobile } from '@/hooks/use-mobile'
-import enSettings from '../../../../locales/en/settings.json'
-import enUpdater from '../../../../locales/en/updater.json'
-import zhSettings from '../../../../locales/zh-CN/settings.json'
-import zhUpdater from '../../../../locales/zh-CN/updater.json'
+import { i18n } from '@/i18n'
+import { isSupportedLocale, type SupportedLocale } from '@/i18n/locale'
 import type { SettingsSearchEntry } from './settings-search-index'
 import { settingsSectionGroupKey, settingsSectionNameKey } from './settings-sections'
 import { filterSettingsSearch, type SettingsSearchDocument } from './settings-search'
 
-type Language = 'en' | 'zh-CN'
+type Language = SupportedLocale
 type Catalog = Record<string, unknown>
-
-const CATALOGS: Record<Language, Record<string, Catalog>> = {
-  en: { settings: enSettings as Catalog, updater: enUpdater as Catalog },
-  'zh-CN': { settings: zhSettings as Catalog, updater: zhUpdater as Catalog },
-}
 
 function readPath(catalog: Catalog, path: string): string {
   let current: unknown = catalog
@@ -30,30 +23,31 @@ function readKey(language: Language, key: string): string {
   const separator = key.indexOf(':')
   const namespace = separator >= 0 ? key.slice(0, separator) : 'settings'
   const path = separator >= 0 ? key.slice(separator + 1) : key
-  const catalog = CATALOGS[language][namespace]
+  const catalog = (i18n.getResourceBundle(language, namespace) ?? i18n.getResourceBundle('en', namespace)) as Catalog | undefined
   return catalog ? readPath(catalog, path) : ''
 }
 
-/** Resolves the same locale keys the panes render, in the active and the other language. */
+/** Resolves the same locale keys the panes render, in the active and alternate languages. */
 export function buildSettingsSearchDocuments(entries: readonly SettingsSearchEntry[], language: Language): SettingsSearchDocument[] {
-  const other: Language = language === 'en' ? 'zh-CN' : 'en'
+  const others: Language[] = language === 'en' ? ['zh-CN'] : language === 'zh-CN' ? ['en'] : ['en', 'zh-CN']
   return entries.map((entry) => {
     const sectionKey = `settings:${settingsSectionNameKey(entry.section)}`
     const groupKey = settingsSectionGroupKey(entry.section)
     const groupKeyPath = groupKey ? `settings:${groupKey}` : null
+    const descriptionKey = entry.descriptionKey
     return {
       entry,
       label: readKey(language, entry.labelKey),
-      description: entry.descriptionKey ? readKey(language, entry.descriptionKey) : '',
+      description: descriptionKey ? readKey(language, descriptionKey) : '',
       category: readKey(language, sectionKey),
       group: groupKeyPath ? readKey(language, groupKeyPath) : '',
       keywords: entry.keywords ?? '',
-      alternateShort: [
+      alternateShort: others.flatMap((other) => [
         readKey(other, entry.labelKey),
         readKey(other, sectionKey),
         groupKeyPath ? readKey(other, groupKeyPath) : '',
-      ].filter(Boolean),
-      alternateLong: entry.descriptionKey ? [readKey(other, entry.descriptionKey)].filter(Boolean) : [],
+      ]).filter(Boolean),
+      alternateLong: descriptionKey ? others.map((other) => readKey(other, descriptionKey)).filter(Boolean) : [],
     }
   })
 }
@@ -67,7 +61,7 @@ export function buildSettingsSearchDocuments(entries: readonly SettingsSearchEnt
  */
 export function useSettingsSearch(entries: readonly SettingsSearchEntry[], onPick: (entry: SettingsSearchEntry) => void) {
   const { i18n } = useTranslation('settings')
-  const language: Language = i18n.language === 'en' ? 'en' : 'zh-CN'
+  const language: Language = isSupportedLocale(i18n.language) ? i18n.language : 'zh-CN'
   const [query, setQueryState] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const [picked, setPicked] = useState(false)

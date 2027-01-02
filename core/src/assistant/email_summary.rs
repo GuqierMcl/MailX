@@ -37,10 +37,7 @@ pub(super) fn resolve_language(
 ) -> (String, Option<&'static str>) {
     let code = match language {
         SummaryLanguage::Original => return (ORIGINAL.to_owned(), None),
-        SummaryLanguage::Interface => languages::for_ui_language(match locale {
-            SupportedLocale::ZhCn => "zh-CN",
-            SupportedLocale::En => "en",
-        }),
+        SummaryLanguage::Interface => languages::for_ui_language(locale.as_tag()),
         SummaryLanguage::Fixed { code } => code.as_str(),
     };
     match language_name(code) {

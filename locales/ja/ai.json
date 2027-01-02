@@ -1,0 +1,500 @@
+{
+  "generated": "AI による生成",
+  "generatedAt": "AI による生成 · {{time}}",
+  "cancel": "キャンセル",
+  "consentTitle": "メールを {{service}} に送信しますか？",
+  "consentBody": "アシスタントは対象メールの件名、送信者、本文を読み取り、このサービスに送信します。添付ファイルの内容と画像は送信されません。",
+  "consentConfirm": "同意する",
+  "history": {
+    "title": "履歴",
+    "today": "今日",
+    "yesterday": "昨日",
+    "earlier": "それ以前",
+    "empty": "過去のチャットはまだありません",
+    "untitled": "無題のチャット",
+    "delete": "チャットを削除",
+    "deleteAsk": "削除しますか？",
+    "confirm": "削除",
+    "clearAll": "すべてクリア",
+    "clearAsk": "すべてのチャットをクリアしますか？",
+    "loadMore": "さらに読み込む",
+    "notSaved": "チャットは保存されません",
+    "turnOn": "有効にする",
+    "loadFailed": "過去のチャットを読み込めませんでした",
+    "openFailed": "そのチャットを開けませんでした",
+    "deleteFailed": "削除できませんでした"
+  },
+  "island": {
+    "title": "AI アシスタント",
+    "close": "AI アシスタントを閉じる",
+    "resize": "AI アシスタントのサイズを変更",
+    "empty": "このメッセージについて質問するか、メールの検索や整理、返信の下書き作成を依頼できます。",
+    "placeholderEmail": "このメッセージについて質問",
+    "placeholderEmails": "選択したメッセージについて質問",
+    "placeholderDraft": "この下書きについて質問",
+    "selected_other": "{{count}} 件のメッセージを選択中",
+    "dropView": "これを除外",
+    "capsuleHints": {
+      "mail": {
+        "important": "今日の重要なメールを確認",
+        "needReply": "返信が必要なメールを探す",
+        "deadlines": "近づいている締め切りを確認"
+      },
+      "email": {
+        "keyPoints": "要点をまとめる",
+        "todo": "タスクや締め切りを探す",
+        "reply": "AI で返信の下書きを作成"
+      },
+      "emails": {
+        "summarize": "これらの要点をまとめる",
+        "needReply": "返信が必要なメールを探す",
+        "todos": "これらをタスクリストにする"
+      },
+      "draft": {
+        "review": "この下書きを確認・推敲",
+        "typos": "抜けや誤字を確認",
+        "subject": "わかりやすい件名を提案"
+      }
+    }
+  },
+  "chat": {
+    "placeholder": "メールについて質問",
+    "send": "送信",
+    "stop": "停止",
+    "thinking": "考え中…",
+    "thinkingSlow": "モデルの応答を待っています",
+    "reasoningLive": "考え中",
+    "reasoningSeconds_other": "{{count}} 秒",
+    "reasoningDone_other": "{{count}} 秒考えました",
+    "reasoningBrief": "少し考えました",
+    "showReasoning": "思考過程を表示",
+    "hideReasoning": "思考過程を非表示",
+    "stopped": "停止しました",
+    "compacted": "会話を続けるため、これまでのメッセージを要約しました",
+    "openSettings": "AI 設定を開く",
+    "retry": "もう一度試す",
+    "actions": "メッセージの操作",
+    "copy": "コピー",
+    "copied": "コピーしました",
+    "edit": "編集",
+    "editField": "メッセージを編集",
+    "editCancel": "キャンセル",
+    "redoFailed": "送信できませんでした。もう一度お試しください。",
+    "regenerate": "別の回答を生成",
+    "continue": "続きを生成",
+    "newConversation": "新しいチャット",
+    "back": "戻る",
+    "backToBottom": "一番下へ戻る",
+    "confirmWaiting": "確認待ちの操作があります",
+    "resume": "チャットに戻る",
+    "resumeWorking": "アシスタントが回答中です · チャットに戻る",
+    "noTools": "このモデルはメールの操作に対応しておらず、質問に答えることしかできません。",
+    "list": "会話",
+    "assistantSays": "アシスタント",
+    "youSay": "自分",
+    "replyDone": "アシスタントが回答しました",
+    "replyStopped": "回答を停止しました",
+    "replyFailed": "回答に失敗しました",
+    "openDraft": "下書きを開く",
+    "draftBy": "AI が作成した下書き",
+    "draftByMcp": "MCP 経由で作成した下書き",
+    "noRecipients": "宛先がまだありません",
+    "undo": "元に戻す",
+    "undone": "元に戻しました",
+    "undoFailed": "元に戻せませんでした",
+    "details": "詳細を表示",
+    "hideDetails": "詳細を非表示",
+    "openEmail": "メールを開く",
+    "unknownEmail": "メール",
+    "openEmailNamed": "メールを開く：{{subject}}",
+    "openFolderNamed": "フォルダーを開く：{{name}}",
+    "openDraftNamed": "下書きを開く：{{subject}}",
+    "openContactNamed": "連絡先を開く：{{name}}",
+    "openRuleNamed": "ルールを開く：{{name}}",
+    "ruleDisabled": "無効",
+    "folderUnread": "未読 {{count}} 件",
+    "copyCode": "コードをコピー",
+    "codeCopied": "コピーしました",
+    "taskDone": "完了",
+    "taskOpen": "未完了",
+    "moreEmails": "ほか {{count}} 件",
+    "summaryUnread": "未読 {{count}} 件",
+    "tool": {
+      "mail_search": {
+        "running": "メールを検索中…",
+        "done_other": "{{count}} 件のメッセージを検索しました"
+      },
+      "mail_conversation": {
+        "running": "会話を確認中…",
+        "done_other": "会話内で {{count}} 件のメッセージが見つかりました"
+      },
+      "mail_contacts": {
+        "running": "連絡先を検索中…",
+        "done_other": "連絡先が {{count}} 人見つかりました"
+      },
+      "mail_read": {
+        "running": "メールを読み取り中…",
+        "done_other": "{{count}} 件のメッセージを読みました"
+      },
+      "mail_read_batch": {
+        "running": "キャッシュ済みメールを読み取り中…",
+        "done_other": "キャッシュ済みメッセージ {{count}} 件を読みました"
+      },
+      "mail_read_attachment": {
+        "running": "添付ファイルを読み取り中…",
+        "done_other": "{{count}} 件のメッセージの添付ファイルを読み取りました"
+      },
+      "accounts_list": {
+        "running": "アカウントを確認中…",
+        "done": "アカウントを確認しました"
+      },
+      "mail_folders": {
+        "running": "フォルダーを確認中…",
+        "done": "フォルダーを確認しました"
+      },
+      "categories_list": {
+        "running": "カテゴリを確認中…",
+        "done": "カテゴリを確認しました"
+      },
+      "tags_list": {
+        "running": "タグを確認中…",
+        "done": "タグを確認しました"
+      },
+      "draft_list": {
+        "running": "下書きを確認中…",
+        "done": "下書きを確認しました"
+      },
+      "draft_read": {
+        "running": "下書きを確認中…",
+        "done": "下書きを確認しました"
+      },
+      "outbox_read": {
+        "running": "送信トレイを確認中…",
+        "done": "送信トレイを確認しました"
+      },
+      "mail_archive": {
+        "running": "アーカイブ中…",
+        "done_other": "{{count}} 件のメッセージをアーカイブしました"
+      },
+      "mail_set_aside": {
+        "running": "保留にしています…",
+        "done_other": "{{count}} 件のメッセージを保留にしました"
+      },
+      "mail_move": {
+        "running": "メールを移動中…",
+        "done_other": "{{count}} 件のメッセージを移動しました"
+      },
+      "mail_folder_create": {
+        "running": "フォルダーを作成中…",
+        "done": "フォルダーを作成しました"
+      },
+      "mail_save_to_local": {
+        "running": "ローカルフォルダーにコピー中…",
+        "done_other": "{{count}} 件のメッセージをローカルフォルダーにコピーしました"
+      },
+      "mail_snooze": {
+        "running": "スヌーズを更新中…",
+        "done_other": "{{count}} 件のメッセージのスヌーズを更新しました"
+      },
+      "mail_watch_reply": {
+        "running": "返信待ちを更新中…",
+        "done_other": "{{count}} 件のメッセージの返信待ちを更新しました"
+      },
+      "reminders_list": {
+        "running": "リマインダーを確認中…",
+        "done_other": "{{count}} 件のリマインダーが見つかりました"
+      },
+      "reminders_dismiss": {
+        "running": "リマインダーを解除しています…",
+        "done_other": "{{count}} 件のリマインダーを解除しました"
+      },
+      "calendar_items_list": {
+        "running": "予定とタスクを確認中…",
+        "done_other": "{{count}} 件の予定またはタスクが見つかりました"
+      },
+      "action_item_set_status": {
+        "running": "予定・タスクの状態を更新中…",
+        "done_other": "{{count}} 件の予定・タスクの状態を更新しました"
+      },
+      "mail_flags": {
+        "running": "既読・スターの状態を更新中…",
+        "done_other": "{{count}} 件のメッセージの既読・スターの状態を更新しました"
+      },
+      "mail_tags": {
+        "running": "タグを更新中…",
+        "done_other": "{{count}} 件のメッセージのタグを更新しました"
+      },
+      "accounts_refresh_sync": {
+        "running": "更新中…",
+        "done": "更新しました"
+      },
+      "rules_list": {
+        "running": "メールルールを確認中…",
+        "done_other": "{{count}} 件のメールルールを確認しました"
+      },
+      "rules_preview": {
+        "running": "ルールに一致するメッセージをプレビュー中…",
+        "done_other": "プレビューで {{count}} 件のメッセージが一致しました"
+      },
+      "rules_upsert": {
+        "running": "メールルールを保存中…",
+        "done": "メールルールを保存しました"
+      },
+      "rules_delete": {
+        "running": "メールルールを削除中…",
+        "done": "メールルールを削除しました"
+      },
+      "rules_run": {
+        "running": "メールルールを実行中…",
+        "done_other": "{{count}} 件のメッセージにルールを適用しました"
+      },
+      "draft_create": {
+        "running": "下書きを作成中…",
+        "done": "下書きを作成しました"
+      },
+      "draft_reply": {
+        "running": "返信を作成中…",
+        "done": "返信を作成しました"
+      },
+      "draft_update": {
+        "running": "下書きを編集中…",
+        "done": "下書きを編集しました"
+      },
+      "draft_delete": {
+        "running": "下書きを削除中…",
+        "done": "下書きを削除しました"
+      },
+      "draft_attachments": {
+        "running": "下書きを編集中…",
+        "done": "下書きの添付ファイルを更新しました"
+      },
+      "outbox_send": {
+        "running": "送信中…",
+        "done": "送信待ちに追加しました"
+      },
+      "outbox_cancel": {
+        "running": "送信をキャンセル中…",
+        "done": "送信をキャンセルしました"
+      },
+      "mail_help": {
+        "running": "使い方を調べています…",
+        "done": "使い方を調べました"
+      },
+      "show_in_app": {
+        "running": "開いています…",
+        "done": "開きました"
+      },
+      "mail_save_attachment": {
+        "running": "添付ファイルを保存中…",
+        "done": "添付ファイルを保存しました"
+      },
+      "other": {
+        "running": "処理中…",
+        "done": "ステップを完了しました"
+      },
+      "failed": "このステップは失敗しました",
+      "denied": "このステップは実行されませんでした"
+    },
+    "confirm": {
+      "cancel": "キャンセル",
+      "title": {
+        "send": "このメッセージを送信しますか？",
+        "retrySend": "このメッセージを再送信しますか？",
+        "cancelSend": "送信をキャンセルしますか？",
+        "archive": "これらのメッセージをアーカイブしますか？",
+        "unarchive": "これらのメッセージのアーカイブを解除しますか？",
+        "setAside": "これらのメッセージを保留にしますか？",
+        "unsetAside": "保留にしたメッセージを受信トレイに戻しますか？",
+        "move": "これらのメッセージを移動しますか？",
+        "saveToLocal": "これらのメッセージをローカルフォルダーにコピーしますか？",
+        "folderCreate": "このフォルダーを作成しますか？",
+        "snooze": "これらのメッセージをスヌーズしますか？",
+        "unsnooze": "これらのメッセージのスヌーズを解除しますか？",
+        "watchReply": "これらの送信済みメッセージを返信待ちにしますか？",
+        "unwatchReply": "これらのメッセージの返信待ちを解除しますか？",
+        "dismissReminders": "これらのリマインダーを解除しますか？",
+        "actionItemStatus": "これらの予定・タスクの MailX 内の状態を更新しますか？",
+        "flags": "これらのメッセージの既読・スターの状態を変更しますか？",
+        "tags": "これらのメッセージのタグを変更しますか？",
+        "refresh": "メールを今すぐ同期しますか？",
+        "draftCreate": "この下書きを作成しますか？",
+        "draftUpdate": "この下書きを変更しますか？",
+        "draftDelete": "この下書きを削除しますか？",
+        "ruleCreate": "このメールルールを作成しますか？",
+        "ruleUpdate": "このメールルールを更新しますか？",
+        "ruleDelete": "このメールルールを削除しますか？",
+        "ruleRun": "このメールルールを現在の受信トレイのメッセージに今すぐ適用しますか？"
+      },
+      "action": {
+        "send": "送信",
+        "retrySend": "再送信",
+        "cancelSend": "送信をキャンセル",
+        "archive": "アーカイブ",
+        "unarchive": "アーカイブを解除",
+        "setAside": "保留",
+        "unsetAside": "受信トレイに戻す",
+        "move": "移動",
+        "saveToLocal": "ローカルフォルダーにコピー",
+        "folderCreate": "フォルダーを作成",
+        "snooze": "スヌーズ",
+        "unsnooze": "スヌーズを解除",
+        "watchReply": "返信待ちにする",
+        "unwatchReply": "返信待ちを解除",
+        "dismissReminders": "解除",
+        "actionItemStatus": "状態を更新",
+        "flags": "変更",
+        "tags": "変更",
+        "refresh": "更新",
+        "draftCreate": "作成",
+        "draftUpdate": "変更",
+        "draftDelete": "削除",
+        "ruleCreate": "ルールを作成",
+        "ruleUpdate": "ルールを更新",
+        "ruleDelete": "ルールを削除",
+        "ruleRun": "今すぐ実行"
+      },
+      "field": {
+        "from": "送信者",
+        "to": "宛先",
+        "cc": "Cc",
+        "bcc": "Bcc",
+        "subject": "件名",
+        "body": "本文",
+        "attachments": "添付ファイル",
+        "scheduledAt": "予約送信日時",
+        "remindAt": "リマインダー日時",
+        "emails": "メッセージ",
+        "reminders": "リマインダー",
+        "account": "アカウント",
+        "folder": "フォルダー",
+        "targetFolder": "移動先フォルダー",
+        "parentFolder": "親フォルダー",
+        "folderName": "フォルダー名",
+        "draft": "下書き",
+        "change": "変更",
+        "rule": "ルール",
+        "scope": "適用範囲",
+        "conditions": "条件",
+        "actions": "アクション",
+        "newTags": "新しく作成するタグ",
+        "matched": "テスト実行プレビュー"
+      },
+      "ruleMoveToFolder": "{{folder}} に移動",
+      "rulePreviewEmpty": "現在の受信トレイに一致するメッセージはありません",
+      "rulePreviewMatched_other": "現在の受信トレイで {{count}} 件のメッセージに一致します",
+      "rulePreviewCapped": "{{total}} 件のメッセージに一致します（1 回の実行で最新の {{actionable}} 件を処理）",
+      "ruleRunNow_other": "現在の受信トレイで一致する {{count}} 件のメッセージにも今すぐ適用",
+      "ruleWarning": {
+        "moveToTrash": "一致したメッセージは自動的にゴミ箱に移動します",
+        "muteNotification": "一致したメッセージはミュートされ、新着メール通知は届きません",
+        "skipInbox": "一致したメッセージは受信トレイを経由せず、ローカルにアーカイブされます",
+        "globalAllAccounts": "このグローバルルールはすべてのメールアカウントに適用されます",
+        "globalAffectsExcludedAccounts": "グローバルルールを保存または変更すると、AI の対象外になっているアカウントに今後届くメールにも影響します（プレビューは許可されたアカウントのみをスキャンします）"
+      },
+      "emailCount_other": "{{count}} 件のメッセージ",
+      "reminderCount_other": "{{count}} 件のリマインダー",
+      "andMore": "全 {{count}} 件",
+      "folderCreateRemoteWarning": "メールサーバーに直接フォルダーを作成します。チャットからは元に戻せません",
+      "noSubject": "（件名なし）",
+      "change": {
+        "create": "下書きを作成",
+        "update": "{{fields}} を変更",
+        "delete": "下書きを削除",
+        "attachmentAdded": "添付ファイル {{fileName}} を追加",
+        "attachmentRemoved": "添付ファイル {{fileName}} を外す",
+        "read": "既読にする",
+        "unread": "未読にする",
+        "star": "スターを付ける",
+        "unstar": "スターを外す",
+        "addTags": "タグ {{tags}} を追加",
+        "removeTags": "タグ {{tags}} を外す",
+        "saveToLocal": "元のメッセージは変更せず、ローカルフォルダーにオフライン用の完全なコピーを保存します",
+        "actionItemStatus_other": "{{count}} 件の予定・タスクを「{{status}}」にします（MailX 内の状態のみを更新し、外部カレンダーには書き込みません）",
+        "separator": "、"
+      },
+      "actionItemStatus": {
+        "pending": "未対応",
+        "added": "追加済み・完了",
+        "dismissed": "対象外"
+      },
+      "draftField": {
+        "to": "宛先",
+        "cc": "Cc",
+        "bcc": "Bcc",
+        "subject": "件名",
+        "body": "本文",
+        "bodyHtml": "本文",
+        "bodyText": "本文"
+      },
+      "warning": {
+        "newRecipient": "このアドレスへの初回送信です",
+        "notInConversation": "このチャットでまだ話題になっていない宛先です",
+        "hasAttachments": "添付ファイルあり"
+      },
+      "result": {
+        "approved": {
+          "send": "承認済み · 送信待ち",
+          "retrySend": "承認済み · 再送信待ち",
+          "cancelSend": "承認済み · 送信をキャンセル済み",
+          "organize": "承認済み · 完了",
+          "draft": "承認済み · 下書き更新済み",
+          "rule": "承認済み · ルール更新済み"
+        },
+        "denied": "キャンセル済み",
+        "expired": "応答なし"
+      }
+    }
+  },
+  "suggest": {
+    "label": "おすすめの質問",
+    "mail": {
+      "latestFrom": "{{name}} からの最新のメールを表示",
+      "deadlines": "受信トレイで締め切りが近いメールを確認",
+      "schedule": "今週のメールから予定とタスクを確認",
+      "reminders": "フォローアップと返信待ちのメールを確認",
+      "archiveOld": "2 週間以上前の既読メールをアーカイブ",
+      "important": "未読メールの中で特に重要なものは？",
+      "needReply": "返信が必要なメールは？",
+      "today": "今日届いたメールを要約",
+      "attachments": "今週の添付ファイル付きメールを検索",
+      "starred": "スター付きの未読メールを一覧表示"
+    },
+    "email": {
+      "summarize": "このメッセージを要約",
+      "todo": "このメッセージで対応が必要なことは？",
+      "reply": "返信の下書きを作成",
+      "deadline": "このメッセージに締め切りはありますか？",
+      "keyPoints": "要点を一覧表示",
+      "explain": "このメッセージをわかりやすく説明",
+      "snooze": "このメッセージを来週月曜日の午前 9 時までスヌーズ",
+      "createRule": "このようなメールに適用するメールルールを作成",
+      "moreFrom": "{{name}} から最近届いたほかのメールを表示"
+    },
+    "emails": {
+      "summarize_other": "選択した {{count}} 件のメッセージを要約",
+      "needReply": "返信が必要なメールを探す",
+      "todos": "これらからタスクリストを作成",
+      "common": "これらのメッセージに共通する点は？",
+      "createRule": "これらのメッセージの共通点からメールルールを作成",
+      "archive": "これらのメッセージをアーカイブ",
+      "markRead": "これらを既読にする"
+    },
+    "draft": {
+      "review": "この下書きを確認",
+      "formal": "よりフォーマルな文体にする",
+      "shorter": "より簡潔にする",
+      "missing": "この下書きに足りないものは？",
+      "subject": "件名を提案",
+      "typos": "誤字や文法の誤りはありますか？"
+    }
+  },
+  "mentions": {
+    "label": "連絡先、メール、フォルダー、下書き、タグ、ルールを参照",
+    "contact": "連絡先",
+    "email": "メール",
+    "folder": "フォルダー",
+    "draft": "下書き",
+    "tag": "タグ",
+    "rule": "ルール"
+  }
+}

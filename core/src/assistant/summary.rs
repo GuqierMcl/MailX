@@ -292,16 +292,7 @@ fn key_namespaced(
 ) -> String {
     let mut hasher = Sha256::new();
     let version = prompt_version.to_string();
-    for part in [
-        namespace,
-        input,
-        model,
-        &version,
-        match locale {
-            SupportedLocale::ZhCn => "zh-CN",
-            SupportedLocale::En => "en",
-        },
-    ] {
+    for part in [namespace, input, model, &version, locale.as_tag()] {
         hasher.update((part.len() as u64).to_le_bytes());
         hasher.update(part.as_bytes());
     }
@@ -330,13 +321,15 @@ pub(crate) struct SummaryCache {
     entries: Mutex<HashMap<String, (Instant, String, String)>>,
     /// The last [`RECENT_LINES`] finished lines per language, newest first.
     /// Unlike the answers they do not expire: they only steer the next one.
-    recent: Mutex<[VecDeque<String>; 2]>,
+    recent: Mutex<[VecDeque<String>; SupportedLocale::ALL.len()]>,
 }
 
 fn slot(locale: SupportedLocale) -> usize {
     match locale {
         SupportedLocale::ZhCn => 0,
         SupportedLocale::En => 1,
+        SupportedLocale::ZhTw => 2,
+        SupportedLocale::Ja => 3,
     }
 }
 

@@ -113,22 +113,30 @@ const LIST_ITEM = /^[-*]\s+(.*)$/
 const QUOTE = /^>\s?(.*)$/
 
 type BilingualLocale = 'zh-CN' | 'en'
+type HeadingLocale = BilingualLocale | 'zh-TW'
 
 const CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/
 const BILINGUAL_SEPARATOR = ' / '
 const TRAILING_PR_LINKS = /\s*\((\s*\[#\d+\]\([^)\s]+\)(?:\s*,\s*\[#\d+\]\([^)\s]+\))*)\s*\)\s*$/
 const SINGLE_PR_LINK = /\[(#\d+)\]\(([^)\s]+)\)/g
 
-const SECTION_LABELS: Record<string, Record<BilingualLocale, string>> = {
-  Feature: { en: 'New', 'zh-CN': '新功能' },
-  Optimization: { en: 'Improved', 'zh-CN': '改进' },
-  Fixed: { en: 'Fixed', 'zh-CN': '修复' },
-  Security: { en: 'Security', 'zh-CN': '安全' },
-  Changed: { en: 'Changed', 'zh-CN': '变更' },
+const SECTION_LABELS: Record<string, Record<HeadingLocale, string>> = {
+  Feature: { en: 'New', 'zh-CN': '新功能', 'zh-TW': '新功能' },
+  Optimization: { en: 'Improved', 'zh-CN': '改进', 'zh-TW': '改進' },
+  Fixed: { en: 'Fixed', 'zh-CN': '修复', 'zh-TW': '修復' },
+  Security: { en: 'Security', 'zh-CN': '安全', 'zh-TW': '安全' },
+  Changed: { en: 'Changed', 'zh-CN': '变更', 'zh-TW': '變更' },
 }
 
 function bilingualLocale(language?: string): BilingualLocale | null {
-  if (language === 'zh-CN' || language === 'en') return language
+  if (language === 'zh-CN' || language === 'zh-TW') return 'zh-CN'
+  if (language === 'en' || language === 'ja') return 'en'
+  return null
+}
+
+function headingLocale(language?: string): HeadingLocale | null {
+  if (language === 'zh-CN' || language === 'zh-TW') return language
+  if (language === 'en' || language === 'ja') return 'en'
   return null
 }
 
@@ -154,7 +162,7 @@ export function splitBilingualEntry(text: string): Record<BilingualLocale, strin
   }
 }
 
-function localizeHeading(text: string, locale: BilingualLocale): string {
+function localizeHeading(text: string, locale: HeadingLocale): string {
   const match = text.match(/^([^A-Za-z]*)(Feature|Optimization|Fixed|Security|Changed)\s*$/)
   if (!match) return text
   const emoji = match[1].trim()
@@ -184,12 +192,14 @@ export function truncateNotes(notes: string): { text: string; truncated: boolean
 }
 
 /**
- * Parses release notes into blocks. When `language` is `'zh-CN'` or `'en'`,
- * standard CHANGELOG category headings and `English / 中文` bullets are
- * localized to that language; other languages keep the bilingual text as-is.
+ * Parses release notes into blocks. Standard CHANGELOG category headings and
+ * `English / 中文` bullets are localized for supported UI languages (`zh-CN` /
+ * `zh-TW` use the Chinese half, `en` / `ja` use the English half); unknown
+ * languages keep the bilingual text as-is.
  */
 export function parseNotes(notes: string, language?: string): Block[] {
   const locale = bilingualLocale(language)
+  const headingLoc = headingLocale(language)
   const blocks: Block[] = []
   let paragraph: string[] = []
   const flushParagraph = () => {
@@ -206,7 +216,7 @@ export function parseNotes(notes: string, language?: string): Block[] {
     const heading = HEADING.exec(line)
     if (heading) {
       flushParagraph()
-      const headingText = locale ? localizeHeading(heading[2], locale) : heading[2]
+      const headingText = headingLoc ? localizeHeading(heading[2], headingLoc) : heading[2]
       blocks.push({ kind: 'heading', level: heading[1].length as 1 | 2 | 3, children: parseInline(headingText) })
       continue
     }

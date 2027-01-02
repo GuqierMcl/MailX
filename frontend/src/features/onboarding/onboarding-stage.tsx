@@ -15,6 +15,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
+import { isSupportedLocale, LOCALE_LABELS, LOCALE_SHORT_LABELS, SUPPORTED_LOCALES } from '@/i18n/locale'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Spinner } from '@/components/ui/spinner'
@@ -263,10 +264,10 @@ export function OnboardingStage({
                 }
               >
                 <HugeiconsIcon icon={LanguagesIcon} strokeWidth={1.9} className="size-3.5" aria-hidden="true" />
-                <span>{i18n.language.startsWith('zh') ? '中文' : 'EN'}</span>
+                <span>{isSupportedLocale(i18n.language) ? LOCALE_SHORT_LABELS[i18n.language] : 'EN'}</span>
               </PopoverTrigger>
               <PopoverContent align="end" className="w-36 p-1">
-                {(['zh-CN', 'en'] as const).map((code) => {
+                {SUPPORTED_LOCALES.map((code) => {
                   const active = i18n.language === code
                   return (
                     <button
@@ -278,7 +279,7 @@ export function OnboardingStage({
                         active && 'font-medium text-foreground',
                       )}
                     >
-                      <span>{code === 'zh-CN' ? '简体中文' : 'English'}</span>
+                      <span>{LOCALE_LABELS[code]}</span>
                       {active && <HugeiconsIcon icon={Tick02Icon} className="size-3.5" aria-hidden="true" />}
                     </button>
                   )

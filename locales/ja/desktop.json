@@ -1,0 +1,8 @@
+{
+  "open": "MailX を開く",
+  "compose": "新規メッセージ",
+  "sync": "今すぐ同期",
+  "settings": "設定…",
+  "quit": "MailX を終了",
+  "unread": "MailX · 未読 {count} 件"
+}

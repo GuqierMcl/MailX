@@ -1,0 +1,162 @@
+{
+  "stageLabel": "MailX へようこそ",
+  "progressLabel": "初期設定の進行状況",
+  "steps": {
+    "welcome": "ようこそ",
+    "account": "メールボックスを接続",
+    "ai": "AI を活用"
+  },
+  "language": "言語を切り替え",
+  "exitReplay": "メールに戻る",
+  "web": {
+    "welcome": "ブラウザーでメールボックスを管理できます。お使いのセルフホストサーバーがメールを同期してインデックスを作成し、認証情報を保存します。",
+    "storageTitle": "サーバーのストレージ",
+    "storageDetail": "サーバーには同期済みのメール、検索インデックス、キャッシュが保存されます",
+    "credentialsTitle": "暗号化された認証情報",
+    "credentialsDetail": "サーバーはメールのパスワードと API キーをインスタンスキーで暗号化します",
+    "aiDetail": "サーバーからアクセスできる AI サービスを連携でき、いつでもオフにできます",
+    "accountTitle": "複数のメールボックスを一括管理",
+    "accountDescription": "お使いのセルフホストサーバーがメールボックスからメッセージを同期し、検索用のインデックスを作成して、確認コードを検出します。",
+    "aiSubtitle": "サーバーからアクセスできる AI サービスを連携すると、ブリーフィングの生成、長いメッセージの要約、返信の下書きができます。",
+    "aiPrivacy": "サーバーは保存されている API キーを暗号化し、選択した AI サービスにリクエストを送信します。",
+    "toolDone": "3 件のメッセージをアーカイブしました · 元に戻す",
+    "mcpAction": "リモート MCP を設定"
+  },
+  "welcome": {
+    "title": "MailX へようこそ",
+    "subtitle": "ローカルファーストで AI ネイティブなメールワークスペース。メッセージと認証情報はこのコンピューターに保存されるので、落ち着いてメールを読み、じっくり考えられます。",
+    "start": "はじめる",
+    "networkSettings": "先にプロキシや外観を設定しますか？設定を開く",
+    "trust": {
+      "local": {
+        "title": "このデバイスに保存",
+        "detail": "メール、検索インデックス、キャッシュはデバイス上に保存され、MailX の中継サーバーはありません"
+      },
+      "keychain": {
+        "title": "認証情報ストアで保護",
+        "detail": "メールのパスワードと API キーはシステムの認証情報ストアに保存されます"
+      },
+      "ai": {
+        "title": "AI ネイティブ・必要なときだけ有効",
+        "detail": "お手持ちの API キーまたはローカルモデルを利用できます。準備ができたらオンにし、いつでもオフにできます"
+      }
+    }
+  },
+  "account": {
+    "title": "最初のメールボックスを接続",
+    "titleMore": "別のメールボックスを追加",
+    "subtitle": "一般的なメールプロバイダーを選ぶか、手動で IMAP/SMTP または Exchange の設定を入力してください。MailX アカウントは不要です。",
+    "backToWelcome": "ようこそ画面に戻る",
+    "backToAi": "AI 設定に戻る",
+    "connectedTitle_other": "{{count}} 個のメールボックスを接続しました",
+    "connectedDescription": "メールボックスの準備ができました。続けて AI 機能を設定するか、このまま別のメールボックスを追加できます。",
+    "continueToAi": "次へ：AI を活用",
+    "addAnotherMailbox": "別のメールボックスを追加",
+    "cloudSyncHint": "別のデバイスでクラウド同期をすでに使っていますか？",
+    "cloudSyncAction": "クラウド同期に接続",
+    "importBackupHint": "MailX Desktop や別のインスタンスの暗号化バックアップがすでにありますか？",
+    "importBackupAction": ".mailxbak バックアップから復元",
+    "importBackupTitle": ".mailxbak バックアップから復元",
+    "importBackupDescription": "以前エクスポートした暗号化バックアップを選び、メールアカウント、署名、タグ、メールルール、設定をまとめて復元します。",
+    "importBackupNoFile": "バックアップファイルが選択されていません",
+    "importBackupChooseFile": "ファイルを選択…",
+    "importBackupChangeFile": "ファイルを変更",
+    "importBackupUnlocking": "バックアップのロックを解除中…",
+    "importBackupPreview": "ロックを解除してプレビュー",
+    "importBackupMergeHint": "バックアップのアカウントと設定は、ローカルの新しい変更を上書きせずに統合されます。",
+    "importBackupCancel": "キャンセル",
+    "importBackupImporting": "復元中…",
+    "importBackupConfirm": "バックアップを復元",
+    "preview": {
+      "method": {
+        "eyebrow": "統合受信トレイ",
+        "title": "すべてのメールボックスをまとめて、オフラインでもすぐ読める",
+        "description": "MailX はメールサーバーと直接同期し、ローカルにインデックスを作成して高速に検索し、確認コードを自動で検出します。",
+        "sampleSender1": "プロダクトデザイン",
+        "sampleSubject1": "Q4 体験レビューのメモとスケジュール",
+        "sampleTag1": "仕事",
+        "sampleSender2": "セキュリティ",
+        "sampleSubject2": "サインインコードは 482916 です（10 分間有効）",
+        "sampleCode": "コードをコピー",
+        "authTip": "Gmail、iCloud、QQ、163 はアプリ固有パスワードまたは認可コードを使用します。Outlook と Microsoft 365 はブラウザーで安全にサインインできます。"
+      },
+      "connect": {
+        "eyebrow": "接続ガイド",
+        "verified": "接続を確認しました",
+        "waiting": "認証情報はメールサーバーに直接送信されます",
+        "oauthTip": "サインインはブラウザー上の Microsoft 公式ページで完了します。MailX がパスワードを見たり保存したりすることはありません。",
+        "secretTip": "ウェブメールのパスワードの代わりに、プロバイダーのウェブ設定で発行したアプリ固有パスワードまたはクライアント認可コードを使用してください。",
+        "ewsTip": "組織のセルフホスト Exchange サーバーは自動検出できるほか、手動で入力することもできます。アカウントごとのプロキシ設定も任意で行えます。",
+        "manualTip": "受信（IMAP）・送信（SMTP）サーバーを個別に設定します。このアカウントのプロキシ設定も任意で行えます。"
+      },
+      "profile": {
+        "eyebrow": "実際の画面プレビュー",
+        "title": "ワークスペースでの表示",
+        "description": "名前、アイコン、カラータグは「アカウント」でいつでも変更でき、各メールボックスを一目で見分けられます。",
+        "sidebarLabel": "サイドバーの項目",
+        "listLabel": "統合受信トレイの行",
+        "sampleSender": "Lin Wei",
+        "sampleSubject": "来週のマイルストーン進捗共有と議題",
+        "sampleTime": "10:24",
+        "fallbackName": "マイメールボックス"
+      }
+    }
+  },
+  "syncPill": {
+    "connected": "{{account}} に接続済み",
+    "connectedMany_other": "{{account}} など {{count}} 個のメールボックスに接続済み",
+    "syncing": "バックグラウンドでメールを同期中…",
+    "synced": "バックグラウンド同期の準備完了",
+    "addAnother": "別のメールボックスを追加"
+  },
+  "ai": {
+    "title": "MailX の AI ワークスペースをフル活用",
+    "subtitle": "ご自身の AI API またはローカルモデルを接続すると、ホームのブリーフィング、メールチャット、長いメッセージの要約、予定の抽出、AI ライティングが使えます。",
+    "skip": "後で設定してメールへ進む",
+    "finishReady": "MailX を開く",
+    "enableAndEnter": "AI を有効にして MailX を開く",
+    "alreadyConfiguredTitle": "AI アシスタントの準備ができました",
+    "alreadyConfiguredDescription": "既定のモデル：{{model}}。すぐにメールを使い始めることも、別のプロバイダーを接続することもできます。",
+    "addAnotherProvider": "別のプロバイダーを追加",
+    "mcpHint": "Claude Desktop、Cursor などの外部 AI ツールをすでに使っていますか？",
+    "mcpAction": "ローカル MCP を設定",
+    "privacy": "API キーはシステムの認証情報ストアに保存 · このコンピューターから直接接続 · 添付ファイルと画像は送信されません",
+    "showcase": {
+      "label": "AI 機能プレビュー",
+      "tabs": {
+        "now": "ホームとチャット",
+        "summary": "要約と予定",
+        "compose": "ライティングと翻訳"
+      },
+      "now": {
+        "eyebrow": "ホーム · AI ブリーフィング",
+        "briefing": "今朝の新着メッセージ 6 件。まず確認したいのはレビューの議題とデザインメモです。",
+        "userMessage": "先週の未読通知メールをアーカイブして",
+        "toolDone": "3 件のメッセージをローカルでアーカイブしました · 元に戻す"
+      },
+      "summary": {
+        "subject": "Re: Q4 リリーススケジュールとチーム横断ミーティング",
+        "badge": "要点",
+        "point1": "バックエンド API はステージング環境向けに水曜 18:00 に凍結",
+        "point2": "初期設定の最終文言について承認が必要です",
+        "eventTitle": "木 14:00 チーム横断レビュー",
+        "eventAction": "カレンダーに追加"
+      },
+      "compose": {
+        "eyebrow": "AI ライティングとレイアウトを崩さない翻訳",
+        "note": "「金曜の午後は丁寧に断り、月曜の午前を提案して」",
+        "draft": "Alex さん、こんにちは。金曜の午後はあいにく都合がつかず参加が難しいため、代わりに月曜の午前 10 時はいかがでしょうか。",
+        "translateBadge": "レイアウトを崩さない翻訳 · 準備完了"
+      }
+    }
+  },
+  "finale": {
+    "title": "準備が整いました",
+    "accountReady": "{{account}} を接続しました",
+    "accountReadyMany_other": "{{account}} など {{count}} 個のメールボックスを接続しました",
+    "aiReady": "{{service}} アシスタントの準備ができました",
+    "subtitleWithAi": "AI メールワークスペースの準備ができました。メールはバックグラウンドで静かに同期されます。",
+    "subtitleMailOnly": "メールワークスペースの準備ができました。AI はホームまたは設定からいつでも接続できます。",
+    "enterPrompt": "画面のどこかをクリックして MailX を開く"
+  }
+}

@@ -313,8 +313,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     try {
       const value = JSON.parse(localStorage.getItem('mailx.mock.settings') ?? 'null') as typeof settings | null
       if (value && Number.isSafeInteger(value.revision) && value.revision >= settings.revision &&
-          ['system', 'zh-CN', 'en'].includes(value.settings?.general?.language) &&
-          ['en', 'zh-CN'].includes(value.effectiveLocale) &&
+          ['system', 'zh-CN', 'en', 'zh-TW', 'ja'].includes(value.settings?.general?.language) &&
+          ['zh-CN', 'en', 'zh-TW', 'ja'].includes(value.effectiveLocale) &&
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
@@ -855,8 +855,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     },
     summaryDefaults() {
       const { style, language } = settings.settings.assistant.summary
-      const zh = settings.effectiveLocale === 'zh-CN'
-      return { style, language: language.mode === 'fixed' ? language.code : language.mode === 'original' ? 'original' : zh ? 'zh-Hans' : 'en' }
+      const uiLanguage = settings.effectiveLocale === 'zh-CN' ? 'zh-Hans' : settings.effectiveLocale === 'zh-TW' ? 'zh-Hant' : settings.effectiveLocale === 'ja' ? 'ja' : 'en'
+      return { style, language: language.mode === 'fixed' ? language.code : language.mode === 'original' ? 'original' : uiLanguage }
     },
   })
   // Saved chats: a chat is kept when its run ends, like the core does unless history is off.
@@ -972,7 +972,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     new MailxClientError({ code, message: '翻译未完成。', field: null })
   const resolvedTarget = () => {
     const { targetLanguage } = settings.settings.translation
-    return targetLanguage === 'auto' ? (settings.effectiveLocale === 'zh-CN' ? 'zh-Hans' : 'en') : targetLanguage
+    const uiLanguage = settings.effectiveLocale === 'zh-CN' ? 'zh-Hans' : settings.effectiveLocale === 'zh-TW' ? 'zh-Hant' : settings.effectiveLocale === 'ja' ? 'ja' : 'en'
+    return targetLanguage === 'auto' ? uiLanguage : targetLanguage
   }
   function translationStatusOf(emailId: string, explicitTarget?: string): TranslationStatus {
     const email = emails.find((row) => row.summary.id === emailId)
@@ -6218,7 +6219,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         try {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
-              (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
+              ['zh-CN', 'en', 'zh-TW', 'ja'].includes(next.effectiveLocale) && next.settings?.general) {
             settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(next.settings.mail?.offlineWindow as never) ? next.settings.mail!.offlineWindow : ((next.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, markVerificationMailReadAfterCopy: next.settings.mail?.markVerificationMailReadAfterCopy === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(next.settings.mail?.syncInterval as never) ? next.settings.mail!.syncInterval : 'minute1', detectActionItems: next.settings.mail?.detectActionItems !== false, quickReplyBar: next.settings.mail?.quickReplyBar !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, autoMarkAsReadDelaySeconds: normalizeAutoMarkAsReadDelay(next.settings.mail?.autoMarkAsReadDelaySeconds), markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: next.settings.mail?.inboxView === 'simple' || next.settings.mail?.inboxView === 'split' || next.settings.mail?.inboxView === 'focused' ? next.settings.mail.inboxView : ((next.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: next.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep', conversationDeleteSent: next.settings.mail?.conversationDeleteSent === 'keepSent' || next.settings.mail?.conversationDeleteSent === 'includeSent' ? next.settings.mail.conversationDeleteSent : 'ask', resurfaceOverdueWatchInInbox: next.settings.mail?.resurfaceOverdueWatchInInbox !== false, autoGroupSenders: next.settings.mail?.autoGroupSenders === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, badge: { ...DEFAULT_BADGE, ...next.settings.badge }, now: { ...DEFAULT_NOW, ...next.settings.now }, layout: { ...DEFAULT_LAYOUT, ...next.settings.layout, sidebar: normalizeSidebarSettings(next.settings.layout?.sidebar) } } }
             listener({ revision: settings.revision })
           }
@@ -6234,7 +6235,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     async updateSettings(next) {
       const save = async () => {
       readStoredSettings()
-      if (next.general && !['system', 'zh-CN', 'en'].includes(next.general.language)) {
+      if (next.general && !['system', 'zh-CN', 'en', 'zh-TW', 'ja'].includes(next.general.language)) {
         throw new MailxClientError({ code: 'validation', field: 'general.language', message: '配置参数无效。' })
       }
       if (next.translation?.alwaysTranslate.some((code) => next.translation?.neverSuggest.includes(code))) {

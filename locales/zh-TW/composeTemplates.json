@@ -1,0 +1,6 @@
+{
+  "newMailTitle": "新郵件",
+  "imageAlt": "[圖片：{{alt}}]",
+  "replyIntro": "\n{{date}}，{{sender}} 寫道：",
+  "forwardHeader": "\n---------- 轉寄的郵件 ----------\n寄件者：{{sender}}\n日期：{{date}}\n主旨：{{subject}}\n收件者：{{recipients}}"
+}

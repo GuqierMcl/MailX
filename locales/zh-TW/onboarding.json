@@ -1,0 +1,162 @@
+{
+  "stageLabel": "歡迎使用 MailX",
+  "progressLabel": "引導進度",
+  "steps": {
+    "welcome": "歡迎",
+    "account": "連接信箱",
+    "ai": "啟用 AI"
+  },
+  "language": "切換語言",
+  "exitReplay": "返回郵件",
+  "web": {
+    "welcome": "在瀏覽器中管理多個信箱。你的自託管伺服器負責同步郵件、建立索引與保管憑證。",
+    "storageTitle": "伺服器儲存",
+    "storageDetail": "同步的郵件、搜尋索引與快取儲存在你的伺服器上",
+    "credentialsTitle": "憑證加密",
+    "credentialsDetail": "伺服器使用執行個體金鑰加密儲存信箱密碼與 API 金鑰",
+    "aiDetail": "按需連接伺服器可存取的 AI 服務，隨時可以關閉",
+    "accountTitle": "在一個工作台裡管理多個信箱",
+    "accountDescription": "你的自託管伺服器從信箱同步郵件，建立全文索引並自動辨識驗證碼。",
+    "aiSubtitle": "連接伺服器可存取的 AI 服務，產生郵件簡報、摘要長郵件或起草回覆。",
+    "aiPrivacy": "伺服器加密儲存 API 金鑰，並將請求傳送給你選擇的 AI 服務。",
+    "toolDone": "已封存 3 封郵件 · 復原",
+    "mcpAction": "設定遠端 MCP"
+  },
+  "welcome": {
+    "title": "歡迎使用 MailX",
+    "subtitle": "本機優先的 AI 原生郵件工作台。所有郵件與憑證留在你的電腦，照你的節奏安靜收發、深度思考。",
+    "start": "開始使用",
+    "networkSettings": "需要先設定代理或外觀？開啟設定",
+    "trust": {
+      "local": {
+        "title": "本機儲存",
+        "detail": "郵件、搜尋索引與快取直存本機，沒有官方中轉伺服器"
+      },
+      "keychain": {
+        "title": "鑰匙圈加密",
+        "detail": "信箱密碼與 API 金鑰儲存在系統內建密碼庫"
+      },
+      "ai": {
+        "title": "AI 原生協同",
+        "detail": "自由接入雲端 API 或本機模型，按需開啟、隨時可關"
+      }
+    }
+  },
+  "account": {
+    "title": "連接你的第一個信箱",
+    "titleMore": "再新增一個信箱",
+    "subtitle": "選擇常用郵件服務商或手動填寫 IMAP / SMTP 與 Exchange 參數，無需註冊 MailX 帳號。",
+    "backToWelcome": "返回歡迎頁",
+    "backToAi": "返回 AI 設定",
+    "connectedTitle_other": "已連接 {{count}} 個信箱",
+    "connectedDescription": "你的信箱已準備就緒。你可以直接繼續體驗 AI 能力，或順手再新增一個常用信箱。",
+    "continueToAi": "下一步：啟用 AI",
+    "addAnotherMailbox": "再新增一個信箱",
+    "cloudSyncHint": "已在其他裝置開啟雲端同步？",
+    "cloudSyncAction": "連接雲端同步庫",
+    "importBackupHint": "已有 MailX 桌面端或其他執行個體的加密備份？",
+    "importBackupAction": "從 .mailxbak 備份還原",
+    "importBackupTitle": "從 .mailxbak 備份還原",
+    "importBackupDescription": "選擇先前匯出的加密備份檔案，一鍵還原信箱帳號、簽名、標籤、規則與偏好設定。",
+    "importBackupNoFile": "尚未選擇備份檔案",
+    "importBackupChooseFile": "選擇備份檔案…",
+    "importBackupChangeFile": "更換檔案",
+    "importBackupUnlocking": "正在解密預覽…",
+    "importBackupPreview": "解密並預覽內容",
+    "importBackupMergeHint": "將使用合併策略匯入備份中的信箱帳號與設定，不會覆蓋已存在的新設定。",
+    "importBackupCancel": "取消",
+    "importBackupImporting": "正在匯入…",
+    "importBackupConfirm": "確認還原",
+    "preview": {
+      "method": {
+        "eyebrow": "統一收件匣",
+        "title": "多信箱匯聚，離線也能秒開",
+        "description": "MailX 直接與你的郵件伺服器同步近期郵件，在本機建立全文索引並自動辨識驗證碼。",
+        "sampleSender1": "產品設計組",
+        "sampleSubject1": "Q4 版本體驗評審紀錄與排程",
+        "sampleTag1": "工作信箱",
+        "sampleSender2": "安全中心",
+        "sampleSubject2": "你的登入驗證碼為 482916，10 分鐘內有效",
+        "sampleCode": "複製驗證碼",
+        "authTip": "Gmail、iCloud、QQ、163 等信箱使用用戶端專用密碼或授權碼，Outlook 與 Microsoft 365 在瀏覽器中安全登入。"
+      },
+      "connect": {
+        "eyebrow": "連線指引",
+        "verified": "連線驗證已通過",
+        "waiting": "連線資訊僅用於直連你的郵件伺服器",
+        "oauthTip": "將在系統瀏覽器中完成微軟官方登入，MailX 不會接觸或儲存你的帳號密碼。",
+        "secretTip": "請使用信箱網頁版產生的用戶端授權碼或應用程式專用密碼，而不是網頁登入密碼。",
+        "ewsTip": "支援自動探索或手動填寫公司自建 Exchange 伺服器位址，可單獨設定網路代理。",
+        "manualTip": "可分別設定收信（IMAP）與寄信（SMTP）伺服器，並為該帳號單獨設定代理路由。"
+      },
+      "profile": {
+        "eyebrow": "即時外觀預覽",
+        "title": "它在工作台裡的樣子",
+        "description": "名稱、圖示與識別色彩可隨時在「帳號」中調整，幫你一眼區分多個信箱。",
+        "sidebarLabel": "側邊欄項目",
+        "listLabel": "統一收件匣列",
+        "sampleSender": "林薇",
+        "sampleSubject": "下週專案進度同步與議程確認",
+        "sampleTime": "10:24",
+        "fallbackName": "我的信箱"
+      }
+    }
+  },
+  "syncPill": {
+    "connected": "已連接 {{account}}",
+    "connectedMany_other": "已連接 {{account}} 等 {{count}} 個信箱",
+    "syncing": "正在背景同步郵件…",
+    "synced": "背景同步已就緒",
+    "addAnother": "再加一個"
+  },
+  "ai": {
+    "title": "啟用 MailX 的 AI 能力",
+    "subtitle": "接入你自己的 AI API 或本機模型，立刻解鎖「此刻」簡報、全域對話、長信摘要、行程擷取與 AI 寫信。",
+    "skip": "稍後設定，先看郵件",
+    "finishReady": "進入 MailX",
+    "enableAndEnter": "啟用 AI 並進入 MailX",
+    "alreadyConfiguredTitle": "AI 助手已準備就緒",
+    "alreadyConfiguredDescription": "目前預設模型為 {{model}}。你可以直接進入工作台，或繼續新增其他服務商。",
+    "addAnotherProvider": "再新增一個服務商",
+    "mcpHint": "習慣使用 Claude Desktop、Cursor 等外部 AI 用戶端？",
+    "mcpAction": "設定本機 MCP",
+    "privacy": "金鑰存系統密碼庫 · 本機直連你選的服務商 · 附件與圖片絕不傳送",
+    "showcase": {
+      "label": "AI 能力預覽",
+      "tabs": {
+        "now": "此刻與對話",
+        "summary": "摘要與行程",
+        "compose": "寫信與翻譯"
+      },
+      "now": {
+        "eyebrow": "此刻 · AI 簡報",
+        "briefing": "今早收到 6 封新郵件，產品評審議程與設計稿回饋最值得先看。",
+        "userMessage": "把上週的通知類未讀郵件封存",
+        "toolDone": "已在本機封存 3 封 · 復原"
+      },
+      "summary": {
+        "subject": "Re: Q4 發布節奏與跨團隊整合測試安排",
+        "badge": "重點摘要",
+        "point1": "後端 API 將於週三 18:00 凍結並發布測試環境",
+        "point2": "需要你確認用戶端引導頁最終文案",
+        "eventTitle": "週四 14:00 跨團隊整合評審",
+        "eventAction": "加入行事曆"
+      },
+      "compose": {
+        "eyebrow": "AI 寫作與保留版式翻譯",
+        "note": "「婉拒週五下午的會議，改到下週一上午」",
+        "draft": "你好 Alex，週五下午我已有其他安排，不便參加。不知是否方便改到下週一上午 10 點？",
+        "translateBadge": "保留原版式譯文 · 已就緒"
+      }
+    }
+  },
+  "finale": {
+    "title": "一切就緒，祝你使用愉快",
+    "accountReady": "{{account}} 已連接",
+    "accountReadyMany_other": "{{account}} 等 {{count}} 個信箱已連接",
+    "aiReady": "{{service}} 助手已就緒",
+    "subtitleWithAi": "你的 AI 郵件工作台已準備就緒，郵件將在背景安靜收發。",
+    "subtitleMailOnly": "你的郵件工作台已準備就緒，隨時可在「此刻」或設定中連接 AI。",
+    "enterPrompt": "點擊任意處，進入 MailX"
+  }
+}

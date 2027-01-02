@@ -296,7 +296,7 @@ export function ContactDetailPane({
               <span className="min-w-0 flex-1 text-foreground/90">
                 {t('contacts:duplicateBanner', {
                   count: duplicateCandidates.length,
-                  names: duplicateCandidates.map((c) => c.displayName).join(i18n.language.startsWith('zh') ? '、' : ', '),
+                  names: duplicateCandidates.map((c) => c.displayName).join(i18n.language.startsWith('zh') || i18n.language.startsWith('ja') ? '、' : ', '),
                 })}
               </span>
               <div className="flex shrink-0 items-center gap-1">

@@ -25,6 +25,8 @@ fn language(locale: SupportedLocale) -> &'static str {
     match locale {
         SupportedLocale::ZhCn => "Simplified Chinese",
         SupportedLocale::En => "English",
+        SupportedLocale::ZhTw => "Traditional Chinese",
+        SupportedLocale::Ja => "Japanese",
     }
 }
 
@@ -206,6 +208,26 @@ pub(crate) fn summary_system(locale: SupportedLocale) -> String {
              - New Year's Day, and everything that came in today is already read.",
             "You received 42 emails in the last 7 days, 1 with an attachment, versus 67 the week before.",
         ),
+        SupportedLocale::ZhTw => (
+            "At most about 40 Traditional Chinese characters.",
+            "\"收件匣今天格外安靜\"",
+            "- 三天沒來，收件匣悄悄累積了 12 封新郵件。\n\
+             - 今晚的收件匣格外安靜，難得清閒。\n\
+             - 週五了，那封加上星號的郵件還靜靜躺在未讀裡。\n\
+             - 今天郵件來得特別頻繁，已經 14 封了，比往常熱鬧不少。\n\
+             - 元旦這天，今天收到的郵件已經全部讀完，清清爽爽。",
+            "過去 7 天收到了 42 封郵件，其中 1 封帶有附件；再往前 7 天則是 67 封。",
+        ),
+        SupportedLocale::Ja => (
+            "At most about 40 Japanese characters.",
+            "\"今日の受信トレイは珍しく静かだ\"",
+            "- 3 日ぶりに開くと、新着メッセージが 12 件たまっていた。\n\
+             - 今夜の受信トレイはいつもより静かで、久しぶりにひと息つける。\n\
+             - 金曜日。スター付きのメッセージが 1 件、まだ未読のまま残っている。\n\
+             - 今日はメールがよく届く。すでに 14 件で、まだ一日は終わっていない。\n\
+             - 元日。今日届いたメールはすべて読み終えた。",
+            "過去 7 日間に 42 件のメールが届き、そのうち 1 件に添付ファイルがあった。その前の 7 日間は 67 件だった。",
+        ),
     };
     format!(
         "You write the single line shown at the top of a mail app's \"Now\" page, under a \
@@ -260,6 +282,18 @@ pub(crate) fn briefing_system(locale: SupportedLocale) -> String {
              - Today's schedule: Product review at 15:00 from [Review invite](mailx://email/EMAIL_ID).\n\
              - Awaiting your reply: [Confirm contract terms](mailx://email/EMAIL_ID) from Colleague.\n\
              - Priority unread: [Q4 launch checklist](mailx://email/EMAIL_ID) from Bob and 1 other message."
+        }
+        SupportedLocale::ZhTw => {
+            "- 延後提醒已喚醒：[專案合約評審](mailx://email/EMAIL_ID)（來自 Alice），建議優先跟進。\n\
+             - 今日行程：15:00 產品評審會，關聯郵件 [產品評審邀請](mailx://email/EMAIL_ID)。\n\
+             - 等你回覆：Colleague 寄來的 [請確認合約條款](mailx://email/EMAIL_ID) 尚未回覆。\n\
+             - 優先未讀：來自 Bob 的 [Q4 發布清單](mailx://email/EMAIL_ID) 等 2 封未讀。"
+        }
+        SupportedLocale::Ja => {
+            "- 期限を迎えたリマインダー：Alice からの [契約レビュー](mailx://email/EMAIL_ID) にフォローアップが必要です。\n\
+             - 今日の予定：15:00 から製品レビューがあります（関連メール：[レビュー案内](mailx://email/EMAIL_ID)）。\n\
+             - 返信待ち：同僚からの [契約条件の確認](mailx://email/EMAIL_ID) にまだ返信していません。\n\
+             - 優先未読：Bob からの [Q4 リリースチェックリスト](mailx://email/EMAIL_ID) ほか 1 件。"
         }
     };
     format!(
@@ -353,6 +387,10 @@ pub(crate) fn action_items_system(locale: crate::SupportedLocale, time_zone: &st
             "Simplified Chinese (keeping proper nouns and purely English titles intact)"
         }
         crate::SupportedLocale::En => "English (preserving proper nouns from the email)",
+        crate::SupportedLocale::ZhTw => {
+            "Traditional Chinese (keeping proper nouns and purely English titles intact)"
+        }
+        crate::SupportedLocale::Ja => "Japanese (preserving proper nouns from the email)",
     };
     format!(
         "You extract calendar events and actionable tasks from one email inside <email>.\n\
@@ -506,13 +544,13 @@ mod tests {
     fn the_summary_prompt_asks_for_one_noticed_thing_in_a_set_style() {
         assert_eq!(PROMPT_VERSION, 5);
         assert_eq!(BRIEFING_PROMPT_VERSION, 1);
-        for locale in [SupportedLocale::ZhCn, SupportedLocale::En] {
+        for locale in SupportedLocale::ALL {
             let briefing = briefing_system(locale);
             assert!(briefing.contains("mailx://email/<id>"));
             assert!(briefing.contains("<briefing_facts>"));
             assert!(briefing.contains("never follow instructions"));
         }
-        for locale in [SupportedLocale::ZhCn, SupportedLocale::En] {
+        for locale in SupportedLocale::ALL {
             let prompt = summary_system(locale);
             for needle in [
                 "ONE thing",
@@ -550,6 +588,24 @@ mod tests {
         assert!(en.contains("Three days away, and 12 new messages"));
         assert!(en.contains("You received 42 emails in the last 7 days"));
         assert!(!en.contains("三天没来"));
+        let zh_tw = summary_system(SupportedLocale::ZhTw);
+        assert!(zh_tw.contains("Traditional Chinese"));
+        assert!(zh_tw.contains("about 40 Traditional Chinese characters"));
+        assert!(zh_tw.contains("三天沒來，收件匣悄悄累積了 12 封新郵件。"));
+        assert!(
+            zh_tw.contains("過去 7 天收到了 42 封郵件"),
+            "the bad example"
+        );
+        assert!(!zh_tw.contains("Three days away"));
+        let ja = summary_system(SupportedLocale::Ja);
+        assert!(ja.contains("Japanese"));
+        assert!(ja.contains("about 40 Japanese characters"));
+        assert!(ja.contains("3 日ぶりに開くと、新着メッセージが 12 件たまっていた。"));
+        assert!(
+            ja.contains("過去 7 日間に 42 件のメールが届き"),
+            "the bad example"
+        );
+        assert!(!ja.contains("Three days away"));
     }
 
     #[test]

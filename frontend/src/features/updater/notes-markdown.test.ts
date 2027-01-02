@@ -109,17 +109,25 @@ describe('release notes rendering', () => {
     expect(en[2]).toEqual({ kind: 'heading', level: 3, children: [{ kind: 'text', text: '🩹 Fixed' }] })
   })
 
-  it('keeps bilingual text intact for other future languages and non-bilingual bullets', () => {
+  it('localizes zh-TW and ja release notes cleanly while keeping unknown languages bilingual', () => {
     const sample = [
       '### ✨ Optimization',
       '- Faster queries. / 更快查询。 ([#376](https://github.com/GuqierMcl/MailX/pull/376))',
       '- Standalone note without separator.',
     ].join('\n')
 
+    const zhTw = parseNotes(sample, 'zh-TW')
+    expect(zhTw[0]).toEqual({ kind: 'heading', level: 3, children: [{ kind: 'text', text: '✨ 改進' }] })
+    expect(zhTw[1].kind === 'list' && zhTw[1].items[0]).toEqual([{ kind: 'text', text: '更快查询。' }])
+
     const ja = parseNotes(sample, 'ja')
-    expect(ja[0]).toEqual({ kind: 'heading', level: 3, children: [{ kind: 'text', text: '✨ Optimization' }] })
-    expect(ja[1].kind === 'list' && ja[1].items[0]).toEqual([{ kind: 'text', text: 'Faster queries. / 更快查询。' }])
-    expect(ja[1].kind === 'list' && ja[1].items[1]).toEqual([{ kind: 'text', text: 'Standalone note without separator.' }])
+    expect(ja[0]).toEqual({ kind: 'heading', level: 3, children: [{ kind: 'text', text: '✨ Improved' }] })
+    expect(ja[1].kind === 'list' && ja[1].items[0]).toEqual([{ kind: 'text', text: 'Faster queries.' }])
+
+    const fr = parseNotes(sample, 'fr')
+    expect(fr[0]).toEqual({ kind: 'heading', level: 3, children: [{ kind: 'text', text: '✨ Optimization' }] })
+    expect(fr[1].kind === 'list' && fr[1].items[0]).toEqual([{ kind: 'text', text: 'Faster queries. / 更快查询。' }])
+    expect(fr[1].kind === 'list' && fr[1].items[1]).toEqual([{ kind: 'text', text: 'Standalone note without separator.' }])
     expect(splitBilingualEntry('Only English.')).toEqual({ en: 'Only English.', 'zh-CN': 'Only English.' })
   })
 
