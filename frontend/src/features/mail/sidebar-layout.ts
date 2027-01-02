@@ -68,6 +68,8 @@ export const DEFAULT_RESOLVED_SIDEBAR_LAYOUT: ResolvedSidebarLayout = {
 const MAX_IDS = 32
 const MAX_ID_CHARS = 32
 const MAX_PINNED_ORDER = 64
+const MAX_ARCHIVED_PLACEMENTS = 256
+const MAX_ARCHIVED_TOKEN_CHARS = 128
 const VALID_ID_RE = /^[a-z][a-zA-Z]*$/
 const VALID_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
@@ -87,6 +89,37 @@ function validPinnedToken(token: string): boolean {
   if (token.startsWith('tag:')) return VALID_UUID_RE.test(token.slice(4))
   if (token.startsWith('folder:')) return token.length > 7
   return false
+}
+
+function hasControlChar(token: string): boolean {
+  for (let i = 0; i < token.length; i += 1) {
+    const code = token.charCodeAt(i)
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true
+  }
+  return false
+}
+
+function validArchivedToken(token: string): boolean {
+  return token.length > 0 && token.length <= MAX_ARCHIVED_TOKEN_CHARS && !hasControlChar(token)
+}
+
+function normalizeArchivedPlacement(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const deduped = new Map<string, string>()
+  for (const [rawKey, rawValue] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof rawValue !== 'string') continue
+    const key = rawKey.trim()
+    const value = rawValue.trim()
+    if (validArchivedToken(key) && validArchivedToken(value)) {
+      deduped.set(key, value)
+    }
+  }
+  const sortedKeys = [...deduped.keys()].sort().slice(0, MAX_ARCHIVED_PLACEMENTS)
+  const result: Record<string, string> = {}
+  for (const key of sortedKeys) {
+    result[key] = deduped.get(key)!
+  }
+  return result
 }
 
 export function isSidebarItemId(value: string): value is SidebarItemId {
@@ -123,6 +156,7 @@ export function normalizeSidebarSettings(raw?: Partial<SidebarSettings> | null):
   const hideTagsSection = Boolean(raw?.hideTagsSection)
   const pinnedTagIds = takeUniqueValid(raw?.pinnedTagIds, MAX_IDS, (id) => VALID_UUID_RE.test(id))
   const pinnedOrder = takeUniqueValid(raw?.pinnedOrder, MAX_PINNED_ORDER, validPinnedToken)
+  const archivedPlacement = normalizeArchivedPlacement(raw?.archivedPlacement)
   return {
     header: takeZone(raw?.header, false),
     main: takeZone(raw?.main, false),
@@ -133,10 +167,13 @@ export function normalizeSidebarSettings(raw?: Partial<SidebarSettings> | null):
     ...(hideTagsSection ? { hideTagsSection: true } : {}),
     ...(pinnedTagIds.length > 0 ? { pinnedTagIds } : {}),
     ...(pinnedOrder.length > 0 ? { pinnedOrder } : {}),
+    ...(Object.keys(archivedPlacement).length > 0 ? { archivedPlacement } : {}),
   }
 }
 
-function extraSectionFields(previousRaw?: SidebarSettings | null): Pick<SidebarSettings, 'sections' | 'collapsedSections' | 'hideTagsSection' | 'pinnedTagIds' | 'pinnedOrder'> {
+function extraSectionFields(
+  previousRaw?: SidebarSettings | null,
+): Pick<SidebarSettings, 'sections' | 'collapsedSections' | 'hideTagsSection' | 'pinnedTagIds' | 'pinnedOrder' | 'archivedPlacement'> {
   if (!previousRaw) return {}
   const normalized = normalizeSidebarSettings(previousRaw)
   return {
@@ -145,6 +182,9 @@ function extraSectionFields(previousRaw?: SidebarSettings | null): Pick<SidebarS
     ...(normalized.hideTagsSection ? { hideTagsSection: true } : {}),
     ...(normalized.pinnedTagIds?.length ? { pinnedTagIds: normalized.pinnedTagIds } : {}),
     ...(normalized.pinnedOrder?.length ? { pinnedOrder: normalized.pinnedOrder } : {}),
+    ...(normalized.archivedPlacement && Object.keys(normalized.archivedPlacement).length > 0
+      ? { archivedPlacement: normalized.archivedPlacement }
+      : {}),
   }
 }
 
@@ -299,6 +339,32 @@ export function setPinnedOrder(
     if (pinnedTagIds.length > 0) nextSettings.pinnedTagIds = pinnedTagIds
     else delete nextSettings.pinnedTagIds
   }
+  return nextSettings
+}
+
+export function setSidebarArchivedPlacement(
+  previousRaw: SidebarSettings | undefined,
+  accountId: string,
+  anchor: string | undefined,
+): SidebarSettings {
+  const base = normalizeSidebarSettings(previousRaw)
+  const nextMap: Record<string, string> = {}
+  for (const [key, value] of Object.entries(base.archivedPlacement ?? {})) {
+    if (typeof value === 'string') nextMap[key] = value
+  }
+  const trimmedAccount = accountId.trim()
+  const trimmedAnchor = anchor?.trim()
+  if (trimmedAccount) {
+    if (trimmedAnchor && validArchivedToken(trimmedAccount) && validArchivedToken(trimmedAnchor)) {
+      nextMap[trimmedAccount] = trimmedAnchor
+    } else {
+      delete nextMap[trimmedAccount]
+    }
+  }
+  const normalizedMap = normalizeArchivedPlacement(nextMap)
+  const nextSettings: SidebarSettings = { ...base }
+  if (Object.keys(normalizedMap).length > 0) nextSettings.archivedPlacement = normalizedMap
+  else delete nextSettings.archivedPlacement
   return nextSettings
 }
 

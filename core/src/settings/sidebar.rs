@@ -4,6 +4,8 @@
 //! default zones, while unknown valid ids (written by a newer version) are kept
 //! so a downgrade followed by an upgrade loses nothing.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
@@ -12,6 +14,8 @@ const MAX_IDS: usize = 32;
 const MAX_ID_CHARS: usize = 32;
 const MAX_PINNED_ORDER: usize = 64;
 const MAX_PINNED_TOKEN_CHARS: usize = 80;
+const MAX_ARCHIVED_PLACEMENTS: usize = 256;
+const MAX_ARCHIVED_TOKEN_CHARS: usize = 128;
 
 /// Four placement zones for top-level sidebar entries plus lower section
 /// layout preferences.
@@ -49,6 +53,11 @@ pub struct SidebarSettings {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub pinned_order: Vec<String>,
+    /// Per-account custom placement for the virtual `Archived` row in the account folder tree:
+    /// maps account id -> `"__start__"` (before all root folders) or local root `folder_id`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[ts(as = "Option<BTreeMap<String, String>>", optional)]
+    pub archived_placement: BTreeMap<String, String>,
 }
 
 impl SidebarSettings {
@@ -82,6 +91,17 @@ impl SidebarSettings {
         let collapsed_sections = dedup_valid(self.collapsed_sections, MAX_IDS, valid_id);
         let pinned_tag_ids = dedup_valid(self.pinned_tag_ids, MAX_IDS, valid_uuid);
         let pinned_order = dedup_valid(self.pinned_order, MAX_PINNED_ORDER, valid_pinned_token);
+        let mut archived_placement = BTreeMap::new();
+        for (raw_account_id, raw_anchor) in self.archived_placement {
+            let account_id = raw_account_id.trim();
+            let anchor = raw_anchor.trim();
+            if valid_archived_token(account_id) && valid_archived_token(anchor) {
+                archived_placement.insert(account_id.to_owned(), anchor.to_owned());
+            }
+        }
+        while archived_placement.len() > MAX_ARCHIVED_PLACEMENTS {
+            archived_placement.pop_last();
+        }
         Self {
             header,
             main,
@@ -92,6 +112,7 @@ impl SidebarSettings {
             hide_tags_section: self.hide_tags_section,
             pinned_tag_ids,
             pinned_order,
+            archived_placement,
         }
     }
 }
@@ -140,6 +161,10 @@ fn valid_pinned_token(raw: &str) -> bool {
     false
 }
 
+fn valid_archived_token(raw: &str) -> bool {
+    !raw.is_empty() && raw.len() <= MAX_ARCHIVED_TOKEN_CHARS && !raw.chars().any(char::is_control)
+}
+
 /// Drops `sidebar` fields of the wrong type, so a hand-edited file loses only
 /// that field.
 pub(super) fn repair_sidebar(value: &mut serde_json::Value) {
@@ -152,6 +177,9 @@ pub(super) fn repair_sidebar(value: &mut serde_json::Value) {
             .as_array()
             .is_some_and(|a| a.iter().all(serde_json::Value::is_string)),
         "hideTagsSection" => v.is_boolean(),
+        "archivedPlacement" => v
+            .as_object()
+            .is_some_and(|m| m.values().all(serde_json::Value::is_string)),
         _ => true,
     });
 }
@@ -237,6 +265,18 @@ mod tests {
                 json!({ "sections": ["mailboxes", 42], "collapsedSections": ["tags"], "hideTagsSection": "yes", "pinnedTagIds": "not-arr", "pinnedOrder": ["folder:1"] }),
                 json!({ "collapsedSections": ["tags"], "pinnedOrder": ["folder:1"] }),
             ),
+            (
+                json!({ "archivedPlacement": ["not-obj"], "header": ["inbox"] }),
+                json!({ "header": ["inbox"] }),
+            ),
+            (
+                json!({ "archivedPlacement": { "acc-1": 42 }, "main": ["unread"] }),
+                json!({ "main": ["unread"] }),
+            ),
+            (
+                json!({ "archivedPlacement": { "acc-1": "f-sent" }, "main": ["unread"] }),
+                json!({ "archivedPlacement": { "acc-1": "f-sent" }, "main": ["unread"] }),
+            ),
         ] {
             let mut value = input.clone();
             repair_sidebar(&mut value);
@@ -280,5 +320,41 @@ mod tests {
             settings.pinned_order,
             vec![format!("tag:{tag_a}"), "folder:inbox-1".to_owned()]
         );
+    }
+
+    #[test]
+    fn archived_placement_normalizes_trims_filters_and_caps_entries() {
+        let mut raw = BTreeMap::new();
+        raw.insert(" acc-1 ".into(), " f-sent ".into());
+        raw.insert("acc-2".into(), "__start__".into());
+        raw.insert("".into(), "f-1".into());
+        raw.insert("acc-bad-val".into(), "   ".into());
+        raw.insert("acc-ctrl".into(), "f\n1".into());
+        raw.insert("acc-long".into(), "x".repeat(MAX_ARCHIVED_TOKEN_CHARS + 1));
+        let settings = SidebarSettings {
+            archived_placement: raw,
+            ..SidebarSettings::default()
+        }
+        .normalized();
+        assert_eq!(
+            settings.archived_placement,
+            BTreeMap::from([
+                ("acc-1".into(), "f-sent".into()),
+                ("acc-2".into(), "__start__".into()),
+            ])
+        );
+
+        let mut many = BTreeMap::new();
+        for i in 0..(MAX_ARCHIVED_PLACEMENTS + 10) {
+            many.insert(format!("acc-{i:04}"), format!("folder-{i:04}"));
+        }
+        let capped = SidebarSettings {
+            archived_placement: many,
+            ..SidebarSettings::default()
+        }
+        .normalized();
+        assert_eq!(capped.archived_placement.len(), MAX_ARCHIVED_PLACEMENTS);
+        assert!(capped.archived_placement.contains_key("acc-0000"));
+        assert!(!capped.archived_placement.contains_key("acc-0260"));
     }
 }

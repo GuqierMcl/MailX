@@ -45,7 +45,7 @@ import { cn } from '@/lib/utils'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
-import { buildFolderTree, countedUnread, folderPathLabel, loadArchivedPlacement, partitionFolderTree, resolveAccountRootEntries, type FolderNode } from './folder-tree'
+import { buildFolderTree, countedUnread, folderPathLabel, partitionFolderTree, resolveAccountRootEntries, type ArchivedPlacementMap, type FolderNode } from './folder-tree'
 import { folderLabel, mailboxAccountId, type Mailbox } from './mailbox'
 import { openIntent } from '@/features/outbox/use-compose'
 import { AccountContextMenu } from './account-context-menu'
@@ -631,7 +631,7 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
         )}
         <div data-profile-swap={swapPhase ?? undefined} className={cn(hasScrollingTopIcons && 'mt-2', 'flex flex-col items-stretch gap-1')}>
         {(() => {
-          const archivedPlacement = loadArchivedPlacement()
+          const archivedPlacement: ArchivedPlacementMap = sidebar?.archivedPlacement ?? {}
           return accounts.filter((account) => account.authentication.kind !== 'local').map((account) => {
           const own = folders.filter((folder) => folder.accountId === account.id)
           const tree = buildFolderTree(own)

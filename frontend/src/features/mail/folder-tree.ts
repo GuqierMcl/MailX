@@ -226,9 +226,7 @@ export function saveExpanded(expanded: Set<string>) {
 export const ARCHIVED_AT_START = '__start__'
 
 /** Per-account custom placement for the virtual Archived row (`__start__` or the preceding root folder id). */
-export type ArchivedPlacementMap = Record<string, string>
-
-const ARCHIVED_PLACEMENT_KEY = 'mailx.sidebar.archivedPlacement'
+export type ArchivedPlacementMap = Record<string, string | undefined>
 
 export function archivedItemToken(accountId: string): string {
   return `__archived__:${accountId}`
@@ -236,27 +234,6 @@ export function archivedItemToken(accountId: string): string {
 
 export function isArchivedItemToken(token: string): boolean {
   return token.startsWith('__archived__:')
-}
-
-export function loadArchivedPlacement(): ArchivedPlacementMap {
-  try {
-    const value: unknown = JSON.parse(localStorage.getItem(instanceStorageKey(ARCHIVED_PLACEMENT_KEY)) ?? '{}')
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
-    const result: ArchivedPlacementMap = {}
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if (typeof entry === 'string' && entry.length > 0) result[key] = entry
-    }
-    return result
-  } catch {
-    return {}
-  }
-}
-
-export function saveArchivedPlacement(placement: ArchivedPlacementMap) {
-  const storageKey = instanceStorageKey(ARCHIVED_PLACEMENT_KEY)
-  const keys = Object.keys(placement)
-  if (keys.length === 0) localStorage.removeItem(storageKey)
-  else localStorage.setItem(storageKey, JSON.stringify(placement))
 }
 
 export type AccountRootEntry =

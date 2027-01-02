@@ -7,12 +7,10 @@ import {
   countedUnread,
   countsUnread,
   deriveArchivedPlacement,
-  loadArchivedPlacement,
   loadCollapsed,
   loadExpanded,
   partitionFolderTree,
   resolveAccountRootEntries,
-  saveArchivedPlacement,
   saveCollapsed,
   saveExpanded,
 } from './folder-tree'
@@ -200,20 +198,6 @@ describe('uncounted system roles (trash, drafts, sent, junk)', () => {
 })
 
 describe('per-account archived root placement', () => {
-  it('round-trips placement map through localStorage and ignores corrupt entries', () => {
-    localStorage.clear()
-    expect(loadArchivedPlacement()).toEqual({})
-    saveArchivedPlacement({ acc1: 'sent', acc2: ARCHIVED_AT_START })
-    expect(loadArchivedPlacement()).toEqual({ acc1: 'sent', acc2: ARCHIVED_AT_START })
-    saveArchivedPlacement({})
-    expect(localStorage.getItem('mailx.sidebar.archivedPlacement')).toBeNull()
-    localStorage.setItem('mailx.sidebar.archivedPlacement', '{bad')
-    expect(loadArchivedPlacement()).toEqual({})
-    localStorage.setItem('mailx.sidebar.archivedPlacement', JSON.stringify({ ok: 'sent', empty: '', bad: 123 }))
-    expect(loadArchivedPlacement()).toEqual({ ok: 'sent' })
-    localStorage.clear()
-  })
-
   it('places Archived after Inbox by default, honors custom anchors, and handles hidden or deleted anchors', () => {
     const folders = [
       folder('inbox', { role: 'inbox' }),

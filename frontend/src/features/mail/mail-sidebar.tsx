@@ -100,13 +100,11 @@ import {
   folderSubtreeHasInbox,
   folderWithDescendants,
   isArchivedItemToken,
-  loadArchivedPlacement,
   loadCollapsed,
   loadExpanded,
   partitionFolderTree,
   pinnedFolderLabel,
   resolveAccountRootEntries,
-  saveArchivedPlacement,
   saveCollapsed,
   saveExpanded,
   type AccountRootEntry,
@@ -156,6 +154,7 @@ import {
   resolveSidebarSections,
   setHideTagsSection,
   setPinnedOrder,
+  setSidebarArchivedPlacement,
   setSidebarSectionCollapsed,
   setSidebarSections,
   togglePinnedTag,
@@ -181,6 +180,8 @@ import { TagDot } from './tag-badge'
 import { nextTagColor, TAG_COLORS } from './tag-utils'
 import { WebSidebarAccountMenu } from '@/features/web-auth/web-account-security'
 import { TagDialog } from './tag-dialog'
+
+const EMPTY_ARCHIVED_PLACEMENT: ArchivedPlacementMap = {}
 
 /** What the right-click menu can do with a folder. */
 type FolderManageAction = 'import' | 'export' | 'backupToLocal' | 'newSubfolder' | 'rename' | 'delete' | 'empty'
@@ -417,19 +418,30 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
   const [pinnedPreview, setPinnedPreview] = useState<PinnedEntry[] | null>(null)
   const [tagPreview, setTagPreview] = useState<MailTag[] | null>(null)
   const [accountPreview, setAccountPreview] = useState<Account[] | null>(null)
-  const [archivedPlacement, setArchivedPlacement] = useState<ArchivedPlacementMap>(loadArchivedPlacement)
+  const [localArchivedPlacement, setLocalArchivedPlacement] = useState<ArchivedPlacementMap>(() => ({}))
+  const archivedPlacement: ArchivedPlacementMap = onUpdateSidebar
+    ? (sidebar?.archivedPlacement ?? EMPTY_ARCHIVED_PLACEMENT)
+    : localArchivedPlacement
+  const sidebarRef = useRef(sidebar)
+  useEffect(() => { sidebarRef.current = sidebar }, [sidebar])
   const archivedPlacementRef = useRef(archivedPlacement)
   useEffect(() => { archivedPlacementRef.current = archivedPlacement }, [archivedPlacement])
   const updateArchivedPlacement = useCallback((accountId: string, anchor: string | undefined) => {
-    setArchivedPlacement((current) => {
+    if (onUpdateSidebar) {
+      const nextSidebar = setSidebarArchivedPlacement(sidebarRef.current, accountId, anchor)
+      sidebarRef.current = nextSidebar
+      archivedPlacementRef.current = nextSidebar.archivedPlacement ?? EMPTY_ARCHIVED_PLACEMENT
+      onUpdateSidebar(nextSidebar)
+      return
+    }
+    setLocalArchivedPlacement((current) => {
       const next = { ...current }
       if (anchor === undefined) delete next[accountId]
       else next[accountId] = anchor
-      saveArchivedPlacement(next)
       archivedPlacementRef.current = next
       return next
     })
-  }, [])
+  }, [onUpdateSidebar])
   const [localCollapsedSections, setLocalCollapsedSections] = useState<Set<SidebarSectionId>>(() => new Set())
   const [siblingPreview, setSiblingPreview] = useState<{ groupKey: string; ids: string[] } | null>(null)
   const [creatingTag, setCreatingTag] = useState(false)
@@ -1064,16 +1076,22 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
           return
         }
         const prevAnchor = archivedPlacementRef.current[start.accountId]
-        if (hasArchived) {
-          const defaultInboxId = folders.find((folder) => folder.accountId === start.accountId && folder.selectable && folder.role === 'inbox')?.id ?? null
-          const nextAnchor = deriveArchivedPlacement(start.accountId, next, defaultInboxId)
+        const nextAnchor = hasArchived
+          ? deriveArchivedPlacement(
+              start.accountId,
+              next,
+              folders.find((folder) => folder.accountId === start.accountId && folder.selectable && folder.role === 'inbox')?.id ?? null,
+            )
+          : prevAnchor
+        const archivedChanged = hasArchived && nextAnchor !== prevAnchor
+        if (archivedChanged) {
           updateArchivedPlacement(start.accountId, nextAnchor)
         }
         if (folderOrderChanged && client) {
           void client.reorderFolders(start.accountId, start.parentId, nextFolderIds)
             .then(() => onFoldersChanged?.())
             .catch((cause) => {
-              if (hasArchived) updateArchivedPlacement(start.accountId, prevAnchor)
+              if (archivedChanged) updateArchivedPlacement(start.accountId, prevAnchor)
               toast.error(t('mail:folderOperationFailed'), { description: errorText(cause) })
             })
             .finally(() => setSiblingPreview(null))

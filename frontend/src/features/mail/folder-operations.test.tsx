@@ -1,10 +1,11 @@
+import { useState } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DragDropProvider } from '@dnd-kit/react'
 import { Accessibility } from '@dnd-kit/dom'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
-import type { Account, EmailSummary, Folder } from '@/generated/accounts'
+import type { Account, EmailSummary, Folder, SidebarSettings } from '@/generated/accounts'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { MailSidebar } from './mail-sidebar'
 import { MoveToFolderDialog } from './move-to-folder-dialog'
@@ -1274,42 +1275,55 @@ describe('mail and folder pointer drag-and-drop', () => {
     const clientWidthSpy = vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1024)
     const clientHeightSpy = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(768)
 
-    const renderView = () => (
-      <TooltipProvider>
-        <MailDndContext.Provider
-          value={{
-            hasProvider: true,
-            activeMailDrag: null,
-            canDropOnFolder: () => null,
-            canDropOnTarget: () => null,
-          }}
-        >
-          <DragDropProvider
-            sensors={[MAIL_POINTER_SENSOR]}
-            plugins={(defaults) => defaults.filter((plugin) => plugin !== Accessibility)}
+    let persistedSidebar: SidebarSettings = { header: [], main: [], more: [], hidden: [] }
+    const onUpdateSidebar = vi.fn((next: SidebarSettings) => {
+      persistedSidebar = next
+    })
+
+    function Harness() {
+      const [sidebarState, setSidebarState] = useState<SidebarSettings>(() => persistedSidebar)
+      return (
+        <TooltipProvider>
+          <MailDndContext.Provider
+            value={{
+              hasProvider: true,
+              activeMailDrag: null,
+              canDropOnFolder: () => null,
+              canDropOnTarget: () => null,
+            }}
           >
-            <MailSidebar
-              accounts={[imapAccount]}
-              folders={[inbox, drafts, sent, trash]}
-              loading={false}
-              syncStates={{}}
-              mailbox={{ kind: 'unified', role: 'inbox' }}
-              onSelect={vi.fn()}
-              onOpenAccounts={vi.fn()}
-              onOpenSettings={vi.fn()}
-              onCompose={vi.fn()}
-              draftCount={0}
-              outboxCount={0}
-              onRefresh={vi.fn().mockResolvedValue(undefined)}
-              client={client}
-            />
-          </DragDropProvider>
-        </MailDndContext.Provider>
-      </TooltipProvider>
-    )
+            <DragDropProvider
+              sensors={[MAIL_POINTER_SENSOR]}
+              plugins={(defaults) => defaults.filter((plugin) => plugin !== Accessibility)}
+            >
+              <MailSidebar
+                accounts={[imapAccount]}
+                folders={[inbox, drafts, sent, trash]}
+                loading={false}
+                syncStates={{}}
+                mailbox={{ kind: 'unified', role: 'inbox' }}
+                onSelect={vi.fn()}
+                onOpenAccounts={vi.fn()}
+                onOpenSettings={vi.fn()}
+                onCompose={vi.fn()}
+                draftCount={0}
+                outboxCount={0}
+                onRefresh={vi.fn().mockResolvedValue(undefined)}
+                client={client}
+                sidebar={sidebarState}
+                onUpdateSidebar={(next) => {
+                  onUpdateSidebar(next)
+                  setSidebarState(next)
+                }}
+              />
+            </DragDropProvider>
+          </MailDndContext.Provider>
+        </TooltipProvider>
+      )
+    }
 
     try {
-      const { unmount } = render(renderView())
+      const { unmount } = render(<Harness />)
       await userEvent.click(screen.getByRole('button', { name: `展开${imapAccount.displayName}` }))
       const accountTree = screen.getByRole('button', { name: imapAccount.displayName }).closest('li')!
       const folderOrder = () => [...accountTree.querySelectorAll<HTMLElement>('[data-sidebar="menu-sub"] > li:not([data-dnd-placeholder]) > [data-sidebar="menu-button"]')]
@@ -1341,12 +1355,13 @@ describe('mail and folder pointer drag-and-drop', () => {
       act(() => {
         dispatchPointer(document, 'pointerup', 60, 228)
       })
-      await waitFor(() => expect(JSON.parse(localStorage.getItem('mailx.sidebar.archivedPlacement') ?? '{}')).toEqual({ [imapAccount.id]: sent.id }))
+      await waitFor(() => expect(persistedSidebar.archivedPlacement).toEqual({ [imapAccount.id]: sent.id }))
+      expect(onUpdateSidebar).toHaveBeenCalled()
       expect(client.reorderFolders).not.toHaveBeenCalled()
 
-      // Persists across remounts and enables Reset folder order in the account context menu.
+      // Persists across remounts via SidebarSettings and enables Reset folder order in the account context menu.
       unmount()
-      render(renderView())
+      render(<Harness />)
       const remountedSidebar = document.querySelector<HTMLElement>('[data-slot="mail-sidebar"]')!
       const remountedTree = screen.getByRole('button', { name: imapAccount.displayName }).closest('li')!
       const remountedOrder = () => [...remountedTree.querySelectorAll<HTMLElement>('[data-sidebar="menu-sub"] > li:not([data-dnd-placeholder]) > [data-sidebar="menu-button"]')]
@@ -1357,7 +1372,31 @@ describe('mail and folder pointer drag-and-drop', () => {
       await userEvent.click(await screen.findByRole('menuitem', { name: '恢复默认文件夹排序' }))
       await waitFor(() => expect(client.resetFolderOrder).toHaveBeenCalledWith(imapAccount.id, null))
       await waitFor(() => expect(remountedOrder()).toEqual(['收件箱', '已归档', '草稿', '已发送', '已删除']))
-      expect(localStorage.getItem('mailx.sidebar.archivedPlacement')).toBeNull()
+      expect(persistedSidebar.archivedPlacement).toBeUndefined()
+
+      // Dragging an unrelated root folder (已删除 at index 4 above 已发送 at index 3) does NOT call onUpdateSidebar.
+      onUpdateSidebar.mockClear()
+      const trashLabel = within(remountedTree).getByText('已删除')
+      act(() => {
+        dispatchPointer(trashLabel, 'pointerdown', 60, 256)
+        dispatchPointer(document, 'pointermove', 60, 248)
+      })
+      await waitFor(() => expect(remountedSidebar).toHaveAttribute('data-sidebar-drag'))
+      await flushDragFrame()
+      act(() => {
+        dispatchPointer(document, 'pointermove', 60, 212)
+      })
+      await flushDragFrame()
+      await waitFor(() => expect(remountedOrder()).toEqual(['收件箱', '已归档', '草稿', '已删除', '已发送']))
+      act(() => {
+        dispatchPointer(document, 'pointerup', 60, 212)
+      })
+      await waitFor(() => expect(client.reorderFolders).toHaveBeenCalledWith(
+        imapAccount.id,
+        null,
+        [inbox.id, drafts.id, trash.id, sent.id],
+      ))
+      expect(onUpdateSidebar).not.toHaveBeenCalled()
 
       // Dragging 已发送 (index 3, y=208) up between 收件箱 (100) and 已归档 (136) achieves 收件箱 → 已发送 → 已归档.
       const sentLabel = within(remountedTree).getByText('已发送')
@@ -1385,7 +1424,7 @@ describe('mail and folder pointer drag-and-drop', () => {
         null,
         [inbox.id, sent.id, drafts.id, trash.id],
       ))
-      expect(JSON.parse(localStorage.getItem('mailx.sidebar.archivedPlacement') ?? '{}')).toEqual({ [imapAccount.id]: sent.id })
+      expect(persistedSidebar.archivedPlacement).toEqual({ [imapAccount.id]: sent.id })
     } finally {
       getRectSpy.mockRestore()
       getClientRectsSpy.mockRestore()

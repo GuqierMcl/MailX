@@ -137,6 +137,40 @@ where
     Ok(out)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum SyncedArchivedAnchor {
+    Start,
+    AfterFolder { remote_name: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncedArchivedPlacement {
+    account_id: String,
+    anchor: SyncedArchivedAnchor,
+}
+
+fn deserialize_archived_placements_lossy<'de, D>(
+    deserializer: D,
+) -> Result<Vec<SyncedArchivedPlacement>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw_items = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    let mut out = Vec::with_capacity(raw_items.len());
+    for item in raw_items {
+        if let Ok(parsed) = serde_json::from_value::<SyncedArchivedPlacement>(item) {
+            out.push(parsed);
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct SyncedSidebarPayload {
@@ -149,6 +183,8 @@ struct SyncedSidebarPayload {
     pinned_tag_ids: Vec<String>,
     #[serde(default, deserialize_with = "deserialize_pinned_items_lossy")]
     pinned_items: Vec<SyncedPinnedItem>,
+    #[serde(default, deserialize_with = "deserialize_archived_placements_lossy")]
+    archived_placements: Vec<SyncedArchivedPlacement>,
 }
 
 /// Returns the complete set of top-level JSON keys owned by this build for a
@@ -1079,6 +1115,24 @@ fn decode_synced_now(
     Ok((parsed, opaque))
 }
 
+fn decode_synced_sidebar(
+    bytes: &[u8],
+    current_settings: &AppSettings,
+) -> Result<(SyncedSidebarPayload, bool, Option<serde_json::Value>), AppError> {
+    let raw_val: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+    let Some(map) = raw_val.as_object() else {
+        return Err(AppError::new(ErrorCode::SyncCorruptData));
+    };
+    let has_archived_placements = map.contains_key("archivedPlacements");
+    let (parsed, opaque) = decode_generic_pref::<SyncedSidebarPayload>(
+        record_kinds::PREF_SIDEBAR,
+        bytes,
+        current_settings,
+    )?;
+    Ok((parsed, has_archived_placements, opaque))
+}
+
 fn is_valid_unknown_protocol_ai_connection(
     conn_obj: &serde_json::Map<String, serde_json::Value>,
 ) -> bool {
@@ -1421,6 +1475,29 @@ fn project_pref_record_bytes(
                     }
                 }
             }
+            let mut archived_by_account: BTreeMap<String, SyncedArchivedAnchor> = BTreeMap::new();
+            for (acct_id, anchor) in &s.layout.sidebar.archived_placement {
+                if !is_remote_account(acct_id) {
+                    continue;
+                }
+                let mapped = map_account_id(acct_id);
+                if remotely_tombstoned_accounts.contains(&mapped) {
+                    continue;
+                }
+                if anchor == "__start__" {
+                    archived_by_account.insert(mapped, SyncedArchivedAnchor::Start);
+                } else if let Ok(Some((folder_acct_id, remote_name))) =
+                    storage.remote_folder_by_id(anchor)
+                    && folder_acct_id == *acct_id
+                {
+                    archived_by_account
+                        .insert(mapped, SyncedArchivedAnchor::AfterFolder { remote_name });
+                }
+            }
+            let archived_placements: Vec<SyncedArchivedPlacement> = archived_by_account
+                .into_iter()
+                .map(|(account_id, anchor)| SyncedArchivedPlacement { account_id, anchor })
+                .collect();
             let sidebar_payload = SyncedSidebarPayload {
                 header: s.layout.sidebar.header.clone(),
                 main: s.layout.sidebar.main.clone(),
@@ -1430,6 +1507,7 @@ fn project_pref_record_bytes(
                 hide_tags_section: s.layout.sidebar.hide_tags_section,
                 pinned_tag_ids: s.layout.sidebar.pinned_tag_ids.clone(),
                 pinned_items,
+                archived_placements,
             };
             serde_json::to_vec(&sidebar_payload).map_err(|_| AppError::new(ErrorCode::Internal))?
         }
@@ -1768,7 +1846,7 @@ fn prevalidate_wire_payloads(
                 pref_account_order = Some(parsed);
             }
             record_kinds::PREF_SIDEBAR => {
-                decode_generic_pref::<SyncedSidebarPayload>(&env.kind, plain, current_settings)?;
+                decode_synced_sidebar(plain, current_settings)?;
             }
             record_kinds::PREF_ALERT_RULES => {
                 let (parsed, _) = decode_generic_pref::<SyncedAlertRulesPayload>(
@@ -3125,7 +3203,22 @@ pub(super) fn collect_local_records(
                                         .contains(&map_account_id(&acct_id))
                                 })
                         })
-                });
+                })
+                || s.layout
+                    .sidebar
+                    .archived_placement
+                    .iter()
+                    .any(|(acct_id, anchor)| {
+                        storage.account_backend(acct_id).ok().is_some_and(|b| {
+                            b.backend != crate::accounts::backend::MailBackend::Local
+                        }) && !remotely_tombstoned_accounts.contains(&map_account_id(acct_id))
+                            && (anchor == "__start__"
+                                || storage
+                                    .remote_folder_by_id(anchor)
+                                    .ok()
+                                    .flatten()
+                                    .is_some_and(|(folder_acct, _)| folder_acct == *acct_id))
+                    });
             if matches!(transfer, ProfileTransfer::Backup)
                 || (!pending_keys.contains(&sidebar_key)
                     && (sidebar_non_default
@@ -4748,11 +4841,8 @@ fn apply_remote_winners_inner(
                 continue;
             }
             record_kinds::PREF_SIDEBAR if !env.deleted => {
-                let (parsed, opaque) = decode_generic_pref::<SyncedSidebarPayload>(
-                    &env.kind,
-                    plain,
-                    &current_settings,
-                )?;
+                let (parsed, has_archived_placements, opaque) =
+                    decode_synced_sidebar(plain, &current_settings)?;
                 let mut pinned_order = Vec::new();
                 let mut unresolved_folder = false;
                 for item in &parsed.pinned_items {
@@ -4791,6 +4881,50 @@ fn apply_remote_winners_inner(
                         }
                     }
                 }
+                // Older writers (e.g. v0.10.0) predate `archivedPlacements` and omit the key;
+                // preserve local `archived_placement` instead of wiping it, while honoring an
+                // explicit `"archivedPlacements": []` from newer writers on reset.
+                let mut archived_placement = BTreeMap::new();
+                if has_archived_placements {
+                    for entry in &parsed.archived_placements {
+                        let acct = entry.account_id.trim();
+                        if acct.is_empty() {
+                            continue;
+                        }
+                        let local_acct = account_id_remap
+                            .get(acct)
+                            .cloned()
+                            .unwrap_or_else(|| acct.to_owned());
+                        match &entry.anchor {
+                            SyncedArchivedAnchor::Start => {
+                                let is_remote = service
+                                    .storage()
+                                    .account_backend(&local_acct)
+                                    .ok()
+                                    .is_some_and(|b| {
+                                        b.backend != crate::accounts::backend::MailBackend::Local
+                                    });
+                                if is_remote {
+                                    archived_placement.insert(local_acct, "__start__".to_owned());
+                                } else {
+                                    unresolved_folder = true;
+                                }
+                            }
+                            SyncedArchivedAnchor::AfterFolder { remote_name } => {
+                                if let Some(folder_id) = service
+                                    .storage()
+                                    .local_remote_folder_id(&local_acct, remote_name)?
+                                {
+                                    archived_placement.insert(local_acct, folder_id);
+                                } else {
+                                    unresolved_folder = true;
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(existing) = current_sidebar.as_ref() {
+                    archived_placement = existing.archived_placement.clone();
+                }
                 let next_sidebar = SidebarSettings {
                     header: parsed.header,
                     main: parsed.main,
@@ -4801,6 +4935,7 @@ fn apply_remote_winners_inner(
                     hide_tags_section: parsed.hide_tags_section,
                     pinned_tag_ids: parsed.pinned_tag_ids,
                     pinned_order,
+                    archived_placement,
                 };
                 let portable_changed = current_sidebar.as_ref().is_none_or(|cur| {
                     let mut cur_portable = cur.clone();
@@ -5512,4 +5647,47 @@ fn apply_remote_winners_inner(
     }
 
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_synced_sidebar_detects_legacy_omission_and_skips_unknown_anchor_variants() {
+        let current = AppSettings::default();
+
+        // Legacy v0.10.0 payload without `archivedPlacements` reports `has_archived_placements = false`.
+        let legacy = br#"{"header":["now"],"main":["inbox"],"more":[],"hidden":[],"sections":[],"hideTagsSection":true,"pinnedTagIds":[],"pinnedItems":[]}"#;
+        let (parsed_legacy, has_legacy, _) = decode_synced_sidebar(legacy, &current).unwrap();
+        assert!(!has_legacy);
+        assert!(parsed_legacy.hide_tags_section);
+        assert!(parsed_legacy.archived_placements.is_empty());
+
+        // Newer payload with an explicit empty array reports `has_archived_placements = true`.
+        let reset = br#"{"header":[],"main":[],"more":[],"hidden":[],"sections":[],"hideTagsSection":false,"pinnedTagIds":[],"pinnedItems":[],"archivedPlacements":[]}"#;
+        let (parsed_reset, has_reset, _) = decode_synced_sidebar(reset, &current).unwrap();
+        assert!(has_reset);
+        assert!(parsed_reset.archived_placements.is_empty());
+
+        // Future unknown anchor variant is skipped lossily while known entries are kept.
+        let future = br#"{"header":[],"main":[],"more":[],"hidden":[],"sections":[],"hideTagsSection":false,"pinnedTagIds":[],"pinnedItems":[],"archivedPlacements":[{"accountId":"acct-1","anchor":{"kind":"start"}},{"accountId":"acct-2","anchor":{"kind":"futureMode","extra":1}},{"accountId":"acct-3","anchor":{"kind":"afterFolder","remoteName":"Sent"}}]}"#;
+        let (parsed_future, has_future, _) = decode_synced_sidebar(future, &current).unwrap();
+        assert!(has_future);
+        assert_eq!(
+            parsed_future.archived_placements,
+            vec![
+                SyncedArchivedPlacement {
+                    account_id: "acct-1".to_owned(),
+                    anchor: SyncedArchivedAnchor::Start,
+                },
+                SyncedArchivedPlacement {
+                    account_id: "acct-3".to_owned(),
+                    anchor: SyncedArchivedAnchor::AfterFolder {
+                        remote_name: "Sent".to_owned(),
+                    },
+                },
+            ]
+        );
+    }
 }

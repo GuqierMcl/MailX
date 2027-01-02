@@ -321,6 +321,9 @@ export function SidebarCustomization({
               ...(sidebar.collapsedSections?.length ? { collapsedSections: sidebar.collapsedSections } : {}),
               ...(sidebar.pinnedTagIds?.length ? { pinnedTagIds: sidebar.pinnedTagIds } : {}),
               ...(sidebar.pinnedOrder?.length ? { pinnedOrder: sidebar.pinnedOrder } : {}),
+              ...(sidebar.archivedPlacement && Object.keys(sidebar.archivedPlacement).length > 0
+                ? { archivedPlacement: sidebar.archivedPlacement }
+                : {}),
             })}
           >
             {t('settings:sidebarReset')}
