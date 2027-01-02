@@ -1,18 +1,22 @@
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ClipboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { Account } from '@/generated/accounts'
+import { HugeiconsIcon } from '@hugeicons/react'
+import { ArrowRight01Icon, ViewIcon, ViewOffSlashIcon } from '@hugeicons/core-free-icons'
+import type { Account, OAuthClientSecretUpdate } from '@/generated/accounts'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Field, FieldError, FieldLabel, FieldSet } from '@/components/ui/field'
+import { Field, FieldDescription, FieldError, FieldLabel, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
 import { writeClipboardText } from '@/lib/clipboard'
 import { supports } from '@/lib/host/capabilities'
 import { clientFailure, type ClientFailure, type MailxClient, type OAuthDeviceCodePrompt } from '@/lib/mailx-client'
 import { isValidGoogleClientId, isValidGoogleClientSecret, MAX_GOOGLE_CLIENT_JSON_BYTES, parseGoogleOAuthClientJson } from './google-oauth-client-json'
+import { isValidMicrosoftClientId, parseSingleMicrosoftTokenLine } from './microsoft-oauth-token-parser'
 import { signInNeeded } from './sign-in-state'
 
 type SignInAgainProps = {
@@ -52,6 +56,12 @@ export function SignInAgain({ client, account, disabled = false, required = fals
   const [clientDialogOpen, setClientDialogOpen] = useState(false)
   const [clientId, setClientId] = useState('')
   const [clientSecret, setClientSecret] = useState('')
+  const [refreshToken, setRefreshToken] = useState('')
+  const [showRefreshToken, setShowRefreshToken] = useState(false)
+  const [clearSecret, setClearSecret] = useState(false)
+  const [tenant, setTenant] = useState('')
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [updatingToken, setUpdatingToken] = useState(false)
   const [dialogError, setDialogError] = useState<ClientFailure | null>(null)
   const [jsonError, setJsonError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -79,25 +89,114 @@ export function SignInAgain({ client, account, disabled = false, required = fals
 
   if (account.authentication.kind !== 'oauth2' || account.providerId === null) return null
   const providerId = account.providerId
+  const isImportedToken = account.authentication.configuration.reauthorization === 'importedToken'
   const isCustomOAuth = providerId === 'gmail'
-  const desktopSupported = !isCustomOAuth || supports('customOAuthClient')
+  const desktopSupported = isImportedToken || !isCustomOAuth || supports('customOAuthClient')
   const hasStoredClientSecret = account.authentication.imap.credentialConfigured
   const savedCustomClientId = account.authentication.configuration.customClientId ?? ''
+  const isConfidentialImportedToken = isImportedToken && account.authentication.configuration.clientRegistrationId.includes(':sec:')
   const errorContext = { providerId }
 
   function openClientDialog() {
     setClientId(savedCustomClientId)
     setClientSecret('')
+    setRefreshToken('')
+    setShowRefreshToken(false)
+    setClearSecret(false)
+    setTenant('')
+    setAdvancedOpen(isConfidentialImportedToken && !hasStoredClientSecret)
     setDialogError(null)
     setJsonError(null)
     setClientDialogOpen(true)
   }
 
   function closeClientDialog() {
+    if (updatingToken) return
     setClientDialogOpen(false)
     setClientSecret('')
+    setRefreshToken('')
     setDialogError(null)
     setJsonError(null)
+  }
+
+  function handleTokenDialogPaste(event: ClipboardEvent<HTMLInputElement>) {
+    const pasted = event.clipboardData?.getData('text') ?? ''
+    if (!pasted) return
+    const single = parseSingleMicrosoftTokenLine(pasted)
+    if (!single) return
+    event.preventDefault()
+    if (single.emailAddress.toLowerCase() !== account.emailAddress.trim().toLowerCase()) {
+      setDialogError(null)
+      setJsonError(t('accounts:msTokenReauthEmailMismatch', {
+        expected: account.emailAddress,
+        actual: single.emailAddress,
+      }))
+      return
+    }
+    setClientId(single.clientId)
+    setRefreshToken(single.refreshToken)
+    setDialogError(null)
+    setJsonError(null)
+    toast.success(t(single.strippedPassword ? 'accounts:msTokenSmartPasteStripped' : 'accounts:msTokenSmartPasteApplied'))
+  }
+
+  async function submitImportedTokenUpdate() {
+    if (updatingToken) return
+    const trimmedId = clientId.trim()
+    const trimmedRefresh = refreshToken.trim()
+    const trimmedSecret = clientSecret.trim()
+    const trimmedTenant = tenant.trim()
+    setJsonError(null)
+    if (!isValidMicrosoftClientId(trimmedId)) {
+      setDialogError({ code: 'validation', field: 'clientId', message: '' })
+      return
+    }
+    if (!trimmedRefresh) {
+      setDialogError({ code: 'validation', field: 'refreshToken', message: '' })
+      return
+    }
+    const secretUpdate: OAuthClientSecretUpdate = clearSecret
+      ? { action: 'clear' }
+      : trimmedSecret
+        ? { action: 'replace', value: trimmedSecret }
+        : { action: 'keep' }
+    setDialogError(null)
+    setUpdatingToken(true)
+    try {
+      const outcome = await client.reauthorizeOAuthTokenAccount({
+        accountId: account.id,
+        expectedRevision: account.revision,
+        clientId: trimmedId,
+        refreshToken: trimmedRefresh,
+        clientSecret: secretUpdate,
+        ...(trimmedTenant ? { tenant: trimmedTenant } : {}),
+      })
+      if (!alive.current) return
+      setRefreshToken('')
+      setClientSecret('')
+      setClientDialogOpen(false)
+      onSignedIn(outcome.account)
+      toast.success(t('accounts:msTokenUpdated'), outcome.canSend === false || outcome.canWrite === false
+        ? {
+            description: t(
+              outcome.canWrite === false && outcome.canSend !== false
+                ? 'accounts:msTokenReadSendNoticeShort'
+                : outcome.canWrite === false
+                  ? 'accounts:msTokenReadOnlyNoticeShort'
+                  : 'accounts:msTokenNoSendNoticeShort',
+            ),
+          }
+        : undefined)
+    } catch (cause) {
+      if (!alive.current) return
+      const failure = clientFailure(cause)
+      setDialogError(failure)
+      if (failure.field === 'clientSecret' || failure.field === 'tenant') {
+        setAdvancedOpen(true)
+      }
+    } finally {
+      if (alive.current) setUpdatingToken(false)
+    }
   }
 
   function applyClientJson(raw: string) {
@@ -214,6 +313,197 @@ export function SignInAgain({ client, account, disabled = false, required = fals
     window.setTimeout(() => {
       if (alive.current) setCopiedCode(false)
     }, 2000)
+  }
+
+  if (isImportedToken) {
+    const tokenClientIdInvalid = dialogError?.field === 'clientId'
+    const tokenRefreshInvalid = dialogError?.field === 'refreshToken'
+    const tokenSecretInvalid = dialogError?.field === 'clientSecret'
+    const tokenTenantInvalid = dialogError?.field === 'tenant'
+    const tokenFieldError = tokenClientIdInvalid || tokenRefreshInvalid || tokenSecretInvalid || tokenTenantInvalid
+    const isGraph = 'backend' in account && account.backend === 'graph'
+
+    return (
+      <>
+        <Button
+          variant={needed ? 'default' : 'outline'}
+          size="sm"
+          disabled={disabled || !client.available}
+          onClick={openClientDialog}
+        >
+          {t('accounts:msTokenUpdateAction')}
+        </Button>
+        <Dialog open={clientDialogOpen} onOpenChange={(open) => {
+          if (open) setClientDialogOpen(true)
+          else closeClientDialog()
+        }}>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>{t('accounts:msTokenUpdateTitle')}</DialogTitle>
+              <DialogDescription>
+                {t('accounts:msTokenUpdateDescription', {
+                  address: account.emailAddress,
+                  protocol: isGraph ? 'Microsoft Graph' : 'IMAP / SMTP',
+                })}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex flex-col gap-4 py-1">
+              <FieldSet disabled={updatingToken} aria-busy={updatingToken} className="gap-3.5">
+                <Field data-invalid={tokenClientIdInvalid}>
+                  <FieldLabel htmlFor="reauth-ms-client-id" className="text-sm leading-snug font-medium">
+                    {t('accounts:oauthClientIdLabel')}
+                  </FieldLabel>
+                  <Input
+                    id="reauth-ms-client-id"
+                    value={clientId}
+                    onChange={(event) => {
+                      setClientId(event.target.value)
+                      setDialogError(null)
+                      setJsonError(null)
+                    }}
+                    onPaste={handleTokenDialogPaste}
+                    placeholder="00000000-0000-0000-0000-000000000000"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    data-gramm="false"
+                    aria-invalid={tokenClientIdInvalid}
+                    aria-describedby={tokenClientIdInvalid ? 'reauth-ms-client-id-error' : undefined}
+                    className="h-8 font-mono text-xs"
+                  />
+                  {tokenClientIdInvalid && (
+                    <FieldError id="reauth-ms-client-id-error">{errorText(dialogError, errorContext)}</FieldError>
+                  )}
+                </Field>
+                <Field data-invalid={tokenRefreshInvalid}>
+                  <FieldLabel htmlFor="reauth-ms-refresh-token" className="text-sm leading-snug font-medium">
+                    {t('accounts:msTokenRefreshTokenLabel')}
+                  </FieldLabel>
+                  <div className="relative">
+                    <Input
+                      id="reauth-ms-refresh-token"
+                      type={showRefreshToken ? 'text' : 'password'}
+                      value={refreshToken}
+                      onChange={(event) => {
+                        setRefreshToken(event.target.value)
+                        setDialogError(null)
+                        setJsonError(null)
+                      }}
+                      onPaste={handleTokenDialogPaste}
+                      placeholder={t('accounts:msTokenRefreshTokenPlaceholder')}
+                      autoComplete="new-password"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      data-gramm="false"
+                      aria-invalid={tokenRefreshInvalid}
+                      aria-describedby={tokenRefreshInvalid ? 'reauth-ms-refresh-token-error' : undefined}
+                      className="h-8 pr-9 font-mono text-xs"
+                    />
+                    <button
+                      type="button"
+                      aria-label={t(showRefreshToken ? 'accounts:msTokenHideSecret' : 'accounts:msTokenShowSecret')}
+                      onClick={() => setShowRefreshToken((shown) => !shown)}
+                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-muted-foreground transition-colors hover:text-foreground"
+                    >
+                      <HugeiconsIcon icon={showRefreshToken ? ViewOffSlashIcon : ViewIcon} className="size-3.5" aria-hidden />
+                    </button>
+                  </div>
+                  {tokenRefreshInvalid && (
+                    <FieldError id="reauth-ms-refresh-token-error">{errorText(dialogError, errorContext)}</FieldError>
+                  )}
+                </Field>
+                <details
+                  open={advancedOpen}
+                  onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+                  className="group/ms-reauth-adv rounded-lg bg-foreground/[0.025] px-3 py-2.5 text-xs"
+                >
+                  <summary className="flex cursor-pointer list-none items-center gap-2 font-medium text-foreground outline-none [&::-webkit-details-marker]:hidden">
+                    <span>{t('accounts:advancedSettings')}</span>
+                    <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} aria-hidden
+                      className="ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform group-open/ms-reauth-adv:rotate-90" />
+                  </summary>
+                  <div className="mt-3 flex flex-col gap-3">
+                    {isConfidentialImportedToken && (
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-xs text-muted-foreground">{t('accounts:msTokenClearClientSecret')}</span>
+                        <Switch checked={clearSecret} onCheckedChange={(checked) => {
+                          setClearSecret(checked)
+                          if (checked) setClientSecret('')
+                        }} />
+                      </div>
+                    )}
+                    {!clearSecret && (
+                      <Field data-invalid={tokenSecretInvalid}>
+                        <FieldLabel htmlFor="reauth-ms-client-secret" className="text-xs font-medium">
+                          {t('accounts:msTokenClientSecretOptionalLabel')}
+                        </FieldLabel>
+                        <Input
+                          id="reauth-ms-client-secret"
+                          type="password"
+                          value={clientSecret}
+                          onChange={(event) => {
+                            setClientSecret(event.target.value)
+                            setDialogError(null)
+                          }}
+                          placeholder={isConfidentialImportedToken && hasStoredClientSecret
+                            ? t('accounts:msTokenKeepStoredSecretPlaceholder')
+                            : t('accounts:msTokenClientSecretOptionalPlaceholder')}
+                          autoComplete="new-password"
+                          autoCorrect="off"
+                          autoCapitalize="none"
+                          spellCheck={false}
+                          data-gramm="false"
+                          aria-invalid={tokenSecretInvalid}
+                          className="h-8 text-xs"
+                        />
+                        {tokenSecretInvalid && (
+                          <FieldError>{errorText(dialogError, errorContext)}</FieldError>
+                        )}
+                      </Field>
+                    )}
+                    <Field data-invalid={tokenTenantInvalid}>
+                      <FieldLabel htmlFor="reauth-ms-tenant" className="text-xs font-medium">
+                        {t('accounts:msTokenTenantOptionalLabel')}
+                      </FieldLabel>
+                      <Input
+                        id="reauth-ms-tenant"
+                        value={tenant}
+                        onChange={(event) => {
+                          setTenant(event.target.value)
+                          setDialogError(null)
+                        }}
+                        placeholder="contoso.com"
+                        autoComplete="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        aria-invalid={tokenTenantInvalid}
+                        className="h-8 text-xs"
+                      />
+                      <FieldDescription>{t('accounts:msTokenTenantOptionalHint')}</FieldDescription>
+                      {tokenTenantInvalid && (
+                        <FieldError>{errorText(dialogError, errorContext)}</FieldError>
+                      )}
+                    </Field>
+                  </div>
+                </details>
+              </FieldSet>
+              {jsonError && <ErrorNotice message={jsonError} />}
+              {dialogError && !tokenFieldError && <ErrorNotice message={errorText(dialogError, errorContext)} />}
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={updatingToken} onClick={closeClientDialog}>
+                {t('accounts:cancelSignIn')}
+              </Button>
+              <Button type="button" disabled={updatingToken} onClick={() => void submitImportedTokenUpdate()}>
+                {updatingToken ? t('accounts:msTokenVerifying') : t('accounts:msTokenUpdateSubmit')}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      </>
+    )
   }
 
   if (waiting && deviceCode) {

@@ -58,9 +58,14 @@ import type {
   ConfirmOAuthMailbox,
   ConnectionInput,
   CreateOAuthAccount,
+  CreateOAuthTokenAccountRequest,
+  CreatedOAuthTokenAccount,
   DraftConnectionVerification,
   OAuthSessionHandle,
   OAuthSignInResult,
+  OAuthTokenVerificationResult,
+  ReauthorizeOAuthTokenAccount,
+  VerifyOAuthTokenAccount,
   AccountSyncState,
   AccountBackfillTask,
   BackfillControlAction,
@@ -479,6 +484,12 @@ export interface MailxClient {
   confirmOAuthMailbox(request: ConfirmOAuthMailbox): Promise<OAuthSignInResult>
   /** Creates the account from a verified session; only the profile comes from the page. */
   createOAuthAccount(request: CreateOAuthAccount): Promise<Account>
+  /** Verifies an imported OAuth refresh token + client ID and holds a ready session for Step 3 naming. */
+  verifyOAuthTokenAccount(request: VerifyOAuthTokenAccount): Promise<OAuthTokenVerificationResult>
+  /** Verifies and creates an imported OAuth token account in one idempotent call (batch import). */
+  createOAuthTokenAccount(request: CreateOAuthTokenAccountRequest): Promise<CreatedOAuthTokenAccount>
+  /** Renews an existing imported-token OAuth account in place. */
+  reauthorizeOAuthTokenAccount(request: ReauthorizeOAuthTokenAccount): Promise<CreatedOAuthTokenAccount>
   /** Abandons a pending or signed-in session and drops its tokens; unknown ones are ignored. */
   cancelOAuthAccount(sessionId: string): Promise<void>
   /** Starts signing an existing OAuth account in again; finish with `finishOAuthReauthorization`. */

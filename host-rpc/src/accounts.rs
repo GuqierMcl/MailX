@@ -2,8 +2,10 @@
 
 use mailx_core::{
     AppError, CancelConnectionVerification, CancelDraftVerification, CreateAccountRequest,
-    DiscoverEwsSettings, RemoveAccountRequest, SetAccountIconRequest, UpdateAccountRouteRequest,
+    CreateOAuthTokenAccountRequest, DiscoverEwsSettings, ReauthorizeOAuthTokenAccount,
+    RemoveAccountRequest, SetAccountIconRequest, UpdateAccountRouteRequest,
     UpdateConnectionRequest, UpdateProfileRequest, VerifyAccountConnection, VerifyDraftConnection,
+    VerifyOAuthTokenAccount,
 };
 use serde_json::Value;
 
@@ -155,6 +157,30 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                 let args: WriteArgs<DiscoverEwsSettings> = parse_args(payload)?;
                 let core = ctx.core()?;
                 to_json(Box::pin(core.discover_ews_settings(args.request)).await?)
+            }
+            .await,
+        ),
+        "accounts_oauth_token_verify" => Some(
+            async {
+                let args: WriteArgs<VerifyOAuthTokenAccount> = parse_args(payload)?;
+                let core = ctx.core()?;
+                to_json(Box::pin(core.verify_oauth_token_account(args.request)).await?)
+            }
+            .await,
+        ),
+        "accounts_oauth_token_create" => Some(
+            async {
+                let args: WriteArgs<CreateOAuthTokenAccountRequest> = parse_args(payload)?;
+                let core = ctx.core()?;
+                to_json(Box::pin(core.create_oauth_token_account(args.request)).await?)
+            }
+            .await,
+        ),
+        "accounts_oauth_token_reauthorize" => Some(
+            async {
+                let args: WriteArgs<ReauthorizeOAuthTokenAccount> = parse_args(payload)?;
+                let core = ctx.core()?;
+                to_json(Box::pin(core.reauthorize_oauth_token_account(args.request)).await?)
             }
             .await,
         ),

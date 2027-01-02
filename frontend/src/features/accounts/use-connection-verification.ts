@@ -3,6 +3,7 @@ import type { Account, AccountConnectionVerification } from '@/generated/account
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
+import { canSend } from './account-status'
 
 export type VerificationState =
   | { kind: 'idle' | 'checking' | 'cancelled' }
@@ -73,10 +74,11 @@ export function verificationReport(state: VerificationState): AccountConnectionV
 }
 
 /** Whether any checked protocol did not pass. */
-export function verificationFailed(state: VerificationState): boolean {
+export function verificationFailed(state: VerificationState, account?: Account): boolean {
   const report = verificationReport(state)
   if (!report) return false
   if (report.ews) return report.ews.status !== 'verified'
   if (report.graph) return report.graph.status !== 'verified'
+  if (account && !canSend(account)) return report.imap.status !== 'verified'
   return report.imap.status !== 'verified' || report.smtp.status !== 'verified'
 }

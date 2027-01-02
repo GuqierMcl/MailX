@@ -120,7 +120,9 @@ token 端点的 `invalid_grant`、`interaction_required`、`consent_required`、
 
 刷新存在远端轮换与本地写入之间的不可回滚边界，本地持久化失败不能保证恢复旧 refresh token。移除账号使本机协调器失效并按凭证清理流程删除本机秘密，不调用服务商撤销端点。journal 恢复提交同样使旧凭证所有者失效；存在在途写入的已退役 grant 保留持久化清理意图，补偿删除失败时由后续恢复重试，不提前确认清理完成。
 
-`Account.authentication` 是 `kind=password | oauth2` 的联合类型。密码摘要保留 `mode` 和 `passwordConfigured`；OAuth 摘要包含受信配置、`state` 与协议级 `credentialConfigured` / `trust`，不返回 token 或秘密引用，也不把 OAuth 当作共享 / 独立密码。旧无 `kind` 的密码快照兼容读取，写出时带显式 `kind`。OAuth 连接编辑当前不可用，资料编辑与本机移除仍沿用现有流程；核心与宿主提供绑定账号及预期 revision 的专用重授权会话，核对稳定主体、邮箱、issuer、提供商与客户端注册后更新凭证 generation 和账号 revision。账号设置里的“重新登录”调用该会话，账号需要时以醒目警示呈现。
+`Account.authentication` 是 `kind=password | oauth2` 的联合类型。密码摘要保留 `mode` 和 `passwordConfigured`；OAuth 摘要包含受信配置（含 `reauthorization: "browser" | "importedToken"`、`canSend`、`canWrite`）、`state` 与协议级 `credentialConfigured` / `trust`，不返回 token 或秘密引用，也不把 OAuth 当作共享 / 独立密码。旧无 `kind` 的密码快照兼容读取，写出时带显式 `kind`。OAuth 连接编辑当前不可用，资料编辑与本机移除仍沿用现有流程；核心与宿主提供绑定账号及预期 revision 的专用重授权会话，核对稳定主体、邮箱、issuer、提供商与客户端注册后更新凭证 generation 和账号 revision。账号设置里的“重新登录”（或导入令牌账号的“更新令牌”）调用对应接口，账号需要时以醒目警示呈现。
+
+针对已有 OAuth Refresh Token 的迁移场景，核心在 `core/src/app/oauth.rs` 提供与品牌无关的三条通用命令接口：`verify_oauth_token_account`（验证并放入 15 分钟就绪会话供交互式第 3 步创建）、`create_oauth_token_account`（带 `requestId` 幂等去重与删除墓碑检查的一步验证创建，供批量导入使用）以及 `reauthorize_oauth_token_account`（在原账号与协议上原地更新刷新令牌与可选 `clientSecret` 操作 `keep` / `clear` / `replace`，保留本地缓存与 `mailboxSourceId`）。当导入令牌仅授予只读或仅收信权限时，`Account::can_send`、`Storage::account_backend_in`、`outbox.rs` 与写回层均按 `canSend` / `canWrite` 强制裁剪发信与服务端写回能力，同时保持同步与本地阅读不受影响。
 
 正式退出会先取消未完成授权，停止发件箱、同步、正文和预览任务，并关闭新凭证解析及新刷新准入，再等待包括已退役 grant 在内的 refresh token 持久化收尾，之后才销毁桌面异步运行时；不依赖核心 Drop 的短时等待保护凭证轮换。已收到但尚未落盘的轮换值，在明确写入失败后最多重试三次，每次串行等待真实凭据库调用结束；持续失败会返回结构化存储错误并记录固定脱敏原因后退出。整个收尾（等待后台任务结束和凭证持久化）最多 20 秒，超时同样返回存储错误并继续退出，不无限阻止退出；超时时尚未落盘的轮换值会丢失。操作系统凭据库调用本身可能阻塞，持续凭据库故障或强制终止仍可能需要重新授权，远端轮换不能回滚。
 

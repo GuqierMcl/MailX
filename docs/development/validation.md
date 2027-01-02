@@ -525,6 +525,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 - IMAP 目录（含中文、嵌套与服务器命名差异）、策略拒绝与安全策略恢复、初次与增量同步、已读 / 星标写回、附件、范围变更后旧邮件可见性。
 - Gmail 多标签与虚拟目录：确认 `[Gmail]/All Mail`、`[Gmail]/Starred`、`[Gmail]/Important` 不计入侧栏账号总未读数且不显示目录未读数字；确认后台轮询保留 `All Mail` 并跳过 `Starred`/`Important`（主动点击这两个目录时按需同步）；给同一封邮件附加多个自定义标签并加星标或保持未读，确认星标、未读、全局搜索（含仅单标签缓存正文的关键词命中）、联系人、本地标签与全选跨页均只显示 1 条；在聚合视图执行单次取消星标、标为已读（含未读视图 `keepIds`）、本机归档/延后、删除与撤销，确认不出现其他标签副本弹回，且普通非 Gmail IMAP 账号的跨目录独立副本不受影响。
 - Gmail 桌面端自建 Google OAuth：在桌面端 Gmail 入口验证默认应用专用密码与“浏览器登录（自建 OAuth）”模式切换，以及自托管 Web 端隐藏该切换项；验证导入或粘贴 `client_secret_*.json`（`installed` 桌面应用正常填表、`web` 客户端明确提示改建桌面应用）；使用真实 Google Cloud 桌面客户端在个人 `@gmail.com`（External + Publish App / Testing 对比）与 Google Workspace（Internal / 禁用应用专用密码）账号上验证浏览器回调、IMAP/SMTP XOAUTH2 收发与令牌刷新、代理路由不回退直连、`invalid_grant` 后同机一键重新登录、“更换客户端”轮换凭据保留本地数据、以及 E2EE 同步到第二台桌面设备后预填 `Client ID` 并提示补填密钥重新登录，同时核对 SQLite 与日志不残留 `client_secret`。
+- Microsoft 已有 OAuth 令牌登录与批量导入：在桌面端、欢迎引导与自托管 Web 端的 Outlook / Microsoft 365 入口验证「浏览器登录」与「已有 OAuth 令牌」切换；验证单行智能粘贴（含明文密码列自动丢弃）与多行粘贴一键跳转批量导入，以及含 `---`（3 连字符）的 Base64url 刷新令牌不被误拆；使用真实 Outlook.com（个人）与 Microsoft 365（工作/学校，含多租户与单租户）令牌覆盖 Graph 与 IMAP/SMTP、公共客户端与机密客户端（`clientSecret`）、只读/仅收信令牌（验证发件人列表与发件箱拒绝发信且同步/阅读正常）、批量导入（并发 2、中途停止、网络失败重试、归入既有/新建空间、失败列表不含令牌）、原地「更新令牌」（更换 Client ID 或升级权限并保留本地缓存）及跨设备 E2EE 同步恢复后原地补填令牌；核对 SQLite、DTO 与日志中不残留 `refresh_token`、`client_secret` 或被丢弃的密码。
 - 正文或写回遇到安全策略拒绝时，确认自动同步停止且缓存保留；处理后用手动同步或修改连接验证恢复。
 - 正文：中文与 GBK / GB2312 编码、CID 图片、远程图片加载与失败重试。
 - 直连、继承默认路由、自定义 SOCKS5 / HTTP CONNECT 代理；代理不可用时明确失败，不得回退直连。

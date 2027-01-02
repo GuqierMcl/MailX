@@ -75,8 +75,20 @@ export function AccountHeader({ client, account, profile, sync, issues, defaultN
       </div>
       {signInFirst && (
         <StatusLine tone="bad">
-          <p className="font-medium text-destructive">{t('accounts:signInAgainNeededTitle')}</p>
-          <p className="text-muted-foreground">{t('accounts:signInAgainNeededDescription')}</p>
+          <p className="font-medium text-destructive">
+            {t(
+              account.authentication.kind === 'oauth2' && account.authentication.configuration.reauthorization === 'importedToken'
+                ? 'accounts:msTokenUpdateNeededTitle'
+                : 'accounts:signInAgainNeededTitle',
+            )}
+          </p>
+          <p className="text-muted-foreground">
+            {t(
+              account.authentication.kind === 'oauth2' && account.authentication.configuration.reauthorization === 'importedToken'
+                ? 'accounts:msTokenUpdateNeededDescription'
+                : 'accounts:signInAgainNeededDescription',
+            )}
+          </p>
         </StatusLine>
       )}
       {needsTrust && (

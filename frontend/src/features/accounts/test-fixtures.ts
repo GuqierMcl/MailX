@@ -120,6 +120,70 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     finishOAuthAccount: vi.fn<MailxClient['finishOAuthAccount']>().mockResolvedValue({ kind: 'verified', emailAddress: 'lin@outlook.com' }),
     confirmOAuthMailbox: vi.fn<MailxClient['confirmOAuthMailbox']>().mockImplementation(async ({ emailAddress }) => ({ kind: 'verified', emailAddress })),
     createOAuthAccount: vi.fn<MailxClient['createOAuthAccount']>().mockImplementation(async ({ profile }) => exampleAccount({ useProviderIcon: profile.useProviderIcon, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null, offlineWindow: profile.offlineWindow ?? null })),
+    verifyOAuthTokenAccount: vi.fn<MailxClient['verifyOAuthTokenAccount']>().mockImplementation(async ({ emailAddress, providerId, protocol }) => ({
+      sessionId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      emailAddress: emailAddress.trim(),
+      providerId,
+      protocol: protocol === 'imapSmtp' ? 'imapSmtp' : 'graph',
+      canWrite: true,
+      canSend: true,
+    })),
+    createOAuthTokenAccount: vi.fn<MailxClient['createOAuthTokenAccount']>().mockImplementation(async ({ emailAddress, providerId, clientId, protocol, profile }) => ({
+      account: exampleAccount({
+        emailAddress: emailAddress.trim(),
+        providerId,
+        displayName: profile.displayName,
+        color: profile.color,
+        useProviderIcon: profile.useProviderIcon,
+        authentication: {
+          kind: 'oauth2',
+          configuration: {
+            providerId,
+            issuer: 'https://login.microsoftonline.com/consumers/v2.0',
+            clientRegistrationId: `ms-token-v1:personal:${protocol === 'imapSmtp' ? 'i-rws' : 'g-rws'}:pub:consumers:0000000000000000`,
+            customClientId: clientId.trim().toLowerCase(),
+            authorizationSubject: `graph-inbox:mock-${emailAddress.trim()}`,
+            targetMailboxResource: emailAddress.trim(),
+            reauthorization: 'importedToken',
+            canSend: true,
+            canWrite: true,
+          },
+          state: 'connected',
+          imap: { id: 'imap-oauth', generation: 1, credentialConfigured: true, trust: 'trusted' },
+          smtp: { id: 'smtp-oauth', generation: 1, credentialConfigured: true, trust: 'trusted' },
+        },
+      }),
+      protocol: protocol === 'imapSmtp' ? 'imapSmtp' : 'graph',
+      canWrite: true,
+      canSend: true,
+    })),
+    reauthorizeOAuthTokenAccount: vi.fn<MailxClient['reauthorizeOAuthTokenAccount']>().mockImplementation(async ({ accountId, expectedRevision, clientId }) => {
+      const base = rows.find((row) => row.id === accountId) ?? exampleAccount()
+      return {
+        account: {
+          ...base,
+          revision: expectedRevision + 1,
+          authentication: base.authentication.kind === 'oauth2'
+            ? {
+                ...base.authentication,
+                state: 'connected',
+                configuration: {
+                  ...base.authentication.configuration,
+                  customClientId: clientId.trim().toLowerCase(),
+                  reauthorization: 'importedToken',
+                  canSend: true,
+                  canWrite: true,
+                },
+                imap: { ...base.authentication.imap, credentialConfigured: true },
+                smtp: { ...base.authentication.smtp, credentialConfigured: true },
+              }
+            : base.authentication,
+        },
+        protocol: 'graph',
+        canWrite: true,
+        canSend: true,
+      }
+    }),
     finishOAuthReauthorization: vi.fn<MailxClient['finishOAuthReauthorization']>().mockImplementation(async () => exampleAccount()),
     cancelOAuthAccount: vi.fn<MailxClient['cancelOAuthAccount']>().mockResolvedValue(undefined),
     reauthorizeOAuthAccount: vi.fn<MailxClient['reauthorizeOAuthAccount']>().mockResolvedValue({ sessionId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' }),

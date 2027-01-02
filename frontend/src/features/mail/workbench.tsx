@@ -4170,6 +4170,10 @@ export function Workbench({ client }: { client: MailxClient }) {
           // Continue in the account manager with the new account selected.
           setAccountsTarget({ accountId: account.id })
         }}
+        onBatchFinished={() => {
+          refreshAccounts()
+          setAddingAccount(false)
+        }}
       />
       <SnoozePickerDialog
         open={snoozeDialog !== null}

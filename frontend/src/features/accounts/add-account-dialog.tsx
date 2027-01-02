@@ -14,13 +14,15 @@ type AddAccountDialogProps = {
   onClose: () => void
   /** Called once with the saved account; the caller decides where to go next. */
   onCreated: (account: Account) => void
+  /** Called when batch import finishes (or closes after creating >= 1 account). */
+  onBatchFinished?: (accounts: Account[]) => void
 }
 
 /**
  * Adding an account as a short guided dialog: pick a method, connect, then name
  * it. Wraps the shared `AddAccountFlow` also embedded in first-run onboarding.
  */
-export function AddAccountDialog({ client, open, accounts, onClose, onCreated }: AddAccountDialogProps) {
+export function AddAccountDialog({ client, open, accounts, onClose, onCreated, onBatchFinished }: AddAccountDialogProps) {
   useTranslation()
   const flowRef = useRef<AddAccountFlowHandle>(null)
 
@@ -39,6 +41,7 @@ export function AddAccountDialog({ client, open, accounts, onClose, onCreated }:
           active={open}
           accounts={accounts}
           onCreated={onCreated}
+          onBatchFinished={onBatchFinished}
         />
       </DialogContent>
     </Dialog>

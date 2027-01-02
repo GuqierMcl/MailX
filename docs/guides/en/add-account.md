@@ -21,18 +21,29 @@ To protect your account, providers like Gmail, iCloud, QQ and 163 require a sepa
 Open your provider below to see how to get your sign-in details:
 
 <details>
-<summary><strong>Outlook / Microsoft 365 (browser sign-in)</strong></summary>
-
-Both sign in through your browser, so MailX never sees your password:
+<summary><strong>Outlook / Microsoft 365 (browser sign-in or existing OAuth token)</strong></summary>
 
 - Choose **Outlook** for a personal `@outlook.com`, `@hotmail.com` or `@live.com` address.
 - Choose **Microsoft 365** for a work or school address.
 
-Click **Sign in in browser**, finish signing in on Microsoft's page, then return to MailX, give the mailbox a name and click **Done**. You do not need to enable extra client toggles in Outlook web settings, and personal vs. work/school accounts are recognized automatically; new accounts follow MailX's application default network setting (including your system proxy). If MailX cannot open the mailbox:
+Two sign-in methods are available at the top of the setup step on both desktop and self-hosted web:
+
+**Option 1: Browser sign-in (recommended)**
+
+Sign in through your browser so MailX never sees your password: click **Sign in in browser**, finish signing in on Microsoft's page, then return to MailX, give the mailbox a name and click **Done**. You do not need to enable extra client toggles in Outlook web settings, and personal vs. work/school accounts are recognized automatically; new accounts follow MailX's application default network setting (including your system proxy). If MailX cannot open the mailbox:
 
 - For a personal Outlook account, make sure the Microsoft account has an active Outlook mailbox and check `account.live.com/activity` in case a recent sign-in needs confirmation.
 - If you use a proxy or VPN, make sure your network can reach Microsoft's sign-in and mail services.
 - For a work or school account, ask your organization's administrator to approve MailX's mail access.
+
+**Option 2: Existing OAuth token (single account or batch import)**
+
+If you are migrating existing Microsoft OAuth credentials (`Client ID` and `Refresh Token`), switch to **Existing OAuth token** at the top:
+
+- **Single account**: enter the email address, Client ID, and Refresh Token (or paste a full credential line such as `email----ClientID----RefreshToken` to auto-fill; any plaintext password column is discarded automatically). Expand **Advanced settings** if you need to choose a specific mail protocol, enter a confidential Client Secret, or specify a single-tenant domain/ID.
+- **Batch import**: click **Batch import…** at the top right (or paste multiple lines into a single field and click the switch banner). Paste lines or load a `.txt` file (up to 256 KB and 50 accounts per batch); column order is detected automatically and any plaintext password columns are stripped immediately. You can optionally assign all imported accounts to an existing or new Profile.
+- **Read-only or receive-only tokens**: if a token only grants receive permissions (without sending or server writeback), MailX still lets you add and read the mailbox while clearly labeling the limitation and omitting it from the composer sender list.
+- **Update token**: if an imported token expires, is revoked, or needs to be entered on another device after encrypted settings sync, click **Update token** at the bottom of the account page to replace the refresh token or Client ID in place while keeping your local mail, archives, and rules.
 
 </details>
 
@@ -208,7 +219,7 @@ Open **Accounts** in the sidebar to adjust any mailbox:
 - **Outgoing server.** For an alias on an IMAP/SMTP account, edit the address and choose **Set up separately**. Enter the server, port, encryption, username and password supplied by your provider, then save. Use **Verify login** on the alias row to check the saved connection. If login fails, MailX reports the failure without switching servers. To use the account server again, edit the alias, choose **Remove separate server**, confirm and save.
 - **Sent copy.** Edit the primary address or an alias and choose a folder under **Sent copy**. You can choose a mail folder in this account, including Archive. Choose **Default** to restore the usual behavior for that address.
 - **Addresses from Sent mail.** The sending addresses section suggests addresses found in the mailbox’s synced Sent folder. **Add** opens a form with the address filled in. Review it and save to enable the alias, or choose **Dismiss** to hide the suggestion for that account.
-- **Check or update sign-in**: use **Verify connection** and **Edit connection** (or **Sign in again** for browser sign-in accounts) at the bottom of the page. Updating an expired password keeps all your mail and settings intact.
+- **Check or update sign-in**: use **Verify connection** and **Edit connection** (or **Sign in again** for browser sign-in accounts, **Update token** for imported OAuth token accounts) at the bottom of the page. Updating an expired password or token keeps all your mail and settings intact.
 - **Per-account proxy**: each mailbox can have its own proxy. If the proxy cannot be reached, MailX stops rather than quietly connecting directly.
 - **Status indicators**: an amber exclamation mark means a temporary network issue that MailX will retry on its own; a red mark means sync has stopped — open the account to see why and how to fix it.
 - **Remove account**: click **Remove account** in red at the bottom left to remove the account and its local cache from this computer. Mail on your provider's server is not deleted.

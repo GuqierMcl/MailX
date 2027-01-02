@@ -133,7 +133,74 @@ impl Default for SessionCoordinator {
         }
     }
 }
+struct AlreadyVerifiedRefusingVerifier;
+
+impl IdentityVerifier for AlreadyVerifiedRefusingVerifier {
+    fn check<'a>(
+        &'a self,
+        _evidence: &'a crate::auth::IdentityEvidence<'a>,
+        _route: &'a NetRoute,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<crate::auth::CheckedIdentity, OAuthError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async { Err(OAuthError::UnsupportedProvider) })
+    }
+
+    fn prove_mailbox<'a>(
+        &'a self,
+        _route: &'a NetRoute,
+        _bearer: &'a crate::secrets::SecretValue,
+        _mailbox: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), OAuthError>> + Send + 'a>>
+    {
+        Box::pin(async { Err(OAuthError::UnsupportedProvider) })
+    }
+}
+
 impl SessionCoordinator {
+    /// Stores an already-verified authorization (such as an imported OAuth
+    /// refresh-token grant) directly in `State::Ready` so the interactive
+    /// Step 2 -> Step 3 wizard can consume it through `create_oauth_account`
+    /// without re-exchanging the refresh token.
+    pub(crate) fn insert_verified_ready(
+        &self,
+        registration: ProviderRegistration,
+        authorization: VerifiedAuthorization,
+        route: NetRoute,
+        route_input: RouteInput,
+    ) -> Result<String, OAuthError> {
+        let permit = self.reserve_slot()?;
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let deadline = Instant::now() + READY_LIFETIME;
+        let signed = SignedIn::from_verified(registration, authorization);
+        let noop_task = tokio::spawn(async {});
+        let entry = Arc::new(Entry {
+            kind: Kind::Create { route: route_input },
+            verifier: Arc::new(AlreadyVerifiedRefusingVerifier),
+            route: Arc::new(route),
+            deadline: Mutex::new(deadline),
+            state: Mutex::new(State::Ready(Box::new(Ready {
+                signed,
+                attempts: 0,
+                busy: false,
+            }))),
+            redirect_tx: Mutex::new(None),
+            abort: noop_task.abort_handle(),
+            _permit: permit,
+        });
+        let mut pending = self.pending.lock().map_err(|_| OAuthError::Storage)?;
+        if pending.len() >= MAX_SESSIONS || self.closed.load(Ordering::SeqCst) {
+            return Err(OAuthError::ExpiredSession);
+        }
+        pending.insert(session_id.clone(), entry.clone());
+        drop(pending);
+        self.schedule_expiry(session_id.clone(), &entry);
+        Ok(session_id)
+    }
     /// A new account: the address is learned from the sign-in.
     #[cfg_attr(
         not(test),

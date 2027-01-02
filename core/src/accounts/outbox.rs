@@ -370,6 +370,18 @@ impl AccountService {
         }
         // The draft's sending address must still be one of the account's.
         let sender = self.resolve_sender(&draft.account_id, draft.sender_address.as_deref())?;
+        if !self
+            .storage
+            .account_capabilities(&draft.account_id)?
+            .supports_send
+        {
+            let identities = self.storage.identities_of_account(&draft.account_id)?;
+            let has_alias_smtp = crate::identities::sender_identity(&identities, &sender.address)
+                .is_some_and(|identity| identity.smtp.is_some());
+            if !has_alias_smtp {
+                return Err(AppError::new(ErrorCode::SenderUnavailable));
+            }
+        }
         let openpgp = match request.openpgp.filter(OpenPgpSendOptions::any) {
             Some(options) => Some(self.openpgp_send_material(&sender, &draft, options)?),
             None => None,

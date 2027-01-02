@@ -13,6 +13,30 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+## [0.10.1] - 2027-01-02
+
+### 🚀 Feature
+
+- Add Traditional Chinese (`zh-TW`) and Japanese (`ja`) interface localizations across all UI screens, notifications, print layouts, AI prompts, desktop tray menus, and language pickers, paired with native per-locale CJK font stacks. / 新增繁体中文（`zh-TW`）与日语（`ja`）完整界面本地化（覆盖全部界面、通知、打印排版、AI 提示词、桌面托盘菜单与语言选择器），并配套多语言 CJK 默认字体栈。 ([#1034](https://github.com/GuqierMcl/MailX/pull/1034))
+- Clicking an account name in the left sidebar now expands and opens that account's Inbox (clicking again when already in its Inbox collapses it, while the left arrow toggles expand/collapse only), and both accounts and each account's local Archived item can now be reordered directly via drag-and-drop in the sidebar with full persistence and end-to-end encrypted sync. / 点击左侧边栏邮箱账号名称现默认展开并进入该账号收件箱（已在收件箱时再次点击收起，左侧箭头仅折叠/展开），同时支持在侧边栏直接拖拽调整邮箱账号顺序与账号内「已归档」位置，完整持久化并支持端到端加密同步。 ([#1037](https://github.com/GuqierMcl/MailX/pull/1037))
+- Upgrade local and remote MCP & AI tools with trusted link extraction and opt-in paginated sanitized HTML reading (`mcp.readHtml`), cache-only batch reading (`mail_read_batch`), Markdown (`bodyMarkdown`) and controlled rich-HTML (`richHtml`) draft authoring, atomic `draft_reply` recipient/subject overrides, transparent idle bridge reconnect, configurable desktop connection limits (4–64), 60-second MCP undo (`mail_undo`), per-account MCP exclusion controls, and a privacy-safe in-memory "Recent activity" log under Settings → MCP. / 全面升级本地与远程 MCP 及 AI 工具：新增受信任链接提取、可选开启的分页净化 HTML 读取（`mcp.readHtml`）、纯本地缓存批量读取（`mail_read_batch`）、Markdown（`bodyMarkdown`）与受控富文本（`richHtml`）草稿撰写、`draft_reply` 原子覆盖收件人/主题、本地桥接空闲自动重连、可配置桌面最大连接数（4–64）、60 秒 MCP 撤销（`mail_undo`）、按账号排除 MCP 授权范围，以及「设置 → 外部 AI（MCP）」内的隐私安全内存「最近调用记录」。 ([#1027](https://github.com/GuqierMcl/MailX/pull/1027), [#1036](https://github.com/GuqierMcl/MailX/pull/1036))
+- Support indenting and outdenting paragraphs, headings, lists, and code blocks in the composer body using `Tab` / `Shift+Tab` while keeping native `Tab` navigation in table cells, headers, and template/signature editors. / 写信正文支持使用 `Tab` / `Shift+Tab` 缩进或减少段落、标题、列表与代码块缩进（保留表格单元格、信头及模板/签名编辑器内的原生 `Tab` 焦点切换）。 ([#995](https://github.com/GuqierMcl/MailX/pull/995))
+
+### ✨ Optimization
+
+- Pause background ambient animations on the Now page (as well as onboarding and web setup) after 30 seconds of inactivity to reduce idle CPU usage, resuming smoothly on input or window focus. / 「此刻」页面（及引导与网页初始化页）连续 30 秒无操作时自动暂停背景氛围动画，降低空闲 CPU 占用，收到输入或重新聚焦时自动恢复。 ([#996](https://github.com/GuqierMcl/MailX/pull/996))
+- Remove static editor and development-mock leaks from the initial frontend bundle and split stable vendor chunks to shrink initial JavaScript load and improve cross-version caching. / 消除前端首屏打包中富文本编辑器与开发模拟模块的静态导入泄漏并拆分稳定第三方依赖包，显著减小首屏体积并提升跨版本缓存命中率。 ([#1011](https://github.com/GuqierMcl/MailX/pull/1011))
+
+### 🩹 Fixed
+
+- Harden end-to-end encrypted sync across all 7 cloud providers (WebDAV, S3, GitHub Gist, Gitee, Gitea/Forgejo, GitLab, CNB) with keep-alive pooling, unified rate-limit backoff, CAS retries for passphrase resets and cloud secret clearing, cross-version compatibility with earlier desktop and mobile clients (preserving unknown fields and future AI credentials), fail-closed pre-validation before mutating local data, and cleaner OAuth attention and cache refreshes. / 全面加固 7 家云存储（WebDAV、S3、GitHub Gist、Gitee、Gitea/Forgejo、GitLab、CNB）的端到端加密同步稳定性：引入连接复用、统一限流退避与修改密码/清除凭据冲突重试，修复跨桌面与移动版本同步的兼容性并无损保留未知字段，落地前执行严格预校验，同时优化账号缓存刷新与 OAuth 异常提醒。 ([#1029](https://github.com/GuqierMcl/MailX/pull/1029))
+- Fix Windows TSF inline-preedit Chinese IMEs (such as Rime / Weasel) prematurely committing and duplicating composing text when pressing Backspace in the composer, template, or signature editors. / 修复 Windows 下小狼毫（Rime / Weasel）等 TSF 行内预编辑中文输入法在写信、模板与签名编辑器中组字期按退格键导致拼音重复上屏的问题。 ([#1023](https://github.com/GuqierMcl/MailX/pull/1023))
+- Decode RFC 2047 encoded words placed immediately after plain text without a space in sender/recipient display names and attachment filenames (restoring missing file extensions when saving attachments, and automatically repairing cached emails). / 修复发件人/收件人显示名与附件文件名中紧贴明文的 RFC 2047 编码字未被解码而露出源码（以及导致附件另存丢失扩展名）的问题，并对已缓存邮件自动修复。 ([#992](https://github.com/GuqierMcl/MailX/pull/992), [#994](https://github.com/GuqierMcl/MailX/pull/994))
+- Fix clicking Open or Copy attachment on local-only Sent copies failing with a local storage error. / 修复「已发送」中仅存于本机的发送副本无法打开或复制附件的问题。 ([#1022](https://github.com/GuqierMcl/MailX/pull/1022))
+- Complete multi-step responsive email body scaling within a single measurement pass so narrow windows no longer trigger continuous body flickering loops. / 将邮件正文的响应式多步缩放收口在单次测量内完成，修复窄窗口下特定邮件正文持续闪烁循环的问题。 ([#1016](https://github.com/GuqierMcl/MailX/pull/1016))
+- Smooth out background energy-saving window release timing with cancellation on quick reopen, add `window_release` diagnostics, and add a Linux "Graphics compatibility mode" toggle under Settings → General for Wayland/Mesa environments encountering WebKit crashes on window close. / 改善后台节能模式的窗口释放时序（快速重开时取消释放并补充 `window_release` 诊断），并在 Linux「设置 → 通用」新增「图形兼容模式」开关以规避部分 Wayland/Mesa 环境关窗崩溃。 ([#1007](https://github.com/GuqierMcl/MailX/pull/1007))
+- Limit Settings and Account panel GPU layer hints to Windows and fix hidden screen-reader text overflow so the Settings right pane stays aligned and remains switchable if a single pane fails, and retain the Settings search query and results list after clicking a result. / 修复设置与账号窗口右侧面板偶发空白及跳转错位问题（单页出错时仍可切换其他设置页），并在点击设置搜索结果后保留搜索关键词与结果列表以便连续查看（窄布局下自动收起浮层并保留关键词）。 ([#1000](https://github.com/GuqierMcl/MailX/pull/1000), [#1002](https://github.com/GuqierMcl/MailX/pull/1002))
+
 ## [0.10.0] - 2026-12-31
 
 ### 🚀 Feature
@@ -948,7 +972,8 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - 0.1.0-alpha.1 and 0.1.0-alpha.2 have no in-app updater, so you need to download and install a build with the updater once; in-app updates work from 0.1.0-alpha.3 onwards. / 0.1.0-alpha.1、0.1.0-alpha.2 不含应用内更新，需要手动下载安装带更新器的版本一次；自 0.1.0-alpha.3 起支持应用内更新。
 - From 0.1.0-alpha.2 the app identifier is `com.mailxapp.desktop`, the user data directory is `MailX` (macOS: `~/Library/Application Support/MailX`, Windows: `%APPDATA%\MailX`, Linux: `~/.local/share/MailX`) and the system credential entry uses the service name `MailX`. Upgrading from alpha.1 does not move the old directory or credentials automatically; move the data and enter each account password or authorization code again. Anyone on alpha.2 or later does not need to migrate again. / 自 0.1.0-alpha.2 起，应用标识为 `com.mailxapp.desktop`，用户数据目录为 `MailX`（macOS：`~/Library/Application Support/MailX`，Windows：`%APPDATA%\MailX`，Linux：`~/.local/share/MailX`），系统凭据条目使用服务名 `MailX`。从 alpha.1 升级时，旧目录中的数据和旧凭据不会自动迁移，需要迁移数据并重新输入各账号的密码或授权码；已使用 alpha.2 或更新版本的用户无需重复迁移。
 
-[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/GuqierMcl/MailX/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/GuqierMcl/MailX/compare/v0.9.15...v0.10.0
 [0.9.15]: https://github.com/GuqierMcl/MailX/compare/v0.9.14...v0.9.15
 [0.9.14]: https://github.com/GuqierMcl/MailX/compare/v0.9.13...v0.9.14

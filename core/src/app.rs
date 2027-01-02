@@ -75,8 +75,11 @@ mod snooze;
 mod translation;
 pub use oauth::{
     BeginOAuthAccount, BeginOAuthReauthorization, ConfirmOAuthMailbox, CreateOAuthAccount,
-    OAuthBrowserAuthorization, OAuthClientCredentialsInput, OAuthDeviceAuthorization,
-    OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult,
+    CreateOAuthTokenAccountRequest, CreatedOAuthTokenAccount, OAuthBrowserAuthorization,
+    OAuthClientCredentialsInput, OAuthClientSecretUpdate, OAuthDeviceAuthorization,
+    OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult, OAuthTokenProtocolPreference,
+    OAuthTokenVerificationResult, ReauthorizeOAuthTokenAccount, ResolvedOAuthMailProtocol,
+    VerifyOAuthTokenAccount,
 };
 mod verification;
 mod verification_codes;
@@ -2945,6 +2948,13 @@ impl MailxCore {
         account_id: &str,
     ) -> Result<crate::accounts::backend::MailBackend, AppError> {
         self.read_accounts()?.account_backend(account_id)
+    }
+
+    pub(crate) fn account_capabilities(
+        &self,
+        account_id: &str,
+    ) -> Result<crate::accounts::backend::BackendCapabilities, AppError> {
+        self.read_accounts()?.account_capabilities(account_id)
     }
 
     /// Validates a remote folder creation request against cached folder state

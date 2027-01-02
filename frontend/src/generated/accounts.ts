@@ -101,14 +101,44 @@ export type AuthenticationMode = "shared" | "separate";
 
 export type PasswordAuthenticationInput = { "mode": "shared", password: SecretUpdate, } | { "mode": "separate", imapPassword: SecretUpdate, smtpPassword: SecretUpdate, } | { "mode": "pop3", password: SecretUpdate, smtpPassword: SecretUpdate | null, };
 
+export type OAuthReauthorizationMode = "browser" | "importedToken";
+
 export type OAuth2Configuration = { providerId: string, issuer: string, clientRegistrationId: string,
 /**
  * Non-secret OAuth client ID for providers that use a user-supplied client
- * (currently Gmail BYO OAuth). Never contains a client secret.
+ * (Gmail BYO OAuth or Microsoft imported OAuth token). Never contains a client secret.
  */
-customClientId?: string, authorizationSubject: string | null, targetMailboxResource: string | null, };
+customClientId?: string, authorizationSubject: string | null, targetMailboxResource: string | null,
+/**
+ * How this OAuth account should reauthorize when its grant expires or is revoked.
+ */
+reauthorization?: OAuthReauthorizationMode,
+/**
+ * Whether the OAuth grant includes sending permission (`Mail.Send` / `SMTP.Send`).
+ */
+canSend?: boolean,
+/**
+ * Whether the OAuth grant includes remote mailbox mutation permission (`Mail.ReadWrite` / IMAP).
+ */
+canWrite?: boolean, };
 
 export type OAuthClientCredentialsInput = { clientId: string, clientSecret: string, };
+
+export type OAuthTokenProtocolPreference = "auto" | "graph" | "imapSmtp";
+
+export type ResolvedOAuthMailProtocol = "graph" | "imapSmtp";
+
+export type OAuthClientSecretUpdate = { "action": "keep" } | { "action": "clear" } | { "action": "replace", value: string, };
+
+export type VerifyOAuthTokenAccount = { providerId: string, emailAddress: string, clientId: string, refreshToken: string, clientSecret?: string, protocol: OAuthTokenProtocolPreference, tenant?: string, route: RouteInput, };
+
+export type OAuthTokenVerificationResult = { sessionId: string, emailAddress: string, providerId: string, protocol: ResolvedOAuthMailProtocol, canWrite: boolean, canSend: boolean, };
+
+export type CreateOAuthTokenAccountRequest = { requestId: string, providerId: string, emailAddress: string, clientId: string, refreshToken: string, clientSecret?: string, protocol: OAuthTokenProtocolPreference, tenant?: string, route: RouteInput, profile: AccountProfileInput, };
+
+export type CreatedOAuthTokenAccount = { account: Account, protocol: ResolvedOAuthMailProtocol, canWrite: boolean, canSend: boolean, };
+
+export type ReauthorizeOAuthTokenAccount = { accountId: string, expectedRevision: number, clientId: string, refreshToken: string, clientSecret: OAuthClientSecretUpdate, tenant?: string, };
 
 export type BeginOAuthAccount = { providerId: string,
 /**

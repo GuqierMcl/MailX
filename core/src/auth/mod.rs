@@ -13,7 +13,7 @@ use url::Url;
 pub(crate) mod credential;
 pub(crate) mod id_token;
 pub(crate) mod loopback;
-mod transport;
+pub(crate) mod transport;
 
 /// Stable diagnostics intentionally exclude URLs, tokens and server response text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -420,7 +420,7 @@ impl ProviderRegistration {
     fn requests_openid(&self) -> bool {
         self.scopes.iter().any(|s| s == "openid")
     }
-    fn default_target(&self) -> TokenTarget {
+    pub(crate) fn default_target(&self) -> TokenTarget {
         TokenTarget::new(self.resource.clone(), self.scopes.clone())
     }
     fn permits(&self, target: &TokenTarget) -> bool {
@@ -684,6 +684,25 @@ impl SignedIn {
         }
         self.mailbox = Some(mailbox);
         Ok(())
+    }
+    /// Constructs a `SignedIn` state from an already-verified authorization
+    /// (for example an imported OAuth refresh-token grant) so it can be held
+    /// in an interactive session until account creation consumes it.
+    pub(crate) fn from_verified(
+        provider: ProviderRegistration,
+        authorization: VerifiedAuthorization,
+    ) -> Self {
+        let mailbox = authorization.binding.mailbox;
+        Self {
+            provider,
+            tokens: authorization.tokens,
+            identity: CheckedIdentity {
+                issuer: authorization.binding.issuer,
+                subject: authorization.binding.subject,
+                mailbox_hint: Some(mailbox.clone()),
+            },
+            mailbox: Some(mailbox),
+        }
     }
     /// The grant for account creation or reauthorization. Needs a proven mailbox.
     pub(crate) fn authorization(&self) -> Result<VerifiedAuthorization, OAuthError> {
@@ -1728,5 +1747,51 @@ impl TokenManager {
     }
 }
 
+/// Executes a `grant_type=refresh_token` exchange using the exact form body and
+/// scope verification rules that [`TokenManager::refresh_owned`] will use at
+/// runtime, returning the ready-to-store [`TokenSet`] and any optional `id_token`.
+pub(crate) async fn exchange_refresh_for_registration(
+    route: &NetRoute,
+    registration: &ProviderRegistration,
+    refresh_token: &SecretValue,
+    client_secret: Option<SecretValue>,
+) -> Result<(TokenSet, Option<SecretValue>), OAuthError> {
+    registration.validate()?;
+    validate_session_client_secret(registration, &client_secret)?;
+    let target = registration.default_target();
+    let body = {
+        let mut form = url::form_urlencoded::Serializer::new(String::new());
+        if let Some(resource) = &target.resource {
+            form.append_pair("resource", resource);
+        }
+        if !registration.omit_refresh_scope {
+            form.append_pair("scope", &target.scopes.join(" "));
+        }
+        if registration.requires_client_secret
+            && let Some(secret) = &client_secret
+        {
+            form.append_pair("client_secret", secret.expose_secret());
+        }
+        form.extend_pairs([
+            ("grant_type", "refresh_token"),
+            ("client_id", &registration.client_id),
+            ("refresh_token", refresh_token.expose_secret()),
+        ])
+        .finish()
+    };
+    let mut response = transport::exchange(
+        route,
+        &registration.token_endpoint,
+        body,
+        Some(refresh_token.clone()),
+        &target.scopes,
+    )
+    .await?;
+    response.tokens.client_secret = client_secret;
+    response.tokens.target = Some(target);
+    Ok((response.tokens, response.id_token))
+}
+
+/// Lifetime assumed when a token response omits `expires_in` is handled in transport.
 #[cfg(test)]
 mod tests;
