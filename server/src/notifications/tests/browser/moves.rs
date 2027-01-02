@@ -249,7 +249,7 @@ async fn check_delivery(change: Change, external: bool) {
         service.clone(),
         Box::new(move |source, ids| recheck(&core, source, ids)),
         service.rx.lock().unwrap().take().unwrap(),
-        transport,
+        fixed(transport),
         Arc::new(SyntheticReader(recognize)),
     ));
     let cancelled = matches!(

@@ -12,6 +12,8 @@ use ring::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{collections::HashMap, sync::Mutex};
 use url::Url;
 use uuid::Uuid;
 use web_push_native::{
@@ -31,7 +33,11 @@ use crate::auth::AuthError;
 
 pub(super) const PADDED_BYTES: usize = 192;
 const RECORD_SIZE: u32 = 4096;
-const JWT_LIFETIME_SECONDS: i64 = 3600;
+// Services accept at most 24 hours. Apple asks senders not to refresh a token
+// more than once per hour, so keep each one for half of its lifetime.
+const JWT_LIFETIME_SECONDS: i64 = 12 * 3600;
+const JWT_REUSE_SECONDS: i64 = JWT_LIFETIME_SECONDS / 2;
+const MAX_SIGNATURES: usize = 64;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ZeroizeOnDrop)]
 #[serde(deny_unknown_fields)]
@@ -61,7 +67,52 @@ pub(crate) fn public_key(key: &[u8]) -> Result<String, AuthError> {
     Ok(URL_SAFE_NO_PAD.encode(point.as_bytes()))
 }
 
-fn authorization(key: &[u8], url: &Url) -> Result<HeaderValue, AuthError> {
+/// The signed application identity for each push service. Process-local, like
+/// every other delivery state.
+#[derive(Default)]
+pub(super) struct Signatures(Mutex<HashMap<[u8; 32], (i64, HeaderValue)>>);
+
+impl Signatures {
+    fn authorization(
+        &self,
+        key: &[u8],
+        contact: Option<&str>,
+        url: &Url,
+        now: i64,
+    ) -> Result<HeaderValue, AuthError> {
+        let audience = url.origin().unicode_serialization();
+        let mut hash = Sha256::new();
+        for part in [key, audience.as_bytes(), contact.unwrap_or("").as_bytes()] {
+            hash.update((part.len() as u64).to_be_bytes());
+            hash.update(part);
+        }
+        let id = hash.finalize().into();
+        let mut signed = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        // A clock moved backwards must not keep a token that now expires too late.
+        signed.retain(|_, (issued, _)| (0..JWT_REUSE_SECONDS).contains(&(now - *issued)));
+        if let Some((_, header)) = signed.get(&id) {
+            return Ok(header.clone());
+        }
+        let header = sign(key, contact, &audience, now)?;
+        if signed.len() >= MAX_SIGNATURES
+            && let Some(oldest) = signed
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(id, _)| *id)
+        {
+            signed.remove(&oldest);
+        }
+        signed.insert(id, (now, header.clone()));
+        Ok(header)
+    }
+}
+
+fn sign(
+    key: &[u8],
+    contact: Option<&str>,
+    audience: &str,
+    now: i64,
+) -> Result<HeaderValue, AuthError> {
     let rng = SystemRandom::new();
     let point = signing_public_key(key)?.to_sec1_point(false);
     let signer = EcdsaKeyPair::from_private_key_and_public_key(
@@ -73,12 +124,12 @@ fn authorization(key: &[u8], url: &Url) -> Result<HeaderValue, AuthError> {
     .map_err(|_| AuthError::InvalidSetting("vapidKey"))?;
 
     let header = URL_SAFE_NO_PAD.encode(br#"{"typ":"JWT","alg":"ES256"}"#);
-    // RFC 8292 §2.1 leaves operator contact optional. Keep identity limited
-    // to the application key and the two required JWT claims.
-    let claims = json!({
-        "aud": url.origin().unicode_serialization(),
-        "exp": Utc::now().timestamp() + JWT_LIFETIME_SECONDS,
-    });
+    let mut claims = json!({"aud": audience, "exp": now + JWT_LIFETIME_SECONDS});
+    // RFC 8292 §2.1 leaves the operator contact optional, but Apple rejects a
+    // subject that is not a URL or mailto address.
+    if let Some(contact) = contact {
+        claims["sub"] = json!(contact);
+    }
     let claims = URL_SAFE_NO_PAD.encode(claims.to_string());
     let signing_input = format!("{header}.{claims}");
     let signature = signer
@@ -225,7 +276,9 @@ impl Subscription {
 
     pub(super) fn prepare(
         &self,
+        signatures: &Signatures,
         key: &[u8],
+        contact: Option<&str>,
         notice: &PushNotice<'_>,
         ttl: u32,
     ) -> Result<PreparedRequest, AuthError> {
@@ -251,7 +304,12 @@ impl Subscription {
             HeaderValue::from_static("aes128gcm"),
         );
         headers.insert("ttl", HeaderValue::from(ttl));
-        headers.insert(header::AUTHORIZATION, authorization(key, &url)?);
+        // A dozing phone may otherwise hold the message beyond its short lifetime.
+        headers.insert("urgency", HeaderValue::from_static("high"));
+        headers.insert(
+            header::AUTHORIZATION,
+            signatures.authorization(key, contact, &url, Utc::now().timestamp())?,
+        );
         Ok(PreparedRequest { url, headers, body })
     }
 }
@@ -260,7 +318,7 @@ pub(crate) fn classify(status: StatusCode, retry_after: Option<u64>) -> Outcome 
     match status {
         StatusCode::CREATED | StatusCode::ACCEPTED => Outcome::Accepted,
         StatusCode::NOT_FOUND | StatusCode::GONE => Outcome::Suspend("expired"),
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Outcome::Rejected("credentials"),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Outcome::Rejected("pushIdentity"),
         StatusCode::PAYLOAD_TOO_LARGE => Outcome::Rejected("payload"),
         StatusCode::TOO_MANY_REQUESTS => Outcome::RateLimited(retry_after),
         StatusCode::REQUEST_TIMEOUT => Outcome::Unknown,

@@ -72,7 +72,7 @@ export function targetOrigin(value: string) {
 
 const results = [
   'accepted', 'notSent', 'rateLimited', 'redirect', 'blocked', 'forbidden', 'rejected',
-  'unknown', 'cancelled', 'network', 'certificate', 'reset', 'settings', 'configuration', 'credentials', 'payloadTooLarge',
+  'unknown', 'cancelled', 'network', 'certificate', 'reset', 'settings', 'configuration', 'credentials', 'payloadTooLarge', 'proxyPassword',
   'feishuKeyword', 'feishuIp', 'feishuSignature', 'wecomGroup', 'wecomRemoved', 'wecomDisabled', 'telegramMigration', 'barkDevice',
 ] as const
 

@@ -119,7 +119,7 @@ fn start(
         service.clone(),
         Box::new(|_, ids| !ids.is_empty()),
         input,
-        transport,
+        fixed(transport),
         Arc::new(SyntheticReader(recognize)),
     ))
 }

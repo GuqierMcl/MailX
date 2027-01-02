@@ -22,6 +22,7 @@ pub(crate) mod http;
 pub(crate) mod images;
 #[cfg(test)]
 mod live_tls;
+pub(crate) mod notifications;
 pub mod probe;
 mod proxy;
 pub(crate) mod system_proxy;
@@ -316,32 +317,6 @@ impl OutboundPolicy {
                     .any(|allowed| allowed.eq_ignore_ascii_case(bare_host(host))))
     }
 
-    fn allows_notification_address(&self, target: &url::Url, ip: IpAddr) -> bool {
-        let Self::Hosted {
-            allowed_private_hosts,
-            ..
-        } = self
-        else {
-            return false;
-        };
-        let Some(host) = target.host_str() else {
-            return false;
-        };
-        let ip = ip.to_canonical();
-        if fake_ip(ip) {
-            return target.scheme() == "https" && target.domain().is_some();
-        }
-        // Shared carrier space requires an explicit notification host grant.
-        if let IpAddr::V4(ip) = ip
-            && matches!(ip.octets(), [100, 64..=127, _, _])
-        {
-            return allowed_private_hosts
-                .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(bare_host(host)));
-        }
-        self.allows_address(host, ip)
-    }
-
     async fn resolve(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
         let resolved = lookup_addresses(host, port).await?;
         checked_addresses(resolved, |ip| self.allows_address(host, ip))
@@ -404,25 +379,6 @@ pub(super) fn configure_keepalive(stream: &TcpStream) {
 /// hostname for HTTP and TLS verification.
 pub async fn connect_outbound_tcp(host: &str, port: u16) -> std::io::Result<TcpStream> {
     outbound_policy().connect_tcp(host, port).await
-}
-
-/// Server notification transport only. The HTTPS caller must authenticate
-/// the original hostname over this stream. Resolve once per attempt and
-/// apply the current hosted policy after DNS completes.
-pub async fn connect_notification_tcp(target: &url::Url) -> std::io::Result<TcpStream> {
-    let (Some(host), Some(port), "http" | "https") = (
-        target.host_str(),
-        target.port_or_known_default(),
-        target.scheme(),
-    ) else {
-        return Err(std::io::ErrorKind::InvalidInput.into());
-    };
-    let resolved = lookup_addresses(host, port).await?;
-    let policy = outbound_policy();
-    let addresses = checked_addresses(resolved, |ip| {
-        policy.allows_notification_address(target, ip)
-    })?;
-    connect_checked(&addresses).await
 }
 
 /// Opens a plain stream to `host:port` along `route`.
@@ -1268,85 +1224,6 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, NetError::Proxy(_)), "{err:?}");
-    }
-
-    #[test]
-    fn notification_address_checks_use_the_scheme_and_the_exact_host() {
-        let explicit = OutboundPolicy::Hosted {
-            allow_private_outbound: false,
-            allowed_private_hosts: Arc::from(["notify".into(), "100.64.0.5".into()]),
-            allow_custom_proxies: false,
-        };
-        let broad = OutboundPolicy::Hosted {
-            allow_private_outbound: true,
-            allowed_private_hosts: Arc::from([]),
-            allow_custom_proxies: false,
-        };
-        let http = url::Url::parse("http://notify:8443/path").unwrap();
-        let https = url::Url::parse("https://notify:8443/path").unwrap();
-        let other = url::Url::parse("https://other:8443/path").unwrap();
-        for addr in [
-            "198.18.0.1",
-            "198.19.255.255",
-            "2001:2::1",
-            "::ffff:198.18.0.1",
-        ] {
-            let ip = addr.parse::<IpAddr>().unwrap();
-            let literal =
-                url::Url::parse(&format!("https://{}", SocketAddr::new(ip, 8443))).unwrap();
-            assert!(explicit.allows_notification_address(&https, ip));
-            assert!(!explicit.allows_notification_address(&http, ip));
-            assert!(!broad.allows_notification_address(&literal, ip));
-        }
-        for addr in ["100.64.0.0", "100.127.255.255", "::ffff:100.64.0.5"] {
-            let ip = addr.parse().unwrap();
-            assert!(explicit.allows_notification_address(&http, ip));
-            assert!(!explicit.allows_notification_address(&other, ip));
-            assert!(!broad.allows_notification_address(&https, ip));
-            assert!(!explicit.allows_address("notify", ip));
-            assert!(!images::public_ip(ip));
-        }
-        let literal = url::Url::parse("http://100.64.0.5:8080").unwrap();
-        assert!(explicit.allows_notification_address(&literal, "100.64.0.5".parse().unwrap()));
-        for addr in [
-            "169.254.169.254",
-            "fe80::1",
-            "fd00:ec2::254",
-            "::ffff:169.254.169.254",
-        ] {
-            assert!(!broad.allows_notification_address(&https, addr.parse().unwrap()));
-        }
-
-        let select = |target: &url::Url, ips: &[&str]| {
-            let addresses = ips
-                .iter()
-                .map(|ip| SocketAddr::new(ip.parse().unwrap(), 8443))
-                .collect();
-            checked_addresses(addresses, |ip| {
-                explicit.allows_notification_address(target, ip)
-            })
-        };
-        let mapped = ["198.18.0.1", "2001:2::1"];
-        assert_eq!(
-            select(&http, &mapped).unwrap_err().kind(),
-            std::io::ErrorKind::PermissionDenied
-        );
-        assert_eq!(select(&https, &mapped).unwrap().len(), 2);
-        assert_eq!(
-            select(&http, &[]).unwrap_err().kind(),
-            std::io::ErrorKind::AddrNotAvailable
-        );
-        let mixed = [
-            "198.18.0.1",
-            "fd12::1",
-            "169.254.169.254",
-            "192.168.1.2",
-            "2001:2::1",
-        ];
-        let accepted = select(&http, &mixed).unwrap();
-        assert_eq!(accepted.len(), 2);
-        assert!(accepted.contains(&"[fd12::1]:8443".parse().unwrap()));
-        assert!(accepted.contains(&"192.168.1.2:8443".parse().unwrap()));
     }
 
     #[test]

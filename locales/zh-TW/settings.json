@@ -716,7 +716,7 @@
   "networkModeCustom": "自訂代理",
   "networkModeSystemDesc": "自動遵循作業系統的靜態系統代理與繞過清單；未開啟系統代理時直接連線。僅使用 PAC 自動設定指令碼時請改用自訂代理。",
   "networkModeDirectDesc": "忽略作業系統代理直接連線；系統層級 TUN / 虛擬網路卡仍由作業系統接管。",
-  "networkModeCustomDesc": "所有跟隨應用程式預設的信箱帳號、翻譯與 AI 服務統一走此代理；代理連線失敗不會回退直連。",
+  "networkModeCustomDesc": "所有跟隨應用程式預設的信箱帳號、翻譯、AI 服務與自架伺服器通知統一走此代理；代理連線失敗不會回退直連。",
   "networkImageProxyLabel": "透過此代理載入遠端圖片",
   "networkImageProxyDesc": "在郵件隱私設定允許後，由此代理解析並載入遠端 HTTPS 與 HTTP 圖片。",
   "networkFeaturesTitle": "各功能網路路由",
@@ -2676,7 +2676,7 @@
   "sidebarSectionsOrderHint": "調整「已釘選」「標籤」「信箱」「本機資料夾」在側邊欄中的上下順序。",
   "externalNotifications": {
     "title": "外部通知",
-    "hint": "由伺服器端寄送新郵件提醒，開啟或關閉工作台時都能收到。",
+    "hint": "由伺服器端寄送新郵件提醒，開啟或關閉工作台時都能收到。連線跟隨「設定 → 網路」的應用程式預設路由。",
     "manage": "管理通知目標",
     "add": "新增通知目標",
     "edit": "編輯目標",
@@ -2807,7 +2807,8 @@
       "settings": "通知偏好已還原，請先核對通知範圍和靜音設定。",
       "configuration": "設定無法讀取，請重新編輯並儲存。",
       "payloadTooLarge": "原通知模板超出長度限制。請縮短並儲存模板，再重新確認目標。",
-      "credentials": "認證資訊已失效，請更新認證資訊後重新確認。"
+      "credentials": "認證資訊已失效，請更新認證資訊後重新確認。",
+      "proxyPassword": "預設代理缺少密碼，通知未寄送。請在「設定 → 網路」中重新填寫。"
     }
   },
   "webPush": {
@@ -2901,6 +2902,8 @@
     "previewOff": "關閉「顯示通知內容」會撤銷所有裝置的驗證碼授權。請先開啟該選項，再重新確認身分。",
     "expired": "訂閱已失效，請重新登記。",
     "payload": "推播服務拒絕了通知內容。",
+    "pushIdentity": "推播服務拒絕了伺服器端的簽章。請核對「設定 → 伺服器」的主站位址，再停用並重新登記。",
+    "contact": "推播服務會得知工作台的 HTTPS 主站位址，用於在推播異常時聯絡部署者。",
     "reconnect": "暫時無法開啟通知。請還原與 MailX 的連線後檢視收件匣。",
     "accepted": "推播服務已接受請求。你在這台裝置上看到 MailX 的「背景推播測試」通知了嗎？",
     "proof": "請用本機帳號確認。",

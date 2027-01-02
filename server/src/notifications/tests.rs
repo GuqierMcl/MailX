@@ -32,6 +32,11 @@ fn no_reader() -> Arc<SyntheticReader> {
     })))
 }
 
+/// A network whose route never changes.
+fn fixed(transport: scheduler::Transport) -> scheduler::Network {
+    Arc::new(move || Ok(transport.clone()))
+}
+
 fn message(id: &str, priority: bool) -> NewMailMessage {
     NewMailMessage {
         email_id: id.into(),
@@ -192,7 +197,7 @@ async fn overlapping_arrivals_retry_only_the_limited_receiver_with_frozen_conten
         service.clone(),
         Box::new(|_, _| true),
         rx,
-        transport,
+        fixed(transport),
         no_reader(),
     ));
     let mut fast = Vec::new();
@@ -300,7 +305,7 @@ async fn independent_external_channels_limit_each_robot_and_stop_stale_retries()
         service.clone(),
         Box::new(|_, _| true),
         input,
-        transport,
+        fixed(transport),
         no_reader(),
     ));
     enqueue(&service, &["A"]);
@@ -455,7 +460,7 @@ async fn stalled_destination_has_bounded_backlog_and_does_not_block_healthy_deli
         service.clone(),
         Box::new(|_, _| true),
         input,
-        transport,
+        fixed(transport),
         no_reader(),
     ));
     async fn next(rx: &mut mpsc::UnboundedReceiver<bool>) -> bool {

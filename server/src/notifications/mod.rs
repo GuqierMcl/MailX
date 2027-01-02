@@ -45,7 +45,6 @@ fn recheck(core: &MailxCore, source: &Source, ids: &mut Vec<String>) -> bool {
     !ids.is_empty()
 }
 use scheduler::{Dispatch, Sample, Target};
-use transport::send;
 
 pub(crate) const MAX_MESSAGES: usize = 500;
 const INPUT_CAPACITY: usize = 64;
@@ -96,13 +95,14 @@ impl Notifications {
         }
         if let Some(rx) = self.rx.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let verifier = Arc::new(core.clone());
+            let network = core.clone();
             let core = core.clone();
             let recheck = move |source: &Source, ids: &mut Vec<String>| recheck(&core, source, ids);
             let handle = tokio::spawn(scheduler::run(
                 self.clone(),
                 Box::new(recheck),
                 rx,
-                Arc::new(send),
+                Arc::new(move || transport::open(&network)),
                 verifier,
             ));
             *worker = Some(handle);

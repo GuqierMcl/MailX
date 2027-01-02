@@ -119,6 +119,8 @@ pub(crate) struct PushConfig {
     pub grant: PushGrant,
     pub subscription: Subscription,
     pub key: Zeroizing<Vec<u8>>,
+    /// The operator contact disclosed to the push service.
+    pub contact: Option<String>,
 }
 
 struct Identity {
@@ -471,7 +473,15 @@ impl AuthStore {
         }) {
             return Err(AuthError::RevisionConflict);
         }
+        // Prefer the address the owner published. An installation without one
+        // can only name the HTTPS entrance this browser registered from.
+        let access = &self.settings().values.access;
+        let contact = [&access.public_origin, &grant.origin]
+            .into_iter()
+            .find(|origin| origin.starts_with("https://"))
+            .cloned();
         Ok(PushConfig {
+            contact,
             grant,
             subscription: record.subscription,
             key: identity.key,

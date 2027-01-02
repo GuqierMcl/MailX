@@ -17,20 +17,40 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    net::TcpStream,
     time::timeout,
 };
 use tokio_rustls::TlsConnector;
 use url::{Position, Url};
 
-use super::channels::{Outcome, PreparedRequest, ResponseContext};
+use super::{
+    channels::{Outcome, PreparedRequest, ResponseContext},
+    scheduler::Transport,
+};
+use mailx_core::{ErrorCode, MailxCore, NotificationRoute};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+// A proxy adds its own handshake. With TLS and the request this still ends
+// before a manual test stops waiting.
+const PROXY_TIMEOUT: Duration = Duration::from_secs(8);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_BODY: usize = 64 * 1024;
 const MAX_HEADERS: usize = 16 * 1024;
 
-pub(super) fn send(
+/// Resolve the current default route for one attempt, before taking the auth store.
+pub(super) fn open(core: &MailxCore) -> Result<Transport, Outcome> {
+    let route = core
+        .notification_route()
+        .map_err(|error| match error.code {
+            ErrorCode::SecretMissing => Outcome::Rejected("proxyPassword"),
+            _ => Outcome::NotSent,
+        })?;
+    Ok(Arc::new(move |request, context| {
+        send(route.clone(), request, context)
+    }))
+}
+
+fn send(
+    route: NotificationRoute,
     request: PreparedRequest,
     context: ResponseContext,
 ) -> BoxFuture<'static, Outcome> {
@@ -39,11 +59,12 @@ pub(super) fn send(
         if request.body.len() > MAX_BODY {
             return Outcome::Rejected("configuration");
         }
-        let connection = timeout(
-            CONNECT_TIMEOUT,
-            mailx_core::connect_notification_tcp(address),
-        )
-        .await;
+        let limit = if route.is_proxied() {
+            PROXY_TIMEOUT
+        } else {
+            CONNECT_TIMEOUT
+        };
+        let connection = timeout(limit, mailx_core::connect_notification(&route, address)).await;
         let stream = match connection {
             Ok(Ok(stream)) => stream,
             Ok(Err(error)) if error.kind() == ErrorKind::PermissionDenied => {
@@ -73,11 +94,11 @@ pub(super) fn send(
     })
 }
 
-async fn secure(
-    stream: TcpStream,
+async fn secure<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
     url: &Url,
     config: Arc<ClientConfig>,
-) -> Result<tokio_rustls::client::TlsStream<TcpStream>, Outcome> {
+) -> Result<tokio_rustls::client::TlsStream<S>, Outcome> {
     let host = url
         .host_str()
         .ok_or(Outcome::Rejected("configuration"))?

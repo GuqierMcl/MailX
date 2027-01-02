@@ -35,7 +35,7 @@ impl Receiver {
             service.clone(),
             Box::new(|_, ids| !ids.is_empty()),
             service.rx.lock().unwrap().take().unwrap(),
-            transport,
+            fixed(transport),
             no_reader(),
         ));
         Self { attempts, worker }
@@ -420,7 +420,7 @@ async fn shutdown_waits_for_a_blocking_authorization_to_release_the_instance() {
             gate.lock().unwrap().take().unwrap().blocking_recv().is_ok()
         }),
         service.rx.lock().unwrap().take().unwrap(),
-        Arc::new(|_, _| panic!("shutdown cannot start a delivery")),
+        fixed(Arc::new(|_, _| panic!("shutdown cannot start a delivery"))),
         no_reader(),
     ));
     *service.worker.lock().unwrap() = Some(worker);

@@ -6,7 +6,7 @@ use super::{
     display::{Display, LIFETIME},
     limits::Limits,
     policy::{Arrival, Batch},
-    push_wire::PushNotice,
+    push_wire::{PushNotice, Signatures},
     verification::{Preview, Verifier},
 };
 use crate::auth::{
@@ -38,6 +38,8 @@ const TEST_INTERVAL: Duration = Duration::from_secs(5);
 
 type Response = BoxFuture<'static, Outcome>;
 pub(super) type Transport = Arc<dyn Fn(PreparedRequest, ResponseContext) -> Response + Send + Sync>;
+/// Binds a transport to the network route in force for one attempt.
+pub(super) type Network = Arc<dyn Fn() -> Result<Transport, Outcome> + Send + Sync>;
 
 #[derive(Clone)]
 pub(super) struct Target {
@@ -119,7 +121,8 @@ struct Dispatcher {
     recheck: Recheck,
     slots: Semaphore,
     limits: Mutex<Limits>,
-    transport: Transport,
+    signatures: Signatures,
+    network: Network,
     verifier: Arc<dyn Verifier>,
     readers: Semaphore,
     blocking: Arc<RwLock<()>>,
@@ -129,7 +132,7 @@ pub(super) async fn run(
     service: Arc<Notifications>,
     recheck: Recheck,
     mut input: mpsc::Receiver<Dispatch>,
-    transport: Transport,
+    network: Network,
     verifier: Arc<dyn Verifier>,
 ) {
     let dispatcher = Arc::new(Dispatcher {
@@ -137,7 +140,8 @@ pub(super) async fn run(
         recheck,
         slots: Semaphore::new(MAX_IN_FLIGHT),
         limits: Mutex::default(),
-        transport,
+        signatures: Signatures::default(),
+        network,
         verifier,
         readers: Semaphore::new(4),
         blocking: Arc::default(),
@@ -292,6 +296,8 @@ struct Delivery {
 enum Attempt {
     Send(Vec<String>, VerificationMode, Vec<RateLimit>, Response),
     Wait(Instant),
+    /// The network route cannot be used. Nothing was sent.
+    Unroutable(Outcome),
     Cancel,
 }
 
@@ -426,6 +432,7 @@ impl Dispatcher {
         display: &Display,
         delivery: &Delivery,
         mut ids: Vec<String>,
+        transport: Result<Transport, Outcome>,
     ) -> Attempt {
         let source = delivery.batch.as_ref().map(|batch| &batch.arrival.source);
         let previews = delivery
@@ -499,8 +506,18 @@ impl Dispatcher {
                     if ttl == 0 {
                         return Attempt::Cancel;
                     }
-                    let Ok(request) = config.subscription.prepare(&config.key, &notice, ttl) else {
+                    let Ok(request) = config.subscription.prepare(
+                        &self.signatures,
+                        &config.key,
+                        config.contact.as_deref(),
+                        &notice,
+                        ttl,
+                    ) else {
                         return Attempt::Cancel;
+                    };
+                    let transport = match transport {
+                        Ok(transport) => transport,
+                        Err(outcome) => return Attempt::Unroutable(outcome),
                     };
                     let limits = vec![delivery.target.recipient_limit()];
                     if let Err(ready) = self
@@ -520,7 +537,7 @@ impl Dispatcher {
                         ids,
                         verification,
                         limits,
-                        (self.transport)(request, ResponseContext::WebPush),
+                        transport(request, ResponseContext::WebPush),
                     )
                 },
             )
@@ -668,6 +685,7 @@ impl Dispatcher {
                     continue;
                 }
                 Ok(Attempt::Wait(_)) => return Outcome::RateLimited(None),
+                Ok(Attempt::Unroutable(outcome)) => outcome,
                 _ => return Outcome::Cancelled,
             };
             drop(permit);
@@ -716,6 +734,8 @@ impl Dispatcher {
     }
 
     fn authorize(&self, delivery: Delivery) -> Attempt {
+        // May read the proxy credential, so finish before taking the auth store.
+        let transport = (self.network)();
         let source = delivery.batch.as_ref().map(|batch| &batch.arrival.source);
         let mut ids = delivery.ids.clone();
         if let Some(source) = source {
@@ -728,7 +748,7 @@ impl Dispatcher {
         }
         let target = &delivery.target;
         if let Some(display) = &target.browser {
-            return self.authorize_push(display, &delivery, ids);
+            return self.authorize_push(display, &delivery, ids, transport);
         }
         self.service
             .auth
@@ -766,6 +786,10 @@ impl Dispatcher {
                     else {
                         return Attempt::Cancel;
                     };
+                    let transport = match transport {
+                        Ok(transport) => transport,
+                        Err(outcome) => return Attempt::Unroutable(outcome),
+                    };
                     let mut limits = config.destination.limits();
                     if limits.is_empty() {
                         limits.push(target.recipient_limit());
@@ -782,7 +806,7 @@ impl Dispatcher {
                         ids,
                         VerificationMode::Off,
                         limits,
-                        (self.transport)(request, context),
+                        transport(request, context),
                     )
                 },
             )

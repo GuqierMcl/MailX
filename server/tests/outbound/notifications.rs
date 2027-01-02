@@ -720,3 +720,116 @@ async fn webhook_receives_only_confirmed_incremental_arrivals_after_logout_and_d
     assert!(reopened.state.shutdown().await);
     hook.abort();
 }
+
+/// An HTTP CONNECT proxy that records each tunnel request and never forwards it.
+async fn refusing_proxy() -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (seen, requests) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let mut client = BufReader::new(client);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                if client.read_line(&mut head).await.unwrap_or(0) == 0 {
+                    break;
+                }
+            }
+            let _ = seen.send(head);
+            let _ = client
+                .get_mut()
+                .write_all(b"HTTP/1.1 502 Unreachable\r\n\r\n")
+                .await;
+        }
+    });
+    (port, requests)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn notifications_follow_the_default_proxy_without_falling_back() {
+    const TEST: &str = "/api/v1/rpc/instance_test_notification_target";
+    let _policy = POLICY.lock().await;
+    let harness = Harness::new();
+    let owner = setup_owner(&harness).await;
+    let (account, seen) = create_pop3_account(&harness, &owner, None).await;
+    wait_for_pop3_round(&seen, 0).await;
+    let (receiver, mut direct) = tokio::sync::mpsc::channel(4);
+    let receiver_port = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let app = axum::Router::new().route(
+            "/private-path",
+            axum::routing::post(move || {
+                let receiver = receiver.clone();
+                async move {
+                    receiver.send(()).await.unwrap();
+                    http::StatusCode::NO_CONTENT
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        port
+    };
+    let (proxy_port, mut tunnels) = refusing_proxy().await;
+    let mut targets = Vec::new();
+    for url in [
+        "https://push.invalid/private-path".to_owned(),
+        format!("http://127.0.0.1:{receiver_port}/private-path"),
+    ] {
+        let request = webhook(&harness, &account, &url).await;
+        targets.push(harness.auth_data(owner.post(SAVE, request)).await);
+    }
+    let route = async |username: &str| {
+        harness
+            .auth_data(owner.post(
+                "/api/v1/rpc/settings_update",
+                json!({"request":{"network":{"route":{"kind":"custom","proxyKind":"httpConnect",
+                "host":"127.0.0.1","port":proxy_port,"username":username}}}}),
+            ))
+            .await
+    };
+    let network = async |revision: u32, custom: bool| {
+        harness
+            .auth_data(owner.post(
+                "/api/v1/rpc/instance_update_network",
+                json!({"revision":revision,"allowPrivateOutbound":false,
+                "allowedPrivateHosts":["127.0.0.1"],"allowCustomProxies":custom}),
+            ))
+            .await["revision"]
+            .as_u64()
+            .unwrap() as u32
+    };
+    let test = async |target: &Value| {
+        harness
+            .auth_data(owner.post(TEST, proof(target.clone())))
+            .await["result"]
+            .clone()
+    };
+    let current = harness.auth_data(owner.post(GET_SETTINGS, json!({}))).await["revision"]
+        .as_u64()
+        .unwrap() as u32;
+    route("").await;
+    let revision = network(current, true).await;
+    // The name does not exist locally. Only the proxy is asked to resolve it.
+    assert_eq!(test(&targets[0]).await, "notSent");
+    let request = tunnels.recv().await.unwrap();
+    assert!(request.starts_with("CONNECT push.invalid:443 HTTP/1.1\r\n"));
+    assert!(!request.contains("synthetic-secret"));
+    // An allowed private receiver stays reachable without the proxy.
+    assert_eq!(test(&targets[1]).await, "accepted");
+    direct.recv().await.unwrap();
+    assert!(tunnels.try_recv().is_err());
+
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    network(revision, false).await;
+    assert_eq!(test(&targets[0]).await, "blocked");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    // The configured account has no stored password. Nothing may leave.
+    route("synthetic-user").await;
+    assert_eq!(test(&targets[0]).await, "proxyPassword");
+    assert_eq!(test(&targets[1]).await, "proxyPassword");
+    assert!(tunnels.try_recv().is_err());
+    assert!(direct.try_recv().is_err());
+    assert!(harness.state.shutdown().await);
+}

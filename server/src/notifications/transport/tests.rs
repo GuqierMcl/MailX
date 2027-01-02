@@ -1,7 +1,7 @@
 use super::*;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
 };
 
 fn tls_configs() -> (rustls::ServerConfig, ClientConfig) {
@@ -74,7 +74,13 @@ async fn tls_request(host: &str, response: Option<&[u8]>, push: bool) -> Outcome
         };
         (
             subscription
-                .prepare(&push_wire::generate_key().unwrap(), &test, 29)
+                .prepare(
+                    &push_wire::Signatures::default(),
+                    &push_wire::generate_key().unwrap(),
+                    None,
+                    &test,
+                    29,
+                )
                 .unwrap(),
             ResponseContext::WebPush,
         )
@@ -422,4 +428,89 @@ async fn bot_posts_match_the_provider_contract_over_isolated_tls() {
         let (result, ()) = tokio::join!(sender, receiver);
         assert_eq!(result, outcome);
     }
+}
+
+/// Apply the documented APNs token rules. This only stands in for the service,
+/// it does not establish that a real iPhone receives the notification.
+fn apple_reply(headers: &str, origin: &str, public: &str) -> (u16, &'static str) {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
+    let rejected = (403, r#"{"reason":"BadJwtToken"}"#);
+    let Some((token, key)) = headers
+        .lines()
+        .find_map(|line| line.strip_prefix("authorization: vapid t="))
+        .and_then(|value| value.split_once(", k="))
+    else {
+        return rejected;
+    };
+    let (input, signature) = token.rsplit_once('.').unwrap();
+    let decode = |text: &str| URL_SAFE_NO_PAD.decode(text).unwrap();
+    let claims: serde_json::Value =
+        serde_json::from_slice(&decode(input.split_once('.').unwrap().1)).unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let subject = claims["sub"].as_str().unwrap_or_default();
+    let valid = key == public
+        && UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, decode(key))
+            .verify(input.as_bytes(), &decode(signature))
+            .is_ok()
+        && claims["aud"] == origin
+        && claims["exp"]
+            .as_i64()
+            .is_some_and(|exp| (now + 1..=now + 86_400).contains(&exp))
+        && (subject.starts_with("mailto:") || Url::parse(subject).is_ok());
+    if valid { (201, "") } else { rejected }
+}
+
+#[tokio::test]
+async fn simulated_apple_service_accepts_only_tokens_naming_the_operator() {
+    use crate::notifications::push_wire::{PushNotice, Signatures, Subscription};
+    use crate::notifications::push_wire::{generate_key, public_key};
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use web_push_native::{
+        Auth,
+        p256::{
+            SecretKey,
+            elliptic_curve::{Generate, sec1::ToSec1Point},
+        },
+    };
+    let origin = "https://web.push.example";
+    let key = generate_key().unwrap();
+    let public = public_key(&key).unwrap();
+    let signatures = Signatures::default();
+    let mut tokens = Vec::new();
+    for (contact, expected) in [
+        (Some("https://mail.example"), Outcome::Accepted),
+        (Some("https://mail.example"), Outcome::Accepted),
+        (None, Outcome::Rejected("pushIdentity")),
+    ] {
+        let secret = SecretKey::generate();
+        let subscription = Subscription {
+            endpoint: format!("{origin}/{}", uuid::Uuid::new_v4()),
+            p256dh: URL_SAFE_NO_PAD.encode(secret.public_key().to_sec1_point(false).as_bytes()),
+            auth: URL_SAFE_NO_PAD.encode(Auth::generate()),
+        };
+        let notice = PushNotice::Test {
+            display_id: uuid::Uuid::new_v4(),
+        };
+        let request = subscription
+            .prepare(&signatures, &key, contact, &notice, 60)
+            .unwrap();
+        tokens.push(request.headers[header::AUTHORIZATION].clone());
+        let length = request.body.len();
+        let (stream, mut peer) = tokio::io::duplex(4096);
+        let reply = async {
+            let (head, _) = read_post(&mut peer, length).await;
+            assert!(head.contains("\r\nurgency: high\r\n"));
+            let (status, body) = apple_reply(&head, origin, &public);
+            let raw = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            peer.write_all(raw.as_bytes()).await.unwrap();
+        };
+        let (outcome, ()) =
+            tokio::join!(exchange(stream, request, ResponseContext::WebPush), reply);
+        assert_eq!(outcome, expected);
+    }
+    assert_eq!(tokens[0], tokens[1]);
 }

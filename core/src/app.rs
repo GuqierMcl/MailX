@@ -742,6 +742,14 @@ impl MailxCore {
             .resolve_default_net_route_app(for_images)
     }
 
+    /// The route for one server notification attempt. Run off the async runtime
+    /// and resolve again for every retry. A proxy password that is configured
+    /// but missing fails here instead of connecting unauthenticated.
+    pub fn notification_route(&self) -> Result<crate::NotificationRoute, AppError> {
+        self.resolve_default_net_route(false)
+            .map(crate::NotificationRoute::new)
+    }
+
     /// Updates the global default route and immediately restarts workers for
     /// all accounts inheriting the application default route.
     pub fn apply_network_settings(&self, network: NetworkSettings) -> Result<bool, AppError> {

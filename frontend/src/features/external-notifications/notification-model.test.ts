@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { targetOrigin, templatePreview, validTemplate } from './notification-model'
+import { resultKey, targetOrigin, templatePreview, validTemplate } from './notification-model'
 
 describe('external notification templates', () => {
   it('renders only the synthetic count, preserving literal text and line breaks', () => {
@@ -26,5 +26,10 @@ describe('external notification templates', () => {
       'http://@receiver.test', 'https:///receiver.test', 'http://receiver.test:0']) {
       expect(targetOrigin(address)).toBe('')
     }
+  })
+
+  it('names a missing proxy password and keeps unexpected results unknown', () => {
+    expect(resultKey('proxyPassword')).toBe('externalNotifications.results.proxyPassword')
+    expect(resultKey('later-version')).toBe('externalNotifications.results.unknown')
   })
 })

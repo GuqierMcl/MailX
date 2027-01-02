@@ -20,6 +20,17 @@ fn sample() -> PushNotice<'static> {
     }
 }
 
+const CONTACT: &str = "https://mail.example";
+
+fn prepare(
+    subscription: &Subscription,
+    key: &[u8],
+    notice: &PushNotice<'_>,
+    ttl: u32,
+) -> Result<PreparedRequest, AuthError> {
+    subscription.prepare(&Signatures::default(), key, Some(CONTACT), notice, ttl)
+}
+
 #[test]
 fn signing_identity_survives_key_reload_and_rejects_invalid_scalars() {
     let key = generate_key().unwrap();
@@ -86,7 +97,7 @@ fn vapid_es256_proves_application_identity_and_scopes_audience_to_push_origin() 
     let key = generate_key().unwrap();
     let (subscription, _, _) = browser();
     let before = Utc::now().timestamp();
-    let request = subscription.prepare(&key, &sample(), 200).unwrap();
+    let request = prepare(&subscription, &key, &sample(), 200).unwrap();
     let authorization = &request.headers[header::AUTHORIZATION];
     assert!(authorization.is_sensitive());
     let (token, public) = authorization
@@ -115,7 +126,10 @@ fn vapid_es256_proves_application_identity_and_scopes_audience_to_push_origin() 
         (before + JWT_LIFETIME_SECONDS..=Utc::now().timestamp() + JWT_LIFETIME_SECONDS)
             .contains(&expires)
     );
-    assert!(claims == json!({"aud":"https://push.example:8443", "exp":expires}));
+    assert_eq!(
+        claims,
+        json!({"aud":"https://push.example:8443", "exp":expires, "sub":CONTACT})
+    );
     // The ephemeral ECDH key is distinct from the application signing key.
     assert!(&request.body[21..86] != public.as_slice());
 }
@@ -165,9 +179,10 @@ fn all_notice_kinds_decrypt_to_fixed_size_json_with_the_same_headers() {
             json!({"version":2,"kind":"verificationCode","count":1,"displayId":display_id,"code":"00A12b34","expiresAt":expires_at}),
         ),
     ] {
-        let request = subscription.prepare(&key, &notice, 300).unwrap();
+        let request = prepare(&subscription, &key, &notice, 300).unwrap();
         assert!(request.url.as_str() == subscription.endpoint);
-        assert_eq!(request.headers.len(), 4);
+        assert_eq!(request.headers.len(), 5);
+        assert_eq!(request.headers["urgency"], "high");
         assert_eq!(
             request.headers[header::CONTENT_TYPE],
             "application/octet-stream"
@@ -196,8 +211,8 @@ fn retry_uses_fresh_encryption_and_the_reduced_delivery_budget() {
         code: "001234",
         expires_at: Utc::now().timestamp_millis() + 300_000,
     };
-    let first = subscription.prepare(&key, &notice, 300).unwrap();
-    let retry = subscription.prepare(&key, &notice, 270).unwrap();
+    let first = prepare(&subscription, &key, &notice, 300).unwrap();
+    let retry = prepare(&subscription, &key, &notice, 270).unwrap();
     assert_eq!(retry.headers["ttl"], "270");
     assert!(first.body[..16] != retry.body[..16]);
     assert!(first.body[21..86] != retry.body[21..86]);
@@ -205,8 +220,8 @@ fn retry_uses_fresh_encryption_and_the_reduced_delivery_budget() {
         web_push_native::decrypt(first.body, &secret, &auth).unwrap()
             == web_push_native::decrypt(retry.body, &secret, &auth).unwrap()
     );
-    assert!(subscription.prepare(&key, &notice, 0).is_err());
-    assert!(subscription.prepare(&key, &notice, 301).is_err());
+    assert!(prepare(&subscription, &key, &notice, 0).is_err());
+    assert!(prepare(&subscription, &key, &notice, 301).is_err());
     for count in [0, MAX_MESSAGES + 1] {
         assert!(
             PushNotice::Mail {
@@ -254,8 +269,8 @@ fn only_expired_push_endpoints_are_suspended() {
         (201, Outcome::Accepted),
         (202, Outcome::Accepted),
         (307, Outcome::Rejected("redirect")),
-        (401, Outcome::Rejected("credentials")),
-        (403, Outcome::Rejected("credentials")),
+        (401, Outcome::Rejected("pushIdentity")),
+        (403, Outcome::Rejected("pushIdentity")),
         (404, Outcome::Suspend("expired")),
         (410, Outcome::Suspend("expired")),
         (413, Outcome::Rejected("payload")),
@@ -268,4 +283,44 @@ fn only_expired_push_endpoints_are_suspended() {
             expected
         );
     }
+}
+
+#[test]
+fn one_signature_serves_a_push_service_until_half_of_its_lifetime() {
+    let signatures = Signatures::default();
+    let (key, other_key) = (generate_key().unwrap(), generate_key().unwrap());
+    let first = Url::parse("https://push.example/first").unwrap();
+    let same_service = Url::parse("https://push.example/second").unwrap();
+    let other_service = Url::parse("https://other.example/first").unwrap();
+    let now = 1_800_000_000;
+    let sign = |key: &[u8], contact, url: &Url, at| {
+        signatures.authorization(key, contact, url, at).unwrap()
+    };
+    let token = sign(&key, Some(CONTACT), &first, now);
+    assert!(token.is_sensitive());
+    let reused = sign(
+        &key,
+        Some(CONTACT),
+        &same_service,
+        now + JWT_REUSE_SECONDS - 1,
+    );
+    assert_eq!(reused, token);
+    for changed in [
+        sign(&other_key, Some(CONTACT), &first, now),
+        sign(&key, Some("https://new.example"), &first, now),
+        sign(&key, None, &first, now),
+        sign(&key, Some(CONTACT), &other_service, now),
+    ] {
+        assert_ne!(changed, token);
+    }
+    assert_eq!(sign(&key, Some(CONTACT), &first, now), token);
+    assert_ne!(sign(&key, Some(CONTACT), &first, now - 1), token);
+    let renewed = sign(&key, Some(CONTACT), &first, now + JWT_REUSE_SECONDS);
+    assert_ne!(renewed, token);
+
+    for index in 0..MAX_SIGNATURES * 2 {
+        let url = Url::parse(&format!("https://push{index}.example/")).unwrap();
+        sign(&key, None, &url, now + JWT_REUSE_SECONDS);
+    }
+    assert_eq!(signatures.0.lock().unwrap().len(), MAX_SIGNATURES);
 }

@@ -718,7 +718,7 @@
   "networkModeCustom": "Custom proxy",
   "networkModeSystemDesc": "Follows your operating system’s static proxy and bypass list, connecting directly when no static proxy is enabled. Use Custom proxy if your network relies only on a PAC script.",
   "networkModeDirectDesc": "Ignores the operating system’s proxy and connects directly. OS-level TUN or virtual network adapters still handle traffic at the system level.",
-  "networkModeCustomDesc": "All mail accounts, translation, and AI services set to follow the app default use this proxy. MailX never falls back to a direct connection if the proxy fails.",
+  "networkModeCustomDesc": "All mail accounts, translation, AI services and self-hosted server notifications that follow the app default use this proxy. MailX never falls back to a direct connection if the proxy fails.",
   "networkImageProxyLabel": "Load remote images through this proxy",
   "networkImageProxyDesc": "When remote images are allowed by mail privacy settings, this proxy resolves and fetches remote HTTPS and HTTP images.",
   "networkFeaturesTitle": "Feature network routes",
@@ -1744,7 +1744,7 @@
   },
   "externalNotifications": {
     "title": "External notifications",
-    "hint": "The server sends new mail alerts even when the workbench is closed.",
+    "hint": "The server sends new mail alerts even when the workbench is closed. Connections follow the app default route in Settings → Network.",
     "manage": "Manage targets",
     "add": "Add target",
     "edit": "Edit target",
@@ -1875,7 +1875,8 @@
       "settings": "Notification preferences were restored. Review your notification scope and mute settings first.",
       "configuration": "Could not read the configuration. Edit and save the target again.",
       "payloadTooLarge": "The previous notification was too long. Shorten and save the template before confirming the target again.",
-      "credentials": "Credentials are invalid. Replace them, then reconfirm the target."
+      "credentials": "Credentials are invalid. Replace them, then reconfirm the target.",
+      "proxyPassword": "The default proxy has no saved password, so nothing was sent. Enter it again in Settings → Network."
     }
   },
   "webPush": {
@@ -1970,6 +1971,8 @@
     "previewOff": "Turning off “Show notification contents” revokes permission on all devices. Turn it on and confirm again to enable recognition.",
     "expired": "Subscription expired. Register again.",
     "payload": "The push service rejected the notification payload.",
+    "pushIdentity": "The push service rejected the server’s signature. Check the main address in Settings → Server, then turn push off and register again.",
+    "contact": "The push service learns the workspace’s main HTTPS address so it can contact the operator about delivery problems.",
     "reconnect": "Unable to open this notification. Reconnect to MailX and check the inbox.",
     "accepted": "Accepted by the push service. Did you see a MailX “Background push test” notification on this device?",
     "proof": "Confirm with your local account.",

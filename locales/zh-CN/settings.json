@@ -716,7 +716,7 @@
   "networkModeCustom": "自定义代理",
   "networkModeSystemDesc": "自动遵循操作系统的静态系统代理与绕过列表；未开启系统代理时直接连接。仅使用 PAC 自动配置脚本时请改用自定义代理。",
   "networkModeDirectDesc": "忽略操作系统代理直接连接；系统级 TUN / 虚拟网卡仍由操作系统接管。",
-  "networkModeCustomDesc": "所有跟随应用默认的邮箱账号、翻译与 AI 服务统一走此代理；代理连接失败不会回退直连。",
+  "networkModeCustomDesc": "所有跟随应用默认的邮箱账号、翻译、AI 服务与自托管服务端通知统一走此代理；代理连接失败不会回退直连。",
   "networkImageProxyLabel": "通过此代理加载远程图片",
   "networkImageProxyDesc": "在邮件隐私设置允许后，由此代理解析并加载远程 HTTPS 与 HTTP 图片。",
   "networkFeaturesTitle": "各功能网络路由",
@@ -1732,7 +1732,7 @@
   },
   "externalNotifications": {
     "title": "外部通知",
-    "hint": "由服务端发送新邮件提醒，打开或关闭工作台时都能收到。",
+    "hint": "由服务端发送新邮件提醒，打开或关闭工作台时都能收到。连接跟随「设置 → 网络」的应用默认路由。",
     "manage": "管理通知目标",
     "add": "添加通知目标",
     "edit": "编辑目标",
@@ -1863,7 +1863,8 @@
       "settings": "通知偏好已恢复，请先核对通知范围和静音设置。",
       "configuration": "配置无法读取，请重新编辑并保存。",
       "payloadTooLarge": "原通知模板超出长度限制。请缩短并保存模板，再重新确认目标。",
-      "credentials": "凭据已失效，请更新凭据后重新确认。"
+      "credentials": "凭据已失效，请更新凭据后重新确认。",
+      "proxyPassword": "默认代理缺少密码，通知未发送。请在「设置 → 网络」中重新填写。"
     }
   },
   "webPush": {
@@ -1957,6 +1958,8 @@
     "previewOff": "关闭“显示通知内容”会撤销所有设备的验证码授权。请先开启该选项，再重新确认身份。",
     "expired": "订阅已失效，请重新登记。",
     "payload": "推送服务拒绝了通知内容。",
+    "pushIdentity": "推送服务拒绝了服务端的签名。请核对「设置 → 服务端」的主站地址，再停用并重新登记。",
+    "contact": "推送服务会得知工作台的 HTTPS 主站地址，用于在推送异常时联系部署者。",
     "reconnect": "暂时无法打开通知。请恢复与 MailX 的连接后查看收件箱。",
     "accepted": "推送服务已接受请求。你在这台设备上看到 MailX 的“后台推送测试”通知了吗？",
     "proof": "请用本地账户确认。",

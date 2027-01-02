@@ -241,6 +241,8 @@ describe('Web Push settings', () => {
 
   it.each([
     ['payload', /rejected the notification payload/],
+    ['pushIdentity', /rejected the server’s signature/],
+    ['proxyPassword', /default proxy has no saved password/],
     ['rateLimited', /Rate limited/],
   ] as const)('allows a new test after the sample interval for %s', async (result, message) => {
     const { requests, settled, test } = await setup('granted', true)
@@ -271,6 +273,7 @@ describe('Web Push settings', () => {
     expect(screen.queryByText(/Register again after/)).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Learn more' }))
     expect(await screen.findByText(/Register again after/)).toBeVisible()
+    expect(screen.getByText(/learns the workspace’s main HTTPS address/)).toBeVisible()
     await userEvent.keyboard('{Escape}')
     await userEvent.click(screen.getByRole('button', { name: 'Manage' }))
     expect(await screen.findByRole('menuitem', { name: 'Manage mailboxes' })).toBeVisible()

@@ -163,14 +163,13 @@ pub use mail::*;
 pub use net::certificate::{CertificateDetails, CertificateProblem};
 pub use net::images::ImageFetchError;
 pub use net::install_platform_tls_root_certs;
+pub use net::notifications::{NotificationRoute, connect_notification};
 pub use net::probe::{
     DetectedSystemProxy, NetworkProxySecretScope, NetworkProxyTestPassword, NetworkRouteTestInput,
     NetworkRouteTestResult, NetworkTestFailureKind, NetworkTestStepId, NetworkTestStepResult,
     NetworkTestStepStatus, PROBE_TARGET_HOST, PROBE_TARGET_PORT,
 };
-pub use net::{
-    OutboundPolicy, connect_notification_tcp, connect_outbound_tcp, set_outbound_policy,
-};
+pub use net::{OutboundPolicy, connect_outbound_tcp, set_outbound_policy};
 pub use openpgp::{
     DeleteOpenPgpKeyRequest, ImportOpenPgpKeysRequest, MAX_OPENPGP_IMPORT_BYTES,
     MAX_OPENPGP_IMPORT_KEYS, OpenPgpExisting, OpenPgpImportCandidate, OpenPgpImportChange,

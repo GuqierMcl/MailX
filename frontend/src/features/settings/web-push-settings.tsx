@@ -91,7 +91,7 @@ function errorKey(error: unknown) {
 }
 
 function testResult(result: string) {
-  if (result === 'accepted' || result === 'expired' || result === 'payload') return `webPush.${result}` as const
+  if (result === 'accepted' || result === 'expired' || result === 'payload' || result === 'pushIdentity') return `webPush.${result}` as const
   return resultKey(result)
 }
 
@@ -107,6 +107,7 @@ export function WebPushSettings(props: Props) {
       <PopoverContent align="start" aria-label={t('webPush.title')} className="max-w-[calc(100vw-2rem)] text-xs leading-relaxed">
         <p>{t('webPush.hint')}</p>
         <p>{t('webPush.lifetime')}</p>
+        <p>{t('webPush.contact')}</p>
         <p>{t('webPush.verificationHint')}</p>
         <p>{t('webPush.codeRisk')}</p>
       </PopoverContent>
@@ -404,6 +405,7 @@ function PushPanel({ client, token, deadline, totpEnabled, status, failed, refre
         {current && <p>{date(cutoff)}</p>}
         {!current && deadline != null && <p>{t('webPush.loginUntil', { date: new Date(deadline).toLocaleString(i18n.language) })}</p>}
         {!current && <p className="text-muted-foreground">{t('webPush.lifetime')}</p>}
+        {!current && <p className="text-muted-foreground">{t('webPush.contact')}</p>}
         {!available && <ErrorNotice message={t('webPush.unavailable')} />}
         {browser.failed && capable && !failure && <ErrorNotice message={t('webPush.subscriptionReadFailed')} />}
         {!current && browser.hash && !action && <p>{t('webPush.orphan')}</p>}

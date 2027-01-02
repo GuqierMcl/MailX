@@ -868,3 +868,37 @@ fn hiding_previews_revokes_retained_consent_even_for_disabled_verification() {
     assert_eq!(view["current"]["sources"][0]["verificationGrant"], "off");
     assert!(!active(&store, &old));
 }
+
+#[test]
+fn push_contact_prefers_the_published_https_address() {
+    let dir = crate::test_support::instance_dir();
+    let store = AuthStore::open(dir.path()).unwrap();
+    let session = store.test_owner().validated();
+    let source = Source {
+        account_id: "a".into(),
+        mailbox_source_id: "current".into(),
+    };
+    let contact = |origin: &str| {
+        let grant = store.synthetic_push(&session, origin, false);
+        store
+            .with_push_delivery(&grant.id, grant.revision, None, Some(&source), |c| {
+                c.contact
+            })
+            .unwrap()
+    };
+    // No published address yet: only an HTTPS entrance can be named.
+    assert_eq!(
+        contact("https://entrance.example").as_deref(),
+        Some("https://entrance.example")
+    );
+    assert_eq!(contact("http://localhost:8080"), None);
+    store.settings.send_modify(|settings| {
+        let access = &mut Arc::make_mut(settings).values.access;
+        access.public_origin = "https://mail.example".into();
+        access.additional_origins = vec!["http://localhost:8080".into()];
+    });
+    assert_eq!(
+        contact("http://localhost:8080").as_deref(),
+        Some("https://mail.example")
+    );
+}

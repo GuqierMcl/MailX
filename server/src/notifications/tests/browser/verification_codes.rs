@@ -31,7 +31,7 @@ fn run(setup: &Setup, transport: scheduler::Transport) -> tokio::task::JoinHandl
         setup.service.clone(),
         Box::new(move |source, ids| recheck(&core, source, ids)),
         setup.service.rx.lock().unwrap().take().unwrap(),
-        transport,
+        fixed(transport),
         Arc::new(setup.mailbox.core.clone()),
     ))
 }
