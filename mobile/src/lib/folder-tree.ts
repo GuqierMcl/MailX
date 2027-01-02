@@ -15,6 +15,8 @@ export interface FolderTreeNode {
 
 export interface PartitionedFolderTree {
   visible: FolderTreeNode[];
+  /** Sorted root folders including hidden roots, used to resolve hidden `archivedPlacement` anchors. */
+  fullRootFolders: Folder[];
   hiddenCount: number;
 }
 
@@ -117,10 +119,107 @@ export function partitionFolderTree(folders: Folder[]): PartitionedFolderTree {
     return result;
   };
 
+  const fullRootFolders = (byParent.get(null) ?? []).slice().sort(compareFolders);
+
   return {
     visible: buildVisible(null),
+    fullRootFolders,
     hiddenCount,
   };
+}
+
+/** Sentinel anchor meaning the virtual per-account Archived row sits before the first root folder. */
+export const ARCHIVED_AT_START = "__start__";
+
+/** Per-account custom placement for the virtual Archived row (`__start__` or preceding root folder ID). */
+export type ArchivedPlacementMap = Record<string, string | undefined>;
+
+export function archivedItemToken(accountId: string): string {
+  return `__archived__:${accountId}`;
+}
+
+export function isArchivedItemToken(token: string): boolean {
+  return token.startsWith("__archived__:");
+}
+
+export type AccountRootEntry =
+  | { kind: "folder"; key: string; node: FolderTreeNode }
+  | { kind: "archived"; key: string; inbox: Folder };
+
+/**
+ * Interleaves an account's visible root folders with its virtual local Archived
+ * row (mirroring desktop `#1037` `resolveAccountRootEntries`).
+ * Defaults to right after Inbox when `placement` is unset; falls back cleanly
+ * when a saved anchor folder is hidden (to the nearest visible predecessor) or
+ * deleted (to right after Inbox).
+ */
+export function resolveAccountRootEntries(
+  accountId: string,
+  visibleNodes: readonly FolderTreeNode[],
+  fullRootFolders: readonly Folder[],
+  allAccountFolders: readonly Folder[],
+  placement?: string,
+): AccountRootEntry[] {
+  const inbox =
+    visibleNodes.find(
+      (node) => node.folder.role === "inbox" && node.folder.selectable,
+    )?.folder ??
+    allAccountFolders.find((f) => f.role === "inbox" && f.selectable) ??
+    null;
+
+  const entries: AccountRootEntry[] = visibleNodes.map((node) => ({
+    kind: "folder",
+    key: node.folder.id,
+    node,
+  }));
+  if (!inbox) return entries;
+
+  const archivedEntry: AccountRootEntry = {
+    kind: "archived",
+    key: archivedItemToken(accountId),
+    inbox,
+  };
+
+  const defaultIndex = () => {
+    const inboxIdx = visibleNodes.findIndex(
+      (node) => node.folder.id === inbox.id,
+    );
+    return inboxIdx >= 0 ? inboxIdx + 1 : 0;
+  };
+
+  let insertAt: number;
+  if (!placement) {
+    insertAt = defaultIndex();
+  } else if (placement === ARCHIVED_AT_START) {
+    insertAt = 0;
+  } else {
+    const visIdx = visibleNodes.findIndex(
+      (node) => node.folder.id === placement,
+    );
+    if (visIdx >= 0) {
+      insertAt = visIdx + 1;
+    } else {
+      const fullIdx = fullRootFolders.findIndex((f) => f.id === placement);
+      if (fullIdx >= 0) {
+        const visibleIndexById = new Map(
+          visibleNodes.map((node, idx) => [node.folder.id, idx]),
+        );
+        insertAt = 0;
+        for (let i = fullIdx - 1; i >= 0; i -= 1) {
+          const prevIdx = visibleIndexById.get(fullRootFolders[i].id);
+          if (prevIdx !== undefined) {
+            insertAt = prevIdx + 1;
+            break;
+          }
+        }
+      } else {
+        insertAt = defaultIndex();
+      }
+    }
+  }
+
+  entries.splice(insertAt, 0, archivedEntry);
+  return entries;
 }
 
 /**

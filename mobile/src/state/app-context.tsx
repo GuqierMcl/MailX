@@ -36,6 +36,7 @@ import {
   classifyQueuedOutboxSend,
   computeUndoCountdownToastDurationMs,
 } from "@/lib/schedule-send-presets";
+import { sortAccountsForDisplay } from "@/lib/sidebar-helpers";
 import {
   acceptsSyncState,
   hasSyncRevisionAdvance,
@@ -735,6 +736,15 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
     setInitAttempt((n) => n + 1);
   }, []);
 
+  const orderedAccounts = useMemo(
+    () =>
+      sortAccountsForDisplay(
+        accountsQuery.data ?? [],
+        settingsQuery.data?.settings.layout.accountOrder,
+      ),
+    [accountsQuery.data, settingsQuery.data?.settings.layout.accountOrder],
+  );
+
   const value = useMemo<MailxAppContextValue>(
     () => ({
       ready,
@@ -743,7 +753,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
       initError,
       retryInit,
       hostStatus,
-      accounts: accountsQuery.data ?? [],
+      accounts: orderedAccounts,
       syncStates: syncStateMap,
       syncQuietNow,
       syncDataEpoch,
@@ -763,7 +773,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
       initError,
       retryInit,
       hostStatus,
-      accountsQuery.data,
+      orderedAccounts,
       syncStateMap,
       syncQuietNow,
       syncDataEpoch,

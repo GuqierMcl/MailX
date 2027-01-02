@@ -3,14 +3,17 @@ import { describe, expect, test } from "bun:test";
 import type { Folder, FolderRole } from "@mailx/generated/accounts";
 
 import {
+  ARCHIVED_AT_START,
   accountFolderIcon,
   accountFolderLabel,
+  archivedItemToken,
   countedUnread,
   countsUnread,
   findAncestorFolderIds,
   flattenMoveDestinationFolders,
   partitionFolderTree,
   pinnedFolderLabel,
+  resolveAccountRootEntries,
 } from "./folder-tree";
 
 function makeFolder(
@@ -162,6 +165,106 @@ describe("accountFolderLabel, accountFolderIcon & findAncestorFolderIds", () => 
       { id: "inbox", depth: 0, isCurrent: true },
       { id: "proj", depth: 0, isCurrent: false },
       { id: "proj-sub", depth: 1, isCurrent: false },
+    ]);
+  });
+});
+
+describe("resolveAccountRootEntries", () => {
+  test("places virtual Archived right after Inbox by default, or at __start__, or after a custom root folder", () => {
+    const folders: Folder[] = [
+      makeFolder("inbox", "INBOX", "inbox"),
+      makeFolder("sent", "Sent", "sent"),
+      makeFolder("trash", "Trash", "trash"),
+      makeFolder("work", "Work", "other"),
+    ];
+    const part = partitionFolderTree(folders);
+
+    // Default: right after inbox
+    const def = resolveAccountRootEntries(
+      "acc-1",
+      part.visible,
+      part.fullRootFolders,
+      folders,
+    );
+    expect(def.map((e) => e.key)).toEqual([
+      "inbox",
+      archivedItemToken("acc-1"),
+      "sent",
+      "trash",
+      "work",
+    ]);
+
+    // Before all root folders
+    const atStart = resolveAccountRootEntries(
+      "acc-1",
+      part.visible,
+      part.fullRootFolders,
+      folders,
+      ARCHIVED_AT_START,
+    );
+    expect(atStart.map((e) => e.key)).toEqual([
+      archivedItemToken("acc-1"),
+      "inbox",
+      "sent",
+      "trash",
+      "work",
+    ]);
+
+    // After Sent
+    const afterSent = resolveAccountRootEntries(
+      "acc-1",
+      part.visible,
+      part.fullRootFolders,
+      folders,
+      "sent",
+    );
+    expect(afterSent.map((e) => e.key)).toEqual([
+      "inbox",
+      "sent",
+      archivedItemToken("acc-1"),
+      "trash",
+      "work",
+    ]);
+  });
+
+  test("falls back to nearest visible predecessor when anchor folder is hidden, and to Inbox when deleted", () => {
+    const folders: Folder[] = [
+      makeFolder("inbox", "INBOX", "inbox", { sortOrder: 0 }),
+      makeFolder("sent", "Sent", "sent", { sortOrder: 1 }),
+      makeFolder("hidden-anchor", "Hidden", "other", {
+        sortOrder: 2,
+        hidden: true,
+      }),
+      makeFolder("work", "Work", "other", { sortOrder: 3 }),
+    ];
+    const part = partitionFolderTree(folders);
+
+    const hiddenFallback = resolveAccountRootEntries(
+      "acc-1",
+      part.visible,
+      part.fullRootFolders,
+      folders,
+      "hidden-anchor",
+    );
+    expect(hiddenFallback.map((e) => e.key)).toEqual([
+      "inbox",
+      "sent",
+      archivedItemToken("acc-1"),
+      "work",
+    ]);
+
+    const deletedFallback = resolveAccountRootEntries(
+      "acc-1",
+      part.visible,
+      part.fullRootFolders,
+      folders,
+      "deleted-id",
+    );
+    expect(deletedFallback.map((e) => e.key)).toEqual([
+      "inbox",
+      archivedItemToken("acc-1"),
+      "sent",
+      "work",
     ]);
   });
 });

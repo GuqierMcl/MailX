@@ -115,6 +115,14 @@ export const mobileCatalogZh = {
       refreshAccount: "同步此账号",
       expandAccount: "展开文件夹",
       collapseAccount: "收起文件夹",
+      openAccountInbox: "进入 {{name}} 收件箱",
+      expandSection: "展开{{section}}",
+      collapseSection: "收起{{section}}",
+    },
+    accountScope: {
+      allAccounts: "全部账号",
+      sheetTitle: "切换邮箱范围",
+      switchTriggerLabel: "当前范围：{{current}}，点击切换邮箱",
     },
     nav: {
       inbox: "收件箱",
@@ -1109,6 +1117,14 @@ export const mobileCatalogEn = {
       refreshAccount: "Sync account",
       expandAccount: "Expand folders",
       collapseAccount: "Collapse folders",
+      openAccountInbox: "Open {{name}} Inbox",
+      expandSection: "Expand {{section}}",
+      collapseSection: "Collapse {{section}}",
+    },
+    accountScope: {
+      allAccounts: "All accounts",
+      sheetTitle: "Switch mailbox",
+      switchTriggerLabel: "Mailbox scope: {{current}}, tap to switch",
     },
     nav: {
       inbox: "Inbox",
