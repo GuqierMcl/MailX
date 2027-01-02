@@ -264,7 +264,7 @@ describe('incoming mail rules tab', () => {
     expect(screen.getByText('10月云账单')).toBeInTheDocument()
 
     // Checking Skip Inbox automatically flips smart default stopProcessing -> true.
-    await userEvent.click(screen.getByText('跳过收件箱（本机归档）'))
+    await userEvent.click(screen.getByText('跳过收件箱（归档）'))
     expect(stopSwitch).toHaveAttribute('aria-checked', 'true')
 
     // Select a tag and save.

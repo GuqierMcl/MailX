@@ -2888,8 +2888,8 @@ async fn organization_actions_are_independently_required() {
         .find(|item| item.id == "mail_archive")
         .unwrap();
     assert!(
-        !archive.annotations.writes_server_data
-            && !archive.annotations.open_world
+        archive.annotations.writes_server_data
+            && archive.annotations.open_world
             && archive.annotations.idempotent
     );
 }
@@ -2962,6 +2962,57 @@ async fn archive_tools_preserve_atomic_scope_checks_and_search_restore_round_tri
         assert_eq!(restored["changedCount"], 1);
         assert!(!f.core.get_email(&f.emails[0]).unwrap().summary.archived);
     }
+}
+
+#[tokio::test]
+async fn mail_archive_tool_routes_to_server_archive_and_supports_trusted_undo() {
+    let f = fx();
+    let archive_id = Uuid::new_v4().to_string();
+    let source_id: String =
+        f.db.query_row(
+            "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+            [&f.account],
+            |r| r.get(0),
+        )
+        .unwrap();
+    f.db.execute(
+        "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, name, role, selectable, attributes, unread_count, total_count, synced_at)
+         VALUES (?1, ?2, ?3, 'Archive', 'Archive', 'archive', 1, '[\"\\\\Archive\"]', 0, 0, '2026-10-18T12:00:00Z')",
+        rusqlite::params![archive_id, f.account, source_id],
+    )
+    .unwrap();
+    f.core.set_archive_policy(
+        crate::ArchiveMode::Server,
+        std::collections::BTreeMap::new(),
+    );
+    let (res, trusted) = f.tools.call_traced(
+        &agent(),
+        "mail_archive",
+        json!({"emailIds":[f.emails[0]],"archive":true}),
+    );
+    let output = res.unwrap();
+    assert_eq!(output["processedCount"], 1);
+    assert_eq!(output["changedCount"], 1);
+    let undo_token = trusted
+        .archive_undo_token
+        .expect("trusted undo token for server archive");
+    let queued_target: String =
+        f.db.query_row(
+            "SELECT target_folder_id FROM message_moves WHERE message_id = ?1",
+            [&f.emails[0]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(queued_target, archive_id);
+    f.core.undo_archive(&undo_token).unwrap();
+    let remaining: i64 =
+        f.db.query_row(
+            "SELECT COUNT(*) FROM message_moves WHERE message_id = ?1",
+            [&f.emails[0]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0);
 }
 
 #[tokio::test]
@@ -3963,7 +4014,12 @@ async fn rules_tools_enforce_account_scope_on_list_preview_upsert_delete_and_run
         agent(),
         Grant::new(
             AccountScope::Only(vec![f.account.clone()]),
-            [Action::MailRead, Action::MailOrganize, Action::MailMove],
+            [
+                Action::MailRead,
+                Action::MailOrganize,
+                Action::MailArchive,
+                Action::MailMove,
+            ],
         ),
     );
 

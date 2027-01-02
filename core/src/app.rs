@@ -177,6 +177,7 @@ pub struct MailxCore {
     folder_transfers: Arc<folder_transfer::FolderTransferRegistry>,
     mark_read_on_archive_or_delete: Arc<std::sync::atomic::AtomicBool>,
     unread_counts_main_list_only: Arc<std::sync::atomic::AtomicBool>,
+    archive_policy: Arc<std::sync::RwLock<crate::settings::ArchivePolicy>>,
     rethread_notify: Arc<tokio::sync::Notify>,
 }
 
@@ -479,6 +480,13 @@ impl MailxCore {
         let unread_counts_main_list_only = Arc::new(std::sync::atomic::AtomicBool::new(
             initial_mail.unread_counts_main_list_only,
         ));
+        let archive_policy = {
+            let svc = crate::accounts::lock_service(&service);
+            svc.set_archive_policy(crate::settings::ArchivePolicy::from_mail_settings(
+                &initial_mail,
+            ));
+            svc.archive_policy_handle()
+        };
         sync.watch_for_sleep();
         let outbox = Arc::new(OutboxManager::new(
             &service,
@@ -536,6 +544,7 @@ impl MailxCore {
         let reconcile_settings_bodies = Arc::downgrade(&bodies);
         let reconcile_mark_read = mark_read_on_archive_or_delete.clone();
         let reconcile_unread_main = unread_counts_main_list_only.clone();
+        let reconcile_archive_policy = archive_policy.clone();
         let e2ee_sync = crate::e2ee_sync::CloudSyncManager::new(
             path,
             &service,
@@ -612,6 +621,9 @@ impl MailxCore {
                     mail.unread_counts_main_list_only,
                     std::sync::atomic::Ordering::Relaxed,
                 );
+                if let Ok(mut guard) = reconcile_archive_policy.write() {
+                    *guard = crate::settings::ArchivePolicy::from_mail_settings(&mail);
+                }
                 if let Some(sync) = reconcile_settings_sync.upgrade() {
                     sync.set_global_sync_window(mail.sync_window);
                     sync.set_global_sync_interval(mail.sync_interval);
@@ -711,6 +723,7 @@ impl MailxCore {
             folder_transfers: Arc::default(),
             mark_read_on_archive_or_delete,
             unread_counts_main_list_only,
+            archive_policy,
             rethread_notify,
         })
     }
@@ -718,18 +731,19 @@ impl MailxCore {
     /// Binds the host's canonical `SettingsStore` so E2EE sync shares its
     /// in-memory snapshot and monotonic revision counter.
     pub fn attach_settings_store(&self, store: Arc<SettingsStore>) {
-        let initial = store.get().ok().map(|snap| {
-            (
-                snap.settings.network,
-                snap.settings.mail.subject_change_threading,
-            )
-        });
+        let initial = store
+            .get()
+            .ok()
+            .map(|snap| (snap.settings.network, snap.settings.mail));
         if let Ok(mut guard) = self.settings.write() {
             *guard = store;
         }
-        if let Some((network, threading_policy)) = initial {
+        if let Some((network, mail)) = initial {
             let _ = self.apply_network_settings(network);
-            let _ = self.set_subject_change_threading(threading_policy);
+            let _ = self.set_subject_change_threading(mail.subject_change_threading);
+            self.set_mark_read_on_archive_or_delete(mail.mark_read_on_archive_or_delete);
+            self.set_unread_counts_main_list_only(mail.unread_counts_main_list_only);
+            self.set_archive_policy(mail.archive_mode, mail.account_archive_modes);
         }
     }
 
@@ -4416,6 +4430,20 @@ impl MailxCore {
     pub(crate) fn unread_counts_main_list_only(&self) -> bool {
         self.unread_counts_main_list_only
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Updates the live global and per-account archive mode policy shared with
+    /// organize operations and incoming mail rules.
+    pub fn set_archive_policy(
+        &self,
+        default_mode: crate::settings::ArchiveMode,
+        account_modes: std::collections::BTreeMap<String, crate::settings::ArchiveMode>,
+    ) {
+        let mut guard = self
+            .archive_policy
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = crate::settings::ArchivePolicy::from_parts(default_mode, account_modes);
     }
 
     /// Reconciles the conversation subject-change threading policy and wakes

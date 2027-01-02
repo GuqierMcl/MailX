@@ -12,31 +12,6 @@ use crate::error::{AppError, ErrorCode};
 /// The most messages one request may archive or unarchive.
 pub(crate) const MAX_ARCHIVE_BATCH: usize = 500;
 
-/// Account, mailbox source and archive key of a visible inbox message;
-/// `None` when the id is not one.
-fn inbox_key(
-    tx: &Transaction<'_>,
-    message_id: &str,
-) -> Result<Option<(String, String, String)>, AppError> {
-    let mut stmt = tx.prepare_cached(
-        "SELECT m.account_id, m.mailbox_source_id,
-                (SELECT archive_key FROM organization_keys WHERE message_id=m.id)
-         FROM messages m
-         JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-         JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
-              AND f.mailbox_source_id = m.mailbox_source_id
-         WHERE m.id = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
-           AND f.role = 'inbox'
-           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-           AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
-    )?;
-    stmt.query_row([message_id], |row| {
-        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-    })
-    .optional()
-    .map_err(AppError::from)
-}
-
 /// Stable identity of one local archive state (multiple visible messages may share it).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ArchiveKey {
@@ -71,8 +46,9 @@ pub(crate) struct ArchiveChange {
     pub skipped_ids: Vec<String>,
     pub touched_keys: BTreeSet<ArchiveKey>,
     pub entries: Vec<ArchiveEntry>,
+    pub move_batch_ids: Vec<String>,
     pub effects: ArchiveEffects,
-    /// Accounts whose flag write-back worker should wake (e.g. `mark_read_on_archive`).
+    /// Accounts whose flag or move write-back worker should wake.
     pub wake_accounts: BTreeSet<String>,
 }
 
@@ -212,6 +188,7 @@ fn apply_archive_keys_in_tx(
         skipped_ids,
         touched_keys: keys,
         entries: Vec::new(),
+        move_batch_ids: Vec::new(),
         effects: ArchiveEffects::default(),
         wake_accounts: BTreeSet::new(),
     };
@@ -296,6 +273,52 @@ fn apply_archive_keys_in_tx(
     Ok(change)
 }
 
+fn restore_archive_in_tx(
+    tx: &Transaction<'_>,
+    entries: &[ArchiveEntry],
+) -> Result<ArchiveEffects, AppError> {
+    let mut effects = ArchiveEffects::default();
+    // One account usually owns most of a batch; read its source once.
+    let mut account_sources: HashMap<String, Option<String>> = HashMap::new();
+    for entry in entries {
+        if let std::collections::hash_map::Entry::Vacant(slot) =
+            account_sources.entry(entry.key.account_id.clone())
+        {
+            let source: Option<String> = tx
+                .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
+                .query_row([&entry.key.account_id], |r| r.get(0))
+                .optional()?;
+            slot.insert(source);
+        }
+        let current_source = account_sources
+            .get(&entry.key.account_id)
+            .cloned()
+            .flatten();
+        if current_source.as_deref() != Some(entry.key.source_id.as_str()) {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        super::organization::undo(
+            tx,
+            &entry.key,
+            "inbox",
+            entry.version,
+            entry.before.is_none(),
+        )?;
+        if stored(tx, &entry.key)? != entry.after {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        collect_effects(tx, &entry.key, &mut effects)?;
+        write_state(tx, &entry.key, entry.before.as_deref())?;
+        if let Some(snooze) = &entry.removed_snooze {
+            super::snoozes::write_snooze(tx, &entry.key, Some(snooze))?;
+        }
+        if let Some(set_aside_at) = entry.removed_set_aside.as_deref() {
+            super::set_aside::write_state(tx, &entry.key, Some(set_aside_at))?;
+        }
+    }
+    Ok(effects)
+}
+
 impl Storage {
     /// Archives the messages locally; archiving one again changes nothing.
     #[cfg(test)]
@@ -325,12 +348,57 @@ impl Storage {
 
     /// Like [`Self::change_archive`]; when `archive && mark_read`, also marks
     /// matching visible unread inbox copies as read in the same transaction.
+    #[cfg(test)]
     pub(crate) fn change_archive_with(
         &mut self,
         message_ids: &[String],
         archive: bool,
         partial: bool,
         mark_read: bool,
+    ) -> Result<ArchiveChange, AppError> {
+        self.change_archive_with_policy(
+            message_ids,
+            archive,
+            partial,
+            mark_read,
+            &crate::settings::ArchivePolicy::default(),
+            Utc::now(),
+            chrono::Duration::zero(),
+        )
+    }
+
+    /// Restore only keys changed by this receipt. Any stale state refuses the
+    /// whole restore. The application additionally checks its live generation.
+    #[cfg(test)]
+    pub(crate) fn restore_archive(
+        &mut self,
+        entries: &[ArchiveEntry],
+    ) -> Result<ArchiveEffects, AppError> {
+        let tx = self.db.transaction()?;
+        let effects = restore_archive_in_tx(&tx, entries)?;
+        tx.commit()?;
+        Ok(effects)
+    }
+
+    /// Archives or unarchives messages according to `policy` inside a single
+    /// atomic `IMMEDIATE` transaction:
+    /// - When `archive == true`, inbox messages on accounts with `ArchiveMode::Server`
+    ///   and a resolved server archive folder are queued for server move; other
+    ///   accounts use local `message_archives`.
+    /// - When `archive == false`, inbox messages clear local `message_archives`
+    ///   (regardless of current mode), while messages in a server archive folder
+    ///   (or non-Inbox/Sent/Drafts/Trash/Junk `\All` messages on Gmail) are queued
+    ///   for a server move back to `INBOX`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn change_archive_with_policy(
+        &mut self,
+        message_ids: &[String],
+        archive: bool,
+        partial: bool,
+        mark_read: bool,
+        policy: &crate::settings::ArchivePolicy,
+        now: chrono::DateTime<Utc>,
+        move_delay: chrono::Duration,
     ) -> Result<ArchiveChange, AppError> {
         let mut seen: HashSet<&str> = HashSet::with_capacity(message_ids.len());
         let mut ids: Vec<&str> = Vec::with_capacity(message_ids.len());
@@ -342,55 +410,289 @@ impl Storage {
         if ids.is_empty() || ids.len() > MAX_ARCHIVE_BATCH {
             return Err(AppError::new(ErrorCode::Validation));
         }
-        let backends = if archive && mark_read {
-            Some(self.account_backend_map()?)
-        } else {
-            None
-        };
-        let tx = self.db.transaction()?;
-        let mut keys = BTreeSet::new();
-        let mut skipped_ids = Vec::new();
+
+        let backends = self.account_backend_map()?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut local_keys: BTreeSet<ArchiveKey> = BTreeSet::new();
+        let mut local_count: u32 = 0;
+        let mut server_moves: std::collections::BTreeMap<
+            (String, String),
+            Vec<(String, ArchiveKey)>,
+        > = std::collections::BTreeMap::new();
+        let mut skipped_ids: Vec<String> = Vec::new();
+        let mut archive_target_cache: HashMap<String, Option<(String, bool)>> = HashMap::new();
+        let mut inbox_folder_cache: HashMap<String, Option<String>> = HashMap::new();
+
         for id in &ids {
-            match inbox_key(&tx, id)? {
-                Some((account_id, source_id, key)) => {
-                    keys.insert(ArchiveKey {
-                        account_id,
-                        source_id,
-                        key,
-                    });
+            let row: Option<(String, String, String, String, String, String, String)> = tx
+                .prepare_cached(
+                    "SELECT m.account_id, m.mailbox_source_id, m.folder_id, f.role, f.origin, f.attributes,
+                            (SELECT archive_key FROM organization_keys WHERE message_id = m.id)
+                     FROM messages m
+                     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                     JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+                          AND f.mailbox_source_id = m.mailbox_source_id
+                     WHERE m.id = ?1 AND m.remote_state = 'present'
+                       AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
+                       AND f.selectable = 1 AND f.move_retention = 0
+                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                       AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
+                )?
+                .query_row([*id], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                })
+                .optional()?;
+            let Some((account_id, source_id, folder_id, role, origin, attrs, archive_key)) = row
+            else {
+                if partial {
+                    skipped_ids.push((*id).to_owned());
+                    continue;
                 }
-                None if partial => skipped_ids.push((*id).to_owned()),
-                None => return Err(AppError::new(ErrorCode::NotFound)),
+                return Err(AppError::new(ErrorCode::NotFound));
+            };
+            let key = ArchiveKey {
+                account_id: account_id.clone(),
+                source_id: source_id.clone(),
+                key: archive_key,
+            };
+
+            if archive {
+                if role != "inbox" {
+                    if partial {
+                        skipped_ids.push((*id).to_owned());
+                        continue;
+                    }
+                    return Err(AppError::new(ErrorCode::NotFound));
+                }
+                let server_target = if policy.mode_for(&account_id)
+                    == crate::settings::ArchiveMode::Server
+                {
+                    if let Some(cached) = archive_target_cache.get(&account_id) {
+                        cached.clone()
+                    } else {
+                        let resolved = Storage::resolve_server_archive_folder_in(&tx, &account_id)?;
+                        archive_target_cache.insert(account_id.clone(), resolved.clone());
+                        resolved
+                    }
+                } else {
+                    None
+                };
+                if let Some((target_folder_id, _)) = server_target
+                    && target_folder_id != folder_id
+                {
+                    // Keep any existing local `message_archives` row intact until
+                    // `settlement::finish_landing` confirms the move so a cancelled
+                    // or returned move never loses local archive state.
+                    server_moves
+                        .entry((account_id, target_folder_id))
+                        .or_default()
+                        .push(((*id).to_owned(), key));
+                } else {
+                    local_keys.insert(key);
+                    local_count = local_count.saturating_add(1);
+                }
+            } else if role == "inbox" {
+                local_keys.insert(key);
+                local_count = local_count.saturating_add(1);
+            } else if origin == "remote"
+                && backends
+                    .get(&account_id)
+                    .is_some_and(|b| b.capabilities.supports_server_move)
+            {
+                let server_target = if let Some(cached) = archive_target_cache.get(&account_id) {
+                    cached.clone()
+                } else {
+                    let resolved = Storage::resolve_server_archive_folder_in(&tx, &account_id)?;
+                    archive_target_cache.insert(account_id.clone(), resolved.clone());
+                    resolved
+                };
+                let folder_is_all_mail = super::folders::has_all_mail_attr(&attrs);
+                let is_archive_candidate = role == "archive"
+                    || server_target
+                        .as_ref()
+                        .is_some_and(|(target_id, _)| target_id == &folder_id);
+                let is_archive_folder = if !is_archive_candidate {
+                    false
+                } else if !folder_is_all_mail {
+                    true
+                } else {
+                    let blocked_by_sibling: bool = tx
+                        .prepare_cached(
+                            "SELECT EXISTS (
+                                 SELECT 1 FROM label_display_links l
+                                 CROSS JOIN messages sm ON sm.id = l.sibling_id
+                                 CROSS JOIN folders sf ON sf.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = sm.id), sm.folder_id)
+                                      AND sf.account_id = sm.account_id AND sf.mailbox_source_id = sm.mailbox_source_id
+                                 WHERE l.message_id = ?1
+                                   AND sm.remote_state = 'present'
+                                   AND sm.id NOT IN (SELECT message_id FROM message_move_resolutions)
+                                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = sm.id)
+                                   AND sf.selectable = 1 AND sf.move_retention = 0
+                                   AND (
+                                       sf.role IN ('inbox', 'sent', 'drafts', 'trash', 'junk')
+                                       OR EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = sm.id)
+                                   )
+                             )",
+                        )?
+                        .query_row([*id], |r| r.get(0))?;
+                    !blocked_by_sibling
+                };
+                let inbox_folder = if is_archive_folder {
+                    if let Some(cached) = inbox_folder_cache.get(&account_id) {
+                        cached.clone()
+                    } else {
+                        let resolved = Storage::resolve_remote_inbox_folder_in(&tx, &account_id)?;
+                        inbox_folder_cache.insert(account_id.clone(), resolved.clone());
+                        resolved
+                    }
+                } else {
+                    None
+                };
+                if let Some(inbox_folder_id) = inbox_folder
+                    && inbox_folder_id != folder_id
+                {
+                    server_moves
+                        .entry((account_id, inbox_folder_id))
+                        .or_default()
+                        .push(((*id).to_owned(), key));
+                } else if partial {
+                    skipped_ids.push((*id).to_owned());
+                } else {
+                    return Err(AppError::new(ErrorCode::NotFound));
+                }
+            } else if partial {
+                skipped_ids.push((*id).to_owned());
+            } else {
+                return Err(AppError::new(ErrorCode::NotFound));
             }
         }
-        if keys.is_empty() {
+
+        if local_keys.is_empty() && server_moves.is_empty() {
             return Err(AppError::new(ErrorCode::NotFound));
         }
-        let processed_count = (ids.len() - skipped_ids.len()) as u32;
-        let change = apply_archive_keys_in_tx(
-            &tx,
-            keys,
-            processed_count,
+
+        let mut combined = ArchiveChange {
+            processed_count: 0,
             skipped_ids,
-            archive,
-            backends.as_ref(),
-        )?;
+            touched_keys: BTreeSet::new(),
+            entries: Vec::new(),
+            move_batch_ids: Vec::new(),
+            effects: ArchiveEffects::default(),
+            wake_accounts: BTreeSet::new(),
+        };
+
+        if !local_keys.is_empty() {
+            let flag_backends = if archive && mark_read {
+                Some(&backends)
+            } else {
+                None
+            };
+            let local_change = apply_archive_keys_in_tx(
+                &tx,
+                local_keys,
+                local_count,
+                Vec::new(),
+                archive,
+                flag_backends,
+            )?;
+            combined.processed_count = combined
+                .processed_count
+                .saturating_add(local_change.processed_count);
+            combined.touched_keys.extend(local_change.touched_keys);
+            combined.entries.extend(local_change.entries);
+            combined.wake_accounts.extend(local_change.wake_accounts);
+            combined.effects.changed_count = combined
+                .effects
+                .changed_count
+                .saturating_add(local_change.effects.changed_count);
+            for aid in local_change.effects.account_ids {
+                if !combined.effects.account_ids.contains(&aid) {
+                    combined.effects.account_ids.push(aid);
+                }
+            }
+            for eid in local_change.effects.email_ids {
+                if combined.effects.email_ids.len() < 500 {
+                    combined.effects.email_ids.push(eid);
+                }
+            }
+        }
+
+        let flag_stamp = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        for ((account_id, target_folder_id), items) in server_moves {
+            let sub_ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
+            for (_, key) in items {
+                combined.touched_keys.insert(key);
+            }
+            if archive && mark_read {
+                for copy_id in &sub_ids {
+                    if let Some((wake_acct, super::flag_changes::LocalChange::Queued)) =
+                        super::flag_changes::mark_unread_message_in_tx(
+                            &tx,
+                            &backends,
+                            copy_id,
+                            &flag_stamp,
+                        )?
+                    {
+                        combined.wake_accounts.insert(wake_acct);
+                    }
+                }
+            }
+            let scheduled = super::moves::schedule_move_in_tx(
+                &tx,
+                &backends,
+                &sub_ids,
+                &target_folder_id,
+                super::moves::MoveMode::All,
+                now,
+                move_delay,
+            )?;
+            if !scheduled.immediate {
+                combined.move_batch_ids.push(scheduled.batch_id);
+                combined.wake_accounts.insert(account_id.clone());
+            }
+            let count = u32::try_from(sub_ids.len()).unwrap_or(u32::MAX);
+            combined.processed_count = combined.processed_count.saturating_add(count);
+            combined.effects.changed_count = combined.effects.changed_count.saturating_add(count);
+            if !combined.effects.account_ids.contains(&account_id) {
+                combined.effects.account_ids.push(account_id);
+            }
+            for eid in sub_ids {
+                if combined.effects.email_ids.len() < 500 {
+                    combined.effects.email_ids.push(eid);
+                }
+            }
+        }
+
         tx.commit()?;
-        Ok(change)
+        Ok(combined)
     }
 
-    /// Archives every visible inbox message matching the request in a single undoable batch.
-    pub(crate) fn archive_inbox_category(
+    /// Archives every visible inbox message matching `request` inside a single
+    /// atomic `IMMEDIATE` transaction, routing accounts in `ArchiveMode::Server`
+    /// (with a resolved server archive folder) to queued server moves and
+    /// remaining accounts to local `message_archives`.
+    pub(crate) fn archive_inbox_category_with_policy(
         &mut self,
         request: &crate::mail::ArchiveInboxCategoryRequest,
         mark_read: bool,
+        policy: &crate::settings::ArchivePolicy,
+        now: chrono::DateTime<Utc>,
+        move_delay: chrono::Duration,
     ) -> Result<ArchiveChange, AppError> {
-        let backends = if mark_read {
-            Some(self.account_backend_map()?)
-        } else {
-            None
-        };
-        let tx = self.db.transaction()?;
+        let backends = self.account_backend_map()?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let account_ids = request
             .account_ids
             .as_ref()
@@ -444,100 +746,476 @@ impl Storage {
             guards.push_str(&format!(" AND NOT {}", presence.blocked_sql("m")));
         }
         let sql = format!(
-            "SELECT DISTINCT m.account_id, m.mailbox_source_id,
+            "SELECT m.id, m.account_id, m.mailbox_source_id, m.folder_id,
                     (SELECT archive_key FROM organization_keys WHERE message_id=m.id)
              FROM folders f
              JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
              CROSS JOIN messages m INDEXED BY messages_by_folder ON m.folder_id = f.id
-             WHERE f.selectable = 1 AND f.origin = 'remote' AND f.role = 'inbox'
+             WHERE f.selectable = 1 AND f.origin = 'remote' AND f.role = 'inbox' AND f.move_retention = 0
                AND m.account_id = f.account_id AND m.mailbox_source_id = f.mailbox_source_id
                AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions){guards}
                AND {cat_expr} = ?1
                AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2))){extra}",
         );
-        let keys: BTreeSet<ArchiveKey> = {
+        let matched: Vec<(String, String, String, String, String)> = {
             let mut stmt = tx.prepare(&sql)?;
             stmt.query_map(rusqlite::params_from_iter(values), |row| {
-                Ok(ArchiveKey {
-                    account_id: row.get(0)?,
-                    source_id: row.get(1)?,
-                    key: row.get(2)?,
-                })
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
             })?
-            .collect::<Result<_, _>>()?
+            .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        if keys.is_empty() {
-            tx.commit()?;
+
+        if matched.is_empty() {
             return Ok(ArchiveChange {
                 processed_count: 0,
                 skipped_ids: Vec::new(),
                 touched_keys: BTreeSet::new(),
                 entries: Vec::new(),
+                move_batch_ids: Vec::new(),
                 effects: ArchiveEffects::default(),
                 wake_accounts: BTreeSet::new(),
             });
         }
-        let processed_count = u32::try_from(keys.len()).unwrap_or(u32::MAX);
-        let change = apply_archive_keys_in_tx(
-            &tx,
-            keys,
-            processed_count,
-            Vec::new(),
-            true,
-            backends.as_ref(),
-        )?;
+
+        let mut target_cache: HashMap<String, Option<String>> = HashMap::new();
+        let mut server_moves: std::collections::BTreeMap<
+            (String, String),
+            Vec<(String, ArchiveKey)>,
+        > = std::collections::BTreeMap::new();
+        let mut local_keys: BTreeSet<ArchiveKey> = BTreeSet::new();
+        for (msg_id, account_id, source_id, folder_id, key_str) in matched {
+            let key = ArchiveKey {
+                account_id: account_id.clone(),
+                source_id,
+                key: key_str,
+            };
+            let server_target =
+                if policy.mode_for(&account_id) == crate::settings::ArchiveMode::Server {
+                    if let Some(cached) = target_cache.get(&account_id) {
+                        cached.clone()
+                    } else {
+                        let resolved = Storage::resolve_server_archive_folder_in(&tx, &account_id)?
+                            .map(|(id, _)| id);
+                        target_cache.insert(account_id.clone(), resolved.clone());
+                        resolved
+                    }
+                } else {
+                    None
+                };
+            if let Some(target_folder_id) = server_target
+                && target_folder_id != folder_id
+            {
+                server_moves
+                    .entry((account_id, target_folder_id))
+                    .or_default()
+                    .push((msg_id, key));
+            } else {
+                local_keys.insert(key);
+            }
+        }
+
+        let mut combined = ArchiveChange {
+            processed_count: 0,
+            skipped_ids: Vec::new(),
+            touched_keys: BTreeSet::new(),
+            entries: Vec::new(),
+            move_batch_ids: Vec::new(),
+            effects: ArchiveEffects::default(),
+            wake_accounts: BTreeSet::new(),
+        };
+
+        if !local_keys.is_empty() {
+            let flag_backends = if mark_read { Some(&backends) } else { None };
+            let processed = u32::try_from(local_keys.len()).unwrap_or(u32::MAX);
+            let local_change = apply_archive_keys_in_tx(
+                &tx,
+                local_keys,
+                processed,
+                Vec::new(),
+                true,
+                flag_backends,
+            )?;
+            combined.processed_count = combined
+                .processed_count
+                .saturating_add(local_change.processed_count);
+            combined.touched_keys.extend(local_change.touched_keys);
+            combined.entries.extend(local_change.entries);
+            combined.wake_accounts.extend(local_change.wake_accounts);
+            combined.effects.changed_count = combined
+                .effects
+                .changed_count
+                .saturating_add(local_change.effects.changed_count);
+            for aid in local_change.effects.account_ids {
+                if !combined.effects.account_ids.contains(&aid) {
+                    combined.effects.account_ids.push(aid);
+                }
+            }
+            for eid in local_change.effects.email_ids {
+                if combined.effects.email_ids.len() < 500 {
+                    combined.effects.email_ids.push(eid);
+                }
+            }
+        }
+
+        let flag_stamp = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        for ((account_id, target_folder_id), items) in server_moves {
+            for chunk in items.chunks(MAX_ARCHIVE_BATCH) {
+                let sub_ids: Vec<String> = chunk.iter().map(|(id, _)| id.clone()).collect();
+                if mark_read {
+                    for copy_id in &sub_ids {
+                        if let Some((wake_acct, super::flag_changes::LocalChange::Queued)) =
+                            super::flag_changes::mark_unread_message_in_tx(
+                                &tx,
+                                &backends,
+                                copy_id,
+                                &flag_stamp,
+                            )?
+                        {
+                            combined.wake_accounts.insert(wake_acct);
+                        }
+                    }
+                }
+                let scheduled = match super::moves::schedule_move_in_tx(
+                    &tx,
+                    &backends,
+                    &sub_ids,
+                    &target_folder_id,
+                    super::moves::MoveMode::Partial,
+                    now,
+                    move_delay,
+                ) {
+                    Ok(scheduled) => scheduled,
+                    Err(error) if error.code == ErrorCode::NotFound => continue,
+                    Err(error) => return Err(error),
+                };
+                let skipped: HashSet<&str> =
+                    scheduled.skipped_ids.iter().map(String::as_str).collect();
+                let mut moved_ids = Vec::with_capacity(chunk.len());
+                for (id, key) in chunk {
+                    if !skipped.contains(id.as_str()) {
+                        moved_ids.push(id.clone());
+                        combined.touched_keys.insert(key.clone());
+                    }
+                }
+                if !scheduled.immediate {
+                    combined.move_batch_ids.push(scheduled.batch_id);
+                    combined.wake_accounts.insert(account_id.clone());
+                }
+                let count = u32::try_from(moved_ids.len()).unwrap_or(u32::MAX);
+                combined.processed_count = combined.processed_count.saturating_add(count);
+                combined.effects.changed_count =
+                    combined.effects.changed_count.saturating_add(count);
+                if count > 0 && !combined.effects.account_ids.contains(&account_id) {
+                    combined.effects.account_ids.push(account_id.clone());
+                }
+                for eid in moved_ids {
+                    if combined.effects.email_ids.len() < 500 {
+                        combined.effects.email_ids.push(eid);
+                    }
+                }
+            }
+        }
+
         tx.commit()?;
-        Ok(change)
+        Ok(combined)
     }
 
-    /// Restore only keys changed by this receipt. Any stale state refuses the
-    /// whole restore. The application additionally checks its live generation.
-    pub(crate) fn restore_archive(
+    /// Atomically verifies every queued move batch is still unstarted, cancels
+    /// them, and restores any local archive entries from the same receipt in a
+    /// single `IMMEDIATE` transaction.
+    pub(crate) fn restore_archive_with_moves(
         &mut self,
         entries: &[ArchiveEntry],
-    ) -> Result<ArchiveEffects, AppError> {
-        let tx = self.db.transaction()?;
+        move_batch_ids: &[String],
+    ) -> Result<(ArchiveEffects, BTreeSet<String>), AppError> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut effects = ArchiveEffects::default();
-        // One account usually owns most of a batch; read its source once.
-        let mut account_sources: HashMap<String, Option<String>> = HashMap::new();
-        for entry in entries {
-            if let std::collections::hash_map::Entry::Vacant(slot) =
-                account_sources.entry(entry.key.account_id.clone())
-            {
-                let source: Option<String> = tx
-                    .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
-                    .query_row([&entry.key.account_id], |r| r.get(0))
-                    .optional()?;
-                slot.insert(source);
+        let mut wake_accounts = BTreeSet::new();
+        for batch_id in move_batch_ids {
+            let (account_id, restored_ids) =
+                super::moves::cancel_move_in_tx(&tx, batch_id, |_| true)?;
+            wake_accounts.insert(account_id.clone());
+            if !effects.account_ids.contains(&account_id) {
+                effects.account_ids.push(account_id);
             }
-            let current_source = account_sources
-                .get(&entry.key.account_id)
-                .cloned()
-                .flatten();
-            if current_source.as_deref() != Some(entry.key.source_id.as_str()) {
-                return Err(AppError::new(ErrorCode::NotFound));
+            effects.changed_count = effects
+                .changed_count
+                .saturating_add(u32::try_from(restored_ids.len()).unwrap_or(u32::MAX));
+            for id in restored_ids {
+                if effects.email_ids.len() < 500 {
+                    effects.email_ids.push(id);
+                }
             }
-            super::organization::undo(
-                &tx,
-                &entry.key,
-                "inbox",
-                entry.version,
-                entry.before.is_none(),
-            )?;
-            if stored(&tx, &entry.key)? != entry.after {
-                return Err(AppError::new(ErrorCode::Conflict));
+        }
+        if !entries.is_empty() {
+            let local_effects = restore_archive_in_tx(&tx, entries)?;
+            effects.changed_count = effects
+                .changed_count
+                .saturating_add(local_effects.changed_count);
+            for aid in local_effects.account_ids {
+                if !effects.account_ids.contains(&aid) {
+                    effects.account_ids.push(aid);
+                }
             }
-            collect_effects(&tx, &entry.key, &mut effects)?;
-            write_state(&tx, &entry.key, entry.before.as_deref())?;
-            if let Some(snooze) = &entry.removed_snooze {
-                super::snoozes::write_snooze(&tx, &entry.key, Some(snooze))?;
-            }
-            if let Some(set_aside_at) = entry.removed_set_aside.as_deref() {
-                super::set_aside::write_state(&tx, &entry.key, Some(set_aside_at))?;
+            for eid in local_effects.email_ids {
+                if effects.email_ids.len() < 500 {
+                    effects.email_ids.push(eid);
+                }
             }
         }
         tx.commit()?;
-        Ok(effects)
+        Ok((effects, wake_accounts))
+    }
+
+    /// Moves up to `MAX_ARCHIVE_BATCH` visible locally-archived `INBOX` messages
+    /// on eligible `ArchiveMode::Server` accounts into each account's server
+    /// archive folder (with immediate write-back) in one atomic transaction.
+    ///
+    /// Legacy `message_archives` rows stay intact until `settlement::finish_landing`
+    /// confirms each move so a failed or returned move never loses local archive
+    /// state; pending moves already hide the local archive badge and count.
+    pub(crate) fn migrate_local_archives(
+        &mut self,
+        account_ids: Option<&[String]>,
+        policy: &crate::settings::ArchivePolicy,
+        now: chrono::DateTime<Utc>,
+    ) -> Result<
+        (
+            crate::mail::MigrateLocalArchivesOutcome,
+            ArchiveEffects,
+            BTreeSet<ArchiveKey>,
+            BTreeSet<String>,
+        ),
+        AppError,
+    > {
+        let backends = self.account_backend_map()?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let candidate_accounts: Vec<(String, String)> = if let Some(ids) = account_ids {
+            let mut out = Vec::new();
+            let mut seen = HashSet::new();
+            for aid in ids {
+                if !seen.insert(aid.as_str()) {
+                    continue;
+                }
+                let source_id: Option<String> = tx
+                    .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
+                    .query_row([aid], |r| r.get(0))
+                    .optional()?;
+                let Some(source_id) = source_id else {
+                    if ids.len() == 1 {
+                        return Err(AppError::new(ErrorCode::NotFound));
+                    }
+                    continue;
+                };
+                out.push((aid.clone(), source_id));
+            }
+            out
+        } else {
+            let mut stmt =
+                tx.prepare_cached("SELECT id, mailbox_source_id FROM accounts ORDER BY id")?;
+            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let mut eligible: Vec<(String, String, String, String)> = Vec::new();
+        for (aid, source_id) in candidate_accounts {
+            if policy.mode_for(&aid) != crate::settings::ArchiveMode::Server {
+                continue;
+            }
+            let Some((target_folder_id, _)) = Storage::resolve_server_archive_folder_in(&tx, &aid)?
+            else {
+                continue;
+            };
+            let Some(inbox_folder_id) = Storage::resolve_remote_inbox_folder_in(&tx, &aid)? else {
+                continue;
+            };
+            if inbox_folder_id == target_folder_id {
+                continue;
+            }
+            eligible.push((aid, source_id, inbox_folder_id, target_folder_id));
+        }
+        if eligible.is_empty() {
+            return Ok((
+                crate::mail::MigrateLocalArchivesOutcome {
+                    moved_count: 0,
+                    remaining_count: 0,
+                },
+                ArchiveEffects::default(),
+                BTreeSet::new(),
+                BTreeSet::new(),
+            ));
+        }
+
+        let presence = super::messages::QueryTablePresence::load(&tx)?;
+        if !presence.has_archives {
+            return Ok((
+                crate::mail::MigrateLocalArchivesOutcome {
+                    moved_count: 0,
+                    remaining_count: 0,
+                },
+                ArchiveEffects::default(),
+                BTreeSet::new(),
+                BTreeSet::new(),
+            ));
+        }
+
+        let mut guards = String::new();
+        if presence.has_deletions {
+            guards.push_str(
+                " AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)",
+            );
+        }
+        if presence.has_moves {
+            guards.push_str(
+                " AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
+            );
+        }
+        let archived_pred = "EXISTS (SELECT 1 FROM message_archives ma
+             WHERE ma.account_id = m.account_id AND ma.mailbox_source_id = m.mailbox_source_id
+               AND ma.archive_key = (SELECT archive_key FROM organization_keys WHERE message_id = m.id))";
+        let page_sql = format!(
+            "SELECT m.id, (SELECT archive_key FROM organization_keys WHERE message_id = m.id)
+             FROM messages m INDEXED BY messages_by_folder
+             WHERE m.folder_id = ?1
+               AND m.account_id = ?2
+               AND m.mailbox_source_id = ?3
+               AND m.remote_state = 'present'
+               AND m.id NOT IN (SELECT message_id FROM message_move_resolutions){guards}
+               AND {archived_pred}
+             ORDER BY m.received_at DESC, m.id DESC
+             LIMIT ?4"
+        );
+        let count_sql = format!(
+            "SELECT COUNT(*)
+             FROM messages m INDEXED BY messages_by_folder
+             WHERE m.folder_id = ?1
+               AND m.account_id = ?2
+               AND m.mailbox_source_id = ?3
+               AND m.remote_state = 'present'
+               AND m.id NOT IN (SELECT message_id FROM message_move_resolutions){guards}
+               AND {archived_pred}"
+        );
+
+        type MigrationBatch = (String, String, Vec<(String, ArchiveKey)>);
+        let mut budget = MAX_ARCHIVE_BATCH;
+        let mut to_move: Vec<MigrationBatch> = Vec::new();
+        let mut remaining_count: u32 = 0;
+        for (aid, source_id, inbox_folder_id, target_folder_id) in eligible {
+            if budget == 0 {
+                let total: i64 = tx
+                    .prepare_cached(&count_sql)?
+                    .query_row(params![&inbox_folder_id, &aid, &source_id], |r| r.get(0))?;
+                remaining_count =
+                    remaining_count.saturating_add(u32::try_from(total.max(0)).unwrap_or(u32::MAX));
+                continue;
+            }
+            let probe_limit = i64::try_from(budget + 1).unwrap_or(i64::MAX);
+            let mut rows: Vec<(String, String)> = {
+                let mut stmt = tx.prepare_cached(&page_sql)?;
+                stmt.query_map(
+                    params![&inbox_folder_id, &aid, &source_id, probe_limit],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            if rows.is_empty() {
+                continue;
+            }
+            let has_overflow = rows.len() > budget;
+            if has_overflow {
+                rows.truncate(budget);
+                let total: i64 = tx
+                    .prepare_cached(&count_sql)?
+                    .query_row(params![&inbox_folder_id, &aid, &source_id], |r| r.get(0))?;
+                let overflow = usize::try_from(total.max(0))
+                    .unwrap_or(usize::MAX)
+                    .saturating_sub(rows.len());
+                remaining_count =
+                    remaining_count.saturating_add(u32::try_from(overflow).unwrap_or(u32::MAX));
+            }
+            budget = budget.saturating_sub(rows.len());
+            let items = rows
+                .into_iter()
+                .map(|(msg_id, key)| {
+                    (
+                        msg_id,
+                        ArchiveKey {
+                            account_id: aid.clone(),
+                            source_id: source_id.clone(),
+                            key,
+                        },
+                    )
+                })
+                .collect();
+            to_move.push((aid, target_folder_id, items));
+        }
+
+        let mut moved_count: u32 = 0;
+        let mut effects = ArchiveEffects::default();
+        let mut touched_keys = BTreeSet::new();
+        let mut wake_accounts = BTreeSet::new();
+        for (aid, target_folder_id, items) in to_move {
+            let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
+            let scheduled = match super::moves::schedule_move_in_tx(
+                &tx,
+                &backends,
+                &ids,
+                &target_folder_id,
+                super::moves::MoveMode::Partial,
+                now,
+                chrono::Duration::zero(),
+            ) {
+                Ok(scheduled) => scheduled,
+                Err(error) if error.code == ErrorCode::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            let skipped: HashSet<&str> = scheduled.skipped_ids.iter().map(String::as_str).collect();
+            let mut moved_ids = Vec::with_capacity(items.len());
+            for (id, key) in items {
+                if !skipped.contains(id.as_str()) {
+                    moved_ids.push(id);
+                    touched_keys.insert(key);
+                }
+            }
+            if moved_ids.is_empty() {
+                continue;
+            }
+            let count = u32::try_from(moved_ids.len()).unwrap_or(u32::MAX);
+            moved_count = moved_count.saturating_add(count);
+            effects.changed_count = effects.changed_count.saturating_add(count);
+            if !scheduled.immediate {
+                wake_accounts.insert(aid.clone());
+            }
+            if !effects.account_ids.contains(&aid) {
+                effects.account_ids.push(aid);
+            }
+            for eid in moved_ids {
+                if effects.email_ids.len() < 500 {
+                    effects.email_ids.push(eid);
+                }
+            }
+        }
+
+        tx.commit()?;
+        Ok((
+            crate::mail::MigrateLocalArchivesOutcome {
+                moved_count,
+                remaining_count,
+            },
+            effects,
+            touched_keys,
+            wake_accounts,
+        ))
     }
 }
 

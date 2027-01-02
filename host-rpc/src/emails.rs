@@ -136,6 +136,15 @@ pub struct ArchiveEmailsArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MigrateLocalArchivesArgs {
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub account_ids: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UndoTokenArgs {
     pub undo_token: String,
 }
@@ -528,6 +537,26 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                 to_json(
                     ctx.run_core(move |core| {
                         core.archive_inbox_category(args, MailChangeSource::User)
+                    })
+                    .await?,
+                )
+            }
+            .await,
+        ),
+        "emails_migrate_local_archives" => Some(
+            async {
+                let args: MigrateLocalArchivesArgs = parse_args(payload)?;
+                if args.account_id.is_some() && args.account_ids.is_some() {
+                    return Err(AppError::validation("accountIds"));
+                }
+                let scoped = match (args.account_ids, args.account_id) {
+                    (Some(ids), _) => Some(ids),
+                    (None, Some(id)) => Some(vec![id]),
+                    (None, None) => None,
+                };
+                to_json(
+                    ctx.run_core(move |core| {
+                        core.migrate_local_archives_for_accounts(scoped.as_deref())
                     })
                     .await?,
                 )

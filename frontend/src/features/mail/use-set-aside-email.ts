@@ -6,12 +6,12 @@ import type { EmailSummary, Folder } from '@/generated/accounts'
 import { toast } from '@/components/ui/toast'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
-import { canArchive } from './use-archive-email'
+import { isInboxEmail } from './use-archive-email'
 
 export type SetAsideTarget = Pick<EmailSummary, 'id' | 'accountId' | 'folderId' | 'localOnly'>
 
 export function canSetAsideEmail(email: SetAsideTarget, folders: Folder[]): boolean {
-  return canArchive(email, folders)
+  return isInboxEmail(email, folders)
 }
 
 export function useSetAsideEmail(client: MailxClient) {

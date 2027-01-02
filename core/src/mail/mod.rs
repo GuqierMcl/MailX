@@ -123,6 +123,15 @@ pub struct MarkScopeReadOutcome {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+pub struct MigrateLocalArchivesOutcome {
+    #[ts(type = "number")]
+    pub moved_count: u32,
+    #[ts(type = "number")]
+    pub remaining_count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct Folder {
     pub id: String,
     pub account_id: String,
@@ -179,6 +188,16 @@ pub struct Folder {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub virtual_summary: bool,
+    /// `true` when this remote folder is tagged `\All` / `\AllMail`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub all_mail: bool,
+    /// `true` when this remote folder is the account's resolved server-archive
+    /// destination (the active selectable `role == 'archive'` folder, or `\All`
+    /// on providers such as Gmail).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub server_archive_target: bool,
     /// `true` when the folder is a virtual mirror (`\Flagged`, `\Important`)
     /// skipped during automatic background polling and synced on demand when
     /// opened directly.
@@ -1381,6 +1400,20 @@ pub struct EmailListQuery {
     pub exclude_folder_roles: Vec<FolderRole>,
     /// `None` hides archived messages, except in a text search, which finds them.
     pub archive: Option<ArchiveScope>,
+    /// When `Some(true)`, lists the resolved server-archive folder of each scoped
+    /// account (and on `\All` accounts excludes messages still present in Inbox,
+    /// Sent, Drafts, Trash, or Junk).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub server_archive: Option<bool>,
+    #[doc(hidden)]
+    #[serde(skip)]
+    #[ts(skip)]
+    pub resolved_server_archive_folder_ids: Option<Vec<String>>,
+    #[doc(hidden)]
+    #[serde(skip)]
+    #[ts(skip)]
+    pub resolved_all_mail_archive_folder_ids: Vec<String>,
     /// `None` hides actively snoozed messages, except in a text search, which finds them.
     #[serde(default)]
     #[ts(optional)]

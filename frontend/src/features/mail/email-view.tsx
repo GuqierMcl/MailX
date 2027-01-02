@@ -42,7 +42,7 @@ import { ReaderTagChips } from './tag-badge'
 import { TagPickerDialog } from './tag-picker'
 import type { MoveMenu, RespondKind } from './email-menu-actions'
 import { isSentLikeEmail } from './edit-as-new'
-import { canArchive } from './use-archive-email'
+import { canArchive, isArchivedOrInArchiveFolder } from './use-archive-email'
 import { canSetAsideEmail } from './use-set-aside-email'
 import { canSnoozeEmail } from './use-snooze-email'
 import { useCloseOnEscape } from './use-close-on-escape'
@@ -127,8 +127,10 @@ export type EmailViewProps = {
   onRemoveLocal?: (email: EmailSummary) => void
   /** Deletes a server email (to Trash, or for good after confirming), with undo. */
   onDelete?: (email: EmailSummary) => void
-  /** Archives (or, with `false`, restores) the email locally; set only where the email is in an inbox. */
+  /** Archives (or, with `false`, restores) the email locally or on the server. */
   onArchive?: (email: EmailSummary, archive: boolean) => void
+  /** True when the reader is showing a message opened from the Server Archive view. */
+  inServerArchiveView?: boolean
   /** Snoozes the email locally until `until`; set only where the email is in an inbox. */
   onSnooze?: (email: EmailSummary, until: Date) => void
   /** Cancels an active snooze and returns the email to the inbox. */
@@ -212,6 +214,7 @@ export function EmailView({
   onRemoveLocal,
   onDelete,
   onArchive,
+  inServerArchiveView = false,
   onSnooze,
   onUnsnooze,
   onSetAside,
@@ -293,7 +296,8 @@ export function EmailView({
       onRespond,
       onFlag,
       onArchive,
-      canArchive: Boolean(onArchive && !localOnly && (!folders || canArchive(displaySummary, folders))),
+      canArchive: Boolean(onArchive && !localOnly && (!folders || canArchive(displaySummary, folders, inServerArchiveView))),
+      isArchived: folders ? isArchivedOrInArchiveFolder(displaySummary, folders, inServerArchiveView) : displaySummary.archived,
       onSnooze,
       onUnsnooze,
       onOpenCustomSnooze: onSnooze ? () => setCustomSnoozeTarget(displaySummary) : undefined,
@@ -326,6 +330,7 @@ export function EmailView({
     onRespond,
     onFlag,
     onArchive,
+    inServerArchiveView,
     folders,
     onSnooze,
     onUnsnooze,
@@ -452,6 +457,7 @@ export function EmailView({
             onRemoveLocal={onRemoveLocal && displaySummary ? () => setConfirmingRemoveTarget(displaySummary) : undefined}
             onDelete={onDelete}
             onArchive={onArchive}
+            isArchived={displaySummary && folders ? isArchivedOrInArchiveFolder(displaySummary, folders, inServerArchiveView) : undefined}
             onSnooze={onSnooze}
             onUnsnooze={onUnsnooze}
             onSetAside={onSetAside}

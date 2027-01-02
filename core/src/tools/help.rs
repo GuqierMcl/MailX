@@ -98,9 +98,9 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "mail_archive",
-        "Local to this device: archive:true hides messages from the inbox, false brings them back. It is neither \
-         a move nor a delete, and the server copy stays in INBOX for other devices. The batch is atomic: one bad \
-         id changes nothing.",
+        "Follows each account's configured archive mode: hides Inbox messages locally by default, or queues a \
+         server move to the account's Archive folder (or Gmail All Mail) when server archive mode is enabled. \
+         archive:false returns locally-archived or server-archived mail back to INBOX. Never deletes; atomic across the batch.",
     ),
     (
         "mail_set_aside",

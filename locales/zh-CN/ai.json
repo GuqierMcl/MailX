@@ -258,7 +258,7 @@
       "ruleWarning": {
         "moveToTrash": "命中邮件将自动移入废纸篓",
         "muteNotification": "命中邮件将静音，不再弹出新邮件通知",
-        "skipInbox": "命中邮件将跳过收件箱，直接本机归档",
+        "skipInbox": "命中邮件将跳过收件箱并直接归档",
         "globalAllAccounts": "全局规则会作用于所有邮箱账号",
         "globalAffectsExcludedAccounts": "全局规则在保存或变更后也会影响未对 AI 开放的账号后续收信（试运行仅统计允许访问的账号）"
       },

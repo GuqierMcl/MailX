@@ -16,6 +16,7 @@ export type BodyMenuActions = {
   onFlag?: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
   canArchive?: boolean
+  isArchived?: boolean
   onSnooze?: (email: EmailSummary, until: Date) => void
   onUnsnooze?: (email: EmailSummary) => void
   onOpenCustomSnooze?: () => void

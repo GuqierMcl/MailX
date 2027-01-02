@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
-import type { AttachmentDisplay, AttachmentPosition, ConversationDeleteSentPolicy, ConversationMode, InboxView, OfflineWindow, QuoteFoldMode, SubjectChangeThreading, SyncInterval, SyncWindow, ThreadExpand, ThreadOrder } from '@/generated/accounts'
+import type { ArchiveMode, AttachmentDisplay, AttachmentPosition, ConversationDeleteSentPolicy, ConversationMode, InboxView, OfflineWindow, QuoteFoldMode, SubjectChangeThreading, SyncInterval, SyncWindow, ThreadExpand, ThreadOrder } from '@/generated/accounts'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Image01Icon, Pdf01Icon } from '@hugeicons/core-free-icons'
 import { ErrorNotice } from '@/components/error-notice'
@@ -124,6 +124,11 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
     SYNC_WINDOWS.map((option) => [option, t(`settings:syncWindowOption.${option}`)]),
   ) as Record<SyncWindow, string>
   const offlineWindow: OfflineWindow = settings.data.settings.mail.offlineWindow ?? 'off'
+  const archiveMode: ArchiveMode = settings.data.settings.mail.archiveMode ?? 'local'
+  const archiveModeItems: Record<ArchiveMode, string> = {
+    local: t('settings:archiveModeLocal'),
+    server: t('settings:archiveModeServer'),
+  }
   const offlineWindowItems: Record<OfflineWindow, string> = Object.fromEntries(
     OFFLINE_WINDOWS.map((option) => [option, t(`settings:offlineWindowOption.${option}`)]),
   ) as Record<OfflineWindow, string>
@@ -329,6 +334,30 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             </SelectContent>
           </Select>
         </SettingsRow>
+        <SettingsRow label={t('settings:archiveMode')} description={t('settings:archiveModeHint')} htmlFor="mail.archiveMode" anchor="receiving.archiveMode">
+          <Select
+            value={archiveMode}
+            items={archiveModeItems}
+            disabled={!settings.data}
+            onValueChange={(value) => {
+              if (!value) return
+              updateMail.mutate({ archiveMode: value as ArchiveMode }, {
+                onSuccess: () => {
+                  void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+                  void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+                },
+              })
+            }}
+          >
+            <SelectTrigger id="mail.archiveMode" aria-label={t('settings:archiveMode')} className="w-56">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="local">{archiveModeItems.local}</SelectItem>
+              <SelectItem value="server">{archiveModeItems.server}</SelectItem>
+            </SelectContent>
+          </Select>
+        </SettingsRow>
         <SettingsRow label={t('settings:markReadOnArchiveOrDelete')} description={t('settings:markReadOnArchiveOrDeleteHint')} htmlFor="mail.markReadOnArchiveOrDelete" anchor="receiving.markReadOnArchiveOrDelete">
           <Switch
             id="mail.markReadOnArchiveOrDelete"
@@ -422,7 +451,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onChange={(next) => updateAppearance.mutate({ foldQuotedReplies: next })}
           />
         </SettingsRow>
-        <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'autoMarkAsReadDelaySeconds', 'markReadOnArchiveOrDelete', 'autoGroupSenders', 'subjectChangeThreading', 'conversationDeleteSent']} />
+        <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'autoMarkAsReadDelaySeconds', 'archiveMode', 'markReadOnArchiveOrDelete', 'autoGroupSenders', 'subjectChangeThreading', 'conversationDeleteSent']} />
         <SettingsSaveError update={updateAppearance} fields={['conversationMode', 'threadOrder', 'threadExpand', 'collapseLongThreads', 'foldQuotedReplies']} />
       </SettingsGroup>
 

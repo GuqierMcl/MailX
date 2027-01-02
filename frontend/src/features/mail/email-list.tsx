@@ -195,6 +195,8 @@ type EmailListProps = Pick<
   /** Remount only the rows (including their context menu) when the archive scope changes. */
   archiveScope?: string
   archiveSource?: { value: 'local' | 'server'; onChange: (value: 'local' | 'server') => void }
+  /** Optional inline bar for migrating legacy local archives into the server Archive folder. */
+  legacyArchiveMigration?: { count: number; busy: boolean; onMigrate: () => void }
   /** The local Blocked Senders view: offers Unblock and hides the priority filter. */
   blockedView?: boolean
   /** The snoozed / unified reminders view: sorted by due time, showing reminder times instead of date buckets. */
@@ -276,8 +278,12 @@ type EmailListProps = Pick<
   onDelete?: (email: EmailSummary) => void
   /** Requests confirmation before removing a local-only sent copy. */
   onRemoveLocal?: (email: EmailSummary) => void
+  /** Whether rows are currently showing the Server Archive view (even when the source tabs are hidden). */
+  serverArchiveView?: boolean
   /** Whether local archive is available for this message's current folder. */
   canArchive?: (email: EmailSummary) => boolean
+  /** Whether an email should show Unarchive instead of Archive (defaults to `email.archived`). */
+  isArchived?: (email: EmailSummary) => boolean
   /** Starts a reply, reply-all or forward from the right-click menu (opens the composer window). */
   onRespond?: (email: EmailSummary, kind: RespondKind, intent?: OpenIntent) => void
   onFilterChange: (filter: ListFilter) => void
@@ -540,6 +546,22 @@ export function EmailList(props: EmailListProps) {
             <TabsTrigger value="server">{t('mail:archiveServer')}</TabsTrigger>
           </TabsList>
         </Tabs>
+      )}
+      {!selecting && props.legacyArchiveMigration && props.legacyArchiveMigration.count > 0 && (
+        <div className="mx-3 mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+          <span className="min-w-0 flex-1 leading-relaxed">
+            {t('mail:legacyLocalArchivesBanner', { count: props.legacyArchiveMigration.count })}
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={props.legacyArchiveMigration.busy}
+            onClick={props.legacyArchiveMigration.onMigrate}
+          >
+            {t(props.legacyArchiveMigration.busy ? 'mail:legacyLocalArchivesMoving' : 'mail:legacyLocalArchivesAction')}
+          </Button>
+        </div>
       )}
       {selecting && selection?.truncated && (
         <p className="-mt-1 shrink-0 px-4 pb-1 text-xs text-muted-foreground">{t('mail:selectionLimit')}</p>
@@ -903,7 +925,7 @@ function useSelectionKeys(
   }, [enabled])
 }
 
-function EmailRows({ archiveSource, swipe, moving, contact, activeTag, categories, categoriesById, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, onAiCreateRule, canAiCreateRule, onPrint, initialScrollTop, scrollRestore, onScrollOffset, onOpenSenderGroup, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onCreateCategory, onEditCategory, onOpenCategory, onSwitchCategoryToSplit, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, reminderFilter, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, searchQuery, hasDateFilter, hasCategoryFilter, onDateGroup, indexedBodies = 0, searchScopeSwitch, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, tagIndicator, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onSetAside, onUnsetAside, canSetAside, onWatchReply, onUnwatchReply, onOpenCustomWatchReply, canWatchReply, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, canDragEmails = false, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ archiveSource, serverArchiveView = false, swipe, moving, contact, activeTag, categories, categoriesById, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, onAiCreateRule, canAiCreateRule, onPrint, initialScrollTop, scrollRestore, onScrollOffset, onOpenSenderGroup, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onCreateCategory, onEditCategory, onOpenCategory, onSwitchCategoryToSplit, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, reminderFilter, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, searchQuery, hasDateFilter, hasCategoryFilter, onDateGroup, indexedBodies = 0, searchScopeSwitch, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, tagIndicator, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onSetAside, onUnsetAside, canSetAside, onWatchReply, onUnwatchReply, onOpenCustomWatchReply, canWatchReply, onDelete, onRemoveLocal, canArchive, isArchived, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, canDragEmails = false, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const highlightMap = useMemo(() => parseMailSearchHighlights(searchQuery ?? search), [searchQuery, search])
   const metrics = DENSITY_METRICS[listDensity]
@@ -936,7 +958,7 @@ function EmailRows({ archiveSource, swipe, moving, contact, activeTag, categorie
     failed: t('mail:mailSyncFailed'),
     idle: t('mail:noMailYet'),
   }[syncStatus.phase]
-  const syncDescription = archiveSource?.value === 'server' && syncStatus.phase === 'idle'
+  const syncDescription = (serverArchiveView || archiveSource?.value === 'server') && syncStatus.phase === 'idle'
     ? t('mail:serverArchiveEmpty')
     : syncStatus.phase === 'failed'
       ? syncStatus.failure ?? t('mail:syncWillRetry')
@@ -998,7 +1020,7 @@ function EmailRows({ archiveSource, swipe, moving, contact, activeTag, categorie
     <VirtualRows
       sentView={sentView} snoozedView={snoozedView} emails={emails} accounts={accounts} stale={stale} selectedId={selectedId} listDensity={listDensity} listDividers={listDividers} showOfflineMarker={showOfflineMarker} previewLines={previewLines} mailboxLabel={mailboxLabel} tagIndicator={tagIndicator} onRequestPreviews={onRequestPreviews} onWarmBody={onWarmBody} onPrefetchEmail={onPrefetchEmail}
       groupByDate={snoozedView ? false : groupByDate} weekStartsOn={weekStartsOn}
-      onFlag={onFlag} onArchive={onArchive} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onOpenCustomSnooze={onOpenCustomSnooze} canSnooze={canSnooze} onSetAside={onSetAside} onUnsetAside={onUnsetAside} canSetAside={canSetAside} onWatchReply={onWatchReply} onUnwatchReply={onUnwatchReply} onOpenCustomWatchReply={onOpenCustomWatchReply} canWatchReply={canWatchReply} onDelete={onDelete} onRemoveLocal={onRemoveLocal} canArchive={canArchive} onRespond={onRespond}
+      onFlag={onFlag} onArchive={onArchive} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onOpenCustomSnooze={onOpenCustomSnooze} canSnooze={canSnooze} onSetAside={onSetAside} onUnsetAside={onUnsetAside} canSetAside={canSetAside} onWatchReply={onWatchReply} onUnwatchReply={onUnwatchReply} onOpenCustomWatchReply={onOpenCustomWatchReply} canWatchReply={canWatchReply} onDelete={onDelete} onRemoveLocal={onRemoveLocal} canArchive={canArchive} isArchived={isArchived} onRespond={onRespond}
       swipe={swipe} moving={moving}
       hasMore={hasMore} loadingMore={loadingMore} refreshing={refreshing} loadMoreError={loadMoreError}
       windowCapped={syncStatus.windowCapped} searchHint={showBodyHint ? t('mail:searchedBodies', { count: indexedBodies }) : null} searchScopeSwitch={searchScopeSwitch} highlightMap={highlightMap} onSelect={onSelect} onLoadMore={onLoadMore}
@@ -1128,6 +1150,7 @@ type VirtualRowsProps = {
   onDelete?: (email: EmailSummary) => void
   onRemoveLocal?: (email: EmailSummary) => void
   canArchive?: (email: EmailSummary) => boolean
+  isArchived?: (email: EmailSummary) => boolean
   onRespond?: (email: EmailSummary, kind: RespondKind, intent?: OpenIntent) => void
   hasMore: boolean
   loadingMore: boolean
@@ -1193,7 +1216,7 @@ type VirtualRowsProps = {
   tagsById?: ReadonlyMap<string, MailTag>
 }
 
-function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, tagIndicator, groupByDate, weekStartsOn, onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onSetAside, onUnsetAside, canSetAside, onWatchReply, onUnwatchReply, onOpenCustomWatchReply, canWatchReply, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, searchScopeSwitch, highlightMap, onSelect, onLoadMore, canDragEmails, selection, viewingContact, onOpenSenderGroup, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, categories, categoriesById, getSenderCategory, onSetSenderCategory, onCreateCategory, onEditCategory, onOpenCategory, onSwitchCategoryToSplit, onMarkCategoryRead, onArchiveCategory, activeTagId = null, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, onAiCreateRule, canAiCreateRule, onPrint, initialScrollTop, scrollRestore, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
+function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, tagIndicator, groupByDate, weekStartsOn, onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onSetAside, onUnsetAside, canSetAside, onWatchReply, onUnwatchReply, onOpenCustomWatchReply, canWatchReply, onDelete, onRemoveLocal, canArchive, isArchived, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, searchScopeSwitch, highlightMap, onSelect, onLoadMore, canDragEmails, selection, viewingContact, onOpenSenderGroup, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, categories, categoriesById, getSenderCategory, onSetSenderCategory, onCreateCategory, onEditCategory, onOpenCategory, onSwitchCategoryToSplit, onMarkCategoryRead, onArchiveCategory, activeTagId = null, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, onAiCreateRule, canAiCreateRule, onPrint, initialScrollTop, scrollRestore, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const locale = i18n.resolvedLanguage ?? i18n.language ?? 'zh-CN'
   const dates = useDateBoundaries(weekStartsOn)
@@ -1283,6 +1306,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
         onFlag,
         onArchive,
         canArchive,
+        isArchived,
         onSnooze: onOpenCustomSnooze ? (target) => onOpenCustomSnooze(target, 'presets') : undefined,
         onUnsnooze,
         canSnooze,
@@ -1787,19 +1811,21 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
               ? isRowHighlighted(row) || isRowHighlighted(nextRow)
               : false
             const canArchiveRow = Boolean(onArchive && canArchive?.(email))
+            const isArchivedRow = isArchived ? isArchived(email) : email.archived
             let leftSwipe = undefined
             let rightSwipe = undefined
             if (swipe && swipeEnabled) {
               const canSnoozeRow = swipeNeedsSnooze
-                ? (canSnooze?.(email) ?? canArchive?.(email) ?? false)
+                ? (canSnooze?.(email) ?? false)
                 : false
               const canSetAsideRow = swipeNeedsSetAside
-                ? (canSetAside?.(email) ?? canSnoozeRow)
+                ? (canSetAside?.(email) ?? false)
                 : false
               const swipeCaps: SwipeVisualCapabilities = {
                 hasFlag: Boolean(onFlag),
                 hasArchive: Boolean(onArchive),
                 canArchive: canArchiveRow,
+                isArchived: isArchivedRow,
                 hasSnooze: Boolean(onOpenCustomSnooze),
                 hasUnsnooze: Boolean(onUnsnooze),
                 canSnooze: canSnoozeRow,
@@ -1850,6 +1876,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
                   onDelete={stableOnDelete}
                   onRemoveLocal={stableOnRemoveLocal}
                   canArchiveRow={canArchiveRow}
+                  isArchivedRow={isArchivedRow}
                   verification={verification}
                   verificationToken={verificationToken}
                   previewGivenUp={previewGivenUp}
@@ -1905,6 +1932,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
             onDelete={menu.email.senderGroup || menu.email.categoryGroup ? undefined : onDelete}
             onRemoveLocal={menu.email.senderGroup || menu.email.categoryGroup ? undefined : onRemoveLocal}
             canArchive={canArchive}
+            isArchived={isArchived}
             {...(menu.email.senderGroup || menu.email.categoryGroup ? {} : moving)}
             // Rows of a Sent view show recipients, not senders: no contact items there.
             onViewContact={sentView || menu.email.categoryGroup ? undefined : onViewContact}

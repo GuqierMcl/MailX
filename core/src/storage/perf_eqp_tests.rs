@@ -2464,3 +2464,155 @@ fn label_representative_visits_only_linked_positions_without_analyze() {
         );
     }
 }
+
+#[test]
+fn server_archive_all_mail_list_stays_indexed_without_analyze() {
+    let f = setup();
+    let db = &f.service.storage().db;
+    db.execute(
+        "UPDATE mail_connections SET host = 'imap.gmail.com' WHERE account_id = ?1 AND protocol = 'imap'",
+        [&f.account_id],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE folders SET role = 'other', attributes = '[\"\\\\All\"]' WHERE id = ?1",
+        [&f.archive_id],
+    )
+    .unwrap();
+    let sql = "SELECT m.id
+        FROM folders f
+        JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+        CROSS JOIN messages m INDEXED BY messages_by_folder ON m.folder_id = f.id
+        WHERE f.selectable = 1 AND f.id IN (?1)
+          AND m.account_id = f.account_id AND m.mailbox_source_id = f.mailbox_source_id
+          AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
+          AND (f.id NOT IN (?2) OR NOT EXISTS (
+              SELECT 1 FROM label_display_links al_l
+              CROSS JOIN messages al_m ON al_m.id = al_l.sibling_id
+              CROSS JOIN folders al_f ON al_f.id = COALESCE((SELECT al_v.target_folder_id FROM message_moves al_v WHERE al_v.message_id = al_m.id), al_m.folder_id)
+                   AND al_f.account_id = al_m.account_id AND al_f.mailbox_source_id = al_m.mailbox_source_id
+              WHERE al_l.message_id = m.id
+                AND al_m.remote_state = 'present'
+                AND al_m.id NOT IN (SELECT message_id FROM message_move_resolutions)
+                AND NOT EXISTS (SELECT 1 FROM message_deletions al_d WHERE al_d.message_id = al_m.id)
+                AND al_f.selectable = 1 AND al_f.move_retention = 0
+                AND al_f.role IN ('inbox', 'sent', 'drafts', 'trash', 'junk')
+          ))
+        ORDER BY m.received_at DESC, m.id DESC
+        LIMIT 50";
+    let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+    let plan: Vec<String> = stmt
+        .query_map(params![f.archive_id, f.archive_id], |row| row.get(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        plan.iter().any(|line| line.contains("messages_by_folder")),
+        "server_archive query must drive from messages_by_folder: {plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|line| eqp_line_scans_table(line, "m")
+            || eqp_line_scans_table(line, "al_l")
+            || line.contains("TEMP B-TREE")),
+        "server_archive query must not scan messages/label_display_links or create temp B-tree without ANALYZE: {plan:?}"
+    );
+
+    // Regression (Round 2 H1): verify ConversationSiblingSpec (`sm`/`sf`) correlated subquery
+    // uses non-colliding `al_*` aliases and stays indexed on `label_display_links` without ANALYZE.
+    let conv_sql = "SELECT m.id
+        FROM folders f
+        JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+        CROSS JOIN messages m INDEXED BY messages_by_folder ON m.folder_id = f.id
+        WHERE f.selectable = 1 AND f.id IN (?1)
+          AND m.account_id = f.account_id AND m.mailbox_source_id = f.mailbox_source_id
+          AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
+          AND NOT EXISTS (
+              SELECT 1 FROM messages sm INDEXED BY messages_by_conversation
+              JOIN accounts sa ON sa.id = sm.account_id AND sa.mailbox_source_id = sm.mailbox_source_id
+              JOIN folders sf ON sf.id = sm.folder_id AND sf.account_id = sm.account_id AND sf.mailbox_source_id = sm.mailbox_source_id
+              WHERE sm.account_id = m.account_id
+                AND sm.conversation_id = m.conversation_id
+                AND sm.conversation_id IS NOT NULL
+                AND sm.id != m.id
+                AND sm.remote_state = 'present'
+                AND sf.selectable = 1 AND sf.id IN (?2)
+                AND (sf.id NOT IN (?3) OR NOT EXISTS (
+                    SELECT 1 FROM label_display_links al_l
+                    CROSS JOIN messages al_m ON al_m.id = al_l.sibling_id
+                    CROSS JOIN folders al_f ON al_f.id = al_m.folder_id
+                         AND al_f.account_id = al_m.account_id AND al_f.mailbox_source_id = al_m.mailbox_source_id
+                    WHERE al_l.message_id = sm.id
+                      AND al_m.remote_state = 'present'
+                      AND al_f.selectable = 1 AND al_f.move_retention = 0
+                      AND al_f.role IN ('inbox', 'sent', 'drafts', 'trash', 'junk')
+                ))
+                AND (sm.received_at > m.received_at OR (sm.received_at = m.received_at AND sm.id > m.id))
+          )
+        ORDER BY m.received_at DESC, m.id DESC
+        LIMIT 50";
+    let mut conv_stmt = db
+        .prepare(&format!("EXPLAIN QUERY PLAN {conv_sql}"))
+        .unwrap();
+    let conv_plan: Vec<String> = conv_stmt
+        .query_map(params![f.archive_id, f.archive_id, f.archive_id], |row| {
+            row.get(3)
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        !conv_plan.iter().any(|line| eqp_line_scans_table(line, "m")
+            || eqp_line_scans_table(line, "sm")
+            || eqp_line_scans_table(line, "al_l")
+            || line.contains("TEMP B-TREE")),
+        "conversation-grouped server_archive must keep label_display_links & sibling lookups indexed: {conv_plan:?}"
+    );
+
+    // Also verify `migrate_local_archives` stays indexed without ANALYZE and uses no temp B-tree.
+    let inbox_id: String = db
+        .query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND role = 'inbox' LIMIT 1",
+            [&f.account_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let source_id: String = db
+        .query_row(
+            "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+            [&f.account_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let migrate_sql = "SELECT m.id, (SELECT archive_key FROM organization_keys WHERE message_id = m.id)
+        FROM messages m INDEXED BY messages_by_folder
+        WHERE m.folder_id = ?1
+          AND m.account_id = ?2
+          AND m.mailbox_source_id = ?3
+          AND m.remote_state = 'present'
+          AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
+          AND EXISTS (SELECT 1 FROM message_archives ma
+              WHERE ma.account_id = m.account_id AND ma.mailbox_source_id = m.mailbox_source_id
+                AND ma.archive_key = (SELECT archive_key FROM organization_keys WHERE message_id = m.id))
+        ORDER BY m.received_at DESC, m.id DESC
+        LIMIT 501";
+    let mut migrate_stmt = db
+        .prepare(&format!("EXPLAIN QUERY PLAN {migrate_sql}"))
+        .unwrap();
+    let migrate_plan: Vec<String> = migrate_stmt
+        .query_map(params![inbox_id, f.account_id, source_id], |row| row.get(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        migrate_plan
+            .iter()
+            .any(|line| line.contains("messages_by_folder")),
+        "migrate_local_archives must drive from messages_by_folder: {migrate_plan:?}"
+    );
+    assert!(
+        !migrate_plan
+            .iter()
+            .any(|line| eqp_line_scans_table(line, "m") || line.contains("TEMP B-TREE")),
+        "migrate_local_archives must not scan messages or use temp B-tree without ANALYZE: {migrate_plan:?}"
+    );
+}

@@ -87,7 +87,7 @@ import { useEmailPreviews } from './use-email-previews'
 import { loadMailTree } from './mail-tree'
 import { DeleteConversationDialog, type DeleteConversationChoice } from './delete-conversation-dialog'
 import { DeleteForGoodDialog } from './delete-for-good-dialog'
-import { canArchive, useArchiveEmail, useArchiveEmails, useArchiveInboxCategory } from './use-archive-email'
+import { canArchive, effectiveArchiveMode, isArchivedOrInArchiveFolder, isInboxEmail, useArchiveEmail, useArchiveEmails, useArchiveInboxCategory } from './use-archive-email'
 import { canSetAsideEmail, useSetAsideEmail } from './use-set-aside-email'
 import { canSnoozeEmail, useSnoozeEmail } from './use-snooze-email'
 import { canWatchReplyEmail, useWatchReplyEmail } from './use-watch-reply-email'
@@ -1004,26 +1004,75 @@ export function Workbench({ client }: { client: MailxClient }) {
     setCategoryView(null)
   }
   // Derive visibility, refresh targets and query scope from the same eligible folders.
+  const mailSettings = settingsQuery.data?.settings.mail
+  const archivedScopedAccounts = useMemo(() => {
+    if (!archivedView) return []
+    const remote = profileAccounts.filter((account) => account.authentication.kind !== 'local')
+    const allowed = new Set(narrowAccountIds(remote.map(({ id }) => id), selectedAccountId))
+    return remote.filter((account) => allowed.has(account.id))
+  }, [archivedView, profileAccounts, selectedAccountId])
   const serverFolders = useMemo(() => {
     if (!archivedView) return NO_FOLDERS
-    const remoteIds = profileAccounts.filter((account) => account.authentication.kind !== 'local').map(({ id }) => id)
-    const allowed = new Set(narrowAccountIds(remoteIds, selectedAccountId))
+    const allowed = new Set(archivedScopedAccounts.map(({ id }) => id))
     const eligible = profileFolders.filter((folder) => allowed.has(folder.accountId) && folder.origin === 'remote'
-      && folder.selectable && folder.role === 'archive')
+      && folder.selectable && (Boolean(folder.serverArchiveTarget) || folder.role === 'archive'))
     return eligible.length > 0 ? eligible : NO_FOLDERS
-  }, [archivedView, profileAccounts, profileFolders, selectedAccountId])
+  }, [archivedScopedAccounts, archivedView, profileFolders])
   const serverAccountIds = useMemo(
     () => (serverFolders.length === 0 ? NO_IDS : [...new Set(serverFolders.map((folder) => folder.accountId))].sort()),
     [serverFolders],
   )
-  const serverArchive = activeMailbox.kind === 'archived' && activeMailbox.source === 'server'
-  if (serverArchive && tree.isSuccess && serverFolders.length === 0) {
-    setMailbox({ kind: 'archived', accountId: activeMailbox.accountId })
+  const localArchivedTotal = useMemo(() => {
+    if (!archivedView) return 0
+    const allowed = new Set(archivedScopedAccounts.map(({ id }) => id))
+    return profileFolders
+      .filter((folder) => allowed.has(folder.accountId) && folder.origin === 'remote' && folder.selectable && folder.role === 'inbox')
+      .reduce((sum, folder) => sum + folder.archivedCount, 0)
+  }, [archivedScopedAccounts, archivedView, profileFolders])
+  const migratableLocalArchiveCount = useMemo(() => {
+    if (!archivedView) return 0
+    const serverTargetAccounts = new Set(serverAccountIds)
+    const eligibleIds = new Set(
+      archivedScopedAccounts
+        .filter((account) => serverTargetAccounts.has(account.id) && effectiveArchiveMode(mailSettings, account.id) === 'server')
+        .map(({ id }) => id),
+    )
+    if (eligibleIds.size === 0) return 0
+    return profileFolders
+      .filter((folder) => eligibleIds.has(folder.accountId) && folder.origin === 'remote' && folder.selectable && folder.role === 'inbox')
+      .reduce((sum, folder) => sum + folder.archivedCount, 0)
+  }, [archivedScopedAccounts, archivedView, mailSettings, profileFolders, serverAccountIds])
+  const anyScopedServerArchiveAccount = useMemo(
+    () => archivedScopedAccounts.some((account) => serverAccountIds.includes(account.id) && effectiveArchiveMode(mailSettings, account.id) === 'server'),
+    [archivedScopedAccounts, mailSettings, serverAccountIds],
+  )
+  const anyScopedLocalArchiveAccount = useMemo(
+    () => archivedScopedAccounts.some((account) => effectiveArchiveMode(mailSettings, account.id) === 'local' || !serverAccountIds.includes(account.id)),
+    [archivedScopedAccounts, mailSettings, serverAccountIds],
+  )
+  const serverArchive = activeMailbox.kind === 'archived'
+    && serverFolders.length > 0
+    && (activeMailbox.source === 'server' || (activeMailbox.source === undefined && anyScopedServerArchiveAccount))
+  if (activeMailbox.kind === 'archived' && activeMailbox.source === 'server' && tree.isSuccess && serverFolders.length === 0) {
+    setMailbox({ kind: 'archived', accountId: activeMailbox.accountId, source: 'local' })
     setOpened(null)
     setThreadSession(null)
     setRestoreScroll(0)
   }
-  const folderRole = activeMailbox.kind === 'unified' ? activeMailbox.role : serverArchive ? 'archive' : (archivedView || setAsideView) ? 'inbox' : null
+  if (activeMailbox.kind === 'archived' && activeMailbox.source === 'local' && tree.isSuccess && serverFolders.length > 0 && localArchivedTotal === 0 && !anyScopedLocalArchiveAccount) {
+    setMailbox({ kind: 'archived', accountId: activeMailbox.accountId, source: 'server' })
+    setOpened(null)
+    setThreadSession(null)
+    setRestoreScroll(0)
+  }
+  const serverArchiveUsesAllMail = serverArchive && serverFolders.some((folder) => Boolean(folder.allMail))
+  const folderRole = activeMailbox.kind === 'unified'
+    ? activeMailbox.role
+    : serverArchive
+      ? (serverArchiveUsesAllMail ? null : 'archive')
+      : (archivedView || setAsideView)
+        ? 'inbox'
+        : null
   const explicitLocalFolder = activeMailbox.kind === 'folder' && activeMailbox.folder.origin === 'local'
   const focusedRemoteFolderId = activeMailbox.kind === 'folder'
     && activeMailbox.folder.origin === 'remote'
@@ -1244,6 +1293,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     folderId,
     folderRole,
     accountIds: serverArchive ? serverAccountIds : narrowAccountIds(workspaceAccountIds, folderId ? null : selectedAccountId),
+    ...(serverArchiveUsesAllMail ? { serverArchive: true } : {}),
     // All Unread keeps the same folder and visibility rules even during search.
     ...(unreadView ? {
       excludeFolderRoles: [...UNCOUNTED_ROLES], archive: 'exclude', snooze: 'exclude', setAside: 'exclude', blocked: 'exclude',
@@ -1274,7 +1324,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       exactSubject: contactView.subject,
     } : {}),
     limit: PAGE_SIZE,
-  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, activeSearchTagIds, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, setAsideView, reminderFilter, unreadView, starredView, inboxView, groupSenders, autoGroupSenders, showingCategoryList, focusedInboxActive, splitInboxScopeActive, activeSplitCategoryTab, activeSearchCategory, resurfaceOverdueWatchInInbox, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, searchFieldParams, searchHasAttachment, searchUnread, searchStarred, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
+  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, activeSearchTagIds, folderId, folderRole, archivedView, serverArchive, serverArchiveUsesAllMail, serverAccountIds, snoozedView, setAsideView, reminderFilter, unreadView, starredView, inboxView, groupSenders, autoGroupSenders, showingCategoryList, focusedInboxActive, splitInboxScopeActive, activeSplitCategoryTab, activeSearchCategory, resurfaceOverdueWatchInInbox, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, searchFieldParams, searchHasAttachment, searchUnread, searchStarred, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
   const globalListQuery = useMemo(() => emailQuery({
     accountIds: profileAccountIds,
     archive: 'include',
@@ -1952,9 +2002,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     canExportLocal: moving.canExportLocal,
   }), [canMoveItems, canSaveToLocal, folders, moveAbilityOf, moveEmail, moving.canExportLocal, moving.onExportLocal, runConversationExitAction, saveLocal])
   const changeArchive = useArchiveEmail(client, letGo)
-  // A server archive thread can also contain Inbox messages. Keep local archive
-  // actions out of the entire reader, including shortcuts for the active card.
-  const archiveEmail = serverArchive && !contactView && !globalSearchActive ? undefined : changeArchive
+  const archiveEmail = changeArchive
+  const inServerArchiveView = serverArchive && !contactView && !globalSearchActive
+  const remoteArchiveFolderView = !contactView && !globalSearchActive
+    && activeMailbox.kind === 'folder' && activeMailbox.folder.origin === 'remote' && activeMailbox.folder.role === 'archive'
   const archiveInboxCategory = useArchiveInboxCategory(client)
   const setAsideAction = useSetAsideEmail(client)
   const snoozeAction = useSnoozeEmail(client)
@@ -2136,24 +2187,29 @@ export function Workbench({ client }: { client: MailxClient }) {
   const resolveConversationArchive = useCallback(<T extends Pick<EmailSummary, 'id' | 'accountId' | 'folderId' | 'localOnly' | 'archived'>>(
     messages: readonly T[],
   ): { targets: T[]; archiveWanted: boolean } | null => {
-    if (!archiveEmail) return null
-    const archivable = messages.filter((message) => !message.localOnly && canArchive(message, folders))
+    const archivable = messages.filter((message) => !message.localOnly && canArchive(message, folders, inServerArchiveView))
     if (archivable.length === 0) return null
-    if (archivedView && !serverArchive) {
-      const archivedMembers = archivable.filter((message) => message.archived)
+    if (inServerArchiveView) {
+      // Inside Server Archive view, never archive an Inbox sibling that appears in the thread;
+      // only allow unarchiving the server-archived member(s).
+      const archivedMembers = archivable.filter((message) => isArchivedOrInArchiveFolder(message, folders, true))
+      return archivedMembers.length > 0 ? { targets: archivedMembers, archiveWanted: false } : null
+    }
+    if (archivedView || remoteArchiveFolderView) {
+      const archivedMembers = archivable.filter((message) => isArchivedOrInArchiveFolder(message, folders, false))
       if (archivedMembers.length > 0) return { targets: archivedMembers, archiveWanted: false }
     }
-    const unarchivedMembers = archivable.filter((message) => !message.archived)
+    const unarchivedMembers = archivable.filter((message) => !isArchivedOrInArchiveFolder(message, folders, false))
     if (unarchivedMembers.length > 0) return { targets: unarchivedMembers, archiveWanted: true }
     return { targets: archivable, archiveWanted: false }
-  }, [archiveEmail, archivedView, folders, serverArchive])
+  }, [archivedView, folders, inServerArchiveView, remoteArchiveFolderView])
   const executeConversationArchive = useCallback((
     targets: readonly (EmailSummary | import('@/generated/accounts').SelectedEmail)[],
     archiveWanted: boolean,
     next: EmailSummary | null,
     singleSummary?: EmailSummary,
   ) => {
-    if (!archiveEmail || targets.length === 0) return
+    if (targets.length === 0) return
     if (targets.length === 1 && singleSummary) {
       runConversationExitAction([singleSummary], next, (settle) => {
         void archiveEmail(singleSummary, archiveWanted).then((ok) => {
@@ -2163,9 +2219,16 @@ export function Workbench({ client }: { client: MailxClient }) {
       return
     }
     runConversationExitAction(targets, next, (settle) => {
-      void archiveEmails([...targets], archiveWanted, (item) => canArchive(item, folders), settle)
+      void archiveEmails(
+        [...targets],
+        archiveWanted,
+        (item) => archiveWanted
+          ? (isInboxEmail(item, folders) && !item.archived)
+          : isArchivedOrInArchiveFolder(item, folders, inServerArchiveView),
+        settle,
+      )
     })
-  }, [archiveEmail, archiveEmails, folders, runConversationExitAction])
+  }, [archiveEmail, archiveEmails, folders, inServerArchiveView, runConversationExitAction])
   const dispatchSelectedDelete = useCallback((
     targets: readonly import('@/generated/accounts').SelectedEmail[],
     next: EmailSummary | null,
@@ -2592,8 +2655,37 @@ export function Workbench({ client }: { client: MailxClient }) {
     settle({ done, failed })
   }, [hideOpened, senderAddressOfSelected, senderRules])
 
+  const [migratingLocalArchives, setMigratingLocalArchives] = useState(false)
+  const handleMigrateLocalArchives = useCallback(async () => {
+    if (migratingLocalArchives) return
+    setMigratingLocalArchives(true)
+    try {
+      const result = await client.migrateLocalArchives(
+        selectedAccountId
+          ? { accountId: selectedAccountId }
+          : profileAccountIds !== null
+            ? { accountIds: profileAccountIds }
+            : null,
+      )
+      void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+      void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+      void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+      if (result.remainingCount > 0) {
+        toast.info(t('mail:legacyLocalArchivesMore', { moved: result.movedCount, remaining: result.remainingCount }))
+      } else if (result.movedCount > 0) {
+        toast.success(t('mail:legacyLocalArchivesDone', { count: result.movedCount }))
+      }
+    } catch (error) {
+      toast.error(t('mail:legacyLocalArchivesFailed'), { description: errorText(error) })
+    } finally {
+      setMigratingLocalArchives(false)
+    }
+  }, [client, migratingLocalArchives, profileAccountIds, queryClient, selectedAccountId])
+
   const selectionActions = useSelectionActions({
     client, selection, listQuery: selectQuery, folders, archivedView: archivedView && !serverArchive && !contactView && !globalSearchActive,
+    serverArchiveView: inServerArchiveView,
+    archiveFolderView: remoteArchiveFolderView,
     snoozedView: snoozedView && !contactView && !globalSearchActive,
     setAsideView: setAsideView && !contactView && !globalSearchActive,
     blockedView: pureBlockedView,
@@ -2761,7 +2853,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     subjectActionBusy.current = true
     try {
       const members = await subjectMembers(client, scope)
-      const items = members.filter((item) => action === 'read' ? !item.isRead : canArchive(item, folders))
+      const items = members.filter((item) => action === 'read' ? !item.isRead : (isInboxEmail(item, folders) && !item.archived))
       for (let start = 0; start < items.length; start += SELECTION_LIMIT) {
         const batch = items.slice(start, start + SELECTION_LIMIT)
         let failed = false
@@ -3497,7 +3589,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       advanceAfter.current = { id: summary.id, next: at >= 0 ? rows[at + 1] ?? rows[at - 1] ?? null : null }
     }
     switch (id) {
-      case 'archive':
+      case 'archive': {
         if (threadShortcutActive) {
           const source = rowMembers ?? resolveConversationTargets(threadPage!.messages, threadSession?.entryId).targets
           const plan = resolveConversationArchive(source)
@@ -3510,10 +3602,13 @@ export function Workbench({ client }: { client: MailxClient }) {
           executeConversationArchive(plan.targets, plan.archiveWanted, next, singleSummary)
           return true
         }
-        if (!archiveEmail || !canArchive(summary, folders)) return false
+        if (!canArchive(summary, folders, inServerArchiveView)) return false
+        const targetIsArchived = isArchivedOrInArchiveFolder(summary, folders, inServerArchiveView)
+        if (inServerArchiveView && !targetIsArchived) return false
         advance()
-        void archiveEmail(summary, !summary.archived)
+        void archiveEmail(summary, !targetIsArchived)
         return true
+      }
       case 'snooze':
         if (!canSnoozeEmail(summary, folders)) return false
         setSnoozeDialog({
@@ -3858,10 +3953,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (isReaderThreadView && threadPage) {
       return resolveConversationArchive(resolveConversationTargets(threadPage.messages, threadSession?.entryId).targets)
     }
-    return archiveEmail && canArchive(actionSummary, folders)
-      ? { targets: [actionSummary], archiveWanted: !actionSummary.archived }
+    return canArchive(actionSummary, folders, inServerArchiveView)
+      && (!inServerArchiveView || isArchivedOrInArchiveFolder(actionSummary, folders, true))
+      ? { targets: [actionSummary], archiveWanted: !isArchivedOrInArchiveFolder(actionSummary, folders, inServerArchiveView) }
       : null
-  }, [actionSummary, archiveEmail, folders, isReaderThreadView, resolveConversationArchive, resolveConversationTargets, shortcutRowMembers, threadPage, threadSession?.entryId])
+  }, [actionSummary, folders, inServerArchiveView, isReaderThreadView, resolveConversationArchive, resolveConversationTargets, shortcutRowMembers, threadPage, threadSession?.entryId])
   const menuDeleteState = useMemo(() => {
     if (!actionSummary) return { enabled: false, allLocalOnly: false, labelAsConversation: false }
     if (shortcutRowMembers) {
@@ -3919,7 +4015,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           ? (selectionActions.archiveMode === 'unarchive' ? 'mail:unarchive' : 'mail:archive')
           : (shortcutRowMembers || toolbarConversation?.labelAsConversation)
             ? (menuArchivePlan && !menuArchivePlan.archiveWanted ? 'mail:unarchiveConversation' : 'mail:archiveConversation')
-            : (actionSummary?.archived ? 'mail:unarchive' : 'mail:archive'),
+            : (actionSummary && isArchivedOrInArchiveFolder(actionSummary, folders, inServerArchiveView) ? 'mail:unarchive' : 'mail:archive'),
       ),
     },
     delete: {
@@ -4429,20 +4525,21 @@ export function Workbench({ client }: { client: MailxClient }) {
 
     // 5. Archived (local archive or server archive)
     if (activeMailbox.kind === 'archived') {
-      if (activeMailbox.source === 'server') {
+      if (serverArchive) {
         const entries = remoteProfileAccounts.flatMap((account) => {
-          const folder = profileFolders.find((item) => item.accountId === account.id && item.origin === 'remote' && item.selectable && item.role === 'archive')
+          const folder = profileFolders.find((item) => item.accountId === account.id && item.origin === 'remote' && item.selectable && (Boolean(item.serverArchiveTarget) || item.role === 'archive'))
           if (!folder) return []
           return [{
             account,
             folder,
-            badge: formatCount(folder.unreadCount, folder.countsKnown),
-            target: { kind: 'archived', accountId: account.id, source: 'server' } as Mailbox,
+            badge: folder.virtualSummary ? null : formatCount(folder.unreadCount, folder.countsKnown),
+            target: { kind: 'archived', accountId: account.id, source: activeMailbox.source } as Mailbox,
           }]
         })
-        const allKnown = entries.every((entry) => entry.folder.countsKnown)
-        const allUnread = entries.reduce((sum, entry) => sum + entry.folder.unreadCount, 0)
-        return buildSpec(entries, { kind: 'archived', accountId: null, source: 'server' }, formatCount(allUnread, allKnown))
+        const countable = entries.filter((entry) => !entry.folder.virtualSummary)
+        const allKnown = countable.length > 0 && countable.every((entry) => entry.folder.countsKnown)
+        const allUnread = countable.reduce((sum, entry) => sum + entry.folder.unreadCount, 0)
+        return buildSpec(entries, { kind: 'archived', accountId: null, source: activeMailbox.source }, countable.length > 0 ? formatCount(allUnread, allKnown) : null)
       }
       const entries = remoteProfileAccounts.flatMap((account) => {
         const folder = profileFolders.find((item) => item.accountId === account.id && item.origin === 'remote' && item.selectable && item.role === 'inbox')
@@ -4451,11 +4548,11 @@ export function Workbench({ client }: { client: MailxClient }) {
           account,
           unread: folder.archivedUnreadCount,
           badge: formatCount(folder.archivedUnreadCount, true),
-          target: { kind: 'archived', accountId: account.id } as Mailbox,
+          target: { kind: 'archived', accountId: account.id, source: activeMailbox.source } as Mailbox,
         }]
       })
       const allUnread = entries.reduce((sum, entry) => sum + entry.unread, 0)
-      return buildSpec(entries, { kind: 'archived', accountId: null }, formatCount(allUnread, true))
+      return buildSpec(entries, { kind: 'archived', accountId: null, source: activeMailbox.source }, formatCount(allUnread, true))
     }
 
     // 6. Snoozed / Reminders (only include accounts with active reminders or the currently selected account; inbox folder is optional for watchReply reminders)
@@ -5522,9 +5619,15 @@ export function Workbench({ client }: { client: MailxClient }) {
               sentView={sentView}
               unreadView={unreadView && !contactView && !globalSearchActive}
               archiveScope={archiveScope}
-              archiveSource={archivedView && !contactView && !globalSearchActive && serverFolders.length > 0 ? {
+              archiveSource={archivedView && !contactView && !globalSearchActive && serverFolders.length > 0 && (localArchivedTotal > 0 || anyScopedLocalArchiveAccount) ? {
                 value: serverArchive ? 'server' : 'local',
-                onChange: (value) => showMailbox({ kind: 'archived', accountId: selectedAccountId, source: value === 'server' ? 'server' : undefined }),
+                onChange: (value) => showMailbox({ kind: 'archived', accountId: selectedAccountId, source: value }),
+              } : undefined}
+              serverArchiveView={inServerArchiveView}
+              legacyArchiveMigration={archivedView && !contactView && !globalSearchActive && migratableLocalArchiveCount > 0 ? {
+                count: migratableLocalArchiveCount,
+                busy: migratingLocalArchives,
+                onMigrate: () => { void handleMigrateLocalArchives() },
               } : undefined}
               blockedView={blockedView && !contactView && !globalSearchActive}
               snoozedView={snoozedView && !contactView && !globalSearchActive}
@@ -5616,18 +5719,22 @@ export function Workbench({ client }: { client: MailxClient }) {
                   void setFlag(email, flag, wanted)
                 }
               }}
-              onArchive={archiveEmail ? (email, archive) => {
-                const serverMembers = email.threadGroup?.members.filter((member) => !member.localOnly)
-                if (serverMembers && serverMembers.length > 0) {
-                  if (serverMembers.length === 1 && serverMembers[0]!.id === email.id) {
+              onArchive={(email, archive) => {
+                if (email.threadGroup && email.threadGroup.members.length > 0) {
+                  const targets = email.threadGroup.members.filter((member) => !member.localOnly && (
+                    archive
+                      ? (isInboxEmail(member, folders) && !member.archived)
+                      : isArchivedOrInArchiveFolder(member, folders, inServerArchiveView)
+                  ))
+                  if (targets.length === 1 && targets[0]!.id === email.id) {
                     executeConversationArchive([email], archive, null, email)
-                  } else {
-                    executeConversationArchive(serverMembers, archive, null)
+                  } else if (targets.length > 0) {
+                    executeConversationArchive(targets, archive, null)
                   }
                 } else if (!email.localOnly) {
                   executeConversationArchive([email], archive, null, email)
                 }
-              } : undefined}
+              }}
               onSnooze={(email, until) => {
                 const serverMembers = email.threadGroup?.members.filter((member) => !member.localOnly)
                 if (serverMembers && serverMembers.length > 0) {
@@ -5727,9 +5834,16 @@ export function Workbench({ client }: { client: MailxClient }) {
                   executeConversationDelete([email], null)
                 }
               }}
-              canArchive={(email) => Boolean(archiveEmail && (email.threadGroup && email.threadGroup.members.length > 0
-                ? email.threadGroup.members.some((member) => !member.localOnly && canArchive(member, folders))
-                : canArchive(email, folders)))}
+              canArchive={(email) => (email.threadGroup && email.threadGroup.members.length > 0
+                ? resolveConversationArchive(email.threadGroup.members) !== null
+                : (canArchive(email, folders, inServerArchiveView) && (!inServerArchiveView || isArchivedOrInArchiveFolder(email, folders, true))))}
+              isArchived={(email) => {
+                if (email.threadGroup && email.threadGroup.members.length > 0) {
+                  const plan = resolveConversationArchive(email.threadGroup.members)
+                  return plan ? !plan.archiveWanted : false
+                }
+                return isArchivedOrInArchiveFolder(email, folders, inServerArchiveView)
+              }}
               moving={listRowMoving}
               onPrint={(email) => void printMessages([email])}
               onRespond={(email, kind, intent) => void compose.respond(email.id, kind, intent)}
@@ -5901,6 +6015,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onDelete={deleteEmail.request}
               onRemoveLocal={removeLocalCopy}
               onArchive={archiveEmail}
+              inServerArchiveView={inServerArchiveView}
               onSnooze={handleSnoozeOne}
               onUnsnooze={handleUnsnoozeOne}
               onSetAside={handleSetAsideOne}

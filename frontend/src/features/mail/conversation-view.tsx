@@ -89,7 +89,7 @@ import { SummaryCard } from './summary/summary-panel'
 import type { EmailSummaryState } from './summary/use-email-summary'
 import { TranslationBar } from './translation/translation-bar'
 import type { EmailTranslation } from './translation/use-email-translation'
-import { canArchive } from './use-archive-email'
+import { canArchive, isArchivedOrInArchiveFolder } from './use-archive-email'
 import { canSetAsideEmail } from './use-set-aside-email'
 import { canSnoozeEmail } from './use-snooze-email'
 import { canWatchReplyEmail } from './use-watch-reply-email'
@@ -169,6 +169,7 @@ export type ConversationViewProps = {
   onDelete?: (email: EmailSummary) => void
   onRemoveLocal?: (email: EmailSummary) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
+  inServerArchiveView?: boolean
   onSnooze?: (email: EmailSummary, until: Date) => void
   onUnsnooze?: (email: EmailSummary) => void
   onSetAside?: (email: EmailSummary) => void
@@ -243,6 +244,7 @@ export function ConversationView({
   onDelete,
   onRemoveLocal,
   onArchive,
+  inServerArchiveView = false,
   onSnooze,
   onUnsnooze,
   onSetAside,
@@ -647,8 +649,8 @@ export function ConversationView({
       ?? messages.find((m) => m.watchReplyUntil || m.snoozedUntil)
       ?? null
   const activeLocalOnly = activeSummary?.localOnly === true
-  const activeArchivable = Boolean(activeSummary && !activeLocalOnly && onArchive && canArchive(activeSummary, folders))
-  const activeSnoozable = Boolean(activeSummary && !activeLocalOnly && onSnooze && canArchive(activeSummary, folders))
+  const activeArchivable = Boolean(activeSummary && !activeLocalOnly && onArchive && canArchive(activeSummary, folders, inServerArchiveView))
+  const activeSnoozable = Boolean(activeSummary && !activeLocalOnly && onSnooze && canSnoozeEmail(activeSummary, folders))
   const activeSetAsideable = Boolean(activeSummary && !activeLocalOnly && onSetAside && canSetAsideEmail(activeSummary, folders))
   const latestSubjectMessage = [...messages].reverse().find((m) => threadSubject(m.subject) !== '')
   const entryMessage = messages.find((m) => m.id === entryId)
@@ -703,6 +705,7 @@ export function ConversationView({
           onDelete={onDelete}
           onRemoveLocal={activeSummary && onRemoveLocal ? () => setConfirmRemoveLocal(activeSummary) : undefined}
           onArchive={activeArchivable ? onArchive : undefined}
+          isArchived={activeSummary ? isArchivedOrInArchiveFolder(activeSummary, folders, inServerArchiveView) : false}
           onSnooze={activeSnoozable ? onSnooze : undefined}
           onUnsnooze={activeSummary?.snoozedUntil ? onUnsnooze : undefined}
           onSetAside={activeSetAsideable ? onSetAside : undefined}
@@ -904,6 +907,7 @@ export function ConversationView({
                     onDelete={onDelete}
                     onRequestRemoveLocal={onRemoveLocal ? () => setConfirmRemoveLocal(message) : undefined}
                     onArchive={onArchive}
+                    inServerArchiveView={inServerArchiveView}
                     onSnooze={onSnooze}
                     onUnsnooze={onUnsnooze}
                     onSetAside={onSetAside}
@@ -1097,6 +1101,7 @@ function ExpandedCard({
   onDelete,
   onRequestRemoveLocal,
   onArchive,
+  inServerArchiveView = false,
   onSnooze,
   onUnsnooze,
   onSetAside,
@@ -1159,6 +1164,7 @@ function ExpandedCard({
   onDelete?: (email: EmailSummary) => void
   onRequestRemoveLocal?: () => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
+  inServerArchiveView?: boolean
   onSnooze?: (email: EmailSummary, until: Date) => void
   onUnsnooze?: (email: EmailSummary) => void
   onSetAside?: (email: EmailSummary) => void
@@ -1246,7 +1252,8 @@ function ExpandedCard({
   const localOnly = summary.localOnly === true
   const canRefetch = !localOnly && (!accounts || canRefetchEmailBody(summary, accounts, folders))
   const senderBlocked = isSenderBlockedSafe(summary, addressActions)
-  const archivable = !localOnly && Boolean(onArchive) && canArchive(summary, folders)
+  const archivable = !localOnly && Boolean(onArchive) && canArchive(summary, folders, inServerArchiveView)
+  const archivedOrInArchive = isArchivedOrInArchiveFolder(summary, folders, inServerArchiveView)
   const snoozable = !localOnly && Boolean(onSnooze) && canSnoozeEmail(summary, folders)
   const setAsideable = !localOnly && Boolean(onSetAside) && canSetAsideEmail(summary, folders)
   const cardLightPreview = useMemo(() => (
@@ -1260,6 +1267,7 @@ function ExpandedCard({
     onFlag,
     onArchive,
     canArchive: archivable,
+    isArchived: archivedOrInArchive,
     onSnooze,
     onUnsnooze,
     onOpenCustomSnooze,
@@ -1289,6 +1297,7 @@ function ExpandedCard({
     onFlag,
     onArchive,
     archivable,
+    archivedOrInArchive,
     onSnooze,
     onUnsnooze,
     onOpenCustomSnooze,
@@ -1486,9 +1495,9 @@ function ExpandedCard({
                       {summary.isStarred ? t('mail:unstar') : t('mail:star')}
                     </DropdownMenuItem>
                     {archivable && (
-                      <DropdownMenuItem onClick={() => onArchive?.(summary, !summary.archived)}>
-                        <HugeiconsIcon icon={summary.archived ? Unarchive03Icon : Archive03Icon} />
-                        {summary.archived ? t('mail:unarchive') : t('mail:archive')}
+                      <DropdownMenuItem onClick={() => onArchive?.(summary, !archivedOrInArchive)}>
+                        <HugeiconsIcon icon={archivedOrInArchive ? Unarchive03Icon : Archive03Icon} />
+                        {archivedOrInArchive ? t('mail:unarchive') : t('mail:archive')}
                       </DropdownMenuItem>
                     )}
                     {canRefetch && (

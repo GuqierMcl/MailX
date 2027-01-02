@@ -154,7 +154,7 @@ pub struct ToolRuleActionsInput {
     pub tags: Option<Vec<String>>,
     /// Create missing tags named in `tags` (default false).
     pub create_missing_tags: Option<bool>,
-    /// Archive locally (hide from Inbox without modifying the server).
+    /// Archive matched messages using each account's effective archive mode (local or server Archive folder).
     pub skip_inbox: Option<bool>,
     /// Target filing folder ID from `mail_folders` (single-account rules only; mutually exclusive with `moveToTrash`).
     pub move_to_folder_id: Option<String>,
@@ -662,6 +662,10 @@ pub(crate) fn prepare_rule_upsert(
     let move_to_trash = input.actions.move_to_trash.unwrap_or(false);
 
     if !is_preview {
+        let touches_archive = skip_inbox || existing.as_ref().is_some_and(|r| r.actions.skip_inbox);
+        if touches_archive && !grant.allows(Action::MailArchive) {
+            return Err(ToolError::new(ToolErrorCode::NotPermitted));
+        }
         let touches_move = move_to_folder_id.is_some()
             || existing
                 .as_ref()
@@ -993,6 +997,9 @@ fn rules_delete(call: &ToolCall<'_>, input: RuleIdInput) -> Result<DeleteRuleOut
     {
         return Err(ToolError::new(ToolErrorCode::NotPermitted));
     }
+    if found.actions.skip_inbox && !call.ctx.grant.allows(Action::MailArchive) {
+        return Err(ToolError::new(ToolErrorCode::NotPermitted));
+    }
     if found.actions.move_to_folder_id.is_some() && !call.ctx.grant.allows(Action::MailMove) {
         return Err(ToolError::new(ToolErrorCode::NotPermitted));
     }
@@ -1020,6 +1027,9 @@ fn rules_run(call: &ToolCall<'_>, input: RunRuleInput) -> Result<RunRuleOutput, 
     };
     call.note_resource(&id);
     let found = find_visible_rule(call.core, &call.ctx.grant.accounts, &id)?;
+    if found.actions.skip_inbox && !call.ctx.grant.allows(Action::MailArchive) {
+        return Err(ToolError::new(ToolErrorCode::NotPermitted));
+    }
     if found.actions.move_to_folder_id.is_some() && !call.ctx.grant.allows(Action::MailMove) {
         return Err(ToolError::new(ToolErrorCode::NotPermitted));
     }

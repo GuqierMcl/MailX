@@ -1623,19 +1623,60 @@ impl Storage {
             .query_row([], |row| row.get(0))?)
     }
 
-    /// Accounts in `scoped_folders` that span at least two folders and connect
-    /// to an overlapping-label IMAP server.
+    /// Resolves server-archive target folder ids onto a cloned query when
+    /// `query.server_archive == Some(true)`.
+    fn bind_server_archive_query(
+        &self,
+        query: &EmailListQuery,
+    ) -> Result<EmailListQuery, AppError> {
+        let mut bound = query.clone();
+        if bound.server_archive != Some(true) {
+            bound.resolved_server_archive_folder_ids = None;
+            bound.resolved_all_mail_archive_folder_ids.clear();
+            return Ok(bound);
+        }
+        let account_ids: Vec<String> = match &bound.account_ids {
+            Some(ids) => ids.clone(),
+            None => self
+                .db
+                .prepare_cached("SELECT id FROM accounts ORDER BY id")?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+        };
+        let mut target_ids = Vec::new();
+        let mut all_mail_ids = Vec::new();
+        for account_id in account_ids {
+            if let Some((folder_id, is_all_mail)) =
+                Storage::resolve_server_archive_folder_in(&self.db, &account_id)?
+            {
+                if is_all_mail {
+                    all_mail_ids.push(folder_id.clone());
+                }
+                target_ids.push(folder_id);
+            }
+        }
+        bound.resolved_server_archive_folder_ids = Some(target_ids);
+        bound.resolved_all_mail_archive_folder_ids = all_mail_ids;
+        Ok(bound)
+    }
+
+    /// Accounts in `scoped_folders` that span at least two folders (or at least
+    /// one folder when listing `server_archive` so pending moves into `\All`
+    /// deduplicate against existing `\All` siblings) and connect to an
+    /// overlapping-label IMAP server.
     fn overlapping_label_accounts_in_scope(
         &self,
         scoped_folders: &[ScopedFolder],
+        server_archive: bool,
     ) -> Result<Vec<String>, AppError> {
         let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
         for folder in scoped_folders {
             *counts.entry(folder.account_id.as_str()).or_insert(0) += 1;
         }
+        let min_folders = if server_archive { 1 } else { 2 };
         let mut result = Vec::new();
         for (account_id, count) in counts {
-            if count >= 2
+            if count >= min_folders
                 && super::folders::account_uses_overlapping_label_folders(&self.db, account_id)?
             {
                 result.push(account_id.to_owned());
@@ -1653,11 +1694,20 @@ impl Storage {
             .is_autocommit()
             .then(|| self.db.unchecked_transaction())
             .transpose()?;
-        let query = &validated.query;
+        let bound_query = self.bind_server_archive_query(&validated.query)?;
+        let bound_validated = ValidatedEmailQuery {
+            query: bound_query,
+            cursor: validated.cursor.clone(),
+            limit: validated.limit,
+        };
+        let query = &bound_validated.query;
         let scoped_folders = self.scoped_folders(query)?;
         let presence = QueryTablePresence::load(&self.db)?;
         let overlapping_accounts = if query.folder_id.is_none() && query.folder_role.is_none() {
-            self.overlapping_label_accounts_in_scope(&scoped_folders)?
+            self.overlapping_label_accounts_in_scope(
+                &scoped_folders,
+                query.server_archive == Some(true),
+            )?
         } else {
             Vec::new()
         };
@@ -1692,7 +1742,7 @@ impl Storage {
         )?;
         let searches_body = plan.as_ref().is_some_and(|p| p.searches_body());
         if let Some(reminder_filter) = query.reminder_filter {
-            return self.list_reminder_emails(validated, reminder_filter, plan);
+            return self.list_reminder_emails(&bound_validated, reminder_filter, plan);
         }
         if scoped_folders.is_empty() {
             return Ok(EmailPage {
@@ -1702,7 +1752,7 @@ impl Storage {
             });
         }
         if snooze_scope == SnoozeScope::Only {
-            return self.list_snoozed_emails(validated, base_content, plan, &presence);
+            return self.list_snoozed_emails(&bound_validated, base_content, plan, &presence);
         }
         let focused_main = is_focused_main(query, &scoped_folders, snooze_scope, blocked_scope);
         let in_main_sql = presence.cat.in_main_list_sql("m", "f");
@@ -3475,10 +3525,15 @@ impl Storage {
             .is_autocommit()
             .then(|| self.db.unchecked_transaction())
             .transpose()?;
+        let bound_query = self.bind_server_archive_query(query)?;
+        let query = &bound_query;
         let scoped_folders = self.scoped_folders(query)?;
         let presence = QueryTablePresence::load(&self.db)?;
         let overlapping_accounts = if query.folder_id.is_none() && query.folder_role.is_none() {
-            self.overlapping_label_accounts_in_scope(&scoped_folders)?
+            self.overlapping_label_accounts_in_scope(
+                &scoped_folders,
+                query.server_archive == Some(true),
+            )?
         } else {
             Vec::new()
         };
@@ -6150,6 +6205,42 @@ fn content_filters_aliased_with_skips(
         filter.add(&format!("{m}.received_at < ?"), before.clone());
         local.add(&format!("{o}.accepted_at < ?"), before.clone());
     }
+    if query.server_archive == Some(true) {
+        local.clauses.push("0 = 1".into());
+        if !query.resolved_all_mail_archive_folder_ids.is_empty() {
+            let marks = vec!["?"; query.resolved_all_mail_archive_folder_ids.len()].join(",");
+            let del_guard = if presence.has_deletions {
+                " AND NOT EXISTS (SELECT 1 FROM message_deletions al_d WHERE al_d.message_id = al_m.id)"
+            } else {
+                ""
+            };
+            let target_expr = if presence.has_moves {
+                "COALESCE((SELECT al_v.target_folder_id FROM message_moves al_v WHERE al_v.message_id = al_m.id), al_m.folder_id)"
+            } else {
+                "al_m.folder_id"
+            };
+            filter.clauses.push(format!(
+                "({f}.id NOT IN ({marks}) OR NOT EXISTS (
+                     SELECT 1 FROM label_display_links al_l
+                     CROSS JOIN messages al_m ON al_m.id = al_l.sibling_id
+                     CROSS JOIN folders al_f ON al_f.id = {target_expr}
+                          AND al_f.account_id = al_m.account_id AND al_f.mailbox_source_id = al_m.mailbox_source_id
+                     WHERE al_l.message_id = {m}.id
+                       AND al_m.remote_state = 'present'
+                       AND al_m.id NOT IN (SELECT message_id FROM message_move_resolutions){del_guard}
+                       AND al_f.selectable = 1 AND al_f.move_retention = 0
+                       AND al_f.role IN ('inbox', 'sent', 'drafts', 'trash', 'junk')
+                 ))"
+            ));
+            filter.values.extend(
+                query
+                    .resolved_all_mail_archive_folder_ids
+                    .iter()
+                    .cloned()
+                    .map(Value::from),
+            );
+        }
+    }
     if query.folder_id.is_none()
         && query.folder_role.is_none()
         && !overlapping_accounts.is_empty()
@@ -6199,6 +6290,11 @@ fn collapse_overlapping_label_copies(
     } else {
         format!(" AND {}", matching.sql())
     };
+    let move_tiebreak = if query.server_archive == Some(true) {
+        "CASE WHEN EXISTS(SELECT 1 FROM message_moves v WHERE v.message_id=cm.id) THEN 0 ELSE 1 END,"
+    } else {
+        ""
+    };
     filter.clauses.push(format!(
         "({m}.account_id NOT IN ({marks}) OR {m}.id = (
              SELECT cm.id FROM (
@@ -6213,7 +6309,7 @@ fn collapse_overlapping_label_copies(
                AND NOT EXISTS(SELECT 1 FROM message_deletions d WHERE d.message_id=cm.id)
                AND {scope_sql}{matched}
              ORDER BY CASE WHEN cf.role='inbox' THEN 0 WHEN cf.role='sent' THEN 3
-                       WHEN {all_mail} THEN 2 ELSE 1 END,cf.id,cm.id LIMIT 1
+                       WHEN {all_mail} THEN 2 ELSE 1 END,cf.id,{move_tiebreak}cm.id LIMIT 1
         ))",scope_sql=scope.sql()));
     filter
         .values
@@ -6308,6 +6404,19 @@ impl ScopeFilter {
             result.clauses.push(format!(
                 "NOT EXISTS (SELECT 1 FROM json_each({alias}.attributes) WHERE lower(value) IN ('\\flagged', '\\starred', '\\important'))"
             ));
+        }
+        if let Some(folder_ids) = &query.resolved_server_archive_folder_ids {
+            if folder_ids.is_empty() {
+                result.clauses.push("0 = 1".into());
+            } else {
+                result.clauses.push(format!(
+                    "{alias}.id IN ({})",
+                    vec!["?"; folder_ids.len()].join(",")
+                ));
+                result
+                    .values
+                    .extend(folder_ids.iter().cloned().map(Value::from));
+            }
         }
         if let Some(role) = query.folder_role {
             let role = encode(&role)?;

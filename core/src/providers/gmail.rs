@@ -65,6 +65,10 @@ impl ProviderCompatibility for GmailCompatibility {
     fn uses_overlapping_label_folders(&self) -> bool {
         true
     }
+
+    fn uses_all_mail_for_archive(&self) -> bool {
+        true
+    }
 }
 
 /// Validates and normalizes a Google Cloud OAuth 2.0 Client ID.

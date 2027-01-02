@@ -1106,3 +1106,455 @@ async fn profile_bulk_actions_preserve_mail_in_other_accounts() {
     assert!(!archived(&f, 0));
     assert!(!message_is_read(&f.db, &other.message_id));
 }
+
+#[tokio::test]
+async fn server_archive_mode_moves_unarchives_undoes_and_migrates_legacy_local_archives() {
+    let f = fixture();
+    let account_id = f.core.get_email(&f.ids[0]).unwrap().summary.account_id;
+    let other = f
+        .core
+        .accounts()
+        .unwrap()
+        .body_fixture_seed(&[42])
+        .unwrap()
+        .remove(0);
+    // Primary account has a remote Archive folder; second account has NO Archive folder.
+    insert_folder(
+        &f.db,
+        "f-archive",
+        None,
+        "Archive",
+        "Archive",
+        "archive",
+        true,
+        0,
+    );
+    let folders = f
+        .core
+        .accounts()
+        .unwrap()
+        .storage()
+        .mail_folders_with_options(&account_id, false)
+        .unwrap();
+    let archive_folder = folders
+        .iter()
+        .find(|folder| folder.id == "f-archive")
+        .unwrap();
+    assert!(archive_folder.server_archive_target);
+    assert!(!archive_folder.all_mail);
+
+    // Enable global Server archive mode.
+    f.core.set_archive_policy(
+        crate::ArchiveMode::Server,
+        std::collections::BTreeMap::new(),
+    );
+
+    // Mixed batch: primary account (has Archive folder -> server move) + second account (no Archive -> local fallback).
+    let outcome = f
+        .core
+        .change_email_archive(
+            &[f.ids[0].clone(), other.message_id.clone()],
+            true,
+            MailChangeSource::User,
+        )
+        .unwrap();
+    assert_eq!(outcome.processed_count, 2);
+    assert_eq!(outcome.changed_count, 2);
+    let token = outcome.undo_token.expect("unified undo token");
+
+    // Primary message is queued in `message_moves` targeting `f-archive` (not local `message_archives`).
+    let queued_target: Option<String> =
+        f.db.query_row(
+            "SELECT target_folder_id FROM message_moves WHERE message_id = ?1",
+            [&f.ids[0]],
+            |r| r.get(0),
+        )
+        .ok();
+    assert_eq!(queued_target.as_deref(), Some("f-archive"));
+    assert!(!archived(&f, 0));
+
+    // Second account fell back to local archive because it has no server Archive folder.
+    let second_local_archived: bool = f
+        .core
+        .get_email(&other.message_id)
+        .unwrap()
+        .summary
+        .archived;
+    assert!(second_local_archived);
+
+    // `server_archive: Some(true)` lists the message optimistically moving into `f-archive`.
+    let server_page = f
+        .core
+        .list_emails(&crate::EmailListQuery {
+            account_ids: Some(vec![account_id.clone()]),
+            server_archive: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(server_page.items.len(), 1);
+    assert_eq!(server_page.items[0].id, f.ids[0]);
+
+    // Unified undo cancels the server move AND restores the local fallback in one call.
+    f.core.undo_archive(&token).unwrap();
+    let queued_after_undo: i64 =
+        f.db.query_row(
+            "SELECT COUNT(*) FROM message_moves WHERE message_id = ?1",
+            [&f.ids[0]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(queued_after_undo, 0);
+    assert!(
+        !f.core
+            .get_email(&other.message_id)
+            .unwrap()
+            .summary
+            .archived
+    );
+
+    // Unarchiving a message already sitting in `f-archive` queues a server move back to INBOX.
+    insert_message_in_folder(&f.db, "m-in-archive", "f-archive", 501, true);
+    let inbox_id: String =
+        f.db.query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND role = 'inbox'",
+            [&account_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let unarchive = f
+        .core
+        .change_email_archive(&["m-in-archive".into()], false, MailChangeSource::User)
+        .unwrap();
+    assert_eq!(unarchive.changed_count, 1);
+    let return_target: String =
+        f.db.query_row(
+            "SELECT target_folder_id FROM message_moves WHERE message_id = 'm-in-archive'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(return_target, inbox_id);
+    f.core.undo_archive(&unarchive.undo_token.unwrap()).unwrap();
+
+    // Legacy local archive migration: create local archive under Local mode, switch to Server, then migrate.
+    f.core
+        .set_archive_policy(crate::ArchiveMode::Local, std::collections::BTreeMap::new());
+    f.core.mail_archive(&[f.ids[1].clone()]).unwrap();
+    assert!(archived(&f, 1));
+    f.core.set_archive_policy(
+        crate::ArchiveMode::Server,
+        std::collections::BTreeMap::new(),
+    );
+    let migrated = f.core.migrate_local_archives(Some(&account_id)).unwrap();
+    assert_eq!(migrated.moved_count, 1);
+    assert_eq!(migrated.remaining_count, 0);
+    assert!(!archived(&f, 1));
+    let migrated_target: String =
+        f.db.query_row(
+            "SELECT target_folder_id FROM message_moves WHERE message_id = ?1",
+            [&f.ids[1]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(migrated_target, "f-archive");
+
+    // Regression (R-H2): cancelling a migrated move restores the local archive state losslessly
+    // because `message_archives` stays intact until confirmed landing.
+    let batch_id: String =
+        f.db.query_row(
+            "SELECT batch_id FROM message_moves WHERE message_id = ?1",
+            [&f.ids[1]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    f.core.undo_move(&batch_id).unwrap();
+    assert!(
+        archived(&f, 1),
+        "cancelling/returning a migrated move must preserve local archive state"
+    );
+
+    // Regression (UI-H5): scoped migration (`account_ids`) must NOT migrate accounts outside the active profile.
+    f.core
+        .set_archive_policy(crate::ArchiveMode::Local, std::collections::BTreeMap::new());
+    f.core
+        .mail_archive(std::slice::from_ref(&other.message_id))
+        .unwrap();
+    // Give second account its own Archive folder too.
+    let other_source: String =
+        f.db.query_row(
+            "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+            [&other.account_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    f.db.execute(
+        "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, name, role, selectable, attributes, unread_count, total_count, synced_at)
+         VALUES ('f-archive-other', ?1, ?2, 'Archive', 'Archive', 'archive', 1, '[]', 0, 0, '2026-01-01T00:00:00Z')",
+        rusqlite::params![other.account_id, other_source],
+    )
+    .unwrap();
+    f.core.set_archive_policy(
+        crate::ArchiveMode::Server,
+        std::collections::BTreeMap::new(),
+    );
+    let scoped = f
+        .core
+        .migrate_local_archives_for_accounts(Some(std::slice::from_ref(&account_id)))
+        .unwrap();
+    assert_eq!(scoped.moved_count, 1);
+    let other_moved: i64 =
+        f.db.query_row(
+            "SELECT COUNT(*) FROM message_moves WHERE message_id = ?1",
+            [&other.message_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        other_moved, 0,
+        "scoped migration must not touch accounts outside the profile"
+    );
+
+    // Regression (R-H1): atomic rollback on `restore_archive_with_moves` — if restoring local entries
+    // conflicts, queued server moves in the same receipt MUST NOT be cancelled.
+    let second_inbox_msg = f.ids[2].clone();
+    f.core.set_archive_policy(
+        crate::ArchiveMode::Server,
+        std::collections::BTreeMap::from([(other.account_id.clone(), crate::ArchiveMode::Local)]),
+    );
+    // Unarchive other first so the mixed batch actually changes it locally.
+    f.core
+        .change_email_archive(
+            std::slice::from_ref(&other.message_id),
+            false,
+            MailChangeSource::User,
+        )
+        .unwrap();
+    let mixed = f
+        .core
+        .change_email_archive(
+            &[second_inbox_msg.clone(), other.message_id.clone()],
+            true,
+            MailChangeSource::User,
+        )
+        .unwrap();
+    let mixed_token = mixed.undo_token.expect("mixed undo token");
+    // Corrupt local archive timestamp in SQLite to trigger Conflict inside restore_archive_in_tx.
+    f.db.execute(
+        "UPDATE message_archives SET archived_at = 'tampered' WHERE account_id = ?1",
+        [&other.account_id],
+    )
+    .unwrap();
+    assert_eq!(
+        f.core.undo_archive(&mixed_token).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    let still_queued: i64 =
+        f.db.query_row(
+            "SELECT COUNT(*) FROM message_moves WHERE message_id = ?1",
+            [&second_inbox_msg],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        still_queued, 1,
+        "failed mixed undo must roll back move cancellation atomically"
+    );
+}
+
+#[tokio::test]
+async fn gmail_server_archive_conversation_grouping_preserves_archived_message_with_active_inbox_sibling()
+ {
+    let f = fixture();
+    let account_id = f.core.get_email(&f.ids[0]).unwrap().summary.account_id;
+    f.db.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    f.db.execute(
+        "INSERT OR REPLACE INTO mail_connections (account_id, protocol, host, port, tls, username, auth_profile_id)
+         VALUES (?1, 'imap', 'imap.gmail.com', 993, 'implicit', 'alice@gmail.com', 'auth-gmail')",
+        [&account_id],
+    )
+    .unwrap();
+    f.db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    // Seed a Gmail `[Gmail]/All Mail` folder (`role = 'other'`, `\All` attribute).
+    insert_folder(
+        &f.db,
+        "f-all-mail",
+        None,
+        "[Gmail]/All Mail",
+        "All Mail",
+        "other",
+        true,
+        0,
+    );
+    f.db.execute(
+        "UPDATE folders SET attributes = '[\"\\\\All\"]' WHERE id = 'f-all-mail'",
+        [],
+    )
+    .unwrap();
+
+    // Reuse the 3 seeded messages in one conversation:
+    // - `active_inbox` (`f.ids[0]`): stays in INBOX (newer)
+    // - `archived_all` (`f.ids[1]`): ONLY in `[Gmail]/All Mail` (older, truly archived)
+    // - `active_all` (`f.ids[2]`): in `[Gmail]/All Mail` AND linked via `label_display_links` to `active_inbox` (newer)
+    let active_inbox = f.ids[0].clone();
+    let archived_all = f.ids[1].clone();
+    let active_all = f.ids[2].clone();
+    let conversation_id = "conv-gmail-mixed";
+    f.db.execute(
+        "UPDATE messages SET conversation_id = ?1, received_at = '2026-10-18T12:00:00Z', message_id_header = '<active@gmail.test>', sync_link_state = 'linked' WHERE id = ?2",
+        rusqlite::params![conversation_id, active_inbox],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET folder_id = 'f-all-mail', conversation_id = ?1, received_at = '2026-10-18T10:00:00Z', message_id_header = '<archived@gmail.test>' WHERE id = ?2",
+        rusqlite::params![conversation_id, archived_all],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET folder_id = 'f-all-mail', conversation_id = ?1, received_at = '2026-10-18T12:00:00Z', message_id_header = '<active@gmail.test>', sync_link_state = 'linked' WHERE id = ?2",
+        rusqlite::params![conversation_id, active_all],
+    )
+    .unwrap();
+
+    let page = f
+        .core
+        .list_emails(&crate::EmailListQuery {
+            account_ids: Some(vec![account_id]),
+            server_archive: Some(true),
+            group_conversations: true,
+            limit: Some(50),
+            ..Default::default()
+        })
+        .unwrap();
+    let ids: Vec<&str> = page.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![archived_all.as_str()],
+        "conversation-grouped server_archive must keep archived Gmail message and exclude active Inbox sibling"
+    );
+    let group = page.items[0]
+        .thread_group
+        .as_ref()
+        .expect("mixed thread retains thread group metadata for the 2-message conversation");
+    let member_ids: Vec<&str> = group.members.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        member_ids,
+        vec![archived_all.as_str()],
+        "active Inbox sibling must not be included as a server-archive thread member"
+    );
+}
+
+#[tokio::test]
+async fn read_only_account_remote_archive_unarchive_is_rejected_and_skipped_in_partial_mode() {
+    let f = fixture();
+    let account_id = f.core.get_email(&f.ids[0]).unwrap().summary.account_id;
+    let writable_other = f
+        .core
+        .accounts()
+        .unwrap()
+        .body_fixture_seed(&[55])
+        .unwrap()
+        .remove(0);
+
+    // Mark the primary account as a read-only OAuth2 account (`can_write = false`),
+    // so `supports_server_move` is false.
+    let provider_id = "microsoft-personal";
+    let reg = crate::providers::microsoft::token_import::custom_token_registration(
+        provider_id,
+        crate::providers::microsoft::token_import::MicrosoftTokenScopeProfile::GraphReadOnly,
+        false,
+        "consumers",
+        "11111111-1111-1111-1111-111111111111",
+    )
+    .unwrap();
+    let binding = crate::auth::GrantBinding {
+        provider_id: provider_id.into(),
+        issuer: "https://login.microsoftonline.com/consumers/v2.0".into(),
+        client_registration_id: reg.registration_id,
+        client_id: "11111111-1111-1111-1111-111111111111".into(),
+        subject: "sub-ro".into(),
+        mailbox: "ro@example.com".into(),
+        grant_id: "grant-ro".into(),
+        generation: 1,
+        resource: None,
+        scopes: Vec::new(),
+    };
+    let oauth_json = serde_json::to_string(&binding).unwrap();
+    f.db.execute(
+        "INSERT OR REPLACE INTO auth_profiles (
+            id, account_id, kind, config_version, generation, secret_ref, trusted_endpoints_json, oauth_binding_json
+         ) VALUES ('auth-ro', ?1, 'oauth2', 1, 1, 'sec-ro', '[]', ?2)",
+        rusqlite::params![account_id, oauth_json],
+    )
+    .unwrap();
+    assert!(
+        !f.core
+            .accounts()
+            .unwrap()
+            .storage()
+            .account_backend(&account_id)
+            .unwrap()
+            .capabilities
+            .supports_server_move,
+        "read-only OAuth2 GraphReadOnly grant must disable supports_server_move"
+    );
+
+    // Place primary account message `f.ids[0]` in a remote `role = 'archive'` folder.
+    insert_folder(
+        &f.db,
+        "f-ro-archive",
+        None,
+        "Archive",
+        "Archive",
+        "archive",
+        true,
+        0,
+    );
+    f.db.execute(
+        "UPDATE messages SET folder_id = 'f-ro-archive' WHERE id = ?1",
+        [&f.ids[0]],
+    )
+    .unwrap();
+
+    // Locally archive `writable_other` so it is a valid unarchive target.
+    f.core
+        .mail_archive(std::slice::from_ref(&writable_other.message_id))
+        .unwrap();
+    assert!(
+        f.core
+            .get_email(&writable_other.message_id)
+            .unwrap()
+            .summary
+            .archived
+    );
+
+    // Strict (`partial: false`): read-only remote Archive message returns NotFound (not Unsupported).
+    let err = f
+        .core
+        .change_email_archive(
+            std::slice::from_ref(&f.ids[0]),
+            false,
+            MailChangeSource::User,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+
+    // Mixed batch (`partial: true`): skips read-only remote Archive message and unarchives `writable_other`.
+    let partial = f
+        .core
+        .change_email_archive_partial(
+            &[f.ids[0].clone(), writable_other.message_id.clone()],
+            false,
+            true,
+            MailChangeSource::User,
+        )
+        .unwrap();
+    assert_eq!(partial.skipped_ids, vec![f.ids[0].clone()]);
+    assert_eq!(partial.changed_count, 1);
+    assert!(
+        !f.core
+            .get_email(&writable_other.message_id)
+            .unwrap()
+            .summary
+            .archived
+    );
+}

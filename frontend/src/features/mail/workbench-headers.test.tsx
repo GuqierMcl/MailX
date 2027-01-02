@@ -164,7 +164,7 @@ describe('synced inbox headers', () => {
     await userEvent.click(screen.getByRole('button', { name: '选择' }))
     await userEvent.click(rows()[0])
     const toolbar = within(screen.getByRole('toolbar', { name: '所选邮件的操作' }))
-    expect(toolbar.getByRole('button', { name: '归档' })).toBeDisabled()
+    expect(toolbar.getByRole('button', { name: '移回收件箱' })).toBeEnabled()
     await userEvent.click(toolbar.getByRole('button', { name: '全选' }))
     expect(client.selectEmails).toHaveBeenCalledWith(expect.objectContaining({ accountIds: [account.id], folderRole: 'archive', archive: null }))
     client.listFolders.mockResolvedValue([inbox, { ...archive, role: 'other' }])
@@ -178,6 +178,41 @@ describe('synced inbox headers', () => {
     expect(client.archiveEmails).not.toHaveBeenCalled()
     expect(client.unarchiveEmails).not.toHaveBeenCalled()
     expect(client.moveEmails).not.toHaveBeenCalled()
+  })
+
+  it('allows single-message unarchive in Server Archive view and enables Unarchive selection in a directly opened remote Archive folder', async () => {
+    const archive = { ...inbox, id: 'server', role: 'archive' as const, name: 'Stored', serverArchiveTarget: true }
+    const remote = email('remote', { folderId: archive.id })
+    const local = email('local', { archived: true })
+    const { client } = setup([remote, local])
+    client.listAccounts.mockResolvedValue([exampleEwsAccount(account)])
+    client.listFolders.mockResolvedValue([inbox, archive])
+    client.listEmails.mockImplementation(async (query) => {
+      if (query.serverArchive || query.folderRole === 'archive' || query.folderId === archive.id) {
+        return page([remote])
+      }
+      return query.archive === 'only' ? page([local]) : page()
+    })
+    const cache = createQueryClient()
+    render(<QueryClientProvider client={cache}>{withTitleBar(<Workbench client={client} />)}</QueryClientProvider>)
+    await userEvent.click(await screen.findByRole('button', { name: '更多' }))
+    await userEvent.click(screen.getByRole('button', { name: '归档' }))
+    await userEvent.click(await screen.findByRole('tab', { name: '服务器' }))
+    await screen.findByText(remote.subject)
+    await userEvent.click(rows()[0])
+    await userEvent.keyboard('e')
+    await waitFor(() => expect(client.unarchiveEmails).toHaveBeenCalledWith([remote.id]))
+    expect(client.archiveEmails).not.toHaveBeenCalled()
+
+    // Open the remote Archive folder directly and verify multi-select toolbar enables Unarchive.
+    await expandAccount(account.displayName)
+    const tree = within(screen.getByRole('button', { name: account.displayName }).closest('li')!)
+    await userEvent.click(tree.getByRole('button', { name: '归档' }))
+    await screen.findByText(remote.subject)
+    await userEvent.click(screen.getByRole('button', { name: '选择' }))
+    await userEvent.click(rows()[0])
+    const toolbar = within(screen.getByRole('toolbar', { name: '所选邮件的操作' }))
+    expect(toolbar.getByRole('button', { name: '移回收件箱' })).toBeEnabled()
   })
 
   it('invalidates cached identity suggestions after Sent data and role changes with settings closed', async () => {

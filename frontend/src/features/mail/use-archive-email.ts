@@ -2,16 +2,55 @@ import { useCallback, useEffect, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
-import type { ArchiveInboxCategoryRequest, EmailSummary, Folder, SelectedEmail } from '@/generated/accounts'
+import type { ArchiveInboxCategoryRequest, ArchiveMode, EmailSummary, Folder, MailSettings, SelectedEmail } from '@/generated/accounts'
 import { toast } from '@/components/ui/toast'
 import type { MailxClient } from '@/lib/mailx-client'
 import { categoryKeys, mailKeys } from '@/lib/query-client'
 import type { BatchSettle } from './use-delete-email'
 import { SELECTION_LIMIT } from './use-list-selection'
 
-/** Whether `email` is an inbox message, the only kind that can be archived locally. */
-export function canArchive(email: Pick<EmailSummary, 'folderId' | 'localOnly'>, folders: Folder[]) {
+/** Effective archive mode (`local` or `server`) for `accountId` given current mail settings. */
+export function effectiveArchiveMode(mail: MailSettings | undefined, accountId: string): ArchiveMode {
+  const override = mail?.accountArchiveModes?.[accountId.toLowerCase()] ?? mail?.accountArchiveModes?.[accountId]
+  return override ?? mail?.archiveMode ?? 'local'
+}
+
+/** Whether `email` is a non-local message currently in an Inbox folder (required for Snooze / Set aside). */
+export function isInboxEmail(email: Pick<EmailSummary, 'folderId' | 'localOnly'>, folders: Folder[]) {
   return !email.localOnly && folders.find((folder) => folder.id === email.folderId)?.role === 'inbox'
+}
+
+/** Whether `email` resides in a server Archive folder (or Gmail All Mail when viewing Server Archive). */
+export function isServerArchivedEmail(
+  email: Pick<EmailSummary, 'folderId' | 'localOnly'>,
+  folders: Folder[],
+  inServerArchiveView = false,
+) {
+  if (email.localOnly) return false
+  const folder = folders.find((item) => item.id === email.folderId)
+  if (!folder) return false
+  return folder.role === 'archive' || (inServerArchiveView && Boolean(folder.serverArchiveTarget))
+}
+
+/** Whether `email` should present Unarchive ("Move back to Inbox") instead of Archive. */
+export function isArchivedOrInArchiveFolder(
+  email: Pick<EmailSummary, 'folderId' | 'localOnly' | 'archived'>,
+  folders: Folder[],
+  inServerArchiveView = false,
+) {
+  return Boolean(email.archived) || isServerArchivedEmail(email, folders, inServerArchiveView)
+}
+
+/** Whether `email` can be archived (from Inbox) or unarchived (from local archive or server Archive folder). */
+export function canArchive(
+  email: Pick<EmailSummary, 'folderId' | 'localOnly'>,
+  folders: Folder[],
+  inServerArchiveView = false,
+) {
+  if (inServerArchiveView) {
+    return isServerArchivedEmail(email, folders, true)
+  }
+  return isInboxEmail(email, folders) || isServerArchivedEmail(email, folders, false)
 }
 
 /** The shared archive call: changes the emails, then refreshes lists, counts and opened copies. */

@@ -7,12 +7,12 @@ import { toast } from '@/components/ui/toast'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { formatScheduledTime } from './format'
-import { canArchive } from './use-archive-email'
+import { isInboxEmail } from './use-archive-email'
 
 export type SnoozeTarget = Pick<EmailSummary, 'id' | 'accountId' | 'folderId' | 'localOnly'>
 
 export function canSnoozeEmail(email: SnoozeTarget, folders: Folder[]): boolean {
-  return canArchive(email, folders)
+  return isInboxEmail(email, folders)
 }
 
 export function useSnoozeEmail(client: MailxClient) {

@@ -130,6 +130,13 @@ pub(super) fn has_virtual_mirror_attr(attributes_json: &str) -> bool {
         })
 }
 
+pub(super) fn has_all_mail_attr(attributes_json: &str) -> bool {
+    decode::<Vec<String>>(attributes_json)
+        .unwrap_or_default()
+        .iter()
+        .any(|attr| attr.eq_ignore_ascii_case("\\All") || attr.eq_ignore_ascii_case("\\AllMail"))
+}
+
 pub(super) fn has_virtual_summary_attr(attributes_json: &str) -> bool {
     decode::<Vec<String>>(attributes_json)
         .unwrap_or_default()
@@ -241,6 +248,113 @@ pub(super) fn account_uses_overlapping_label_folders(
     }
     let host = imap_host_for_account(conn, account_id)?;
     Ok(host.is_some_and(|h| providers::for_imap_host(&h).uses_overlapping_label_folders()))
+}
+
+/// Whether `account_id` connects to an IMAP server whose `\All` / `\AllMail`
+/// folder serves as the server-archive destination when no explicit Archive
+/// folder is present (for example Gmail).
+pub(super) fn account_uses_all_mail_for_archive(
+    conn: &Connection,
+    account_id: &str,
+) -> Result<bool, AppError> {
+    let backend = match Storage::account_backend_in(conn, account_id) {
+        Ok(profile) => profile.backend,
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if backend != MailBackend::ImapSmtp {
+        return Ok(false);
+    }
+    let host = imap_host_for_account(conn, account_id)?;
+    Ok(host.is_some_and(|h| providers::for_imap_host(&h).uses_all_mail_for_archive()))
+}
+
+impl Storage {
+    /// Resolves an account's active selectable server-archive target folder.
+    ///
+    /// Returns `Some((folder_id, is_all_mail))`:
+    /// 1. First prefers an active selectable remote folder with `role = 'archive'`
+    ///    (which already incorporates any user override in `account_folder_role_overrides`).
+    /// 2. Otherwise, when the account's IMAP provider uses `\All` / `\AllMail` for
+    ///    archiving (e.g. Gmail), returns the active selectable remote `\All` folder.
+    /// 3. Returns `None` for backends without server move support (POP3, Local) or
+    ///    when neither folder exists.
+    pub(crate) fn resolve_server_archive_folder_in(
+        conn: &Connection,
+        account_id: &str,
+    ) -> Result<Option<(String, bool)>, AppError> {
+        let profile = match Storage::account_backend_in(conn, account_id) {
+            Ok(profile) => profile,
+            Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !profile.capabilities.supports_server_move {
+            return Ok(None);
+        }
+        let archive_folder: Option<(String, String)> = conn
+            .prepare_cached(
+                "SELECT f.id, f.attributes
+                 FROM folders f
+                 JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                 WHERE f.account_id = ?1
+                   AND f.origin = 'remote'
+                   AND f.selectable = 1
+                   AND f.move_retention = 0
+                   AND f.role = 'archive'
+                 ORDER BY f.id
+                 LIMIT 1",
+            )?
+            .query_row([account_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        if let Some((id, attrs)) = archive_folder {
+            return Ok(Some((id, has_all_mail_attr(&attrs))));
+        }
+        if account_uses_all_mail_for_archive(conn, account_id)? {
+            let all_mail_folder: Option<String> = conn
+                .prepare_cached(&format!(
+                    "SELECT f.id
+                     FROM folders f
+                     JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                     WHERE f.account_id = ?1
+                       AND f.origin = 'remote'
+                       AND f.selectable = 1
+                       AND f.move_retention = 0
+                       AND f.role = 'other'
+                       AND {}
+                     ORDER BY f.id
+                     LIMIT 1",
+                    all_mail_folder_sql!("f"),
+                ))?
+                .query_row([account_id], |row| row.get(0))
+                .optional()?;
+            if let Some(id) = all_mail_folder {
+                return Ok(Some((id, true)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Resolves an account's active selectable remote `INBOX` folder id.
+    pub(crate) fn resolve_remote_inbox_folder_in(
+        conn: &Connection,
+        account_id: &str,
+    ) -> Result<Option<String>, AppError> {
+        conn.prepare_cached(
+            "SELECT f.id
+             FROM folders f
+             JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+             WHERE f.account_id = ?1
+               AND f.origin = 'remote'
+               AND f.selectable = 1
+               AND f.move_retention = 0
+               AND f.role = 'inbox'
+             ORDER BY f.id
+             LIMIT 1",
+        )?
+        .query_row([account_id], |row| row.get(0))
+        .optional()
+        .map_err(AppError::from)
+    }
 }
 
 /// Validates a single folder display name segment for remote folder creation
@@ -624,21 +738,24 @@ impl Storage {
                AND (NOT ?2 OR (f.role = 'inbox' AND f.selectable = 1 AND f.unread_count > 0
                     AND (f.origin = 'local' OR f.synced_at <> '')))",
         )?;
-        let mut backend_host: Option<(Option<MailBackend>, Option<String>)> = None;
+        let mut backend_host: Option<(Option<MailBackend>, bool, Option<String>)> = None;
         let mut raw_rows = query.query(params![account_id, badge_only])?;
         let mut rows: Vec<(Folder, String)> = Vec::new();
         while let Some(row) = raw_rows.next()? {
-            let (backend, imap_host) = match &backend_host {
-                Some((backend, host)) => (*backend, host.as_deref()),
+            let (backend, _supports_server_move, imap_host) = match &backend_host {
+                Some((backend, supports_move, host)) => (*backend, *supports_move, host.as_deref()),
                 None => {
-                    let backend = self.account_backend(account_id).ok().map(|row| row.backend);
+                    let profile = self.account_backend(account_id).ok();
+                    let backend = profile.map(|row| row.backend);
+                    let supports_move =
+                        profile.is_some_and(|row| row.capabilities.supports_server_move);
                     let host = if backend == Some(MailBackend::ImapSmtp) {
                         imap_host_for_account(&self.db, account_id)?
                     } else {
                         None
                     };
-                    let (_, host_ref) = backend_host.insert((backend, host));
-                    (backend, host_ref.as_deref())
+                    let (_, _, host_ref) = backend_host.insert((backend, supports_move, host));
+                    (backend, supports_move, host_ref.as_deref())
                 }
             };
             let role = role_from_text(&row.get::<_, String>(3)?);
@@ -648,6 +765,7 @@ impl Storage {
             let remote_name: String = row.get(10)?;
             let delimiter: Option<String> = row.get(11)?;
             let attributes_json: String = row.get(12)?;
+            let all_mail = origin == FolderOrigin::Remote && has_all_mail_attr(&attributes_json);
             let role_overridden: bool = row.get(13)?;
             let detected_role = role_from_text(&row.get::<_, String>(14)?);
             let raw_pinned_position: Option<u32> = row.get(15)?;
@@ -706,6 +824,8 @@ impl Storage {
                     no_inferiors,
                     system_protected,
                     virtual_summary,
+                    all_mail,
+                    server_archive_target: false,
                     on_demand_sync,
                     role_overridden,
                     pinned_position,
@@ -720,6 +840,47 @@ impl Storage {
         }
         drop(raw_rows);
         drop(query);
+        // Mark the single resolved server-archive target folder in memory (zero extra queries).
+        if !badge_only
+            && let Some((backend, supports_move, imap_host)) = &backend_host
+            && *supports_move
+        {
+            let archive_id = rows
+                .iter()
+                .filter(|(f, _)| {
+                    f.origin == FolderOrigin::Remote
+                        && f.selectable
+                        && f.role == FolderRole::Archive
+                })
+                .map(|(f, _)| f.id.as_str())
+                .min()
+                .map(str::to_owned);
+            let target_id = archive_id.or_else(|| {
+                let uses_all_mail = *backend == Some(MailBackend::ImapSmtp)
+                    && imap_host
+                        .as_deref()
+                        .is_some_and(|h| providers::for_imap_host(h).uses_all_mail_for_archive());
+                if uses_all_mail {
+                    rows.iter()
+                        .filter(|(f, _)| {
+                            f.origin == FolderOrigin::Remote
+                                && f.selectable
+                                && f.role == FolderRole::Other
+                                && f.all_mail
+                        })
+                        .map(|(f, _)| f.id.as_str())
+                        .min()
+                        .map(str::to_owned)
+                } else {
+                    None
+                }
+            });
+            if let Some(target_id) = target_id
+                && let Some((folder, _)) = rows.iter_mut().find(|(f, _)| f.id == target_id)
+            {
+                folder.server_archive_target = true;
+            }
+        }
         // All subsequent adjustments only subtract from the stored unread count.
         if rows.is_empty() {
             return Ok(Vec::new());
@@ -2872,8 +3033,9 @@ pub(super) fn read_remote_folder(
     backend: MailBackend,
     imap_host: Option<&str>,
 ) -> Result<Folder, AppError> {
-    tx.query_row(
-        "SELECT f.id, f.account_id, f.parent_id, f.name, f.role, f.selectable,
+    let mut folder = tx
+        .query_row(
+            "SELECT f.id, f.account_id, f.parent_id, f.name, f.role, f.selectable,
                 f.unread_count, f.total_count, (f.selectable = 1 AND f.synced_at <> ''),
                 f.remote_name, f.delimiter, f.attributes,
                 EXISTS (
@@ -2892,79 +3054,86 @@ pub(super) fn read_remote_folder(
          FROM folders f
          LEFT JOIN folder_preferences fp ON fp.folder_id = f.id
          WHERE f.id = ?1 AND f.origin = 'remote'",
-        [folder_id],
-        |row| {
-            let role = role_from_text(&row.get::<_, String>(4)?);
-            let selectable: bool = row.get(5)?;
-            let remote_name: String = row.get(9)?;
-            let delimiter: Option<String> = row.get(10)?;
-            let attributes_json: String = row.get(11)?;
-            let role_overridden: bool = row.get(12)?;
-            let detected_role = role_from_text(&row.get::<_, String>(13)?);
-            let raw_pinned_position: Option<u32> = row.get(14)?;
-            let raw_pinned_alias: Option<String> = row.get(15)?;
-            let raw_hidden: bool = row.get(16)?;
-            let raw_sync_paused: bool = row.get(17)?;
-            let sort_order: Option<u32> = row.get(18)?;
-            let raw_keep_offline: bool = row.get(19)?;
-            let (no_inferiors, system_protected, virtual_summary, on_demand_sync) =
-                compute_folder_flags(
-                    Some(backend),
-                    FolderOrigin::Remote,
+            [folder_id],
+            |row| {
+                let role = role_from_text(&row.get::<_, String>(4)?);
+                let selectable: bool = row.get(5)?;
+                let remote_name: String = row.get(9)?;
+                let delimiter: Option<String> = row.get(10)?;
+                let attributes_json: String = row.get(11)?;
+                let all_mail = has_all_mail_attr(&attributes_json);
+                let role_overridden: bool = row.get(12)?;
+                let detected_role = role_from_text(&row.get::<_, String>(13)?);
+                let raw_pinned_position: Option<u32> = row.get(14)?;
+                let raw_pinned_alias: Option<String> = row.get(15)?;
+                let raw_hidden: bool = row.get(16)?;
+                let raw_sync_paused: bool = row.get(17)?;
+                let sort_order: Option<u32> = row.get(18)?;
+                let raw_keep_offline: bool = row.get(19)?;
+                let (no_inferiors, system_protected, virtual_summary, on_demand_sync) =
+                    compute_folder_flags(
+                        Some(backend),
+                        FolderOrigin::Remote,
+                        role,
+                        detected_role,
+                        &remote_name,
+                        delimiter.as_deref(),
+                        &attributes_json,
+                        imap_host,
+                    );
+                let pinned_position = if selectable {
+                    raw_pinned_position
+                } else {
+                    None
+                };
+                let pinned_alias = if pinned_position.is_some() {
+                    raw_pinned_alias
+                } else {
+                    None
+                };
+                let hidden = role != FolderRole::Inbox && raw_hidden;
+                let sync_paused =
+                    selectable && role != FolderRole::Inbox && !on_demand_sync && raw_sync_paused;
+                let keep_offline = selectable && !on_demand_sync && raw_keep_offline;
+                Ok(Folder {
+                    id: row.get(0)?,
+                    account_id: row.get(1)?,
+                    parent_id: row.get(2)?,
+                    name: row.get(3)?,
                     role,
-                    detected_role,
-                    &remote_name,
-                    delimiter.as_deref(),
-                    &attributes_json,
-                    imap_host,
-                );
-            let pinned_position = if selectable {
-                raw_pinned_position
-            } else {
-                None
-            };
-            let pinned_alias = if pinned_position.is_some() {
-                raw_pinned_alias
-            } else {
-                None
-            };
-            let hidden = role != FolderRole::Inbox && raw_hidden;
-            let sync_paused =
-                selectable && role != FolderRole::Inbox && !on_demand_sync && raw_sync_paused;
-            let keep_offline = selectable && !on_demand_sync && raw_keep_offline;
-            Ok(Folder {
-                id: row.get(0)?,
-                account_id: row.get(1)?,
-                parent_id: row.get(2)?,
-                name: row.get(3)?,
-                role,
-                origin: FolderOrigin::Remote,
-                selectable,
-                counts_known: row.get(8)?,
-                unread_count: row.get(6)?,
-                total_count: row.get(7)?,
-                archived_count: 0,
-                archived_unread_count: 0,
-                snoozed_count: None,
-                snoozed_unread_count: None,
-                set_aside_count: None,
-                set_aside_unread_count: None,
-                no_inferiors,
-                system_protected,
-                virtual_summary,
-                on_demand_sync,
-                role_overridden,
-                pinned_position,
-                pinned_alias,
-                hidden,
-                sync_paused,
-                keep_offline,
-                sort_order,
-            })
-        },
-    )
-    .optional()?
-    .ok_or_else(|| AppError::new(ErrorCode::NotFound))
+                    origin: FolderOrigin::Remote,
+                    selectable,
+                    counts_known: row.get(8)?,
+                    unread_count: row.get(6)?,
+                    total_count: row.get(7)?,
+                    archived_count: 0,
+                    archived_unread_count: 0,
+                    snoozed_count: None,
+                    snoozed_unread_count: None,
+                    set_aside_count: None,
+                    set_aside_unread_count: None,
+                    no_inferiors,
+                    system_protected,
+                    virtual_summary,
+                    all_mail,
+                    server_archive_target: false,
+                    on_demand_sync,
+                    role_overridden,
+                    pinned_position,
+                    pinned_alias,
+                    hidden,
+                    sync_paused,
+                    keep_offline,
+                    sort_order,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+    folder.server_archive_target =
+        Storage::resolve_server_archive_folder_in(tx, &folder.account_id)?
+            .is_some_and(|(target_id, _)| target_id == folder.id);
+    Ok(folder)
 }
 
 #[cfg(test)]
