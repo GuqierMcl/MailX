@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::ews::UID_VALIDITY;
 use crate::sync::ews::tests::{emails, fixture_with_ews, item, store};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
@@ -454,7 +455,7 @@ async fn ews_move_item_lands_in_target_folder_preserving_message_id() {
         )
         .unwrap();
     assert!(!scheduled.immediate);
-    let (moves, _) = f
+    let (moves, _, _) = f
         .service
         .claim_due_moves(&f.target.account_id, now)
         .unwrap();
@@ -523,7 +524,7 @@ async fn ews_move_item_lands_in_target_folder_preserving_message_id() {
 }
 
 #[tokio::test]
-async fn ews_move_item_retry_with_missing_folder_gives_message_back_instead_of_tombstoning() {
+async fn ews_move_refused_for_missing_folder_gives_message_back() {
     let mut f = fixture_with_ews(Some("https://controlled.example/EWS/Exchange.asmx"));
     let dest = f
         .service
@@ -549,15 +550,10 @@ async fn ews_move_item_retry_with_missing_folder_gives_message_back_instead_of_t
             chrono::Duration::seconds(0),
         )
         .unwrap();
-    let (mut moves, _) = f
+    let (moves, _, _) = f
         .service
         .claim_due_moves(&f.target.account_id, now)
         .unwrap();
-    // Simulate a retry after a transient failure on attempt 1: target_uid_validity is already set.
-    f.service
-        .note_move_target(std::slice::from_ref(&msg_id), UID_VALIDITY, None)
-        .unwrap();
-    moves[0].target_uid_validity = Some(UID_VALIDITY);
     let (account, source, inbox_id) = (
         f.target.account_id.clone(),
         f.target.mailbox_source_id.clone(),
@@ -677,4 +673,132 @@ async fn ews_response_flag_rejection_degrades_locally_without_blocking_seen_writ
             .unwrap()
             .is_empty()
     );
+}
+
+fn queued_ews_move() -> (crate::sync::ews::tests::Fixture, Vec<PendingMove>) {
+    let mut f = fixture_with_ews(Some("https://controlled.example/EWS/Exchange.asmx"));
+    let dest = f
+        .service
+        .commit_created_remote_folder(
+            &f.target.account_id,
+            &f.target.mailbox_source_id,
+            None,
+            "ews-archive-id",
+            "Archive",
+            None,
+            crate::accounts::backend::MailBackend::Ews,
+        )
+        .unwrap();
+    let now = f.now;
+    store(&mut f, &[item("item-src", now)], false);
+    let msg_id = emails(&f).remove(0).id;
+    f.service
+        .schedule_move(
+            &[msg_id],
+            &dest.id,
+            crate::storage::moves::MoveMode::All,
+            now,
+            chrono::Duration::zero(),
+        )
+        .unwrap();
+    let (moves, _, _) = f
+        .service
+        .claim_due_moves(&f.target.account_id, now)
+        .unwrap();
+    (f, moves)
+}
+
+#[tokio::test]
+async fn ews_success_without_item_id_does_not_confirm_a_move() {
+    let (f, moves) = queued_ews_move();
+    let service = Arc::new(Mutex::new(f.service));
+    let (stream, peer) = tokio::io::duplex(16 * 1024);
+    let server = tokio::spawn(async move {
+        let mut peer = BufReader::new(peer);
+        assert!(request(&mut peer).await.contains("<m:MoveItem>"));
+        success(&mut peer, "MoveItem").await;
+    });
+    let mut client = EwsClient::test_stream(Box::new(stream)).await;
+    let mut report = move_worker::MoveReport::default();
+    proxy_moves::Provider::Ews(&mut client)
+        .push(
+            &service,
+            &f.target.account_id,
+            &f.target.mailbox_source_id,
+            moves,
+            &mut report,
+        )
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(report.moved, 0);
+    assert_eq!(report.pending, 1);
+}
+
+#[tokio::test]
+async fn ews_reopens_mapped_or_in_doubt_without_another_move_item() {
+    use crate::secrets::test_support::MemorySecrets;
+    use proxy_moves::Provider;
+    for lose_receipt in [false, true] {
+        let (f, moves) = queued_ews_move();
+        let msg = moves[0].message_id.clone();
+        let folder = moves[0].target_folder_id.clone();
+        let db = rusqlite::Connection::open(f._directory.path().join("mailx.sqlite3")).unwrap();
+        db.execute_batch(if lose_receipt {
+            "CREATE TRIGGER fail BEFORE UPDATE OF receipt_remote_id ON message_moves BEGIN SELECT RAISE(ABORT,'receipt'); END;"
+        } else {
+            "CREATE TRIGGER fail BEFORE INSERT ON ews_items BEGIN SELECT RAISE(ABORT,'mapping'); END;"
+        }).unwrap();
+        let (stream, peer) = tokio::io::duplex(16 * 1024);
+        let server = tokio::spawn(async move {
+            let mut peer = BufReader::new(peer);
+            assert!(request(&mut peer).await.contains("<m:MoveItem>"));
+            let body = r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types"><s:Body><m:MoveItemResponse><m:ResponseMessages><m:MoveItemResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Message><t:ItemId Id="new" ChangeKey="new-version"/></t:Message></m:Items></m:MoveItemResponseMessage></m:ResponseMessages></m:MoveItemResponse></s:Body></s:Envelope>"#;
+            peer.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            let mut extra = Vec::new();
+            peer.read_to_end(&mut extra).await.unwrap();
+            assert!(extra.is_empty());
+        });
+        let mut client = EwsClient::test_stream(Box::new(stream)).await;
+        let service = Arc::new(Mutex::new(f.service));
+        let (a, s) = (&f.target.account_id, &f.target.mailbox_source_id);
+        let mut report = move_worker::MoveReport::default();
+        Provider::Ews(&mut client)
+            .push(&service, a, s, moves, &mut report)
+            .await
+            .unwrap();
+        assert_eq!((report.waiting, report.moved), (1, 0));
+        drop(service);
+        db.execute_batch("DROP TRIGGER fail").unwrap();
+        let mut reopened =
+            AccountService::open(f._directory.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let rows = reopened.claim_due_moves(a, f.now).unwrap().0;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].progress.remote_id.as_deref(),
+            (!lose_receipt).then_some("new")
+        );
+        let reopened = Arc::new(Mutex::new(reopened));
+        let mut report = move_worker::MoveReport::default();
+        Provider::Ews(&mut client)
+            .push(&reopened, a, s, rows, &mut report)
+            .await
+            .unwrap();
+        assert_eq!(report.moved, usize::from(!lose_receipt));
+        assert_eq!(report.pending, usize::from(lose_receipt));
+        if !lose_receipt {
+            assert_eq!(
+                reopened
+                    .lock()
+                    .unwrap()
+                    .get_email(&msg)
+                    .unwrap()
+                    .summary
+                    .folder_id,
+                folder
+            );
+        }
+        drop(client);
+        server.await.unwrap();
+    }
 }

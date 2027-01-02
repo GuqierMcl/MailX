@@ -60,7 +60,8 @@ type BodyState = "missing" | "fetching" | "ready" | "failed";
 - `folderId` 指定本地文件夹 UUID；`folderRole` 在选定账号间按角色匹配，`inbox` 即统一收件箱。二者不能同时给出，否则返回 `validation`。
 - `excludeFolderRoles` 可省略（默认空数组，不排除），列出的角色所在文件夹不出现在结果中；侧栏“星标”用 `{ starred: true, archive: 'include', excludeFolderRoles: ['junk', 'trash'] }`。它只缩小结果，显式的 `folderRole` 不受影响；MCP 工具在未指定文件夹时也用它排除垃圾邮件与已删除。
 - 侧栏“未读”沿用当前分组（或展开选中的单个账号）的 `accountIds`，不指定文件夹或角色，设置 `unread: true`、`excludeFolderRoles: ['junk', 'trash', 'drafts', 'sent']`，并显式将 `archive`、`snooze`、`blocked` 设为 `exclude`。搜索预览、列表和全选沿用该范围。批量已读仅提交选中的邮件 ID，不调用账号级全部已读。
-- 跨目录查询（未指定 `folderId` 与 `folderRole`，且非仅延后）对所有 IMAP 账号自动排除 `\Flagged` / `\Starred` / `\Important` 虚拟镜像目录（不阻塞 `coverage.headersComplete`，点击单目录打开时按需同步）；对启用 `uses_overlapping_label_folders` 兼容能力的标签型 IMAP 账号（如 Gmail），在分页、游标与全选之前按同账号、同来源与非空 `Message-ID` 合并跨标签副本为 1 条（优先级：`inbox` > 自定义目录 > `\All` > `sent`，同级取最小文件夹 ID；全文搜索同时纳入 `terms` 命中以保留单副本正文命中；待删除窗口内的同 `Message-ID` 副本统一隐藏），本地标已读/星标与删除落盘同步更新同源兄弟副本且只发单次远端写回。
+- 跨目录查询（未指定 `folderId` 与 `folderRole`，且非仅延后）跳过 IMAP 虚拟镜像目录。Gmail 在分页和全选之前按授权范围内的命中位置选代表，依次优先收件箱、自定义目录、所有邮件和已发送。同一文件夹出现多个同号 UID 时各自保留。只有同来源同信头整组缺号时，才按非空 `Message-ID` 跨标签折叠展示。部分缺号、不同编号和普通 IMAP 副本各自保留。正文只命中一个位置时仍能找到邮件。仅可靠的对象关系可以联动标记和删除，远端只写入选中位置。
+- 跨标签分页的 `cursor` 包含授权来源与分组版本的摘要。分组失效或缺少摘要返回 `validation`，字段为 `cursorGrouping`。丢弃旧页，最多自动重取一次首页，原选项按 ID 复核。再次变化时提示刷新。跨页收集失败应中止整次操作。单目录不需要分组摘要。
 - `unread=true` 仅未读，false 仅已读，null 不限；`keepIds`（可省略，默认空数组，最多 500 个有效邮件 ID，否则返回 `validation`，字段 `keepIds`）中的邮件不受 `unread` 限制，其他条件照常生效，用于“未读”视图里已打开的邮件读后仍留在列表，直到视图改变；`hasAttachment` 同样按 true / false / null 筛选。`starred` 按 true / false / null 筛选星标，核心 SQL 在分页前处理，本机已发送副本不带星标；标记写回见后文。
 - `text` 为全字段本地全文搜索，同时支持五个可选的定向字段检索参数：`fromQuery`（发件人显示名或邮箱子串）、`toQuery`（收件人 `To`/`Cc` 显示名或邮箱子串，含本机已发送副本收件人）、`subjectQuery`（仅主题）、`bodyQuery`（仅已缓存正文与预览）及 `attachmentQuery`（仅附件文件名）（[存储与搜索 5.1](../architecture/storage-search.md#51-本地全文搜索第一批已实现尚未手测)）：各字段均按 Unicode 空白拆词，所有词须同时命中，双引号括起的部分作为整体；单字段最多 16 个词、256 个字符，跨字段总词数上限 32，超出返回 `validation`（对应字段名）；空白文本视为不限。全角 ASCII 与半角互相匹配；不少于 3 个字符的词用 FTS5 trigram 分列 `MATCH`，少于 3 个字符的短词在作用域内按列匹配；`fromQuery` / `toQuery` 经 FTS `people` 预筛后在发件人 / 收件人字段上精确消歧；用户文本不作为 SQL 或 FTS 表达式执行，不调用服务商搜索。`EmailSummary.matchSnippet` 为命中片段 `SnippetSegment[] | null`（`{ text, hit }` 纯文本分段，无 HTML，按查询列定向在正文或附件名命中时给出，纯主题或收发件人搜索不生成片段），`coverage.indexedBodies` 仅在携带 `text` 或 `bodyQuery` 时统计作用域内已收进索引的正文数，普通浏览列表及纯信头 / 附件名搜索返回 `0`。
 - `fromAddress` 只列发件地址等于它的邮件，不区分大小写（ASCII 小写，与 SQLite `lower()` 一致）；去除首尾空白后须非空、不超过 320 个字符、含 `@` 且无控制字符，否则返回 `validation`（字段 `fromAddress`）。本机已发送副本按入队时冻结的信封发件地址匹配。只按完整地址匹配，不按域名，也不合并同一个人的多个地址。
@@ -70,7 +71,7 @@ type BodyState = "missing" | "fetching" | "ready" | "failed";
 - `limit` 为 null 或省略时默认 50，有效范围 1–200；工作台请求 100。越界返回 `validation`。
 - `cursor` 为 null 时从第一页开始，否则原样传回服务端提供的游标。更改查询条件后须清空游标重新开始；游标不是权限凭据。
 
-仅返回 `remote_state=present`、账号当前 `mailboxSourceId` 下、与文件夹游标 UIDVALIDITY 一致的记录。排序为 `(receivedAt DESC, id DESC)`，下一页条件为 `(received_at, id) < (r, i)`；当前游标编码是 `{"r": receivedAt, "i": id}` 的无填充 base64url，客户端按不透明字符串处理。无法解码、字段结构错误、时间或 ID 无效均返回 `validation`，最后一页 `nextCursor=null`。
+仅返回 `remote_state=present`、账号当前 `mailboxSourceId` 下、与文件夹游标 UIDVALIDITY 一致的记录。排序为 `(receivedAt DESC, id DESC)`，下一页条件为 `(received_at, id) < (r, i)`；客户端将游标作为不透明字符串原样传回。服务端内部以无填充 base64url 编码 `{"r": receivedAt, "i": id}`，需要跨标签分组时另含摘要字段 `g`。该场景缺少摘要或摘要过期时返回 `validation`，字段为 `cursorGrouping`。无法解码、字段结构错误、时间或 ID 无效均返回 `validation`，最后一页 `nextCursor=null`。
 
 ### 列表和覆盖信息
 
@@ -184,7 +185,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 账号分两部分，各自一个修改请求，生命周期不同：
 
 - **资料**（`profile`：`displayName`、`color`、`senderName`、`useProviderIcon`、`syncWindow`、`syncInterval`、`offlineWindow`）只影响显示、发件人署名或账号级同步与离线缓存策略。`senderName` 是收件人在 `From` 中看到的名字，保存时去首尾空白，空值或 `null` 清除；含控制字符（含 CR / LF，防头部注入）或超过 128 个字符返回 `validation`，`field` 为 `senderName`；省略等同 `null`。`useProviderIcon` 是是否使用可用服务商图标的布尔偏好，默认 `true`。`syncWindow`（可空 `SyncWindow`）、`syncInterval`（可空 `SyncInterval`：`seconds30` / `minute1` / `minutes3` / `minutes5` / `minutes15` / `manual`）与 `offlineWindow`（可空 `OfflineWindow`：`off` / `days7` / `days30` / `days90` / `year1` / `all`）在为 `null` 时跟随全局 `mail.syncWindow` / `mail.syncInterval` / `mail.offlineWindow`。修改资料不推进 `revision`、不修改凭证、不重启连接；以最后一次写入为准，不做乐观锁；若修改了 `syncInterval`，宿主立即重算该账号的同步周期与推送监听启停；若修改了 `offlineWindow`，宿主立即按该账号有效窗口唤醒离线队列或取消未合并的窗口飞行任务。`color` 为 `#rrggbb`（规范为小写）或 `null`，空字符串等同 `null`。
-- **连接**（`connection`：`emailAddress`、可空 `providerId`、`imap` / `smtp`、`authentication`、`route`）决定 MailX 如何访问邮箱。修改必须匹配 `expectedRevision`，成功后推进 `revision`，宿主立即重启该账号的同步与正文下载，旧连接不会沿用。若修改连接导致 `mailboxSourceId` 切换且旧来源下存在本机目录里的邮件或 `authoritative` 邮件，可传入 `localFolderSourcePolicy`（`'reject' | 'migrateLocalFolders'`，默认 `'reject'`）与 `confirmAuthoritativeDestroy`（默认 `false`）；未确认销毁仅保存在本机的邮件时返回 `authoritativeDestroyConfirmationRequired`（`affectedCount` 为受影响的邮件数），选择 `migrateLocalFolders` 时核心在单事务内将 `origin = 'local'` 目录及其邮件、待执行本地删除同步迁移至新来源。修改连接及其 journal 恢复不会改动资料，已关闭的 `useProviderIcon` 也保持关闭。
+- **连接**（`connection`：`emailAddress`、可空 `providerId`、`imap` / `smtp`、`authentication`、`route`）决定 MailX 如何访问邮箱。修改必须匹配 `expectedRevision`，成功后推进 `revision`，宿主立即重启该账号的同步与正文下载，旧连接不会沿用。若修改连接导致 `mailboxSourceId` 切换且旧来源下存在本机目录里的邮件、远端目录中仅在本机保留的邮件或尚未解决的移动记录，可传入 `localFolderSourcePolicy`（`'reject' | 'migrateLocalFolders'`，默认 `'reject'`）与 `confirmAuthoritativeDestroy`（默认 `false`）；未确认销毁受影响的本机邮件或移动记录时返回 `authoritativeDestroyConfirmationRequired`（`affectedCount` 为受影响的邮件数，同一封邮件只计一次），移动结果未解决的邮件不能随本机目录迁移，选择 `migrateLocalFolders` 时核心在单事务内将 `origin = 'local'` 目录及其邮件、待执行本地删除同步迁移至新来源。修改连接及其 journal 恢复不会改动资料，已关闭的 `useProviderIcon` 也保持关闭。
 
 创建仍是一个请求：`config` 同时包含资料字段（`displayName`、可省略的 `color`、`senderName` 与 `useProviderIcon`）和全部连接字段；省略 `useProviderIcon` 时使用 `true`。连接配置为 `{ host, port, tls, username, trustedCertificate? }`，TLS 为 `implicit`、`startTls` 或用户确认后的 `none`；`trustedCertificate` 是用户信任的服务器证书 SHA-256（64 位小写十六进制），`none` 时不得携带，格式不符返回 `validation`（字段 `imap.trustedCertificate` / `smtp.trustedCertificate`）。连接验证结果的 `code` 为 `certificate` 时，`certificate` 字段带回被拒绝证书的摘要；界面确认后把其中的 `sha256` 写入对应端点的 `trustedCertificate` 再保存。密码认证分 `shared` 和 `separate`；秘密输入必须使用 `keep` / `replace`，完整语义见[账号配置](../architecture/account-configuration.md)。普通创建 / 修改接口中的 OAuth2 输入仍返回 `unsupported`；可信宿主的专用授权会话接口见下文。
 
@@ -318,13 +319,13 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 | `folders_role_overrides_get`，`{ accountId }` | `AccountFolderRoles { accountId, roles: FolderRoleEntry[] }`：读取该账号 5 个可手动映射角色（`archive` / `sent` / `drafts` / `junk` / `trash`）的当前生效、自动识别与手动覆盖文件夹 ID；POP3 与本机容器返回 `unsupported` |
 | `folders_role_overrides_set`，`{ accountId, role, folderId? }` | `AccountFolderRoles`：离线保存或清除（`folderId = null`）指定特殊角色的文件夹映射，在同一事务内按 `detected_role` 与覆盖表重算 `folders.role`（覆盖时将原自动识别持有者降级为 `other`）并刷新未读角标；拒绝 `inbox`/`other`、不可选文件夹、收件箱、虚拟镜像目录与非远端文件夹（`unsupported`） |
 | `folders_preferences_set`，`{ folderId, pinned?, pinnedAlias?, hidden?, syncPaused?, keepOffline? }` | `Folder`：离线更新单个文件夹的侧栏偏好（置顶 / 取消置顶并压缩序号、置顶简称 1–120 字或空串清空、隐藏 / 显示、暂停 / 恢复后台同步、开启 / 关闭离线保存）。拒绝置顶 `\Noselect` 容器、拒绝隐藏或暂停 `inbox`（及包含 `inbox` 的祖先）、拒绝暂停本地 / POP3 / 虚拟镜像目录、拒绝为本地 / POP3 / 虚拟镜像 / 不可选目录开启离线保存（`unsupported`）；`keepOffline` 仅接受 `origin = 'remote'` 且后端支持按需正文（IMAP / EWS / Microsoft Graph）的可选文件夹。恢复后台同步时立即唤醒该账号同步 worker；`keepOffline` / `syncPaused` 变化会通知该账号的离线下载队列。关闭 `keepOffline` 只停止后续下载，不删除已下载正文 |
-| `folders_offline_status`，`{}` | `FolderOfflineStatus[]`：当前保留离线状态或持有已固定离线正文的文件夹进度快照，含 `folderId`、`accountId`、`keepOffline`、可选 `windowOnly`（仅因全局离线时间窗口参与且未显式开启单夹离线时为 `true`）、`phase`（`idle` / `downloading` / `paused` / `complete`）、可选 `pauseReason`（`syncPaused` / `network` / `authentication` / `providerPolicy` / `protocol` / `storage`）、`done`、`total`、`failed`、`bytes`、`estimatedBytes` 与 `failureReasons[{ code, count }]`；完整实时更新经 `mailx://offline-download` 推送同一形状的 `OfflineDownload { accountId, folders, cachedEmailIds? }`（`cachedEmailIds` 为本批新缓存/固定的邮件 ID） |
-| `folders_offline_estimate`，`{ folderId }` | `FolderOfflineEstimate { folderId, accountId, keepOffline, total, ready, pending, failed, estimatedBytes, diskFreeBytes, historyComplete }`：按已同步信头估算下载量、磁盘剩余空间与 `folder_sync_cursors` 的历史回填完成状态；不回填历史，不支持按需正文的文件夹返回 `unsupported` |
+| `folders_offline_status`，`{}` | `FolderOfflineStatus[]`：当前保留离线状态或持有已固定离线正文的文件夹进度快照，含 `folderId`、`accountId`、`keepOffline`、可选 `windowOnly`（仅因全局离线时间窗口参与且未显式开启单夹离线时为 `true`）、`phase`（`idle` / `downloading` / `paused` / `complete`）、可选 `pauseReason`（`syncPaused` / `network` / `authentication` / `providerPolicy` / `protocol` / `storage`）、`done`、`total`、`failed`、`bytes`、`estimatedBytes`、`fetchPositions`、`networkRequests`、`unknownSizeRequests` 与 `failureReasons[{ code, count }]`；完整实时更新经 `mailx://offline-download` 推送同一形状的 `OfflineDownload { accountId, folders, cachedEmailIds? }`（`cachedEmailIds` 为本批新缓存/固定的邮件 ID） |
+| `folders_offline_estimate`，`{ folderId }` | `FolderOfflineEstimate { folderId, accountId, keepOffline, total, ready, pending, failed, estimatedBytes, fetchPositions, networkRequests, unknownSizeRequests, failureReasons?, diskFreeBytes, historyComplete }`：位置数按保留要求计算。显式离线时未固定的完整缓存仍为待办。`fetchPositions` 计需联网的位置，`networkRequests` 计合并后的完整请求，`unknownSizeRequests` 计其中未知大小的请求，`estimatedBytes` 仅计已知字节。无法补取的位置单列失败原因。另返回磁盘剩余空间与 `folder_sync_cursors` 的历史回填完成状态；不回填历史，不支持按需正文的文件夹返回 `unsupported` |
 | `folders_offline_download`，`{ folderId }` | `FolderOfflineEstimate`：把该文件夹当前已知且未离线的邮件排进同一离线队列（一次性动作，不改变 `keepOffline`），立即返回估算；进度经 `mailx://offline-download` 推送 |
 | `folders_offline_retry`，`{ accountId }` | `FolderOfflineStatus[]`：立即唤醒该账号暂停或空闲中的离线下载队列，重置退避计数并清空会话级单邮件隔离记录后重新扫描；进度经 `mailx://offline-download` 推送 |
 | `folders_offline_clear`，`{ folderId }` | `Folder`：仅用户显式调用。清除该远端文件夹中所有已缓存正文（含 `pinned` 与 `cache` 中存在正文行、`body_state = 'ready'` 或 `offline_failure` 的记录），删除正文与附件索引行、`body_state` 恢复 `missing`、`body_retention` 恢复 `cache`、`offline_failure` 置空、原 blob 哈希写入 `blob_retirements` 交由退役回收路径释放磁盘空间，并关闭该文件夹 `keepOffline`；不改动仅有信头的 `missing` 行或 `authoritative` 内容 |
 | `folders_offline_clear_all`，`{}` | `OfflineStorageSummary { totalBytes, totalMessages, folders }`：仅用户显式调用。先将 `mail.offlineWindow` 重置为 `off` 并广播设置更新，再将活跃的单账号 `offline_window` 覆盖（`days7`–`all`）重置回 `null`（保留显式 `off`），清除所有远端文件夹中已缓存的 `pinned` 与 `cache` 正文（跳过无正文的 `missing` 行与 `authoritative` 本地 / POP3 行）并关闭全部文件夹的 `keepOffline`，返回清除后的存储摘要 |
-| `folders_offline_storage`，`{}` | `OfflineStorageSummary { totalBytes, totalMessages, folders: FolderOfflineStorage[] }`：设置页离线存储区块读取远端文件夹中全部已缓存正文（`pinned` + `cache`，不含 `authoritative`）的总占用与按文件夹占用；`FolderOfflineStorage` 含 `folderId`、`accountId`、`folderName`、`accountName`、`keepOffline`、`bytes`、`messages` |
+| `folders_offline_storage`，`{}` | `OfflineStorageSummary { totalBytes, totalMessages, folders: FolderOfflineStorage[] }`：设置页离线存储区块读取远端文件夹中全部已缓存正文（`pinned` + `cache`，不含 `authoritative`）的总占用与按文件夹占用。`totalBytes` 按原文摘要去重，每个文件夹的 `bytes` 按引用统计，清缓存返回的是剩余引用的统计，文件可能仍被本地副本等使用或等待回收。`FolderOfflineStorage` 含 `folderId`、`accountId`、`folderName`、`accountName`、`keepOffline`、`bytes`、`messages` |
 | `MailSettings.syncInterval` | `SyncInterval`：`seconds30` \| `minute1`（默认）\| `minutes3` \| `minutes5` \| `minutes15` \| `manual`。控制各账号默认收信频率（账号级 `Account.syncInterval` 非空时覆盖全局值）。`manual` 停止后台自动定时同步与推送监听，仅响应显式刷新、点选目录或发信后跟进；POP3 在非 `manual` 模式下对自动轮询施加 60 秒下限 |
 | `MailSettings.offlineWindow` | `OfflineWindow`：`off`（默认，仅打开时加载）\| `days7` \| `days30` \| `days90` \| `year1` \| `all`。全局默认离线下载范围（单个支持按需正文的远端账号可通过 `Account.offlineWindow` 非空覆盖）；替代旧字段 `prefetchInboxBodies`（加载旧配置时若缺失 `offlineWindow` 且旧字段为 `true`，自动迁移为 `days30` 并清理旧字段）。跨设备 E2EE 同步由默认关闭的 `E2eeSyncCategories.offlineCache` 控制（独立记录 `pref_offline` 与 `account_offline`）。`FolderOfflineStatus` 新增可选 `windowOnly`（仅因离线时间窗口参与且未显式开启单夹离线时为 `true`，仅在 `pending > 0` 时出现），`OfflineDownload` 新增可选 `cachedEmailIds`（本批新缓存/固定的邮件 ID） |
 | `folders_export_mbox`，`{ folderId, jobId? }` | `FolderExportOutcome { status: "saved" \| "ready" \| "cancelled", filename, totalCount, exportedCount, skippedCount, bytesWritten, failureReasons? }`：仅主窗口可调用，不向 MCP / 内置 AI 开放。支持本地与远端可选非虚拟镜像文件夹（IMAP / EWS / Microsoft Graph / POP3）：缺正文或局部正文（`is_partial = 1`）先经 `BodyManager` 完整补齐（复用 `BodyFlights`、`BODY.PEEK[]`，不改已读/星标）；进度经 `mailx://folder-transfer`（`FolderTransferProgress`）推送。桌面端先弹出系统保存对话框再流式写入同目录 `.part` 临时文件并在完成后原子重命名，取消或出错自动删除临时文件；自托管 Web 端返回 `ready` 后直接通过 `GET /api/v1/folders/{id}/export` 流式下载到浏览器。永久失败（`tooLarge` / `corrupt` / `stale`）单封跳过并写入 `failureReasons`；瞬时失败中止并返回错误 |
@@ -698,11 +699,11 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 
 `setFlag(emailId, flag, wanted)` 对应 `emails_set_flag`，`{ emailId, flag: 'read' | 'starred', wanted }`，返回 `'unchanged' | 'queued' | 'localOnly'`。先改本地：邮件在列表里立即显示新值，同时在同一个事务里记一条待同步变更，**不等服务器**。`unchanged` 表示已经是这个值；`queued` 表示稍后写回；`localOnly` 表示该文件夹的服务器不保存星标，这个星标只留在本机，是最终状态。只对可见邮件有效，已删除、不存在或已被新一代服务器取代的邮件返回 `notFound`。
 
-**本地为准。** 一封邮件的某个标记只要还有未完成的变更（或是仅本机的星标），后台头部同步拿到的服务器值就不会覆盖它，否则刚点完的星标会闪回去；原始 `flags` 列表仍然跟随服务器。`EmailSummary.pendingChanges` 现在是真实值：存在尚未发出的变更时为 true，仅本机的星标不算。每封邮件每个标记只保留最新的一个意愿，连点两次等于最后一次，不会重放。
+**本地为准。** 一封邮件的某个标记只要还有未完成的变更（或是仅本机的星标），后台头部同步拿到的服务器值就不会覆盖它，否则刚点完的星标会闪回去；原始 `flags` 列表仍然跟随服务器。`EmailSummary.pendingChanges` 现在是真实值：存在尚未发出的变更时为 true，仅本机的星标不算。每封邮件的每个标记只保留最后一次操作。同一核心的多个会话按本地提交顺序生效。连续加星、取消、再次加星时，第一笔回执不能确认第三笔操作或消耗其重试次数。
 
 **写回。** 每个账号有一个独立的写回任务，和头部同步并列，**用自己的连接**：同步连接用只读的 `EXAMINE`，写入需要 `SELECT`，两者不混用，同步的只读保证不变。它与同步走同一条账号路由与凭据信任检查（自定义代理失败不回退直连）。流程：`SELECT` 文件夹，读 `PERMANENTFLAGS`，核对服务器返回的 UIDVALIDITY 与本地一致（不一致说明文件夹被重建，UID 已不是同一封邮件，不写入），再用 `UID STORE` 逐封设置，且要服务器回报 flags 才算确认。RFC 3501 只建议（SHOULD）回报，Outlook 等服务器在标记本来就有（例如已在其他设备上读过）时不回报，所以没收到这封邮件的回报时再发一次 `UID FETCH <uid> (UID FLAGS)` 查服务器现在的标记，结果和想要的一致即算确认；查不到这封邮件、确认的是别的 UID、或标记仍不对，都当作没写成。只会发送 `\Seen` 和 `\Flagged` 两个标记。收到 NO / BAD（连接仍可用）的变更留在队列里，按 5 秒起指数退避重试，上限 10 分钟，单条失败 12 次后不再自动重试；用户新的操作会唤醒任务并重置计数。登录被拒或凭据不可信时停止，避免锁号。
 
-**不支持星标的服务商。** 服务器的 `PERMANENTFLAGS` 不含 `\Flagged`（例如 2925），或从未声明、而 STORE 被拒绝时，该文件夹记为不可存星标：现有和以后的星标都转为“仅本机”，已读仍照常同步。核心通过 `mailx://flags` 事件（`FlagWriteBack { accountId, sent, localOnlyStars }`）告知宿主，前端据此提示用户一次；取消星标不提示。
+**不支持星标的服务商。** 服务器的 `PERMANENTFLAGS` 不含 `\Flagged`（例如 2925），或从未声明、而 STORE 被拒绝时，将该文件夹记为不可存星标。本次领取且版本仍匹配的星标转为“仅本机”，后续新星标直接保存在本机，已读仍照常同步。核心通过 `mailx://flags` 事件（`FlagWriteBack { accountId, sent, localOnlyStars }`）告知宿主，前端据此提示用户一次；取消星标不提示。
 
 **文件夹未读数。** 改已读 / 未读时，核心在同一个事务里给邮件所在文件夹的 `unread_count` 加减 1（只对已知的计数；未知计数保持未知，不凭空造数；不会小于 0；邮件值没变则不动；星标不影响它），所以侧栏和列表立刻一致，也没有额外请求。头部同步取得的服务器计数在该文件夹还有未发出的“已读”变更时**不覆盖**本地未读数，因为服务器此时数的还是旧状态，否则数字会先降后弹回；总数仍跟随服务器。变更确认后，下一轮同步自然取到服务器的数。不会再发出的变更不算“未发出”：失败满 12 次已停止自动重试的，以及邮件已不在服务器上的，都不再阻止采用服务器计数，否则未读数会永远停在本地值。
 
@@ -734,16 +735,35 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **POP3 移回收件箱。** POP3 账号没有服务器文件夹，唯一的服务器文件夹是远端 Inbox；目标为该账号远端 Inbox 时走专门的恢复路径，立即完成、不排队：从 Inbox 的 `folder_seq` 重铸 `uid`（`uid_validity = 1`），保持 `messages.id`、正文、会话与搜索索引，重算两个文件夹的计数。`pop3_uidl_state` 中该邮件的行处于 `seen` / `fetched` / `body_skipped` 时清空 `deleted_locally_at` 并恢复 `linked`（下一轮与后续同步不重复拉取）；`delete_pending` 回退为 `fetched` 并恢复 `linked`；`delete_issued` / `deleted` / `gone` 或无账本行时保持 `detached`，邮件只在本地，`serverCopiesGone` 计入这些邮件的数量。POP3 的其它远端目标返回 `unsupported`。本机容器没有收件箱，不提供该动作。
 - **输入。** `emailIds` 去重后 1 到 500 个，否则 `validation`；任一邮件不可见、正在删除或移动时整批 `notFound`（非 partial）；邮件不属于目标的账号为 `validation`。partial 语义同删除。服务器移动还会拒绝来自旧 `uid_validity` 世代的邮件；本地移动不依赖游标。
 - **撤销。** `undoable = true` 时，执行开始前可整批撤销；开始后返回 `alreadyMoving`；已完成或已退回返回 `notFound`。服务器执行后不能撤销（后续规划）。本地移动没有撤销窗口。
-- **结果事件。** `mailx://moves`：`MessagesMoved { accountId, moved, givenBack }`；`givenBack > 0` 表示有邮件没能移动、已回到原文件夹，需要提示用户。本地移动不产生该事件。
+- **结果事件。** 主窗口收到 `mailx://moves` 的 `MessagesMoved { accountId, moved, givenBack, pending, unresolved }`。`moved`、`givenBack` 仅统计本轮已提交的确认和退回。`pending`、`unresolved` 表示待核验和未解决项的变化，单独变化也会触发刷新。事件可以丢失或重复，批次结果以持久摘要的最新版本为准。本地移动不产生该事件。
 - 移动中的邮件不能删除、归档或再次移动；已读与星标照常修改，落地后写回到新位置。规则与服务器命令见[移动邮件到文件夹](../architecture/mail-move.md)。
+
+### 移动结果与本地恢复
+
+以下命令仅在主窗口开放，参数统一为 `{ request }`。Server 使用当前登录实例，移动桥接沿用共享分发，MCP 不增加工具。所有版本号用十进制字符串传递。批次键由 `accountId`、`batchId` 与 `version` 组成，原件键再加上原邮件的 `emailId`。命令重新校验当前来源和归属，失效或无权限的原件统一返回 `notFound`。
+
+| 命令 | request | 返回与限制 |
+| --- | --- | --- |
+| `emails_move_batches` | `MoveBatchQuery` | 按更新时间和批次 ID 倒序返回 50 条摘要。首次传 `before: null`，后续沿用 `next`。各项互斥，计数和等于实际入队数。 |
+| `emails_move_details` | `MoveDetailQuery` | 按批次版本返回仍在执行或核验的项目。首次传 `after: null`。完整性字段反映本地缓存记录，另存时校验文件。 |
+| `emails_claim_move_notice` | `MoveBatchKey` | 仅当前版本首次领取成功返回 true。刷新、重连和重复通知不重复领取。 |
+| `emails_recheck_move` | `MoveOriginal` | 新排入复核返回 true，合并请求返回 false。只查询元数据。 |
+| `emails_save_move_original` | `SaveMoveOriginal` | 校验完整本地原文，保存到本机文件夹，返回独立副本 ID。响应丢失时用同一请求 UUID 重试。副本已移除返回 null，原件和其他关联保持不变。 |
+| `emails_discard_move_flag` | `DiscardMoveFlag` | 仅放弃指定类型和操作版本的待同步意图，实际移除返回 true。 |
+| `emails_clear_move_pin` | `MoveOriginal` | 用户确认后清除此原件的固定内容，保留其他引用和未同步意图。普通批量清理跳过该项。 |
+
+核验明细的 `actionIds` 列出原件仍有关联的待办。解除一条关联时沿用 `mail_set_action_item_status`，提交 `{ emailId, itemId, status: "pending", moveBatch }`。带批次键时只允许解除该版本原件上已有的指定关联。普通请求不能修改隔离原件。删除草稿、发送成功或解除待办后重新检查保护条件。旧位置仍未知时继续隔离。
+
+查看核验原件时在 `emails_prepare_body` 或 Web 正文准备请求中传 `moveBatch`（批次键）。邮件 ID 必须属于该批次的当前核验明细。沿用宿主隔离令牌和正文源，资源读取重新核对本地引用及版本。只展示已缓存的部分，禁用远图、翻译、邻信预取及普通正文回退。局部内容不能另存。
 
 ### 保存到本地文件夹
 
-`saveEmailsToLocal(emailIds, targetFolderId, deleteOriginal)` 对应 `emails_save_to_local`，`{ emailIds, targetFolderId, deleteOriginal }`，返回 `LocalFolderSave { copiedIds, deletion }`；只开放给主窗口。
+`saveEmailsToLocal(emailIds, targetFolderId, deleteOriginal)` 对应 `emails_save_to_local`，`{ emailIds, targetFolderId, deleteOriginal }`，返回 `LocalFolderSave { copiedIds, deletion, deletionFailed? }`；只开放给主窗口。
 
 - **复制而非移动。** 每封邮件在目标本地文件夹产生一条新行（新 `messages.id`，`local_only` + `authoritative`），复用源邮件的 `raw_sha256` 正文与附件，原邮件保持不动；`copiedIds` 按输入顺序。
 - **正文完整。** 源正文未缓存时先抓齐整封 RFC 5322 MIME 再复制；抓取失败整批返回错误且不落库。目标必须是可选的本机文件夹（不能是「已删除」），否则 `validation`；源已在同一本机容器时为 `unsupported`，应改用「移动到…」。
 - **可选删除原信。** `deleteOriginal: true` 时复制成功后按删除流程把原邮件移入各自账号的「已删除」，返回的 `deletion` 带 `batchId`、`undoUntil` 与 `permanent`，撤销窗口内可用 `emails_undo_delete`；原邮件已在「已删除」时整批返回 `confirmationRequired`（那是永久删除，需要单独确认），复制也不会发生。
+- **保存与删除分别报告。** 复制前核对位置、内容版本及原文文件。全部副本持久提交并重新验证可读后，在删除事务内复核原件、目标副本和删除条件。位置变化、进入废纸篓或删除入队失败时保留已提交的 `copiedIds`，返回 `deletion: null` 与 `deletionFailed: true`。界面提示核对副本，保留原件，不自动重试。
 - **两个独立入口。** 右键菜单、阅读区工具栏（位于 `···` 更多菜单内）与多选工具栏分别提供「移动到…」与「保存到本地文件夹…」，本机容器内的邮件只提供移动。
 - **Web 宿主 HTTP 端点。** `folders_create`、`folders_rename`、`folders_delete`、`folders_empty`、`folders_role_overrides_get`、`folders_role_overrides_set`、`folders_preferences_set`、`folders_offline_status`、`folders_offline_estimate`、`folders_offline_download`、`folders_offline_retry`、`folders_offline_clear`、`folders_offline_clear_all`、`folders_offline_storage`、`folders_pinned_reorder`、`folders_reorder`、`folders_order_reset`、`folders_create_local`、`folders_rename_local`、`folders_delete_local`、`emails_save_to_local` 与 `local_import_undo` 经 `/api/v1/rpc/{command}` 走共享 `mailx-host-rpc`；文件导入导出由 `mailx-server` 的 3 个专用端点承担（需已登录会话，写接口校验 `Origin` 与 `X-CSRF-Token`，资源按当前实例的邮件库查询）：
 
@@ -792,7 +812,7 @@ SSE 的 `attachment-export` 事件仅触发重查，`settings: true` 提示更�
 - **列表。** `EmailListQuery.archive`：`exclude` 隐藏已归档，`only` 只列已归档，`include` 两者都列；缺省时除全文搜索外等同 `exclude`，搜索缺省为 `include`。因此收件箱视图不含已归档邮件，侧栏“更多 → 归档”默认打开本机视图，用 `{ folderRole: 'inbox', archive: 'only' }`，单个账号（顶部展开后的子行或账号下的“已归档”）再加 `accountIds`。`EmailSummary.archived` 标记已归档邮件；按 id 打开详情不受影响。
 - **服务器归档视图。** 当前分组与所选账号范围内有远端账号（IMAP 或 EWS）的可选远端 `archive` 文件夹时提供本机 / 服务器切换（列表标题保持“已归档”不变）。服务器视图使用 `folderRole: 'archive'`，`accountIds` 只列有上述文件夹的远端账号，空集不扩大为全部账号。列表、搜索预览、分页和全选沿用普通文件夹的 `archive` 过滤规则，不传 `only`。目录成功刷新后若不再有符合条件的文件夹，回到本机视图。侧栏归档入口的未读数和全部标为已读仍只针对本机归档。
 - **未读数。** `Folder.unreadCount` 对收件箱是服务器未读数减去本机已归档的未读邮件（不低于 0），在读取文件夹时计算，库中仍保存服务器原值，同步更新不会丢掉这个扣减。`Folder.archivedCount` / `archivedUnreadCount` 是该收件箱已归档邮件总数 / 未读数，供“已归档”视图使用；非收件箱为 0。
-- **身份。** 归档按账号、邮箱来源和 `Message-ID` 头记录，UIDVALIDITY 重置后重建的邮件仍是已归档；没有 `Message-ID` 的邮件按本地 id 记录，重置后会回到收件箱。账号换了邮箱来源时不继承旧记录。共用同一 `Message-ID` 的两封收件箱邮件会一起视为已归档；邮件被别处移出收件箱后不再归入任何收件箱视图，若之后带同一 `Message-ID` 回到收件箱，会显示为已归档。
+- **身份。** 归档、暂放、延后、分类、跟进和本地标签都限定在当前账号与邮箱来源。已确认同一 Gmail 对象的有效标签可共享决定。普通 IMAP 副本、仅信头相同、缺号或编号冲突的位置各自保存。归档只影响收件箱，换代后只在有可靠对象证据时接续。旧信头绑定必须在完整来源内唯一才能迁移。补号前的记录级决定独立保留，明确解除不因旧数据重放而失效。
 - 前端归档立即生效，Toast 提供“撤销”（即取消归档）；见[邮件同步](../architecture/mail-sync.md#已实现本地归档仅本机自动测试覆盖经-macos-用户手测)。
 
 ### 延后提醒（仅本机）
@@ -816,6 +836,7 @@ SSE 的 `attachment-export` 事件仅触发重查，`settings: true` 提示更�
 
 - **模型与校验。** `MailTag { id, name, color, sortOrder, unreadCount, totalCount, createdAt, updatedAt }`；名称去首尾空白后 1–64 字符、不含控制字符且跨标签按 Unicode 小写唯一（重名返回 `conflict`）；颜色为 `#rrggbb` 十六进制（复用账号 8 色板）。删除标签只移除标签及绑定记录，绝不删除邮件。
 - **跨账号绑定、多标签筛选与同步。** `emails_set_tags` 接受去重后 1–500 个邮件 ID（支持普通同步邮件、本地文件夹邮件与 `local-sent:` 本机已发送副本）、`addTagIds` 与 `removeTagIds`，返回 `SetEmailTagsOutcome { processedCount, changedCount, skippedIds }` 并广播 `MailStateChanged(kind: "tags")`。`EmailSummary.tagIds` 与 `SelectedEmail.tagIds` 按标签 `sortOrder` 排列。`EmailListQuery.tagId` 按单个标签筛选，`EmailListQuery.tagIds`（最多 20 个去重规范 UUID，与 `tagId` 合并按交集 AND 语义过滤）支持多标签组合筛选跨账号可见邮件（标签视图包含收件箱、已归档、延后、普通文件夹、已发送及本机已发送副本，排除垃圾邮件、废纸篓与已屏蔽发件人；`listMailTags` 的 `unreadCount` / `totalCount` 与该视图口径一致）。`MAIL_TAG`（标签定义）与 `MESSAGE_TAG`（按可移植账号与 RFC `Message-ID` 绑定的非本机邮件标签关联，支持同步与 tombstone 删除）均归属端到端加密同步与 `.mailxbak` 备份的 `organize` 分类。
+- **整理撤销与同步。** 分类回执的 `previousOverrides` 项和助手标签回执携带 `undoVersion` 十进制字符串。分类撤销原样回传对应项，标签撤销通过 `emails_set_tags` 传回该版本和原始 ID。位置对应的整理键已变或同一项已被修改时返回 `conflict`。普通标签编辑省略版本。同步和备份仍只交换能唯一往返的账号、信头与标签，服务商编号仅在本机使用。歧义、缺失或换源时挂起，暂不导出不生成删除记录。
 - **按标签全部标为已读。** `MarkReadScope` 新增 `{ kind: 'tag', tagId }`，在单一事务中将匹配标签视图口径的未读非本机副本邮件标为已读并排队写回服务器。
 
 ### 批量处理（主窗口）
@@ -1505,7 +1526,7 @@ type RemoveAccountRequest = { accountId: string; expectedRevision: number; confi
 type AccountRemoval = { accountId: string; draftIds: string[]; credentialsPending: boolean };
 ```
 
-`MailxCore::remove_account` 在与发送领取共享的服务锁和删除事务内检查连接版本、队列状态与本地唯一邮件保护。有 `sending` 项返回 `alreadySending`，版本不匹配返回 `conflict`；账号包含未删除的 `authoritative` 邮件且 `confirmAuthoritativeDestroy` 未设为 `true` 时返回 `authoritativeDestroyConfirmationRequired`（附 `affectedCount`），以上均不修改数据；未知账号且无删除收据为 `notFound`。成功清除该账号所有来源的配置、邮件引用、草稿与发件记录，保留删除收据和创建请求墓碑；以同一账号 ID 和原版本重试返回原来的 `draftIds`，凭证待清理状态按当时结果返回。旧创建请求 ID 返回 `idempotencyConflict`。
+`MailxCore::remove_account` 在与发送领取共享的服务锁和删除事务内检查连接版本、队列状态与本地唯一邮件保护。有 `sending` 项返回 `alreadySending`，版本不匹配返回 `conflict`；账号包含未删除的 `authoritative` 邮件或尚未解决的移动记录，且 `confirmAuthoritativeDestroy` 未设为 `true` 时返回 `authoritativeDestroyConfirmationRequired`（附 `affectedCount`），以上均不修改数据；未知账号且无删除收据为 `notFound`。成功清除该账号所有来源的配置、邮件引用、草稿与发件记录，保留删除收据和创建请求墓碑；以同一账号 ID 和原版本重试返回原来的 `draftIds`，凭证待清理状态按当时结果返回。旧创建请求 ID 返回 `idempotencyConflict`。
 
 该操作不联系服务商、不发送 IMAP 删除命令，也不撤回已提交邮件或撤销服务商授权码。终态和 `unknown` 发件记录随账号清除，确认文案必须始终说明邮件可能已经送达。有在途 SMTP 时拒绝移除，不强制中断后声称发送已撤销。
 

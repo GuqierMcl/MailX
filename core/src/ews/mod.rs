@@ -165,7 +165,7 @@ pub(crate) struct EwsItem {
     pub is_replied: bool,
     pub is_forwarded: bool,
     pub size: u64,
-    pub has_attachments: bool,
+    pub has_attachments: Option<bool>,
     pub preview: Option<String>,
     pub in_reply_to: Option<String>,
     pub references: Option<String>,
@@ -409,12 +409,13 @@ impl EwsClient {
         id: &str,
         change_key: Option<&str>,
         limit: usize,
+        attempt: &mut crate::mail::MimeAttempt,
     ) -> Result<Vec<u8>, EwsError> {
         let response = self
             .http
             .post("GetItem", soap::get_mime(id, change_key))
             .await?;
-        soap::parse_mime(&response, limit)
+        soap::parse_mime(&response, limit, id, change_key, attempt)
     }
 
     /// Text bodies for `items` (id, change key) in one `GetItem`, one result
@@ -471,12 +472,12 @@ impl EwsClient {
     pub(crate) async fn delete(
         &mut self,
         id: &str,
-        _change_key: Option<&str>,
+        change_key: Option<&str>,
         permanent: bool,
     ) -> Result<(), EwsError> {
         let response = self
             .http
-            .post("DeleteItem", soap::delete(id, permanent))
+            .post("DeleteItem", soap::delete(id, change_key, permanent))
             .await?;
         soap::check(&response, "DeleteItemResponseMessage")
     }
@@ -523,6 +524,18 @@ impl EwsClient {
             .post("EmptyFolder", soap::empty_folder(folder_id))
             .await?;
         soap::check(&response, "EmptyFolderResponseMessage")
+    }
+
+    pub(crate) async fn item_parent(
+        &mut self,
+        id: &str,
+    ) -> Result<Option<(String, Option<String>)>, EwsError> {
+        let response = self.http.post("GetItem", soap::get_parent(id)).await?;
+        match soap::parse_parent(&response, id) {
+            Ok(parent) => Ok(Some(parent)),
+            Err(EwsError::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) async fn move_item(

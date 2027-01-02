@@ -1,17 +1,6 @@
 //! Local-only archive of inbox messages.
-//!
-//! Archiving never talks to the server: the message stays in INBOX there and
-//! MailX only stops listing it in the inbox views. The state lives in
-//! `message_archives`, keyed by account, mailbox source and the message's
-//! `Message-ID` header, so it survives a UIDVALIDITY reset that rebuilds the
-//! message rows. Mail without that header is keyed by its local id and comes
-//! back to the inbox after such a reset. Two inbox copies sharing a
-//! `Message-ID` are archived together, and a message that returns to an inbox
-//! with an archived `Message-ID` shows up archived again.
-//!
-//! A later "also move to the server's Archive folder" strategy can be added
-//! per account on top of this without changing the list or command shapes.
-
+//! Organization follows an exact delivery or a confirmed provider object.
+//! A local Sent copy keeps its outbox key until reconciliation.
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -31,13 +20,12 @@ fn inbox_key(
 ) -> Result<Option<(String, String, String)>, AppError> {
     let mut stmt = tx.prepare_cached(
         "SELECT m.account_id, m.mailbox_source_id,
-                CASE WHEN COALESCE(m.message_id_header, '') <> ''
-                     THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
+                (SELECT archive_key FROM organization_keys WHERE message_id=m.id)
          FROM messages m
          JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
          JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
               AND f.mailbox_source_id = m.mailbox_source_id
-         WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
+         WHERE m.id = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
            AND f.role = 'inbox'
            AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
            AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
@@ -59,6 +47,7 @@ pub(crate) struct ArchiveKey {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ArchiveEntry {
+    version: i64,
     pub key: ArchiveKey,
     before: Option<String>,
     after: Option<String>,
@@ -120,21 +109,21 @@ fn write_state(
     Ok(())
 }
 
-const ARCHIVE_EFFECTS_BY_HEADER_COUNT: &str = "SELECT COUNT(*)
+const ARCHIVE_EFFECTS_BY_OBJECT_COUNT: &str = "SELECT COUNT(*)
     FROM messages m
     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
     JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-    WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2 AND m.message_id_header = ?3
-      AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+    WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2 AND m.id IN (SELECT message_id FROM organization_objects WHERE account_id=?1 AND mailbox_source_id=?2 AND kind='gmail_message_id' AND value=?3)
+      AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1 AND f.role = 'inbox'
       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
       AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)";
 
-const ARCHIVE_EFFECTS_BY_HEADER_IDS: &str = "SELECT m.id
+const ARCHIVE_EFFECTS_BY_OBJECT_IDS: &str = "SELECT m.id
     FROM messages m
     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
     JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-    WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2 AND m.message_id_header = ?3
-      AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+    WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2 AND m.id IN (SELECT message_id FROM organization_objects WHERE account_id=?1 AND mailbox_source_id=?2 AND kind='gmail_message_id' AND value=?3)
+      AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1 AND f.role = 'inbox'
       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
       AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
     ORDER BY m.id LIMIT ?4";
@@ -143,9 +132,9 @@ const ARCHIVE_EFFECTS_BY_ID_COUNT: &str = "SELECT COUNT(*)
     FROM messages m
     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
     JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-    WHERE m.id = ?3 AND COALESCE(m.message_id_header, '') = ''
+    WHERE m.id = ?3
       AND m.account_id = ?1 AND m.mailbox_source_id = ?2
-      AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+      AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1 AND f.role = 'inbox'
       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
       AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)";
 
@@ -153,9 +142,9 @@ const ARCHIVE_EFFECTS_BY_ID_IDS: &str = "SELECT m.id
     FROM messages m
     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
     JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-    WHERE m.id = ?3 AND COALESCE(m.message_id_header, '') = ''
+    WHERE m.id = ?3
       AND m.account_id = ?1 AND m.mailbox_source_id = ?2
-      AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+      AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1 AND f.role = 'inbox'
       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
       AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
     ORDER BY m.id LIMIT ?4";
@@ -167,20 +156,21 @@ pub(super) fn collect_effects(
     key: &ArchiveKey,
     effects: &mut ArchiveEffects,
 ) -> Result<(), AppError> {
-    let (count_sql, ids_sql, lookup_value) = if let Some(header) = key.key.strip_prefix("m:") {
-        if header.is_empty() {
+    let (count_sql, ids_sql, lookup_value) =
+        if let Some(object_id) = key.key.strip_prefix("p:gmail_message_id:") {
+            if object_id.is_empty() {
+                return Ok(());
+            }
+            (
+                ARCHIVE_EFFECTS_BY_OBJECT_COUNT,
+                ARCHIVE_EFFECTS_BY_OBJECT_IDS,
+                object_id,
+            )
+        } else if let Some(id) = key.key.strip_prefix("i:") {
+            (ARCHIVE_EFFECTS_BY_ID_COUNT, ARCHIVE_EFFECTS_BY_ID_IDS, id)
+        } else {
             return Ok(());
-        }
-        (
-            ARCHIVE_EFFECTS_BY_HEADER_COUNT,
-            ARCHIVE_EFFECTS_BY_HEADER_IDS,
-            header,
-        )
-    } else if let Some(id) = key.key.strip_prefix("i:") {
-        (ARCHIVE_EFFECTS_BY_ID_COUNT, ARCHIVE_EFFECTS_BY_ID_IDS, id)
-    } else {
-        return Ok(());
-    };
+        };
     let count: u32 = tx
         .prepare_cached(count_sql)?
         .query_row(params![key.account_id, key.source_id, lookup_value], |r| {
@@ -226,6 +216,14 @@ fn apply_archive_keys_in_tx(
         wake_accounts: BTreeSet::new(),
     };
     for key in &change.touched_keys {
+        let version = super::organization::decide(
+            tx,
+            &key.account_id,
+            &key.source_id,
+            &key.key,
+            "inbox",
+            !archive,
+        )?;
         let before = stored(tx, key)?;
         if before.is_some() == archive {
             continue;
@@ -233,26 +231,27 @@ fn apply_archive_keys_in_tx(
         let after = archive.then(|| now.clone());
         collect_effects(tx, key, &mut change.effects)?;
         if let Some(backends) = backends {
-            let copy_ids: Vec<String> = if let Some(header) = key.key.strip_prefix("m:") {
-                if header.is_empty() {
-                    Vec::new()
-                } else {
-                    let mut stmt = tx.prepare_cached(ARCHIVE_EFFECTS_BY_HEADER_IDS)?;
-                    stmt.query_map(
-                        params![key.account_id, key.source_id, header, 500u32],
-                        |r| r.get::<_, String>(0),
-                    )?
+            let copy_ids: Vec<String> =
+                if let Some(object_id) = key.key.strip_prefix("p:gmail_message_id:") {
+                    if object_id.is_empty() {
+                        Vec::new()
+                    } else {
+                        let mut stmt = tx.prepare_cached(ARCHIVE_EFFECTS_BY_OBJECT_IDS)?;
+                        stmt.query_map(
+                            params![key.account_id, key.source_id, object_id, 500u32],
+                            |r| r.get::<_, String>(0),
+                        )?
+                        .collect::<Result<Vec<_>, _>>()?
+                    }
+                } else if let Some(id) = key.key.strip_prefix("i:") {
+                    let mut stmt = tx.prepare_cached(ARCHIVE_EFFECTS_BY_ID_IDS)?;
+                    stmt.query_map(params![key.account_id, key.source_id, id, 500u32], |r| {
+                        r.get::<_, String>(0)
+                    })?
                     .collect::<Result<Vec<_>, _>>()?
-                }
-            } else if let Some(id) = key.key.strip_prefix("i:") {
-                let mut stmt = tx.prepare_cached(ARCHIVE_EFFECTS_BY_ID_IDS)?;
-                stmt.query_map(params![key.account_id, key.source_id, id, 500u32], |r| {
-                    r.get::<_, String>(0)
-                })?
-                .collect::<Result<Vec<_>, _>>()?
-            } else {
-                Vec::new()
-            };
+                } else {
+                    Vec::new()
+                };
             for copy_id in copy_ids {
                 if let Some((account_id, super::flag_changes::LocalChange::Queued)) =
                     super::flag_changes::mark_unread_message_in_tx(
@@ -286,6 +285,7 @@ fn apply_archive_keys_in_tx(
             None
         };
         change.entries.push(ArchiveEntry {
+            version,
             key: key.clone(),
             before,
             after,
@@ -445,14 +445,13 @@ impl Storage {
         }
         let sql = format!(
             "SELECT DISTINCT m.account_id, m.mailbox_source_id,
-                    CASE WHEN COALESCE(m.message_id_header, '') <> ''
-                         THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
+                    (SELECT archive_key FROM organization_keys WHERE message_id=m.id)
              FROM folders f
              JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
              CROSS JOIN messages m INDEXED BY messages_by_folder ON m.folder_id = f.id
              WHERE f.selectable = 1 AND f.origin = 'remote' AND f.role = 'inbox'
                AND m.account_id = f.account_id AND m.mailbox_source_id = f.mailbox_source_id
-               AND m.remote_state = 'present'{guards}
+               AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions){guards}
                AND {cat_expr} = ?1
                AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2))){extra}",
         );
@@ -518,6 +517,13 @@ impl Storage {
             if current_source.as_deref() != Some(entry.key.source_id.as_str()) {
                 return Err(AppError::new(ErrorCode::NotFound));
             }
+            super::organization::undo(
+                &tx,
+                &entry.key,
+                "inbox",
+                entry.version,
+                entry.before.is_none(),
+            )?;
             if stored(&tx, &entry.key)? != entry.after {
                 return Err(AppError::new(ErrorCode::Conflict));
             }

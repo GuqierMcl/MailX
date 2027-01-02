@@ -258,7 +258,7 @@ fn seed_database(core: &MailxCore) -> SeededIds {
     let mut sample_inbox_msg_id = String::new();
     let mut sample_older_msg_id = String::new();
     let sample_tag_id = "00000000-0000-4000-8000-100000000000".to_owned();
-    let mut tag_msg_hdrs: Vec<String> = Vec::new();
+    let mut tag_msg_ids: Vec<String> = Vec::new();
     let mut uid_counter = 0u32;
 
     {
@@ -450,7 +450,7 @@ fn seed_database(core: &MailxCore) -> SeededIds {
                     sample_older_msg_id = id.clone();
                 }
                 if folder_tag == "acct1_newer_15k" && i < 200 {
-                    tag_msg_hdrs.push(msg_hdr);
+                    tag_msg_ids.push(id);
                 }
             }
         };
@@ -498,7 +498,7 @@ fn seed_database(core: &MailxCore) -> SeededIds {
             )
             .unwrap();
         }
-        for (i, hdr) in tag_msg_hdrs.iter().enumerate() {
+        for (i, id) in tag_msg_ids.iter().enumerate() {
             let tid = if i < 120 {
                 sample_tag_id.as_str()
             } else {
@@ -510,7 +510,7 @@ fn seed_database(core: &MailxCore) -> SeededIds {
                 params![
                     acct1.id,
                     acct1.mailbox_source_id,
-                    format!("m:{hdr}"),
+                    format!("i:{id}"),
                     tid,
                     now_ts
                 ],
@@ -804,6 +804,7 @@ pub fn run_storage_perf_suite(handle: &Handle) -> Vec<PerfRow> {
             })
             .expect("tag view");
         let n = page.items.len();
+        assert_eq!(n, 50, "tag benchmark must measure a full page");
         (n, format!("items={n}"))
     }));
 

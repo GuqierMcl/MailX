@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { moveImpact } from '@/features/mail/move-history'
 import { useTranslation } from 'react-i18next'
 import type { Account, AccountRemoval } from '@/generated/accounts'
 import { t } from '@/i18n'
@@ -11,7 +12,7 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 
-type Summary = { drafts: number; queued: number; unknown: number }
+type Summary = { drafts: number; queued: number; unknown: number; moves: Awaited<ReturnType<typeof moveImpact>> | null }
 
 export function RemoveAccountDialog({ account, client, onClose, onBusyChange, onRemoved, onReload }: {
   account: Account
@@ -33,11 +34,12 @@ export function RemoveAccountDialog({ account, client, onClose, onBusyChange, on
   const pop3 = 'pop3' in account
   useEffect(() => {
     let alive = true
-    void Promise.all([client.listDrafts(account.id), client.listOutbox({ accountId: account.id })]).then(([drafts, outbox]) => {
-      if (alive) setSummary({ drafts: drafts.length, queued: outbox.filter((item) => item.state === 'queued').length, unknown: outbox.filter((item) => item.state === 'unknown' && !item.resolution).length })
+    void Promise.all([client.listDrafts(account.id), client.listOutbox({ accountId: account.id }),
+      pop3 ? null : moveImpact(client, account.id)]).then(([drafts, outbox, moves]) => {
+      if (alive) setSummary({ moves, drafts: drafts.length, queued: outbox.filter((item) => item.state === 'queued').length, unknown: outbox.filter((item) => item.state === 'unknown' && !item.resolution).length })
     }, (cause) => { if (alive) setFailure(clientFailure(cause)) })
     return () => { alive = false }
-  }, [client, account.id, version])
+  }, [client, account.id, version, pop3])
 
   async function remove(confirm: boolean) {
     if (pending.current || !summary) return
@@ -55,8 +57,13 @@ export function RemoveAccountDialog({ account, client, onClose, onBusyChange, on
     } catch (cause) {
       const failed = clientFailure(cause)
       // The core asks before it destroys mail that exists only on this device.
-      if (failed.code === 'authoritativeDestroyConfirmationRequired') setConfirmDestroy(failed.affectedCount ?? 0)
-      else setFailure(failed)
+      if (failed.code === 'authoritativeDestroyConfirmationRequired') {
+        setConfirmDestroy(failed.affectedCount ?? 0)
+        if (!pop3) {
+          setSummary(null)
+          setVersion((value) => value + 1)
+        }
+      } else setFailure(failed)
     } finally {
       pending.current = false
       setBusy(false)
@@ -80,8 +87,9 @@ export function RemoveAccountDialog({ account, client, onClose, onBusyChange, on
         <div className="space-y-3 text-sm">
           {summary ? <p className="text-xs text-muted-foreground">{t('accounts:removeAccountSummary', { drafts: summary.drafts, queued: summary.queued })}</p> : !failure && <p role="status">{t('accounts:loadingRemovalSummary')}</p>}
           {!!summary?.unknown && <p className="text-destructive">{t('accounts:removeAccountUnknown', { unknown: summary.unknown })}</p>}
+          {!!summary?.moves?.remaining && <p className="text-destructive">{t('mail:moveImpact', summary.moves)}</p>}
           {confirmDestroy !== null && <div role="alert" className="space-y-2">
-            <p className="text-destructive">{t('accounts:removeAccountLocalOnly', { count: confirmDestroy })}</p>
+            <p className="text-destructive">{t(summary?.moves?.remaining ? 'mail:moveDestroy' : 'accounts:removeAccountLocalOnly', { count: confirmDestroy })}</p>
             <p className="text-xs text-muted-foreground">{t('accounts:removeAccountLocalOnlyHint')}</p>
           </div>}
           {failure && <div role="alert" className="space-y-2 text-destructive">

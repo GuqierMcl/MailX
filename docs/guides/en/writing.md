@@ -80,7 +80,7 @@ If the address you send from has a personal OpenPGP key (see [Settings](settings
 - A message that failed to send can be edited and sent again. If you no longer want to send it, choose **Delete**: the message and its draft are deleted together.
 - If a message keeps showing **Waiting to send** in a highlighted color, MailX can't confirm that mailbox's sign-in right now. Select the message to see why. If the sign-in has expired, choose **Sign in again** in account settings and the message continues sending on its own. You don't need to write it again.
 - If a message shows an **uncertain outcome**, the connection dropped at a critical moment and your server may already have accepted it. MailX will not resend it on its own — check with the recipient or your provider's webmail Sent folder before retrying manually.
-- **Sent**: right after sending, MailX shows a local copy. Once your provider's saved copy syncs back, MailX merges them automatically so you don't see duplicates.
+- After sending, **Sent** shows a local copy. Once MailX can identify the matching server copy, it displays a single message. If several messages could match, MailX keeps the local copy until it can confirm which one belongs to this send.
 
 With the default setting, your provider handles the server copy when you use the account’s outgoing server. If an alias has its own outgoing server, MailX saves a copy in the account’s Sent folder. Choosing a folder for any address sends its copy there. Some providers also keep a copy in Sent. The folder choice is fixed when the message enters the Outbox.
 

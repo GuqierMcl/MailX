@@ -203,10 +203,10 @@ fn item_id(id: &str, key: Option<&str>) -> String {
     format!("<t:ItemId Id=\"{}\"{key}/>", escape(id))
 }
 
-pub(super) fn get_mime(id: &str, key: Option<&str>) -> String {
+pub(super) fn get_mime(id: &str, _key: Option<&str>) -> String {
     envelope(format!(
         "<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:IncludeMimeContent>true</t:IncludeMimeContent></m:ItemShape><m:ItemIds>{}</m:ItemIds></m:GetItem>",
-        item_id(id, key)
+        item_id(id, None)
     ))
 }
 
@@ -219,6 +219,46 @@ pub(super) fn get_previews(items: &[(&str, Option<&str>)]) -> String {
             .map(|(id, key)| item_id(id, *key))
             .collect::<String>()
     ))
+}
+
+pub(super) fn get_parent(id: &str) -> String {
+    envelope(format!(
+        "<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{}</t:AdditionalProperties></m:ItemShape><m:ItemIds>{}</m:ItemIds></m:GetItem>",
+        fields(&["item:ParentFolderId"]),
+        item_id(id, None)
+    ))
+}
+
+pub(super) fn parse_parent(
+    bytes: &[u8],
+    expected: &str,
+) -> Result<(String, Option<String>), EwsError> {
+    let doc = document(bytes)?;
+    let response = response(&doc, "GetItemResponseMessage")?;
+    let items = child(response, MESSAGES, "Items").ok_or(EwsError::Protocol)?;
+    let mut rows = items.children().filter(Node::is_element);
+    let item = rows.next().ok_or(EwsError::Protocol)?;
+    if rows.next().is_some()
+        || item.tag_name().namespace() != Some(TYPES)
+        || identifier(item, "ItemId")?.0 != expected
+    {
+        return Err(EwsError::Protocol);
+    }
+    for field in ["ItemId", "ParentFolderId"] {
+        if item
+            .children()
+            .filter(|n| n.has_tag_name((TYPES, field)))
+            .count()
+            != 1
+        {
+            return Err(EwsError::Protocol);
+        }
+    }
+    let parent = identifier(item, "ParentFolderId")?.0;
+    if parent.trim().is_empty() {
+        return Err(EwsError::Protocol);
+    }
+    Ok((parent, identifier(item, "ItemId")?.1))
 }
 
 pub(super) fn get_recipients(ids: &[&str]) -> String {
@@ -273,7 +313,7 @@ pub(super) fn response_flags(id: &str, answered: bool, forwarded: bool) -> Strin
     ))
 }
 
-pub(super) fn delete(id: &str, permanent: bool) -> String {
+pub(super) fn delete(id: &str, _key: Option<&str>, permanent: bool) -> String {
     envelope(format!(
         "<m:DeleteItem DeleteType=\"{}\" SendMeetingCancellations=\"SendToNone\" AffectedTaskOccurrences=\"AllOccurrences\"><m:ItemIds>{}</m:ItemIds></m:DeleteItem>",
         if permanent {
@@ -343,6 +383,21 @@ pub(super) fn parse_moved_item(bytes: &[u8]) -> Result<Option<(String, Option<St
     };
     if rows.next().is_some() {
         return Err(EwsError::Protocol);
+    }
+    let mut ids = item
+        .children()
+        .filter(|node| node.has_tag_name((TYPES, "ItemId")));
+    let Some(id) = ids.next() else {
+        return Ok(None);
+    };
+    if ids.next().is_some() {
+        return Err(EwsError::Protocol);
+    }
+    if id
+        .attribute("Id")
+        .is_none_or(|value| value.trim().is_empty())
+    {
+        return Ok(None);
     }
     Ok(Some(identifier(item, "ItemId")?))
 }
@@ -963,8 +1018,11 @@ pub(super) fn parse_items(bytes: &[u8], offset: usize) -> Result<EwsPage, EwsErr
             size: text(node, "Size")
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(0),
-            has_attachments: text(node, "HasAttachments")
-                .is_some_and(|value| value == "true" || value == "1"),
+            has_attachments: text(node, "HasAttachments").and_then(|value| match value.as_str() {
+                "true" | "1" => Some(true),
+                "false" | "0" => Some(false),
+                _ => None,
+            }),
             preview: None,
             in_reply_to: text(node, "InReplyTo"),
             references: text(node, "References"),
@@ -988,9 +1046,45 @@ fn get_item<'a>(doc: &'a Document<'a>) -> Result<Node<'a, 'a>, EwsError> {
         .ok_or(EwsError::Protocol)
 }
 
-pub(super) fn parse_mime(bytes: &[u8], limit: usize) -> Result<Vec<u8>, EwsError> {
+pub(super) fn parse_mime(
+    bytes: &[u8],
+    limit: usize,
+    id: &str,
+    _key: Option<&str>,
+    attempt: &mut crate::mail::MimeAttempt,
+) -> Result<Vec<u8>, EwsError> {
     let doc = document(bytes)?;
-    let item = get_item(&doc)?;
+    let item = match get_item(&doc) {
+        Err(EwsError::Server { code })
+            if matches!(
+                code.as_str(),
+                "ErrorInvalidChangeKey" | "ErrorChangeKeyRequired" | "ErrorIrresolvableConflict"
+            ) =>
+        {
+            return Err(EwsError::NotFound);
+        }
+        Err(EwsError::Server { code })
+            if matches!(
+                code.as_str(),
+                "ErrorServerBusy" | "ErrorExceededConnectionCount" | "ErrorMailboxStoreUnavailable"
+            ) =>
+        {
+            let ms = doc
+                .descendants()
+                .find(|n| n.is_element() && n.attribute("Name") == Some("BackOffMilliseconds"))
+                .and_then(|n| n.text())
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(1000);
+            attempt.retry_after = Some(std::time::Duration::from_millis(ms));
+            return Err(EwsError::Server { code });
+        }
+        other => other?,
+    };
+    if let Some(item_id) = child(item, TYPES, "ItemId")
+        && item_id.attribute("Id") != Some(id)
+    {
+        return Err(EwsError::NotFound);
+    }
     let encoded = child(item, TYPES, "MimeContent")
         .and_then(|node| node.text())
         .ok_or(EwsError::Protocol)?;
@@ -1190,6 +1284,33 @@ fn trim_envelope_prefix(mut bytes: &[u8]) -> &[u8] {
 
 #[cfg(test)]
 mod count_tests {
+    #[test]
+    fn attachment_evidence_requires_an_explicit_value() {
+        for flag in [Some(true), None, Some(false)] {
+            let field = flag
+                .map(|value| format!("<t:HasAttachments>{value}</t:HasAttachments>"))
+                .unwrap_or_default();
+            let xml = format!(
+                r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" xmlns:m="{}" xmlns:t="{}"><s:Body><m:FindItemResponse><m:ResponseMessages><m:FindItemResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:RootFolder IncludesLastItemInRange="true"><t:Items><t:Message><t:ItemId Id="same" ChangeKey="K1"/><t:Subject>Same</t:Subject><t:DateTimeReceived>2026-11-16T10:00:00Z</t:DateTimeReceived>{field}</t:Message></t:Items></m:RootFolder></m:FindItemResponseMessage></m:ResponseMessages></m:FindItemResponse></s:Body></s:Envelope>"#,
+                MESSAGES, TYPES
+            );
+            assert_eq!(
+                parse_items(xml.as_bytes(), 0).unwrap().items[0].has_attachments,
+                flag
+            );
+        }
+    }
+
+    #[test]
+    fn deletion_and_mime_fetch_omit_flag_rotated_change_key() {
+        let deleted = super::delete("item", Some("K&1"), false);
+        assert!(deleted.contains(r#"Id="item""#));
+        assert!(!deleted.contains("ChangeKey="));
+        let fetched = super::get_mime("item", Some("K&1"));
+        assert!(fetched.contains(r#"Id="item""#));
+        assert!(!fetched.contains("ChangeKey="));
+        assert!(!super::delete("item", None, true).contains("ChangeKey="));
+    }
     use super::*;
 
     fn envelope(body: &str) -> Vec<u8> {
@@ -1204,6 +1325,46 @@ mod count_tests {
             </s:Envelope>"#
         )
         .into_bytes()
+    }
+
+    #[test]
+    fn mime_response_checks_item_identity_and_backoff() {
+        let wrap = |body: &str| {
+            String::from_utf8(envelope(body))
+                .unwrap()
+                .replace("GetFolderResponse", "GetItemResponse")
+        };
+        let mut attempt = crate::mail::MimeAttempt::default();
+        let ok = wrap(
+            r#"<m:GetItemResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Message><t:ItemId Id="i1" ChangeKey="v2"/><t:MimeContent>YWJj</t:MimeContent></t:Message></m:Items></m:GetItemResponseMessage>"#,
+        );
+        assert_eq!(
+            parse_mime(ok.as_bytes(), 10, "i1", Some("v2"), &mut attempt).unwrap(),
+            b"abc"
+        );
+        // Flag toggles rotate ChangeKey on Exchange without changing MIME identity.
+        assert_eq!(
+            parse_mime(ok.as_bytes(), 10, "i1", Some("v1"), &mut attempt).unwrap(),
+            b"abc"
+        );
+        assert!(matches!(
+            parse_mime(ok.as_bytes(), 10, "i2", Some("v2"), &mut attempt),
+            Err(EwsError::NotFound)
+        ));
+        let busy = wrap(
+            r#"<m:GetItemResponseMessage ResponseClass="Error"><m:ResponseCode>ErrorServerBusy</m:ResponseCode><m:MessageXml><t:Value Name="BackOffMilliseconds">120000</t:Value></m:MessageXml></m:GetItemResponseMessage>"#,
+        );
+        let stale = busy.replace("ErrorServerBusy", "ErrorInvalidChangeKey");
+        assert!(matches!(
+            parse_mime(stale.as_bytes(), 10, "i1", None, &mut attempt),
+            Err(EwsError::NotFound)
+        ));
+        assert!(attempt.retry_after.is_none());
+        assert!(parse_mime(busy.as_bytes(), 10, "i1", None, &mut attempt).is_err());
+        assert_eq!(
+            attempt.retry_after,
+            Some(std::time::Duration::from_secs(120))
+        );
     }
 
     #[test]

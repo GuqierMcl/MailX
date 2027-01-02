@@ -255,6 +255,9 @@ async fn round(
             }
         }
     }
+    super::move_checks::Reader::Graph(&client)
+        .run(shared, token)
+        .await?;
     Ok(failure.map_or(Outcome::Synced, Outcome::Partial))
 }
 
@@ -276,38 +279,8 @@ async fn list_and_store_folders(
 > {
     let folders = client.list_folders().await.map_err(error)?;
     let records = folder_records(&folders);
-    let account = token.account_id.clone();
-    let source = token.source.clone();
-    let requested = requested_folders.clone();
-    let (targets, preserved, listed) = with_store(shared, token, move |service| {
-        let shape = |folders: Vec<crate::mail::Folder>| {
-            let mut shape: Vec<_> = folders
-                .into_iter()
-                .map(|folder| {
-                    (
-                        folder.id,
-                        folder.parent_id,
-                        folder.name,
-                        folder.role,
-                        folder.selectable,
-                    )
-                })
-                .collect();
-            shape.sort_by(|a, b| a.0.cmp(&b.0));
-            shape
-        };
-        let before = shape(service.mail_folders(&account)?);
-        if !service.store_folders(&account, &source, &records)? {
-            return Err(AppError::new(ErrorCode::Conflict));
-        }
-        let listed = before != shape(service.mail_folders(&account)?);
-        Ok((
-            service.sync_folders_with_requested(&account, &source, &requested)?,
-            service.on_demand_mirror_folder_ids(&account, &source)?,
-            listed,
-        ))
-    })
-    .await?;
+    let (targets, preserved, listed) =
+        manager::store_proxy_folders(shared, token, records, requested_folders).await?;
     *last_folder_refresh = Some(Instant::now());
     let counts: HashMap<_, _> = folders
         .into_iter()
@@ -648,13 +621,10 @@ fn store_delta(
         }
     }
 
-    let keys: Vec<_> = combined
-        .iter()
-        .map(|item| (item.id.clone(), item.change_key.clone()))
-        .collect();
     let assigned = service
-        .graph_assign(target, &keys)?
+        .graph_observed(target, combined.iter().copied().map(observation))?
         .ok_or_else(|| AppError::new(ErrorCode::Conflict))?;
+    round.changed |= assigned.iter().any(|item| item.version_changed);
 
     // If this round completed a full windowed enumeration (initial sync or post-410 reset),
     // reconcile any locally cached messages in the active window that disappeared remotely.
@@ -888,6 +858,26 @@ fn to_mail_address(recipient: &GraphRecipient) -> MailAddress {
     }
 }
 
+pub(super) fn observation(
+    item: &GraphMessage,
+) -> (
+    &String,
+    &Option<String>,
+    crate::storage::exchange::Observation<'_>,
+) {
+    (
+        &item.id,
+        &item.change_key,
+        crate::storage::exchange::Observation {
+            subject: (!item.subject.is_empty()).then_some(item.subject.as_str()),
+            header: item.internet_message_id.as_deref().and_then(identifier),
+            preview: (!item.body_preview.is_empty()).then_some(item.body_preview.as_str()),
+            size: None,
+            attachments: item.has_attachments,
+        },
+    )
+}
+
 pub(super) fn message_record(uid: u32, item: &GraphMessage, now: DateTime<Utc>) -> MessageRecord {
     let from_name = item
         .from
@@ -921,6 +911,7 @@ pub(super) fn message_record(uid: u32, item: &GraphMessage, now: DateTime<Utc>) 
         uid,
         message_id_header: item.internet_message_id.as_deref().and_then(identifier),
         original_message_id: None,
+        provider_identity: None,
         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
         in_reply_to,
         references_header,
@@ -1024,7 +1015,14 @@ pub(crate) async fn fetch_mime(
     item: &GraphItemRecord,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, ImapError> {
-    fetch_mime_bounded(plan, item, limit, None, &mut KeptConnection::default()).await
+    // Verification-code reads do not pass through the body scheduler.
+    let mut attempt = crate::mail::MimeAttempt::default();
+    let mut kept = KeptConnection::default();
+    let result = fetch_mime_bounded(plan, item, limit, None, &mut kept, &mut attempt).await;
+    if attempt.refresh_auth {
+        return fetch_mime_bounded(plan, item, limit, None, &mut kept, &mut attempt).await;
+    }
+    result
 }
 
 pub(crate) async fn fetch_mime_bounded(
@@ -1033,9 +1031,16 @@ pub(crate) async fn fetch_mime_bounded(
     limit: usize,
     timeouts: Option<(std::time::Duration, std::time::Duration)>,
     kept: &mut KeptConnection,
+    attempt: &mut crate::mail::MimeAttempt,
 ) -> Result<Option<Vec<u8>>, ImapError> {
     let client = GraphClient::from_plan(plan);
-    let fut = client.fetch_mime(&item.item_id, limit, kept);
+    let fut = client.fetch_mime(
+        &item.item_id,
+        limit,
+        kept,
+        item.change_key.as_deref(),
+        attempt,
+    );
     let fetched = match timeouts {
         Some((_, fetch_timeout)) => tokio::time::timeout(fetch_timeout, fut)
             .await
@@ -1651,5 +1656,96 @@ mod tests {
             memory.take_remote_counts(&inbox_id).is_none(),
             "pending unread writeback must not poison FolderMemory with pre-writeback counts"
         );
+    }
+    #[test]
+    fn graph_changed_metadata_without_a_change_key_retires_old_bytes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut s = AccountService::open(dir.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let acc = create_test_graph_account(
+            &mut s,
+            &url::Url::parse("http://127.0.0.1:51718/v1.0").unwrap(),
+        );
+        let f = GraphFolder {
+            id: "inbox".into(),
+            parent_id: None,
+            name: "Inbox".into(),
+            role: FolderRole::Inbox,
+            unread: 1,
+            total: 1,
+        };
+        s.store_folders(&acc.id, &acc.mailbox_source_id, &folder_records(&[f]))
+            .unwrap();
+        let t = SyncTarget {
+            account_id: acc.id.clone(),
+            mailbox_source_id: acc.mailbox_source_id.clone(),
+            folder_id: s.mail_folders(&acc.id).unwrap()[0].id.clone(),
+            uid_validity: 1,
+        };
+        let now = Utc::now();
+        let store = |s: &mut AccountService, changed: bool| {
+            let m = GraphMessage {
+                id: "same".into(),
+                change_key: None,
+                subject: if changed { "new".into() } else { "old".into() },
+                body_preview: String::new(),
+                from: None,
+                to: vec![],
+                cc: vec![],
+                received_at: Some(now),
+                sent_at: Some(now),
+                is_read: Some(false),
+                is_flagged: Some(false),
+                is_draft: Some(false),
+                has_attachments: Some(changed),
+                internet_message_id: Some("<same@example.test>".into()),
+                in_reply_to: None,
+                references: vec![],
+                list_unsubscribe: None,
+                list_unsubscribe_post: None,
+            };
+            let cursor = s.ensure_generation(&t, "2026-10-17").unwrap().unwrap();
+            store_delta(
+                s,
+                &t,
+                &cursor,
+                &DeltaOutcome {
+                    upserted: vec![m],
+                    ..Default::default()
+                },
+                &Supplement::default(),
+                &GraphFolderCursor::default(),
+                false,
+                None,
+                now,
+            )
+            .unwrap()
+            .0
+            .changed
+        };
+        store(&mut s, false);
+        let id = s
+            .list_emails(&EmailListQuery::default())
+            .unwrap()
+            .items
+            .remove(0)
+            .id;
+        let before = s.body_identity(&id).unwrap();
+        let raw = b"Subject: old\r\n\r\nold bytes";
+        let blob = s.body_blobs().put(raw).unwrap();
+        let rendered = crate::mail::render::render_stored(raw, &id, false).unwrap();
+        assert!(s.body_begin(&before).unwrap());
+        assert!(s.body_commit(&before, &blob, &rendered).unwrap());
+        assert!(s.offline_mark_pinned(&id).unwrap());
+        store(&mut s, false);
+        assert!(s.body_current(&before).unwrap());
+        let changed = store(&mut s, true);
+        let current = s.body_current(&before).unwrap();
+        let export = s.export_message_blob(&id).is_ok();
+        let source = s.storage().prepare_local_source(before).is_ok();
+        assert!(changed && !current && !export && !source);
+        let updated = s.body_identity(&id).unwrap();
+        assert!(updated.has_attachment);
+        store(&mut s, true);
+        assert!(s.body_current(&updated).unwrap());
     }
 }

@@ -17,7 +17,7 @@ impl Storage {
              CROSS JOIN messages m INDEXED BY messages_by_folder ON m.folder_id = f.id
              WHERE a.id = ?1 AND f.role = 'sent' AND f.selectable = 1
                AND m.account_id = a.id AND m.mailbox_source_id = a.mailbox_source_id
-               AND m.remote_state = 'present'
+               AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                AND NOT EXISTS (SELECT 1 FROM identity_suggestion_dismissals d
                                WHERE d.account_id = m.account_id AND d.address = lower(m.from_address))

@@ -76,6 +76,9 @@ fn fixture_with(account_config: serde_json::Value, role: FolderRole) -> Fixture 
     let observed = events.clone();
     let arrived = new_mail.clone();
     let shared = Arc::new(Shared {
+        maintenance: None,
+        readers: None,
+        bodies: std::sync::Weak::new(),
         service: Arc::downgrade(&service),
         states: Mutex::new(HashMap::new()),
         global_sync_window: Mutex::new(crate::settings::SyncWindow::Days30),
@@ -3621,6 +3624,9 @@ async fn ews_backfill_paginates_cursor_before_and_completes() {
     let service = Arc::new(Mutex::new(fixture.service));
     let events: Events = Arc::new(|_: &CoreEvent| {});
     let shared = Arc::new(Shared {
+        maintenance: None,
+        readers: None,
+        bodies: std::sync::Weak::new(),
         service: Arc::downgrade(&service),
         states: Mutex::new(HashMap::new()),
         global_sync_window: Mutex::new(crate::settings::SyncWindow::Days90),
@@ -5019,5 +5025,72 @@ async fn mid_sync_disconnect_classifies_as_network_failure_rather_than_protocol(
             .iter()
             .any(|event| matches!(event, DiagnosticEvent::SyncFolderFailure { .. })),
         "mid-sync disconnect must not be logged as a protocol/folder failure: {records:?}"
+    );
+}
+
+#[tokio::test]
+async fn malformed_provider_batch_reconnects_plain_then_repairs_known_position_without_headers() {
+    let fixture = fixture();
+    let targets = replace_targets(&fixture, &[("INBOX", true)]);
+    let script = || {
+        let mut s = authenticate_commands();
+        s[1].1 = s[1].1.replace("IMAP4rev1", "IMAP4rev1 OBJECTID");
+        s.extend(folder_commands("INBOX", 21, &[2]));
+        s
+    };
+    let mut first = script();
+    first.push((
+        "UID FETCH 2 (UID FLAGS INTERNALDATE RFC822.SIZE EMAILID".into(),
+        "* ??? bad frame\r\n{tag} OK done\r\n".into(),
+    ));
+    let mut plain = script();
+    plain.push((
+        "UID FETCH 2 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK".into(),
+        header(2, "plain") + "{tag} OK done\r\n",
+    ));
+    plain.push(("LOGOUT".into(), "{tag} OK done\r\n".into()));
+    let (initial, a) = scripted_session(first).await;
+    let (retry, b) = scripted_session(plain).await;
+    let mut next = Some(retry);
+    let mut memory = FolderMemory::new();
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets.clone(),
+        initial,
+        &mut memory,
+        None,
+        || std::future::ready(Ok(next.take().expect("only one retry"))),
+    )
+    .await;
+    a.await.unwrap();
+    b.await.unwrap();
+    assert!(matches!(result, Outcome::Synced));
+    let mut repair = script();
+    repair.truncate(4);
+    repair.push((
+        "UID FETCH 2 (UID EMAILID)".into(),
+        "* 1 FETCH (UID 2 EMAILID (AbC))\r\n{tag} OK done\r\n".into(),
+    ));
+    repair.push(("LOGOUT".into(), "{tag} OK done\r\n".into()));
+    let (connection, c) = scripted_session(repair).await;
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets,
+        connection,
+        &mut memory,
+        None,
+        || async { panic!("no further reconnect") },
+    )
+    .await;
+    c.await.unwrap();
+    assert!(matches!(result, Outcome::Synced));
+    let db = rusqlite::Connection::open(fixture._directory.path().join("mailx.sqlite3")).unwrap();
+    let sql = "SELECT value FROM message_provider_identities p JOIN messages m ON m.id=p.message_id
+               WHERE m.uid=2 AND m.subject='plain'";
+    assert_eq!(
+        db.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap(),
+        "AbC"
     );
 }

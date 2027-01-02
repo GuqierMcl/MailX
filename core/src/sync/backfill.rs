@@ -229,14 +229,11 @@ async fn run_imap(
         Some(connection) => Some(connection),
         None => connect_imap(shared, token, &first).await,
     };
-    let Some(mut connection) = connection else {
+    let Some(connection) = connection else {
         return BackfillTurn::Done;
     };
-    let (turn, usable) =
-        read_imap_history(shared, token, wake, &mut connection.session, first).await;
-    if usable {
-        *held = Some(connection);
-    }
+    let (turn, reusable) = read_imap_history(shared, token, wake, connection, first).await;
+    *held = reusable;
     turn
 }
 
@@ -277,48 +274,70 @@ async fn connect_imap(
     None
 }
 
-/// Works through the queued folders. Also returns whether the connection can
-/// still be used afterwards.
+/// Returns the usable connection, which may have changed after a failed extension probe.
 async fn read_imap_history(
     shared: &Arc<Shared>,
     token: &WorkerToken,
     wake: &SyncWake,
-    session: &mut Session,
+    mut connection: HeldSession,
     first: BackfillFolderJob,
-) -> (BackfillTurn, bool) {
+) -> (BackfillTurn, Option<HeldSession>) {
     let started = Instant::now();
     let mut did_work = false;
     let mut current = Some(first);
+    let mut reconnected = false;
     while let Some(job) = current.take() {
         if wake.has_pending_hot_wake() {
-            return (BackfillTurn::Interrupted, true);
+            return (BackfillTurn::Interrupted, Some(connection));
         }
         if did_work && started.elapsed() >= BACKFILL_SLICE_BUDGET {
-            return (BackfillTurn::ContinueSoon, true);
+            return (BackfillTurn::ContinueSoon, Some(connection));
         }
-        match backfill_imap_folder(shared, token, wake, session, &job, started, &mut did_work).await
+        match backfill_imap_folder(
+            shared,
+            token,
+            wake,
+            &mut connection.session,
+            &job,
+            started,
+            &mut did_work,
+        )
+        .await
         {
             Ok(FolderTurn::Completed) => {}
-            Ok(FolderTurn::Stopped) => return (BackfillTurn::Done, true),
-            Ok(FolderTurn::Interrupted) => return (BackfillTurn::Interrupted, true),
-            Ok(FolderTurn::ContinueSoon) => return (BackfillTurn::ContinueSoon, true),
+            Ok(FolderTurn::Stopped) => return (BackfillTurn::Done, Some(connection)),
+            Ok(FolderTurn::Interrupted) => return (BackfillTurn::Interrupted, Some(connection)),
+            Ok(FolderTurn::ContinueSoon) => return (BackfillTurn::ContinueSoon, Some(connection)),
+            Err(SyncError::Imap(ImapError::Protocol(_)))
+                if connection.session.identity_disabled && !reconnected =>
+            {
+                reconnected = true;
+                drop(connection);
+                let Some(mut fresh) = connect_imap(shared, token, &job).await else {
+                    return (BackfillTurn::Done, None);
+                };
+                fresh.session.identity_disabled = true;
+                connection = fresh;
+                current = Some(job);
+                continue;
+            }
             Err(SyncError::Imap(ImapError::Rejected)) => {
                 record_failure(shared, token, &job, SyncFailureCode::FolderUnavailable).await;
-                return (BackfillTurn::Done, true);
+                return (BackfillTurn::Done, Some(connection));
             }
             Err(error) => {
                 if let Some(code) = failure_code_from_error(error) {
                     record_failure(shared, token, &job, code).await;
                 }
-                return (BackfillTurn::Done, false);
+                return (BackfillTurn::Done, None);
             }
         }
         current = match next_job(shared, token).await {
             Ok(job) => job,
-            Err(_) => return (BackfillTurn::Done, false),
+            Err(_) => return (BackfillTurn::Done, None),
         };
     }
-    (BackfillTurn::Done, true)
+    (BackfillTurn::Done, Some(connection))
 }
 
 pub(super) async fn backfill_imap_folder(
@@ -700,12 +719,8 @@ pub(super) async fn backfill_ews_folder(
                 .into_iter()
                 .map(|item| item.uid)
                 .collect();
-            let keys: Vec<_> = items
-                .iter()
-                .map(|item| (item.id.clone(), item.change_key.clone()))
-                .collect();
             let assigned = service
-                .ews_assign(&guard, &keys)?
+                .ews_observed(&guard, items.iter().map(ews::observation))?
                 .ok_or_else(|| AppError::new(ErrorCode::Conflict))?;
             let records: Vec<_> = items
                 .iter()
@@ -734,7 +749,10 @@ pub(super) async fn backfill_ews_folder(
             if finished {
                 service.complete_backfill_folder(&guard, &target_date)?;
             }
-            Ok((stored > 0, max_uid))
+            Ok((
+                stored > 0 || assigned.iter().any(|item| item.version_changed),
+                max_uid,
+            ))
         })
         .await?;
 
@@ -912,12 +930,8 @@ async fn backfill_graph_folder(
                 .into_iter()
                 .map(|item| item.uid)
                 .collect();
-            let keys: Vec<_> = items
-                .iter()
-                .map(|item| (item.id.clone(), item.change_key.clone()))
-                .collect();
             let assigned = service
-                .graph_assign(&guard, &keys)?
+                .graph_observed(&guard, items.iter().map(graph::observation))?
                 .ok_or_else(|| AppError::new(ErrorCode::Conflict))?;
             let records: Vec<_> = items
                 .iter()
@@ -966,7 +980,10 @@ async fn backfill_graph_folder(
             if finished {
                 service.complete_backfill_folder(&guard, &target_date)?;
             }
-            Ok((stored > 0, max_uid))
+            Ok((
+                stored > 0 || assigned.iter().any(|item| item.version_changed),
+                max_uid,
+            ))
         })
         .await?;
         highest_uid = next_highest;

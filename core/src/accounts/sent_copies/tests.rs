@@ -313,6 +313,7 @@ async fn inbox_delivery_cannot_skip_append_and_same_named_replacement_cannot_rec
         let message_id = service.outbox_read(&id).unwrap().message_id;
         let incoming = crate::sync::headers::parse_header(
             &crate::imap::RemoteHeader {
+                provider_identity: None,
                 uid: 1,
                 flags: vec![],
                 internal_date: None,

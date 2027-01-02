@@ -420,6 +420,144 @@ describe('synced inbox headers', () => {
     await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'more', unread: true, folderRole: null })))
   })
 
+  it('invalidates an open move picker as soon as a grouped cursor expires', async () => {
+    const { client } = setup()
+    client.listFolders.mockResolvedValue([inbox, { ...inbox, id: 'projects', name: '项目', role: 'other' }])
+    const more = deferred<EmailPage>()
+    let fresh = false
+    client.listEmails.mockImplementation(async (query) => {
+      if (query.cursor) return more.promise
+      return fresh ? page([email('fresh')]) : page([email('old')], 'more')
+    })
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByText('邮件 old')
+    await userEvent.click(screen.getByRole('button', { name: '选择' }))
+    await userEvent.click(rows()[0])
+    const bar = within(screen.getByRole('toolbar', { name: '所选邮件的操作' }))
+    await userEvent.click(bar.getByRole('button', { name: '移动到…' }))
+    const picker = await screen.findByRole('dialog', { name: '移动 1 封邮件' })
+    fresh = true
+    more.reject(new MailxClientError({ code: 'validation', field: 'cursorGrouping', message: 'changed' }))
+    await screen.findByText('邮件 fresh')
+    const option = within(picker).queryByRole('option', { name: '项目' })
+    if (option && picker.isConnected) await userEvent.click(option)
+    expect(client.moveEmails).not.toHaveBeenCalled()
+    expect(picker).not.toBeInTheDocument()
+  })
+
+  it('blocks old targets after the replacement fails and retries only the first page by hand', async () => {
+    const { client } = setup()
+    const returning = deferred<EmailPage>()
+    let patchPreview = () => {}
+    client.onEmailPreviews.mockImplementation((listener) => {
+      patchPreview = () => listener({ items: [{ emailId: 'old', preview: '迟到预览', previewState: 'ready' }] })
+      return () => undefined
+    })
+    const cursors: (string | null | undefined)[] = []
+    client.listEmails.mockImplementation(async (query) => {
+      if (!query.unread || query.folderRole) return page([email('inbox')])
+      cursors.push(query.cursor)
+      if (query.cursor) throw new MailxClientError({ code: 'validation', field: 'cursorGrouping', message: 'changed' })
+      if (cursors.length === 3) throw new Error('offline')
+      if (cursors.length === 4) return returning.promise
+      return cursors.length === 1 ? page([email('old')], 'next') : page([email('fresh')])
+    })
+    render(withTitleBar(<Workbench client={client} />))
+    await userEvent.click(await screen.findByRole('button', { name: '未读' }))
+    await screen.findByRole('alert')
+    expect(screen.getByRole('list', { name: '邮件列表' })).toHaveAttribute('inert')
+    expect(cursors).toEqual([null, 'next', null])
+    act(patchPreview)
+    await screen.findByText('迟到预览')
+    expect(screen.getByRole('list', { name: '邮件列表' })).toHaveAttribute('inert')
+    await userEvent.click(screen.getByRole('button', { name: '收件箱' }))
+    await screen.findByText('邮件 inbox')
+    expect(cursors).toEqual([null, 'next', null])
+    await userEvent.click(screen.getByRole('button', { name: '未读' }))
+    await waitFor(() => expect(cursors).toEqual([null, 'next', null, null]))
+    returning.reject(new Error('still offline'))
+    await screen.findByRole('alert')
+    expect(screen.getByRole('list', { name: '邮件列表' })).toHaveAttribute('inert')
+    await userEvent.click(screen.getByRole('button', { name: '加载更多' }))
+    await screen.findByText('邮件 fresh')
+    expect(cursors).toEqual([null, 'next', null, null, null])
+    expect(screen.getByRole('list', { name: '邮件列表' })).not.toHaveAttribute('inert')
+  })
+
+  it('does not restart for a different error that names the grouping field', async () => {
+    const { client } = setup()
+    client.listEmails.mockImplementation(async (query) => {
+      if (!query.unread || query.folderRole) return page([email('inbox')])
+      if (query.cursor) throw new MailxClientError({ code: 'conflict', field: 'cursorGrouping', message: 'offline' })
+      return page([email('old')], 'next')
+    })
+    render(withTitleBar(<Workbench client={client} />))
+    await userEvent.click(await screen.findByRole('button', { name: '未读' }))
+    expect(await screen.findByRole('alert')).not.toHaveTextContent('邮件分组已变化')
+    expect(client.listEmails.mock.calls.filter(([q]) => q.unread && !q.folderRole)).toHaveLength(2)
+  })
+
+  it('allows one more restart after loading a valid continuation', async () => {
+    const { client } = setup()
+    const cursors: (string | null | undefined)[] = []
+    client.listEmails.mockImplementation(async (query) => {
+      if (!query.unread || query.folderRole) return page([email('inbox')])
+      cursors.push(query.cursor)
+      if (query.cursor === 'ok') return page([email('second')], 'changed')
+      if (query.cursor) throw new MailxClientError({ code: 'validation', field: 'cursorGrouping', message: 'changed' })
+      if (cursors.length === 1) return page([email('old')], 'first')
+      return cursors.length === 3 ? page([email('fresh')], 'ok') : page([email('final')])
+    })
+    render(withTitleBar(<Workbench client={client} />))
+    await userEvent.click(await screen.findByRole('button', { name: '未读' }))
+    await screen.findByText('邮件 final')
+    expect(cursors).toEqual([null, 'first', null, 'ok', 'changed', null])
+  })
+
+  it('cancels permanent deletion when its member leaves and returns during normal sync', async () => {
+    const { client, idle } = setup([email('same'), email('gone'), email('other')])
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByText('邮件 gone')
+    await userEvent.click(screen.getByRole('button', { name: '选择' }))
+    await userEvent.click(rows()[0])
+    await userEvent.click(rows()[1])
+    const bar = within(screen.getByRole('toolbar', { name: '所选邮件的操作' }))
+    await userEvent.click(bar.getByRole('button', { name: '删除' }))
+    const dialog = await screen.findByRole('alertdialog')
+    client.listEmails.mockResolvedValue(page([email('same'), email('gone')]))
+    idle()
+    await waitFor(() => expect(screen.queryByText('邮件 other')).not.toBeInTheDocument())
+    expect(dialog).toBeInTheDocument()
+    client.listEmails.mockResolvedValue(page([email('same'), email('new')]))
+    idle()
+    await screen.findByText('邮件 new')
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    client.listEmails.mockResolvedValue(page([email('same'), email('gone')]))
+    idle()
+    await screen.findByText('邮件 gone')
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(client.deleteEmails).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: '删除' })).toBeEnabled()
+  })
+
+  it('discards regrouped pages, reloads once and stops on a second invalidation', async () => {
+    const { client } = setup()
+    const cursors: (string | null | undefined)[] = []
+    client.listEmails.mockImplementation(async (query) => {
+      if (!query.unread || query.folderRole) return page([email('inbox')])
+      cursors.push(query.cursor)
+      if (query.cursor) throw new MailxClientError({ code: 'validation', field: 'cursorGrouping', message: 'changed' })
+      return page([email(cursors.length === 1 ? 'obsolete' : 'current')], 'more')
+    })
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(screen.getByRole('button', { name: '未读' }))
+    expect(await screen.findByText('邮件 current')).toBeInTheDocument()
+    expect(screen.queryByText('邮件 obsolete')).not.toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent('邮件分组已变化')
+    expect(cursors).toEqual([null, 'more', null, 'more'])
+  })
+
   it('keeps existing rows and retries the same cursor after a pagination failure', async () => {
     const { client } = setup([email('first')])
     let failing = true

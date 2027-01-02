@@ -4,7 +4,7 @@ use chrono::{DateTime, Duration, Utc};
 
 use super::AccountService;
 use crate::error::AppError;
-use crate::storage::moves::{MoveLanding, MoveMode, PendingMove, ScheduledMove};
+use crate::storage::moves::{MoveMode, PendingMove, ScheduledMove};
 
 impl AccountService {
     pub(crate) fn schedule_move(
@@ -35,7 +35,7 @@ impl AccountService {
         &mut self,
         account_id: &str,
         now: DateTime<Utc>,
-    ) -> Result<(Vec<PendingMove>, u32), AppError> {
+    ) -> Result<(Vec<PendingMove>, u32, u32), AppError> {
         self.storage.claim_due_moves(account_id, now)
     }
 
@@ -44,31 +44,5 @@ impl AccountService {
         account_id: &str,
     ) -> Result<Option<DateTime<Utc>>, AppError> {
         self.storage.next_move_due(account_id)
-    }
-
-    pub(crate) fn note_move_target(
-        &mut self,
-        message_ids: &[String],
-        uid_validity: u32,
-        uid_next: Option<u32>,
-    ) -> Result<(), AppError> {
-        self.storage
-            .note_move_target(message_ids, uid_validity, uid_next)
-    }
-
-    pub(crate) fn finish_moves(
-        &mut self,
-        landed: &[MoveLanding],
-        lost: &[String],
-    ) -> Result<(), AppError> {
-        self.storage.finish_moves(landed, lost)
-    }
-
-    pub(crate) fn move_attempt_failed(&mut self, message_ids: &[String]) -> Result<u32, AppError> {
-        self.storage.move_attempt_failed(message_ids)
-    }
-
-    pub(crate) fn abandon_moves(&mut self, message_ids: &[String]) -> Result<u32, AppError> {
-        self.storage.abandon_moves(message_ids)
     }
 }

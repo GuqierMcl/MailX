@@ -8794,6 +8794,16 @@ mod integration_tests {
         assert!(restored_news.name.is_empty());
     }
 
+    fn seed_tag_owner(svc: &AccountService, account: &str, header: &str) {
+        let db = &svc.storage().db;
+        db.execute("INSERT INTO folders(id,account_id,mailbox_source_id,remote_name,name,role,selectable,attributes,unread_count,total_count,synced_at)
+            SELECT 'folder',id,mailbox_source_id,'INBOX','Inbox','inbox',1,'[]',1,1,'' FROM accounts WHERE id=?1",[account]).unwrap();
+        db.execute("INSERT INTO messages(id,account_id,mailbox_source_id,folder_id,uid_validity,uid,message_id_header,
+            subject,from_address,to_addresses,cc_addresses,reply_to_addresses,received_at,is_read,is_flagged,flags,has_attachment,remote_state,updated_at)
+            SELECT 'delivery',id,mailbox_source_id,'folder',1,1,?2,'Test','test@example.test','[]','[]','[]','',0,0,'[]',0,'present','' FROM accounts WHERE id=?1",
+            rusqlite::params![account,header]).unwrap();
+    }
+
     #[test]
     fn e2ee_sync_roundtrip_message_tag_bindings_and_tombstone() {
         let src_dir = TempDir::new().unwrap();
@@ -8849,6 +8859,16 @@ mod integration_tests {
             )
             .unwrap();
 
+        assert!(
+            src_svc
+                .storage()
+                .export_synced_message_tags()
+                .unwrap()
+                .is_empty()
+        );
+        for svc in [&src_svc, &dst_svc] {
+            seed_tag_owner(svc, &src_account.id, "msg-sync-1@example.com");
+        }
         let exported = src_svc.storage().export_synced_message_tags().unwrap();
         assert_eq!(exported.len(), 1);
         assert_eq!(exported[0].account_id, src_account.id);
@@ -8881,7 +8901,7 @@ mod integration_tests {
         let missing_tag_id = uuid::Uuid::new_v4().to_string();
         let partial_payload = crate::storage::e2ee_sync::SyncedMessageTagPayload {
             account_id: src_account.id.clone(),
-            message_id: "msg-sync-partial@example.com".to_owned(),
+            message_id: "msg-sync-1@example.com".to_owned(),
             tag_ids: vec![tag_a.id.clone(), missing_tag_id.clone()],
         };
         let err = dst_svc
@@ -8936,6 +8956,8 @@ mod integration_tests {
             ))
             .unwrap();
         assert_ne!(src_acct.id, dst_acct.id);
+        seed_tag_owner(&src_svc, &src_acct.id, "shared-msg@example.test");
+        seed_tag_owner(&dst_svc, &dst_acct.id, "shared-msg@example.test");
 
         let src_tag = src_svc
             .create_mail_tag(&crate::mail::CreateMailTagRequest {
@@ -9759,6 +9781,7 @@ mod integration_tests {
                 .storage_mut()
                 .replace_folders(account_id, &source_id, &records, "2026-01-01T00:00:00Z")
                 .unwrap()
+                .is_some()
         );
     }
 

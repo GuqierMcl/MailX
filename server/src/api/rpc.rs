@@ -112,6 +112,7 @@ impl HostRpcContext for ServerRpcContext<'_> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PrepareBodyArgs {
     email_id: String,
+    move_batch: Option<mailx_core::MoveBatchKey>,
     #[serde(default)]
     load_remote_images: bool,
     #[serde(default)]
@@ -340,6 +341,14 @@ pub(crate) async fn dispatch(
         // --- Isolated Body Sandbox & Bound Links ---
         "emails_prepare_body" => {
             let args: PrepareBodyArgs = parse_args(payload)?;
+            if let Some(batch) = args.move_batch {
+                if args.load_remote_images || args.translation.is_some() {
+                    return Err(AppError::validation("request").into());
+                }
+                let original = mailx_core::MoveOriginal { email_id: args.email_id, batch };
+                let prepared = runtime.body_store.prepare_move(body_session, &runtime.core, original).await?;
+                return to_json(prepared).map_err(Into::into);
+            }
             let settings = runtime.run_settings(|s| s.get()).await?.settings;
             let policy = settings.security.remote_images;
             let allow = match policy {

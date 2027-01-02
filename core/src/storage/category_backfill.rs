@@ -44,6 +44,7 @@ pub(super) const PAGE_SQL: &str =
                 OR instr(cc_addresses, '=?') > 0 OR instr(reply_to_addresses, '=?') > 0
      FROM messages
      WHERE remote_state = 'present' AND id > ?1
+       AND id NOT IN (SELECT message_id FROM message_move_resolutions)
      ORDER BY id LIMIT ?2";
 
 /// One batch of the background category pass.
@@ -78,9 +79,8 @@ fn repaired_list(json: &str) -> Result<Option<String>, AppError> {
     changed.then(|| encode(&addresses)).transpose()
 }
 
-/// Decodes the names stored for one message and refreshes its search entry.
-/// Returns whether anything was rewritten.
-fn repair_names(tx: &Connection, id: &str) -> Result<bool, AppError> {
+/// Decodes stored names. The caller refreshes search after all row changes.
+pub(super) fn repair_names(tx: &Connection, id: &str) -> Result<bool, AppError> {
     let (from_name, to, cc, reply_to): (Option<String>, String, String, String) = tx
         .prepare_cached(
             "SELECT from_name, to_addresses, cc_addresses, reply_to_addresses
@@ -89,6 +89,17 @@ fn repair_names(tx: &Connection, id: &str) -> Result<bool, AppError> {
         .query_row([id], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
+    if ![
+        from_name.as_deref().unwrap_or_default(),
+        &to,
+        &cc,
+        &reply_to,
+    ]
+    .iter()
+    .any(|value| value.contains("=?"))
+    {
+        return Ok(false);
+    }
     let decoded = from_name.as_deref().and_then(decode_display_name);
     let lists = (
         repaired_list(&to)?,
@@ -105,7 +116,6 @@ fn repair_names(tx: &Connection, id: &str) -> Result<bool, AppError> {
          WHERE id = ?1",
     )?
     .execute(params![id, decoded, lists.0, lists.1, lists.2])?;
-    super::search_index::refresh_message(tx, id)?;
     Ok(true)
 }
 
@@ -235,8 +245,9 @@ impl Storage {
                     )? > 0;
                 }
             }
-            if *undecoded {
-                changed |= repair_names(&tx, id)?;
+            if *undecoded && repair_names(&tx, id)? {
+                super::search_index::refresh_message(&tx, id)?;
+                changed = true;
             }
             if changed {
                 updated += 1;

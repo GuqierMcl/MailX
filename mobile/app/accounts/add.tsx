@@ -14,7 +14,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
-import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 
@@ -48,6 +48,7 @@ import {
 } from "@/features/accounts/providers";
 import { MobileOAuthSignInCard } from "@/features/accounts/MobileOAuthSignInCard";
 import { isMobileOAuthProviderId } from "@/features/accounts/oauth-helpers";
+import { confirmAccountDestroy } from "@/lib/confirm-account-destroy";
 import { formatMobileError } from "@/lib/errors";
 import {
   generateUuidV4,
@@ -407,7 +408,8 @@ export default function AddEditAccountScreen() {
   useEffect(() => {
     if (!resolvedEditId) return;
     let cancelled = false;
-    setFormError(null);
+    // Account changes and explicit retries clear their own errors. A refresh
+    // after saving the profile must retain any connection/revision error.
     void mobileClient
       .accountsGet(resolvedEditId)
       .then((acc) => {
@@ -419,7 +421,7 @@ export default function AddEditAccountScreen() {
         }
       })
       .catch((err: unknown) => {
-        if (!cancelled) setFormError(formatMobileError(err, t));
+        if (!cancelled) setFormError((current) => current ?? formatMobileError(err, t));
       });
     return () => {
       cancelled = true;
@@ -874,6 +876,33 @@ export default function AddEditAccountScreen() {
     }
   };
 
+  // A native alert may outlive its screen or the form it was opened for.
+  const edit = useRef<AbortController | null>(null);
+  useFocusEffect(useCallback(() => {
+    const controller = new AbortController();
+    edit.current = controller;
+    return () => controller.abort();
+  }, [
+    resolvedEditId, existing?.id, existing?.revision, existing?.mailboxSourceId,
+    displayName, senderName, color, emailAddress, effectiveProviderId,
+    imapHost, imapPort, imapTls, imapUser, imapTrustedCert, password,
+    smtpHost, smtpPort, smtpTls, smtpUser, smtpTrustedCert, smtpPassword,
+    confirmPlaintextRisk, routeKind, proxyKind, proxyHost, proxyPort, proxyUser, proxyPass,
+  ]));
+
+  const askDestroy = (operation: "remove" | "switch", affected: number) =>
+    new Promise<boolean>((resolve) => {
+      Alert.alert(
+        t(operation === "remove" ? "accounts:destroyRemoveTitle" : "accounts:destroySwitchTitle"),
+        t("accounts:destroyWarning", { account: existing?.emailAddress, affected }),
+        [
+          { text: t("common:cancel"), style: "cancel", isPreferred: true, onPress: () => resolve(false) },
+          { text: t("accounts:destroyContinue"), style: "destructive", onPress: () => resolve(true) },
+        ],
+        { cancelable: true, onDismiss: () => resolve(false) },
+      );
+    });
+
   const handleSave = async () => {
     if (saving || submittingRef.current) return;
     setFormError(null);
@@ -915,10 +944,12 @@ export default function AddEditAccountScreen() {
     const connection = buildConnectionInput();
     if (!connection) return;
 
+    const signal = edit.current?.signal;
     submittingRef.current = true;
     setSaving(true);
     try {
       if (existing) {
+        if (!signal || signal.aborted || existing.id !== resolvedEditId) return;
         const updatedProfile = await mobileClient.accountsUpdateProfile({
           accountId: existing.id,
           profile: {
@@ -931,12 +962,37 @@ export default function AddEditAccountScreen() {
             offlineWindow: existing.offlineWindow ?? null,
           },
         });
-        await mobileClient.accountsUpdateConnection({
+        const request = {
           accountId: existing.id,
           expectedRevision: updatedProfile.revision,
           connection,
-        });
-        showToast(t("accounts:saved", { defaultValue: "Account updated" }));
+        };
+        let saved: boolean;
+        try {
+          saved = await confirmAccountDestroy(
+            signal,
+            (confirmAuthoritativeDestroy) => mobileClient.accountsUpdateConnection({
+              ...request, confirmAuthoritativeDestroy,
+            }),
+            (affected) => askDestroy("switch", affected),
+          );
+        } catch (error) {
+          if (!signal.aborted) {
+            setFormError([t("accounts:profileSaved"), formatMobileError(error, t)].join(" "));
+          }
+          await queryClient.invalidateQueries({ queryKey: ["accounts"] });
+          if (activeEditIdRef.current === existing.id) setReloadNonce((n) => n + 1);
+          return;
+        }
+        if (!saved) {
+          await queryClient.invalidateQueries({ queryKey: ["accounts"] });
+          if (activeEditIdRef.current === existing.id) {
+            setReloadNonce((n) => n + 1);
+            if (!signal.aborted) showToast(t("accounts:profileOnlySaved"));
+          }
+          return;
+        }
+        if (!signal.aborted) showToast(t("accounts:saved", { defaultValue: "Account updated" }));
       } else {
         await mobileClient.accountsCreate({
           requestId: generateUuidV4(),
@@ -957,9 +1013,9 @@ export default function AddEditAccountScreen() {
       await queryClient.invalidateQueries({ queryKey: ["identities"] });
       await queryClient.invalidateQueries({ queryKey: ["folders"] });
       await queryClient.invalidateQueries({ queryKey: ["emails"] });
-      router.back();
+      if (!signal?.aborted) router.back();
     } catch (error: unknown) {
-      setFormError(formatMobileError(error, t));
+      if (!signal?.aborted) setFormError(formatMobileError(error, t));
     } finally {
       submittingRef.current = false;
       setSaving(false);
@@ -967,7 +1023,8 @@ export default function AddEditAccountScreen() {
   };
 
   const handleRemoveExisting = () => {
-    if (!existing || removing) return;
+    const signal = edit.current?.signal;
+    if (!existing || existing.id !== resolvedEditId || removing || submittingRef.current || !signal || signal.aborted) return;
     Alert.alert(
       t("accounts:removeConfirmTitle", { defaultValue: "Remove account?" }),
       accountSyncActive
@@ -988,26 +1045,36 @@ export default function AddEditAccountScreen() {
           text: t("common:delete", { defaultValue: "Remove" }),
           style: "destructive",
           onPress: () => {
+            if (signal.aborted || submittingRef.current) return;
+            submittingRef.current = true;
             setRemoving(true);
-            void mobileClient
-              .accountsRemove({
+            void confirmAccountDestroy(
+              signal,
+              (confirmAuthoritativeDestroy) => mobileClient.accountsRemove({
                 accountId: existing.id,
                 expectedRevision: existing.revision,
-                confirmAuthoritativeDestroy: false,
-              })
-              .then(async () => {
+                confirmAuthoritativeDestroy,
+              }),
+              (affected) => askDestroy("remove", affected),
+            )
+              .then(async (removed) => {
+                if (!removed) return;
                 await queryClient.invalidateQueries({ queryKey: ["accounts"] });
                 await queryClient.invalidateQueries({ queryKey: ["folders"] });
                 await queryClient.invalidateQueries({ queryKey: ["emails"] });
+                if (signal.aborted) return;
                 showToast(
                   t("accounts:removed", { defaultValue: "Account removed" }),
                 );
                 router.back();
               })
               .catch((err: unknown) => {
-                setFormError(formatMobileError(err, t));
+                if (!signal.aborted) setFormError(formatMobileError(err, t));
               })
-              .finally(() => setRemoving(false));
+              .finally(() => {
+                submittingRef.current = false;
+                setRemoving(false);
+              });
           },
         },
       ],

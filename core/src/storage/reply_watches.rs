@@ -1,12 +1,6 @@
 //! Local-only "Watch for Reply" follow-up state and unified reminder queries.
-//!
-//! Mirroring `message_snoozes` and `message_tags`, each watch is keyed by
-//! `(account_id, mailbox_source_id, archive_key)` where `archive_key` is
-//! `'m:' || Message-ID` (or `'o:' || outbox_id` / `'i:' || message_id` when no
-//! Message-ID header exists). This lets a watch attached at compose/send time
-//! survive `outbox` -> `local-sent:` -> server `Sent` reconciliation and
-//! `UIDVALIDITY` resets seamlessly.
-
+//! Organization follows an exact delivery or a confirmed provider object.
+//! A local Sent copy keeps its outbox key until reconciliation.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -32,6 +26,7 @@ pub(crate) struct StoredReplyWatch {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ReplyWatchEntry {
+    version: i64,
     pub(crate) key: ArchiveKey,
     pub(crate) before: Option<StoredReplyWatch>,
     pub(crate) after: Option<StoredReplyWatch>,
@@ -53,12 +48,47 @@ pub(crate) struct ReplyWatchLookup {
     pub(crate) reminder_dismissed: bool,
 }
 
-pub(crate) fn reminder_id(kind: ReminderKind, account_id: &str, archive_key: &str) -> String {
+fn reminder_id(kind: ReminderKind, account_id: &str, archive_key: &str, email_id: &str) -> String {
     let prefix = match kind {
         ReminderKind::Snooze => "snooze",
         ReminderKind::WatchReply => "watchReply",
     };
-    format!("{prefix}:{account_id}:{archive_key}")
+    if archive_key.starts_with("p:") {
+        format!("{prefix}:{account_id}:label:{email_id}")
+    } else {
+        format!("{prefix}:{account_id}:{archive_key}")
+    }
+}
+
+// Object numbers stay local. A label handle requires a still-valid position
+// with a confirmed object in the same source when the action is submitted.
+fn reminder_key(
+    db: &rusqlite::Connection,
+    account: &str,
+    handle: &str,
+) -> Result<Option<ArchiveKey>, AppError> {
+    let Some(source_id) = db
+        .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
+        .query_row([account], |r| r.get::<_, String>(0))
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let key = if let Some(id) = handle.strip_prefix("label:") {
+        db.prepare_cached(
+            "SELECT archive_key FROM organization_objects
+             WHERE account_id = ?1 AND mailbox_source_id = ?2 AND message_id = ?3",
+        )?
+        .query_row(params![account, source_id, id], |r| r.get(0))
+        .optional()?
+    } else {
+        (handle.starts_with("i:") || handle.starts_with("o:")).then(|| handle.to_owned())
+    };
+    Ok(key.map(|key| ArchiveKey {
+        account_id: account.to_owned(),
+        source_id,
+        key,
+    }))
 }
 
 pub(crate) fn parse_reminder_id(id: &str) -> Option<(ReminderKind, &str, &str)> {
@@ -180,7 +210,7 @@ fn parse_primary_recipient(json: &str) -> (MailAddress, u32) {
     )
 }
 
-fn extract_message_id_tokens(header: Option<&str>) -> Vec<String> {
+pub(super) fn extract_message_id_tokens(header: Option<&str>) -> Vec<String> {
     let Some(raw) = header else {
         return Vec::new();
     };
@@ -217,9 +247,7 @@ pub(super) fn watchable_key(
     if let Some(outbox_id) = email_id.strip_prefix(LOCAL_SENT_PREFIX) {
         let mut stmt = tx.prepare_cached(
             "SELECT o.account_id, a.mailbox_source_id,
-                    CASE WHEN trim(o.message_id, '<>') <> ''
-                         THEN 'm:' || trim(o.message_id, '<>')
-                         ELSE 'o:' || o.id END
+                    ('o:' || o.id)
              FROM outbox o
              JOIN accounts a ON a.id = o.account_id
              WHERE o.id = ?1 AND o.state IN ('queued', 'sending', 'accepted')",
@@ -237,13 +265,12 @@ pub(super) fn watchable_key(
     }
     let mut stmt = tx.prepare_cached(
         "SELECT m.account_id, m.mailbox_source_id,
-                CASE WHEN COALESCE(m.message_id_header, '') <> ''
-                     THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
+                (SELECT archive_key FROM organization_keys WHERE message_id=m.id)
          FROM messages m
          JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
          JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
               AND f.mailbox_source_id = m.mailbox_source_id
-         WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
+         WHERE m.id = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
            AND f.role NOT IN ('drafts', 'trash', 'junk')
            AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
            AND (
@@ -330,7 +357,7 @@ pub(super) fn write_watch(
 pub(super) fn upsert_for_outbox_in_tx(
     tx: &Transaction<'_>,
     account_id: &str,
-    message_id: &str,
+    _message_id: &str,
     outbox_id: &str,
     watched_at: &str,
     due_at: &str,
@@ -342,12 +369,7 @@ pub(super) fn upsert_for_outbox_in_tx(
     let Some(source_id) = source_id else {
         return Ok(());
     };
-    let trimmed = message_id.trim_matches(|c| c == '<' || c == '>').trim();
-    let archive_key = if !trimmed.is_empty() {
-        format!("m:{trimmed}")
-    } else {
-        format!("o:{outbox_id}")
-    };
+    let archive_key = format!("o:{outbox_id}");
     let key = ArchiveKey {
         account_id: account_id.to_owned(),
         source_id,
@@ -366,8 +388,7 @@ pub(super) fn upsert_for_outbox_in_tx(
     )
 }
 
-/// Removes an outbox item's reply watch when canceled/failed/removed and no
-/// present server message shares its Message-ID key.
+/// A canceled send can only release its own outbox watch.
 pub(super) fn clear_orphaned_for_outbox(
     tx: &Transaction<'_>,
     account_id: &str,
@@ -381,36 +402,25 @@ pub(super) fn clear_orphaned_for_outbox(
     let Some(source_id) = source_id else {
         return Ok(());
     };
-    let trimmed = message_id.trim_matches(|c| c == '<' || c == '>').trim();
-    if !trimmed.is_empty() {
-        let has_server_copy: bool = tx
-            .prepare_cached(
-                "SELECT EXISTS (
-                    SELECT 1 FROM messages m
-                    JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
-                         AND f.mailbox_source_id = m.mailbox_source_id
-                    WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                      AND m.message_id_header = ?3
-                      AND m.remote_state = 'present' AND f.selectable = 1
-                      AND f.role NOT IN ('drafts', 'trash', 'junk')
-                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-                )",
-            )?
-            .query_row(params![account_id, source_id, trimmed], |r| r.get(0))?;
-        if !has_server_copy {
-            tx.prepare_cached(
-                "DELETE FROM message_reply_watches
-                 WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
-            )?
-            .execute(params![account_id, source_id, format!("m:{trimmed}")])?;
-        }
-    } else {
-        tx.prepare_cached(
-            "DELETE FROM message_reply_watches
+    tx.prepare_cached(
+        "DELETE FROM message_reply_watches
              WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
-        )?
-        .execute(params![account_id, source_id, format!("o:{outbox_id}")])?;
+    )?
+    .execute(params![account_id, source_id, format!("o:{outbox_id}")])?;
+
+    // Cancellation can beat the background repair. The item has just left
+    // the candidate set. Even one remaining candidate protects the old row.
+    let header = message_id.trim_matches(['<', '>']);
+    if !header.is_empty() {
+        tx.prepare_cached(&format!(
+            "DELETE FROM message_reply_watches
+             WHERE account_id=?1 AND mailbox_source_id=?2 AND archive_key='m:'||?3
+               AND NOT EXISTS({})",
+            super::organization::HEADER_CANDIDATES
+        ))?
+        .execute(params![account_id, source_id, header, outbox_id])?;
     }
+
     Ok(())
 }
 
@@ -420,71 +430,14 @@ pub(super) fn clear_orphaned_for_message(
     tx: &Transaction<'_>,
     message_id: &str,
 ) -> Result<(), AppError> {
-    let key: Option<(String, String, Option<String>)> = tx
-        .prepare_cached(
-            "SELECT account_id, mailbox_source_id, message_id_header FROM messages WHERE id = ?1",
-        )?
-        .query_row([message_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .optional()?;
-    let Some((account_id, source_id, header)) = key else {
-        return Ok(());
-    };
-    let header_non_empty = header.as_deref().filter(|h| !h.is_empty());
-    let archive_key = match header_non_empty {
-        Some(h) => format!("m:{h}"),
-        None => format!("i:{message_id}"),
-    };
-    let still_present: bool = if let Some(h) = header_non_empty {
-        tx.prepare_cached(
-            "SELECT EXISTS (
-                SELECT 1 FROM messages m
-                JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
-                     AND f.mailbox_source_id = m.mailbox_source_id
-                WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                  AND m.message_id_header = ?3
-                  AND m.remote_state = 'present' AND f.selectable = 1
-                  AND f.role NOT IN ('drafts', 'trash', 'junk')
-                  AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-             ) OR EXISTS (
-                SELECT 1 FROM outbox o
-                WHERE o.account_id = ?1 AND o.state IN ('queued', 'sending', 'accepted')
-                  AND o.server_copy_message_id IS NULL
-                  AND trim(o.message_id, '<>') = ?3
-             )",
-        )?
-        .query_row(params![account_id, source_id, h], |r| r.get(0))?
-    } else {
-        tx.prepare_cached(
-            "SELECT EXISTS (
-                SELECT 1 FROM messages m
-                JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
-                     AND f.mailbox_source_id = m.mailbox_source_id
-                WHERE m.id = ?1 AND m.account_id = ?2 AND m.mailbox_source_id = ?3
-                  AND COALESCE(m.message_id_header, '') = ''
-                  AND m.remote_state = 'present' AND f.selectable = 1
-                  AND f.role NOT IN ('drafts', 'trash', 'junk')
-                  AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-             )",
-        )?
-        .query_row(params![message_id, account_id, source_id], |r| r.get(0))?
-    };
-    if !still_present {
-        tx.prepare_cached(
-            "DELETE FROM message_reply_watches
-             WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
-        )?
-        .execute(params![account_id, source_id, archive_key])?;
-    }
-    Ok(())
+    super::organization::clear_orphaned(tx, message_id, "message_reply_watches")
 }
 
-/// Auto-resolves active or overdue reply watches when a newer non-self message
-/// arrives in the same conversation or references the watched Message-ID via
-/// `In-Reply-To` / `References`.
+/// Resolve a watch only when a reference has a unique owner.
 pub(super) fn resolve_on_incoming_reply(
     tx: &Transaction<'_>,
     account_id: &str,
-    conversation_id: &str,
+    _conversation_id: &str,
     new_message_id: &str,
     new_received_at: &str,
 ) -> Result<usize, AppError> {
@@ -505,7 +458,7 @@ pub(super) fn resolve_on_incoming_reply(
              JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                   AND f.mailbox_source_id = m.mailbox_source_id
              WHERE m.id = ?1 AND m.account_id = ?2
-               AND m.remote_state = 'present' AND f.selectable = 1
+               AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
                AND f.role NOT IN ('junk', 'trash', 'drafts', 'sent')
                AND lower(m.from_address) <> lower(a.email_address)
                AND NOT EXISTS (
@@ -522,51 +475,21 @@ pub(super) fn resolve_on_incoming_reply(
         return Ok(0);
     };
 
-    let mut deleted = tx
-        .prepare_cached(
-            "DELETE FROM message_reply_watches
-             WHERE account_id = ?1 AND watched_at <= ?4
-               AND (
-                   (mailbox_source_id, archive_key) IN (
-                       SELECT m.mailbox_source_id,
-                              CASE WHEN COALESCE(m.message_id_header, '') <> ''
-                                   THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
-                       FROM messages m
-                       JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-                       WHERE m.account_id = ?1 AND m.conversation_id = ?2 AND m.id <> ?3
-                   )
-                   OR (mailbox_source_id, archive_key) IN (
-                       SELECT a.mailbox_source_id,
-                              CASE WHEN trim(o.message_id, '<>') <> ''
-                                   THEN 'm:' || trim(o.message_id, '<>') ELSE 'o:' || o.id END
-                       FROM outbox o
-                       JOIN accounts a ON a.id = o.account_id
-                       WHERE o.account_id = ?1 AND o.conversation_id = ?2
-                   )
-               )",
-        )?
-        .execute(params![
-            account_id,
-            conversation_id,
-            new_message_id,
-            new_received_at
-        ])?;
-
-    let mut ref_keys = HashSet::new();
-    for token in extract_message_id_tokens(in_reply_to.as_deref()) {
-        ref_keys.insert(format!("m:{token}"));
-    }
-    for token in extract_message_id_tokens(references_header.as_deref()) {
-        ref_keys.insert(format!("m:{token}"));
-    }
-    if !ref_keys.is_empty() {
-        let mut stmt = tx.prepare_cached(
-            "DELETE FROM message_reply_watches
-             WHERE account_id = ?1 AND archive_key = ?2 AND watched_at <= ?3",
-        )?;
-        for key in ref_keys {
-            deleted += stmt.execute(params![account_id, key, new_received_at])?;
-        }
+    let (source, keys) = super::organization::reply_keys(
+        tx,
+        account_id,
+        extract_message_id_tokens(in_reply_to.as_deref())
+            .into_iter()
+            .chain(extract_message_id_tokens(references_header.as_deref())),
+    )?;
+    let mut deleted = 0;
+    for key in keys {
+        deleted += tx
+            .prepare_cached(
+                "DELETE FROM message_reply_watches WHERE account_id=?1 AND mailbox_source_id=?2
+            AND archive_key=?3 AND watched_at<=?4",
+            )?
+            .execute(params![account_id, source, key, new_received_at])?;
     }
     Ok(deleted)
 }
@@ -578,84 +501,28 @@ pub(super) fn resolve_on_user_reply_in_tx(
     tx: &rusqlite::Connection,
     account_id: &str,
     new_message_id: &str,
-    conversation_id: Option<&str>,
+    _conversation_id: Option<&str>,
     in_reply_to: Option<&str>,
     references_header: Option<&str>,
 ) -> Result<bool, AppError> {
-    let trimmed_new = new_message_id.trim_matches(|c| c == '<' || c == '>').trim();
-    let new_key = format!("m:{trimmed_new}");
-    let mut changed = 0usize;
-
-    if let Some(cid) = conversation_id.filter(|s| !s.is_empty()) {
-        // Acknowledge any awakened snooze reminders on this conversation.
+    let (source, keys) = super::organization::reply_keys(
+        tx,
+        account_id,
+        extract_message_id_tokens(in_reply_to)
+            .into_iter()
+            .chain(extract_message_id_tokens(references_header))
+            .filter(|h| h != new_message_id.trim_matches(['<', '>'])),
+    )?;
+    let mut changed = 0;
+    for key in keys {
+        changed+=tx.prepare_cached("UPDATE message_snoozes SET reminder_dismissed=1
+            WHERE account_id=?1 AND mailbox_source_id=?2 AND archive_key=?3 AND snoozed_until IS NULL AND reminder_dismissed=0")?.execute(params![account_id,source,key])?;
         changed += tx
             .prepare_cached(
-                "UPDATE message_snoozes SET reminder_dismissed = 1
-                 WHERE account_id = ?1 AND snoozed_until IS NULL AND reminder_dismissed = 0
-                   AND (mailbox_source_id, archive_key) IN (
-                       SELECT m.mailbox_source_id,
-                              CASE WHEN COALESCE(m.message_id_header, '') <> ''
-                                   THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
-                       FROM messages m
-                       JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-                       WHERE m.account_id = ?1 AND m.conversation_id = ?2
-                   )",
+                "DELETE FROM message_reply_watches WHERE account_id=?1 AND mailbox_source_id=?2
+            AND archive_key=?3 AND due_at IS NULL AND overdue_at IS NOT NULL",
             )?
-            .execute(params![account_id, cid])?;
-
-        // Clear any overdue reply watches on earlier messages in this conversation.
-        changed += tx
-            .prepare_cached(
-                "DELETE FROM message_reply_watches
-                 WHERE account_id = ?1 AND due_at IS NULL AND overdue_at IS NOT NULL
-                   AND archive_key <> ?3
-                   AND (
-                       (mailbox_source_id, archive_key) IN (
-                           SELECT m.mailbox_source_id,
-                                  CASE WHEN COALESCE(m.message_id_header, '') <> ''
-                                       THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
-                           FROM messages m
-                           JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-                           WHERE m.account_id = ?1 AND m.conversation_id = ?2
-                       )
-                       OR (mailbox_source_id, archive_key) IN (
-                           SELECT a.mailbox_source_id,
-                                  CASE WHEN trim(o.message_id, '<>') <> ''
-                                       THEN 'm:' || trim(o.message_id, '<>') ELSE 'o:' || o.id END
-                           FROM outbox o
-                           JOIN accounts a ON a.id = o.account_id
-                           WHERE o.account_id = ?1 AND o.conversation_id = ?2
-                       )
-                   )",
-            )?
-            .execute(params![account_id, cid, new_key])?;
-    }
-
-    let mut ref_keys = HashSet::new();
-    for token in extract_message_id_tokens(in_reply_to) {
-        ref_keys.insert(format!("m:{token}"));
-    }
-    for token in extract_message_id_tokens(references_header) {
-        ref_keys.insert(format!("m:{token}"));
-    }
-    for key in ref_keys {
-        if key == new_key {
-            continue;
-        }
-        changed += tx
-            .prepare_cached(
-                "UPDATE message_snoozes SET reminder_dismissed = 1
-                 WHERE account_id = ?1 AND archive_key = ?2
-                   AND snoozed_until IS NULL AND reminder_dismissed = 0",
-            )?
-            .execute(params![account_id, key])?;
-        changed += tx
-            .prepare_cached(
-                "DELETE FROM message_reply_watches
-                 WHERE account_id = ?1 AND archive_key = ?2
-                   AND due_at IS NULL AND overdue_at IS NOT NULL",
-            )?
-            .execute(params![account_id, key])?;
+            .execute(params![account_id, source, key])?;
     }
     Ok(changed > 0)
 }
@@ -669,8 +536,8 @@ fn collect_watch_effects(
         effects.account_ids.push(key.account_id.clone());
     }
     let mut found = 0u32;
-    if let Some(header) = key.key.strip_prefix("m:") {
-        if !header.is_empty() {
+    if let Some(object_id) = key.key.strip_prefix("p:gmail_message_id:") {
+        if !object_id.is_empty() {
             let mut stmt = tx.prepare_cached(
                 "SELECT m.id
                  FROM messages m
@@ -678,35 +545,18 @@ fn collect_watch_effects(
                  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                       AND f.mailbox_source_id = m.mailbox_source_id
                  WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                   AND m.message_id_header = ?3
-                   AND m.remote_state = 'present' AND f.selectable = 1
+                   AND m.id IN (SELECT message_id FROM organization_objects WHERE account_id=?1 AND mailbox_source_id=?2 AND kind='gmail_message_id' AND value=?3)
+                   AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
                    AND f.role NOT IN ('drafts', 'trash', 'junk')
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                  ORDER BY m.id LIMIT 20",
             )?;
             let ids = stmt
-                .query_map(params![key.account_id, key.source_id, header], |r| {
+                .query_map(params![key.account_id, key.source_id, object_id], |r| {
                     r.get::<_, String>(0)
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             for id in ids {
-                found = found.saturating_add(1);
-                if effects.email_ids.len() < 500 && !effects.email_ids.contains(&id) {
-                    effects.email_ids.push(id);
-                }
-            }
-            let mut outbox_stmt = tx.prepare_cached(
-                "SELECT 'local-sent:' || o.id
-                 FROM outbox o
-                 WHERE o.account_id = ?1 AND o.state IN ('queued', 'sending', 'accepted')
-                   AND o.server_copy_message_id IS NULL
-                   AND trim(o.message_id, '<>') = ?2
-                 ORDER BY o.id LIMIT 10",
-            )?;
-            let local_ids = outbox_stmt
-                .query_map(params![key.account_id, header], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            for id in local_ids {
                 found = found.saturating_add(1);
                 if effects.email_ids.len() < 500 && !effects.email_ids.contains(&id) {
                     effects.email_ids.push(id);
@@ -766,8 +616,10 @@ fn resolve_snooze_reminder_item(
         String,
         bool,
     );
-    let row: Option<SnoozeMessageRow> = if let Some(header) = archive_key.strip_prefix("m:") {
-        if header.is_empty() {
+    let row: Option<SnoozeMessageRow> = if let Some(object_id) =
+        archive_key.strip_prefix("p:gmail_message_id:")
+    {
+        if object_id.is_empty() {
             return Ok(None);
         }
         db.prepare_cached(
@@ -777,15 +629,15 @@ fn resolve_snooze_reminder_item(
              JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                   AND f.mailbox_source_id = m.mailbox_source_id
              WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-               AND m.message_id_header = ?3
-               AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+               AND m.id IN (SELECT message_id FROM organization_objects WHERE account_id=?1 AND mailbox_source_id=?2 AND kind='gmail_message_id' AND value=?3)
+               AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1 AND f.role = 'inbox'
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
                AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
              ORDER BY m.received_at DESC, m.id DESC
              LIMIT 1",
         )?
-        .query_row(params![account_id, source_id, header], |r| {
+        .query_row(params![account_id, source_id, object_id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, Option<String>>(1)?,
@@ -805,8 +657,8 @@ fn resolve_snooze_reminder_item(
              JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                   AND f.mailbox_source_id = m.mailbox_source_id
              WHERE m.id = ?3 AND m.account_id = ?1 AND m.mailbox_source_id = ?2
-               AND COALESCE(m.message_id_header, '') = ''
-               AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+
+               AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1 AND f.role = 'inbox'
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
                AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)",
@@ -833,7 +685,7 @@ fn resolve_snooze_reminder_item(
         return Ok(None);
     };
     Ok(Some(ReminderItem {
-        id: reminder_id(ReminderKind::Snooze, account_id, archive_key),
+        id: reminder_id(ReminderKind::Snooze, account_id, archive_key, &email_id),
         kind: ReminderKind::Snooze,
         account_id: account_id.to_owned(),
         account_name: account_names.get(account_id).cloned().unwrap_or_default(),
@@ -862,8 +714,8 @@ fn resolve_watch_reminder_item(
     is_due: bool,
 ) -> Result<Option<ReminderItem>, AppError> {
     // Prefer a synced server copy (Sent folder first), then fall back to an accepted local Sent copy.
-    let server_row = if let Some(header) = archive_key.strip_prefix("m:") {
-        if header.is_empty() {
+    let server_row = if let Some(object_id) = archive_key.strip_prefix("p:gmail_message_id:") {
+        if object_id.is_empty() {
             None
         } else {
             db.prepare_cached(
@@ -873,14 +725,14 @@ fn resolve_watch_reminder_item(
                  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                       AND f.mailbox_source_id = m.mailbox_source_id
                  WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                   AND m.message_id_header = ?3
-                   AND m.remote_state = 'present' AND f.selectable = 1
+                   AND m.id IN (SELECT message_id FROM organization_objects WHERE account_id=?1 AND mailbox_source_id=?2 AND kind='gmail_message_id' AND value=?3)
+                   AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
                    AND f.role NOT IN ('drafts', 'trash', 'junk')
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                  ORDER BY CASE WHEN f.role = 'sent' THEN 0 ELSE 1 END, m.received_at DESC, m.id DESC
                  LIMIT 1",
             )?
-            .query_row(params![account_id, source_id, header], |r| {
+            .query_row(params![account_id, source_id, object_id], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<String>>(1)?,
@@ -899,8 +751,8 @@ fn resolve_watch_reminder_item(
              JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                   AND f.mailbox_source_id = m.mailbox_source_id
              WHERE m.id = ?3 AND m.account_id = ?1 AND m.mailbox_source_id = ?2
-               AND COALESCE(m.message_id_header, '') = ''
-               AND m.remote_state = 'present' AND f.selectable = 1
+
+               AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
                AND f.role NOT IN ('drafts', 'trash', 'junk')
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)",
         )?
@@ -920,34 +772,6 @@ fn resolve_watch_reminder_item(
 
     let resolved = if let Some(row) = server_row {
         Some(row)
-    } else if let Some(header) = archive_key.strip_prefix("m:") {
-        if header.is_empty() {
-            None
-        } else {
-            db.prepare_cached(
-                "SELECT 'local-sent:' || o.id, o.conversation_id, o.recipients_preview, o.subject,
-                        COALESCE(o.accepted_at, o.created_at)
-                 FROM outbox o
-                 JOIN accounts a ON a.id = o.account_id
-                 WHERE o.account_id = ?1 AND a.mailbox_source_id = ?2
-                   AND o.state = 'accepted' AND o.server_copy_message_id IS NULL
-                   AND o.deleted_locally_at IS NULL AND o.snapshot_released_at IS NULL
-                   AND o.snapshot_hash IS NOT NULL
-                   AND trim(o.message_id, '<>') = ?3
-                 ORDER BY o.created_at DESC, o.id DESC
-                 LIMIT 1",
-            )?
-            .query_row(params![account_id, source_id, header], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                ))
-            })
-            .optional()?
-        }
     } else if let Some(outbox_id) = archive_key.strip_prefix("o:") {
         db.prepare_cached(
             "SELECT 'local-sent:' || o.id, o.conversation_id, o.recipients_preview, o.subject,
@@ -978,7 +802,7 @@ fn resolve_watch_reminder_item(
     };
     let (counterpart, additional_recipients) = parse_primary_recipient(&recipients_json);
     Ok(Some(ReminderItem {
-        id: reminder_id(ReminderKind::WatchReply, account_id, archive_key),
+        id: reminder_id(ReminderKind::WatchReply, account_id, archive_key, &email_id),
         kind: ReminderKind::WatchReply,
         account_id: account_id.to_owned(),
         account_name: account_names.get(account_id).cloned().unwrap_or_default(),
@@ -1041,10 +865,9 @@ impl Storage {
                  JOIN message_reply_watches w
                    ON w.account_id = m.account_id
                   AND w.mailbox_source_id = m.mailbox_source_id
-                  AND w.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> ''
-                                           THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
+                  AND w.archive_key = (SELECT archive_key FROM organization_keys WHERE message_id=m.id)
                  WHERE m.id IN (SELECT value FROM json_each(?1))
-                   AND m.remote_state = 'present' AND f.selectable = 1
+                   AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
                    AND f.role NOT IN ('drafts', 'trash', 'junk')
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)",
             )?;
@@ -1072,8 +895,7 @@ impl Storage {
                  JOIN message_reply_watches w
                    ON w.account_id = o.account_id
                   AND w.mailbox_source_id = a.mailbox_source_id
-                  AND w.archive_key = CASE WHEN trim(o.message_id, '<>') <> ''
-                                           THEN 'm:' || trim(o.message_id, '<>') ELSE 'o:' || o.id END
+                  AND w.archive_key = ('o:' || o.id)
                  WHERE o.id IN (SELECT value FROM json_each(?1))
                    AND o.state IN ('queued', 'sending', 'accepted')",
             )?;
@@ -1137,6 +959,14 @@ impl Storage {
             effects: ArchiveEffects::default(),
         };
         for key in &change.touched_keys {
+            let version = super::organization::decide(
+                &tx,
+                &key.account_id,
+                &key.source_id,
+                &key.key,
+                "watch",
+                due_at.is_none(),
+            )?;
             let before = stored(&tx, key)?;
             let after = due_at.map(|until| StoredReplyWatch {
                 watched_at: before
@@ -1159,6 +989,7 @@ impl Storage {
             collect_watch_effects(&tx, key, &mut change.effects)?;
             write_watch(&tx, key, after.as_ref())?;
             change.entries.push(ReplyWatchEntry {
+                version,
                 key: key.clone(),
                 before,
                 after,
@@ -1182,6 +1013,13 @@ impl Storage {
             if current_source.as_deref() != Some(entry.key.source_id.as_str()) {
                 return Err(AppError::new(ErrorCode::NotFound));
             }
+            super::organization::undo(
+                &tx,
+                &entry.key,
+                "watch",
+                entry.version,
+                entry.before.is_none(),
+            )?;
             if stored(&tx, &entry.key)? != entry.after {
                 return Err(AppError::new(ErrorCode::Conflict));
             }
@@ -1211,7 +1049,7 @@ impl Storage {
                 "SELECT w.account_id, w.mailbox_source_id, w.archive_key
                  FROM message_reply_watches w
                  JOIN accounts a ON a.id = w.account_id AND a.mailbox_source_id = w.mailbox_source_id
-                 WHERE w.due_at IS NOT NULL AND w.due_at <= ?1
+                 WHERE w.archive_key NOT GLOB 'm:*' AND w.due_at IS NOT NULL AND w.due_at <= ?1
                  ORDER BY w.due_at ASC, w.archive_key ASC",
             )?;
             stmt.query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -1245,32 +1083,20 @@ impl Storage {
                 // Keep watches attached to still-pending/failed outbox sends (they will wake
                 // immediately via `outbox.on_accepted`), but clean up truly orphaned watches
                 // whose Sent message was expunged or local snapshot was removed.
-                let has_pending_outbox: bool = if let Some(header) = archive_key.strip_prefix("m:")
-                {
-                    !header.is_empty()
-                        && tx
-                            .prepare_cached(
-                                "SELECT EXISTS (
-                                     SELECT 1 FROM outbox o
-                                     WHERE o.account_id = ?1
-                                       AND o.message_id IN (?2, '<' || ?2 || '>')
-                                       AND o.state IN ('queued', 'sending', 'failed', 'unknown')
-                                 )",
-                            )?
-                            .query_row(params![account_id, header], |r| r.get(0))?
-                } else if let Some(outbox_id) = archive_key.strip_prefix("o:") {
-                    tx.prepare_cached(
-                        "SELECT EXISTS (
+                let has_pending_outbox: bool =
+                    if let Some(outbox_id) = archive_key.strip_prefix("o:") {
+                        tx.prepare_cached(
+                            "SELECT EXISTS (
                              SELECT 1 FROM outbox o
                              WHERE o.account_id = ?1 AND o.id = ?2
                                AND o.state IN ('queued', 'sending', 'failed', 'unknown')
                          )",
-                    )?
-                    .query_row(params![account_id, outbox_id], |r| r.get(0))?
-                } else {
-                    false
-                };
-                if !has_pending_outbox {
+                        )?
+                        .query_row(params![account_id, outbox_id], |r| r.get(0))?
+                    } else {
+                        false
+                    };
+                if !has_pending_outbox && !archive_key.starts_with("p:") {
                     tx.prepare_cached(
                         "DELETE FROM message_reply_watches
                          WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
@@ -1288,7 +1114,7 @@ impl Storage {
                 "SELECT s.account_id, s.mailbox_source_id, s.archive_key, s.awakened_at
                  FROM message_snoozes s
                  JOIN accounts a ON a.id = s.account_id AND a.mailbox_source_id = s.mailbox_source_id
-                 WHERE s.snoozed_until IS NULL AND s.awakened_at IS NOT NULL
+                 WHERE s.archive_key NOT GLOB 'm:*' AND s.snoozed_until IS NULL AND s.awakened_at IS NOT NULL
                    AND s.reminder_dismissed = 0 AND s.notified_at IS NULL
                  ORDER BY s.awakened_at DESC, s.archive_key ASC",
             )?;
@@ -1323,7 +1149,7 @@ impl Storage {
                 "SELECT w.account_id, w.mailbox_source_id, w.archive_key, w.overdue_at
                  FROM message_reply_watches w
                  JOIN accounts a ON a.id = w.account_id AND a.mailbox_source_id = w.mailbox_source_id
-                 WHERE w.due_at IS NULL AND w.overdue_at IS NOT NULL
+                 WHERE w.archive_key NOT GLOB 'm:*' AND w.due_at IS NULL AND w.overdue_at IS NOT NULL
                    AND w.reminder_dismissed = 0 AND w.notified_at IS NULL
                  ORDER BY w.overdue_at DESC, w.archive_key ASC",
             )?;
@@ -1372,14 +1198,14 @@ impl Storage {
                 "SELECT EXISTS (
                      SELECT 1
                      FROM message_snoozes s
-                     WHERE (s.snoozed_until IS NOT NULL AND s.snoozed_until <= ?1)
+                     WHERE s.archive_key NOT GLOB 'm:*' AND ((s.snoozed_until IS NOT NULL AND s.snoozed_until <= ?1)
                         OR (s.snoozed_until IS NULL AND s.awakened_at IS NOT NULL
                             AND s.reminder_dismissed = 0 AND s.notified_at IS NULL
                             AND EXISTS (
                                 SELECT 1 FROM accounts a
                                 WHERE a.id = s.account_id
                                   AND a.mailbox_source_id = s.mailbox_source_id
-                            ))
+                            )))
                  )",
             )?
             .query_row([now], |r| r.get(0))?;
@@ -1393,9 +1219,9 @@ impl Storage {
                      SELECT 1
                      FROM message_reply_watches w
                      JOIN accounts a ON a.id = w.account_id AND a.mailbox_source_id = w.mailbox_source_id
-                     WHERE (w.due_at IS NOT NULL AND w.due_at <= ?1)
+                     WHERE w.archive_key NOT GLOB 'm:*' AND ((w.due_at IS NOT NULL AND w.due_at <= ?1)
                         OR (w.due_at IS NULL AND w.overdue_at IS NOT NULL
-                            AND w.reminder_dismissed = 0 AND w.notified_at IS NULL)
+                            AND w.reminder_dismissed = 0 AND w.notified_at IS NULL))
                  )",
             )?
             .query_row([now], |r| r.get(0))?;
@@ -1614,7 +1440,7 @@ impl Storage {
                 "SELECT s.account_id, s.mailbox_source_id, s.archive_key
                  FROM message_snoozes s
                  JOIN accounts a ON a.id = s.account_id AND a.mailbox_source_id = s.mailbox_source_id
-                 WHERE s.snoozed_until IS NULL AND s.awakened_at IS NOT NULL AND s.reminder_dismissed = 0",
+                 WHERE s.archive_key NOT GLOB 'm:*' AND s.snoozed_until IS NULL AND s.awakened_at IS NOT NULL AND s.reminder_dismissed = 0",
             )?;
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<Result<Vec<_>, _>>()?
@@ -1623,9 +1449,10 @@ impl Storage {
             if excluded.contains(account_id.as_str()) {
                 continue;
             }
-            let is_read_present: Option<bool> = if let Some(header) = archive_key.strip_prefix("m:")
+            let is_read_present: Option<bool> = if let Some(object_id) =
+                archive_key.strip_prefix("p:gmail_message_id:")
             {
-                if header.is_empty() {
+                if object_id.is_empty() {
                     None
                 } else {
                     self.db
@@ -1635,15 +1462,15 @@ impl Storage {
                              JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                                   AND f.mailbox_source_id = m.mailbox_source_id
                              WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                               AND m.message_id_header = ?3
-                               AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+                               AND m.id IN (SELECT message_id FROM organization_objects WHERE account_id=?1 AND mailbox_source_id=?2 AND kind='gmail_message_id' AND value=?3)
+                               AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1 AND f.role = 'inbox'
                                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                                AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
                                AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
                              ORDER BY m.is_read ASC
                              LIMIT 1",
                         )?
-                        .query_row(params![account_id, source_id, header], |r| r.get(0))
+                        .query_row(params![account_id, source_id, object_id], |r| r.get(0))
                         .optional()?
                 }
             } else if let Some(msg_id) = archive_key.strip_prefix("i:") {
@@ -1654,8 +1481,8 @@ impl Storage {
                          JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                               AND f.mailbox_source_id = m.mailbox_source_id
                          WHERE m.id = ?3 AND m.account_id = ?1 AND m.mailbox_source_id = ?2
-                           AND COALESCE(m.message_id_header, '') = ''
-                           AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+
+                           AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1 AND f.role = 'inbox'
                            AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                            AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
                            AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)",
@@ -1677,7 +1504,7 @@ impl Storage {
                 "SELECT w.account_id, w.mailbox_source_id, w.archive_key, w.overdue_at
                  FROM message_reply_watches w
                  JOIN accounts a ON a.id = w.account_id AND a.mailbox_source_id = w.mailbox_source_id
-                 WHERE w.due_at IS NULL AND w.overdue_at IS NOT NULL AND w.reminder_dismissed = 0",
+                 WHERE w.archive_key NOT GLOB 'm:*' AND w.due_at IS NULL AND w.overdue_at IS NOT NULL AND w.reminder_dismissed = 0",
             )?;
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
                 .collect::<Result<Vec<_>, _>>()?
@@ -1720,17 +1547,8 @@ impl Storage {
             let Some((kind, account_id, archive_key)) = parse_reminder_id(raw_id) else {
                 continue;
             };
-            let source_id: Option<String> = tx
-                .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
-                .query_row([account_id], |r| r.get(0))
-                .optional()?;
-            let Some(source_id) = source_id else {
+            let Some(key) = reminder_key(&tx, account_id, archive_key)? else {
                 continue;
-            };
-            let key = ArchiveKey {
-                account_id: account_id.to_owned(),
-                source_id,
-                key: archive_key.to_owned(),
             };
             match kind {
                 ReminderKind::Snooze => {
@@ -1785,18 +1603,8 @@ impl Storage {
         let (kind, account_id, archive_key) =
             parse_reminder_id(reminder_id).ok_or_else(|| AppError::validation("reminderId"))?;
         let tx = self.db.transaction()?;
-        let source_id: Option<String> = tx
-            .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
-            .query_row([account_id], |r| r.get(0))
-            .optional()?;
-        let Some(source_id) = source_id else {
-            return Err(AppError::new(ErrorCode::NotFound));
-        };
-        let key = ArchiveKey {
-            account_id: account_id.to_owned(),
-            source_id,
-            key: archive_key.to_owned(),
-        };
+        let key = reminder_key(&tx, account_id, archive_key)?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
         let mut effects = ArchiveEffects::default();
         match kind {
             ReminderKind::Snooze => {
@@ -2103,7 +1911,7 @@ impl Storage {
                  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                       AND f.mailbox_source_id = m.mailbox_source_id
-                 WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
+                 WHERE m.id = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
                    AND f.role NOT IN ('drafts', 'trash', 'junk')
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)",
             )?
@@ -2135,12 +1943,7 @@ impl Storage {
                 account_id,
                 archive_key,
             } => {
-                let Some(source_id) = self
-                    .db
-                    .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
-                    .query_row([account_id], |r| r.get::<_, String>(0))
-                    .optional()?
-                else {
+                let Some(key) = reminder_key(&self.db, account_id, archive_key)? else {
                     return Ok(None);
                 };
                 let names = account_display_names(&self.db)?;
@@ -2148,8 +1951,8 @@ impl Storage {
                     &self.db,
                     &names,
                     account_id,
-                    &source_id,
-                    archive_key,
+                    &key.source_id,
+                    &key.key,
                     "",
                     true,
                 )?
@@ -2159,12 +1962,7 @@ impl Storage {
                 account_id,
                 archive_key,
             } => {
-                let Some(source_id) = self
-                    .db
-                    .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
-                    .query_row([account_id], |r| r.get::<_, String>(0))
-                    .optional()?
-                else {
+                let Some(key) = reminder_key(&self.db, account_id, archive_key)? else {
                     return Ok(None);
                 };
                 let names = account_display_names(&self.db)?;
@@ -2172,8 +1970,8 @@ impl Storage {
                     &self.db,
                     &names,
                     account_id,
-                    &source_id,
-                    archive_key,
+                    &key.source_id,
+                    &key.key,
                     "",
                     true,
                 )?
@@ -2233,11 +2031,19 @@ impl Storage {
                 next.reminder_dismissed = true;
                 next
             };
+            let version = super::organization::decide(
+                tx,
+                &key.account_id,
+                &key.source_id,
+                &key.key,
+                "inbox",
+                false,
+            )?;
             super::snoozes::write_snooze(tx, key, Some(&after))?;
             super::archives::collect_effects(tx, key, &mut out.effects)?;
             out.touched_snooze_keys.insert(key.clone());
             out.snooze_entries
-                .push(SnoozeEntry::dismissed(key.clone(), before, after));
+                .push(SnoozeEntry::dismissed(key.clone(), version, before, after));
             out.changed_count = out.changed_count.saturating_add(1);
             Ok(true)
         };
@@ -2252,10 +2058,19 @@ impl Storage {
             let Some(before) = stored(tx, key)? else {
                 return Ok(false);
             };
+            let version = super::organization::decide(
+                tx,
+                &key.account_id,
+                &key.source_id,
+                &key.key,
+                "watch",
+                true,
+            )?;
             write_watch(tx, key, None)?;
             collect_watch_effects(tx, key, &mut out.effects)?;
             out.touched_watch_keys.insert(key.clone());
             out.watch_entries.push(ReplyWatchEntry {
+                version,
                 key: key.clone(),
                 before: Some(before),
                 after: None,
@@ -2326,17 +2141,8 @@ impl Storage {
                     account_id,
                     archive_key,
                 } => {
-                    let Some(source_id) = tx
-                        .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
-                        .query_row([account_id], |r| r.get::<_, String>(0))
-                        .optional()?
-                    else {
+                    let Some(key) = reminder_key(&tx, account_id, archive_key)? else {
                         continue;
-                    };
-                    let key = ArchiveKey {
-                        account_id: account_id.to_owned(),
-                        source_id,
-                        key: archive_key.to_owned(),
                     };
                     dismiss_snooze_key(&tx, &key, &mut out)?;
                 }
@@ -2344,17 +2150,8 @@ impl Storage {
                     account_id,
                     archive_key,
                 } => {
-                    let Some(source_id) = tx
-                        .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
-                        .query_row([account_id], |r| r.get::<_, String>(0))
-                        .optional()?
-                    else {
+                    let Some(key) = reminder_key(&tx, account_id, archive_key)? else {
                         continue;
-                    };
-                    let key = ArchiveKey {
-                        account_id: account_id.to_owned(),
-                        source_id,
-                        key: archive_key.to_owned(),
                     };
                     dismiss_watch_key(&tx, &key, &mut out)?;
                 }

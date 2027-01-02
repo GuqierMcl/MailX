@@ -1,14 +1,6 @@
 //! Local-only "Set aside" reference parking for inbox messages.
-//!
-//! Mirroring `message_archives` and `message_snoozes`, setting a message aside
-//! never talks to the server: the message stays in INBOX remotely and MailX
-//! parks it locally in a timeless reference list until the user archives,
-//! snoozes, deletes, moves, or returns it to Inbox.
-//!
-//! Rows are keyed by `(account_id, mailbox_source_id, archive_key)` (`'m:'` +
-//! `Message-ID` header, falling back to `'i:'` + local id) so set-aside state
-//! survives IMAP `UIDVALIDITY` resets.
-
+//! Organization follows an exact delivery or a confirmed provider object.
+//! A local Sent copy keeps its outbox key until reconciliation.
 use std::collections::{BTreeSet, HashSet};
 
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -21,6 +13,7 @@ use crate::mail::{EmailSummary, SelectedEmail};
 
 #[derive(Clone, Debug)]
 pub(crate) struct SetAsideEntry {
+    version: i64,
     pub(crate) key: ArchiveKey,
     before: Option<String>,
     after: Option<String>,
@@ -43,13 +36,12 @@ fn inbox_key(
 ) -> Result<Option<(String, String, String)>, AppError> {
     let mut stmt = tx.prepare_cached(
         "SELECT m.account_id, m.mailbox_source_id,
-                CASE WHEN COALESCE(m.message_id_header, '') <> ''
-                     THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
+                (SELECT archive_key FROM organization_keys WHERE message_id=m.id)
          FROM messages m
          JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
          JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
               AND f.mailbox_source_id = m.mailbox_source_id
-         WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
+         WHERE m.id = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
            AND f.role = 'inbox'
            AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
            AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
@@ -121,8 +113,7 @@ pub(super) fn clear_for_message(tx: &Transaction<'_>, message_id: &str) -> Resul
     tx.prepare_cached(
         "DELETE FROM message_set_aside WHERE (account_id, mailbox_source_id, archive_key) IN (
            SELECT m.account_id, m.mailbox_source_id,
-                  CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header
-                       ELSE 'i:' || m.id END
+                  (SELECT archive_key FROM organization_keys WHERE message_id=m.id)
            FROM messages m WHERE m.id = ?1)",
     )?
     .execute([message_id])?;
@@ -135,57 +126,7 @@ pub(super) fn clear_orphaned_for_message(
     tx: &Transaction<'_>,
     message_id: &str,
 ) -> Result<(), AppError> {
-    let key: Option<(String, String, Option<String>)> = tx
-        .prepare_cached(
-            "SELECT account_id, mailbox_source_id, message_id_header FROM messages WHERE id = ?1",
-        )?
-        .query_row([message_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .optional()?;
-    let Some((account_id, source_id, header)) = key else {
-        return Ok(());
-    };
-    let header_non_empty = header.as_deref().filter(|h| !h.is_empty());
-    let archive_key = match header_non_empty {
-        Some(h) => format!("m:{h}"),
-        None => format!("i:{message_id}"),
-    };
-    let still_in_inbox: bool = if let Some(h) = header_non_empty {
-        tx.prepare_cached(
-            "SELECT EXISTS (
-                SELECT 1 FROM messages m
-                JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
-                     AND f.mailbox_source_id = m.mailbox_source_id
-                WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                  AND m.message_id_header = ?3
-                  AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
-                  AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-                  AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
-             )",
-        )?
-        .query_row(params![account_id, source_id, h], |r| r.get(0))?
-    } else {
-        tx.prepare_cached(
-            "SELECT EXISTS (
-                SELECT 1 FROM messages m
-                JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
-                     AND f.mailbox_source_id = m.mailbox_source_id
-                WHERE m.id = ?1 AND m.account_id = ?2 AND m.mailbox_source_id = ?3
-                  AND COALESCE(m.message_id_header, '') = ''
-                  AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
-                  AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-                  AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
-             )",
-        )?
-        .query_row(params![message_id, account_id, source_id], |r| r.get(0))?
-    };
-    if !still_in_inbox {
-        tx.prepare_cached(
-            "DELETE FROM message_set_aside
-             WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
-        )?
-        .execute(params![account_id, source_id, archive_key])?;
-    }
-    Ok(())
+    super::organization::clear_orphaned(tx, message_id, "message_set_aside")
 }
 
 impl Storage {
@@ -214,10 +155,9 @@ impl Storage {
                   AND f.mailbox_source_id = m.mailbox_source_id
              JOIN message_set_aside sa ON sa.account_id = m.account_id
                   AND sa.mailbox_source_id = m.mailbox_source_id
-                  AND sa.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> ''
-                                            THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
+                  AND sa.archive_key = (SELECT archive_key FROM organization_keys WHERE message_id=m.id)
              WHERE m.id IN (SELECT value FROM json_each(?1))
-               AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+               AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1 AND f.role = 'inbox'
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
         )?;
@@ -320,6 +260,14 @@ impl Storage {
             effects: ArchiveEffects::default(),
         };
         for key in &change.touched_keys {
+            let version = super::organization::decide(
+                &tx,
+                &key.account_id,
+                &key.source_id,
+                &key.key,
+                "inbox",
+                !set_aside,
+            )?;
             let before = stored(&tx, key)?;
             let removed_archive_at = if set_aside {
                 stored_archive(&tx, key)?
@@ -351,6 +299,7 @@ impl Storage {
                 super::snoozes::delete_for_key(&tx, key)?;
             }
             change.entries.push(SetAsideEntry {
+                version,
                 key: key.clone(),
                 before,
                 after,
@@ -377,6 +326,13 @@ impl Storage {
             if current_source.as_deref() != Some(entry.key.source_id.as_str()) {
                 return Err(AppError::new(ErrorCode::NotFound));
             }
+            super::organization::undo(
+                &tx,
+                &entry.key,
+                "inbox",
+                entry.version,
+                entry.before.is_none(),
+            )?;
             if stored(&tx, &entry.key)? != entry.after {
                 return Err(AppError::new(ErrorCode::Conflict));
             }

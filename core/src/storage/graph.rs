@@ -13,6 +13,7 @@ pub(crate) struct GraphItemRecord {
     pub item_id: String,
     pub change_key: Option<String>,
     pub uid: u32,
+    pub version_changed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -50,6 +51,20 @@ impl Storage {
         target: &SyncTarget,
         items: &[(String, Option<String>)],
     ) -> Result<Option<Vec<GraphItemRecord>>, AppError> {
+        self.graph_observed(target, items.iter().map(|(id, key)| (id, key, None)))
+    }
+
+    pub(crate) fn graph_observed<'a>(
+        &mut self,
+        target: &SyncTarget,
+        items: impl ExactSizeIterator<
+            Item = (
+                &'a String,
+                &'a Option<String>,
+                Option<super::exchange::Observation<'a>>,
+            ),
+        >,
+    ) -> Result<Option<Vec<GraphItemRecord>>, AppError> {
         let tx = self.db.transaction()?;
         if !current(&tx, target)? {
             return Ok(None);
@@ -70,7 +85,7 @@ impl Storage {
                 "INSERT INTO graph_items(account_id, mailbox_source_id, folder_id, item_id, change_key, uid)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
-            for (item_id, change_key) in items {
+            for (item_id, change_key, observation) in items {
                 let known: Option<(u32, Option<String>)> = lookup
                     .query_row(
                         params![
@@ -82,8 +97,11 @@ impl Storage {
                         |row| Ok((row.get(0)?, row.get(1)?)),
                     )
                     .optional()?;
+                let mut version_changed = false;
+                let existing = known.is_some();
                 let uid = if let Some((uid, stored_key)) = known {
                     if stored_key != *change_key {
+                        version_changed = true;
                         update.execute(params![target.folder_id, item_id, change_key])?;
                     }
                     uid
@@ -101,9 +119,21 @@ impl Storage {
                     ])?;
                     highest
                 };
+                if let Some(content) = observation {
+                    version_changed |= content.save(&tx, target, uid, existing, version_changed)?;
+                }
+                if version_changed {
+                    super::search_index::refresh_by_uid(
+                        &tx,
+                        &target.folder_id,
+                        target.uid_validity,
+                        uid,
+                    )?;
+                }
                 assigned.push(GraphItemRecord {
                     item_id: item_id.clone(),
                     change_key: change_key.clone(),
+                    version_changed,
                     uid,
                 });
             }
@@ -142,6 +172,7 @@ impl Storage {
                 |row| {
                     Ok(GraphItemRecord {
                         item_id: row.get(0)?,
+                        version_changed: false,
                         change_key: row.get(1)?,
                         uid: row.get(2)?,
                     })
@@ -196,7 +227,7 @@ impl Storage {
             .db
             .query_row(
                 "SELECT id FROM messages WHERE account_id=?1 AND mailbox_source_id=?2
-                 AND folder_id=?3 AND uid_validity=?4 AND uid=?5 AND remote_state='present'",
+                 AND folder_id=?3 AND uid_validity=?4 AND uid=?5 AND remote_state='present' AND id NOT IN (SELECT message_id FROM message_move_resolutions)",
                 params![
                     target.account_id,
                     target.mailbox_source_id,

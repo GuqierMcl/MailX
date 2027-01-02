@@ -28,6 +28,8 @@ pub(crate) enum LocalImportOutcome {
 pub(crate) struct LocalExportRow {
     pub(crate) message_id: String,
     pub(crate) blob: StoredBlob,
+    pub(crate) position_version: i64,
+    pub(crate) content_version: i64,
     pub(crate) from_address: String,
     pub(crate) received_at: String,
 }
@@ -39,11 +41,9 @@ pub(crate) struct FolderExportCandidate {
     pub(crate) message_id: String,
     pub(crate) from_address: String,
     pub(crate) received_at: String,
-    pub(crate) body_state: String,
-    pub(crate) body_failure: Option<String>,
-    pub(crate) sync_link_state: String,
-    pub(crate) blob: Option<StoredBlob>,
-    pub(crate) is_partial: bool,
+    pub(crate) failure: Option<crate::mail::BodyFailureCode>,
+    pub(crate) position_version: i64,
+    pub(crate) content_version: i64,
 }
 
 /// Validated folder metadata and ordered message candidates for export/backup.
@@ -51,7 +51,6 @@ pub(crate) struct FolderExportCandidate {
 pub(crate) struct FolderExportData {
     pub(crate) folder_id: String,
     pub(crate) name: String,
-    pub(crate) can_fetch_remote: bool,
     pub(crate) rows: Vec<FolderExportCandidate>,
 }
 
@@ -66,7 +65,7 @@ impl Storage {
         let folder: Option<(String, String, String, bool)> = tx
             .query_row(
                 "SELECT account_id, mailbox_source_id, role, selectable
-                 FROM folders WHERE id = ?1 AND origin = 'local'",
+                 FROM folders WHERE id = ?1 AND move_retention=0 AND origin = 'local'",
                 [folder_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -333,7 +332,9 @@ impl Storage {
             .query_row(
                 "SELECT b.raw_sha256, b.raw_size FROM message_bodies b
                  JOIN messages m ON m.id = b.message_id
-                 WHERE m.id = ?1 AND m.body_state = 'ready' AND b.is_partial = 0",
+                 WHERE m.id = ?1 AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND m.body_state = 'ready' AND b.is_partial = 0
+                   AND m.id NOT IN (SELECT message_id FROM message_content_pending) AND m.remote_state='present'
+                   AND NOT EXISTS(SELECT 1 FROM message_deletions d WHERE d.message_id=m.id)",
                 [email_id],
                 |row| {
                     let size: i64 = row.get(1)?;
@@ -354,7 +355,7 @@ impl Storage {
         folder_id: &str,
     ) -> Result<Vec<LocalExportRow>, AppError> {
         let exists: bool = self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1 AND origin = 'local')",
+            "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1 AND move_retention=0 AND origin = 'local')",
             [folder_id],
             |row| row.get(0),
         )?;
@@ -362,9 +363,11 @@ impl Storage {
             return Err(AppError::new(ErrorCode::NotFound));
         }
         let mut statement = self.db.prepare(
-            "SELECT m.id, b.raw_sha256, b.raw_size, m.from_address, m.received_at
-             FROM messages m JOIN message_bodies b ON b.message_id = m.id
-             WHERE m.folder_id = ?1 AND m.remote_state = 'present' AND m.body_state = 'ready' AND b.is_partial = 0
+            "SELECT m.id, b.raw_sha256, b.raw_size, m.from_address, m.received_at, coalesce(mv.position_version,0),coalesce(mv.content_version,0)
+             FROM messages m LEFT JOIN message_versions mv ON mv.message_id=m.id JOIN message_bodies b ON b.message_id = m.id
+             WHERE m.folder_id = ?1 AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND m.body_state = 'ready' AND b.is_partial = 0
+               AND NOT EXISTS(SELECT 1 FROM message_deletions WHERE message_id=m.id)
+               AND m.id NOT IN (SELECT message_id FROM message_content_pending)
              ORDER BY m.received_at, m.uid",
         )?;
         let rows = statement
@@ -372,6 +375,8 @@ impl Storage {
                 let size: i64 = row.get(2)?;
                 Ok(LocalExportRow {
                     message_id: row.get(0)?,
+                    position_version: row.get(5)?,
+                    content_version: row.get(6)?,
                     blob: StoredBlob {
                         sha256: row.get(1)?,
                         size: u64::try_from(size)
@@ -394,7 +399,7 @@ impl Storage {
                 "SELECT f.name, f.selectable, f.attributes
                  FROM folders f
                  JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
-                 WHERE f.id = ?1",
+                 WHERE f.id = ?1 AND f.move_retention=0",
                 [folder_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -420,7 +425,7 @@ impl Storage {
                 "SELECT f.name, f.selectable, f.attributes
                  FROM folders f
                  JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
-                 WHERE f.id = ?1",
+                 WHERE f.id = ?1 AND f.move_retention=0",
                 [folder_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -432,13 +437,14 @@ impl Storage {
             return Err(AppError::new(ErrorCode::Unsupported));
         }
         let mut statement = self.db.prepare(
-            "SELECT m.id, b.raw_sha256, b.raw_size, m.from_address, m.received_at
-             FROM messages m JOIN message_bodies b ON b.message_id = m.id
+            "SELECT m.id, b.raw_sha256, b.raw_size, m.from_address, m.received_at, coalesce(mv.position_version,0),coalesce(mv.content_version,0)
+             FROM messages m LEFT JOIN message_versions mv ON mv.message_id=m.id JOIN message_bodies b ON b.message_id = m.id
              WHERE m.folder_id = ?1
-               AND m.remote_state = 'present'
+               AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                AND m.body_state = 'ready'
                AND b.is_partial = 0
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+               AND m.id NOT IN (SELECT message_id FROM message_content_pending)
              ORDER BY m.received_at, m.uid",
         )?;
         let rows = statement
@@ -446,6 +452,8 @@ impl Storage {
                 let size: i64 = row.get(2)?;
                 Ok(LocalExportRow {
                     message_id: row.get(0)?,
+                    position_version: row.get(5)?,
+                    content_version: row.get(6)?,
                     blob: StoredBlob {
                         sha256: row.get(1)?,
                         size: u64::try_from(size)
@@ -488,7 +496,7 @@ impl Storage {
                 "SELECT f.account_id, f.name, f.origin, f.selectable, f.attributes
                  FROM folders f
                  JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
-                 WHERE f.id = ?1",
+                 WHERE f.id = ?1 AND f.move_retention=0",
                 [folder_id],
                 |row| {
                     Ok((
@@ -516,57 +524,56 @@ impl Storage {
         {
             return Err(AppError::new(ErrorCode::Unsupported));
         }
-        let can_fetch_remote =
-            origin == FolderOrigin::Remote && backend.capabilities.supports_on_demand_body;
-        let sql = if for_backup {
-            "SELECT m.id, m.from_address, m.received_at, m.body_state, m.body_failure,
-                    m.sync_link_state, b.raw_sha256, b.raw_size, COALESCE(b.is_partial, 1)
-             FROM messages m
-             LEFT JOIN message_bodies b ON b.message_id = m.id
-             WHERE m.folder_id = ?1
-               AND m.remote_state = 'present'
-               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-               AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
-             ORDER BY m.received_at, m.uid"
-        } else {
-            "SELECT m.id, m.from_address, m.received_at, m.body_state, m.body_failure,
-                    m.sync_link_state, b.raw_sha256, b.raw_size, COALESCE(b.is_partial, 1)
-             FROM messages m
-             LEFT JOIN message_bodies b ON b.message_id = m.id
-             WHERE m.folder_id = ?1
-               AND m.remote_state = 'present'
-               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-             ORDER BY m.received_at, m.uid"
-        };
-        let mut statement = self.db.prepare(sql)?;
-        let rows = statement
-            .query_map([folder_id], |row| {
-                let raw_sha256: Option<String> = row.get(6)?;
-                let raw_size: Option<i64> = row.get(7)?;
-                let blob = match (raw_sha256, raw_size) {
-                    (Some(sha256), Some(size)) => Some(StoredBlob {
-                        sha256,
-                        size: u64::try_from(size)
-                            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(7, size))?,
-                    }),
-                    _ => None,
-                };
+        use crate::mail::BodyFailureCode;
+        let source: String = self.db.query_row(
+            "SELECT mailbox_source_id FROM folders WHERE id=?1",
+            [folder_id],
+            |r| r.get(0),
+        )?;
+        let mut statement = self.db.prepare_cached(
+            "SELECT m.id,m.from_address,m.received_at,
+                CASE WHEN m.body_state='failed' THEN m.body_failure END,m.sync_link_state,
+                coalesce(mv.position_version,0),coalesce(mv.content_version,0)
+             FROM messages m LEFT JOIN message_versions mv ON mv.message_id=m.id WHERE m.folder_id=?1 AND m.remote_state='present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
+               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id=m.id)
+               AND (NOT ?2 OR NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id=m.id))
+             ORDER BY m.received_at,m.uid",
+        )?;
+        let mut rows = statement
+            .query_map(params![folder_id, for_backup], |row| {
+                let failure = row
+                    .get::<_, Option<String>>(3)?
+                    .as_deref()
+                    .and_then(BodyFailureCode::from_db_str)
+                    .filter(|c| !c.is_retryable());
+                let local = row.get::<_, String>(4)? == "local_only";
                 Ok(FolderExportCandidate {
                     message_id: row.get(0)?,
                     from_address: row.get(1)?,
                     received_at: row.get(2)?,
-                    body_state: row.get(3)?,
-                    body_failure: row.get(4)?,
-                    sync_link_state: row.get(5)?,
-                    blob,
-                    is_partial: row.get(8)?,
+                    failure: failure.or(local.then_some(BodyFailureCode::Corrupt)),
+                    position_version: row.get(5)?,
+                    content_version: row.get(6)?,
                 })
             })?
-            .collect::<Result<_, _>>()?;
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for chunk in rows.chunks_mut(256) {
+            let ids = chunk
+                .iter()
+                .map(|r| r.message_id.as_str())
+                .collect::<Vec<_>>();
+            let planned = super::originals::plans(&self.db, &account_id, &source, &ids)?;
+            for row in chunk {
+                row.failure = match planned.get(&row.message_id) {
+                    None => Some(BodyFailureCode::Stale),
+                    Some(p) if p.local.is_some() => None,
+                    Some(p) => row.failure.or(p.failure),
+                };
+            }
+        }
         Ok(FolderExportData {
             folder_id: folder_id.to_owned(),
             name,
-            can_fetch_remote,
             rows,
         })
     }
@@ -579,7 +586,7 @@ impl Storage {
     pub(crate) fn export_folder_name(&self, folder_id: &str) -> Result<String, AppError> {
         self.db
             .query_row(
-                "SELECT name FROM folders WHERE id = ?1 AND origin = 'local'",
+                "SELECT name FROM folders WHERE id = ?1 AND move_retention=0 AND origin = 'local'",
                 [folder_id],
                 |row| row.get(0),
             )

@@ -308,13 +308,7 @@ async fn run(
         let skip_network = interval.is_manual() && !forced;
         let retry_wait = if skip_network {
             // Still drain due local deletions offline without logging into POP3.
-            let deleted_result = {
-                let mut guard = lock_service(&service);
-                match guard.account_backend(&account_id) {
-                    Ok(MailBackend::Pop3) => guard.execute_local_deletions(&account_id, Utc::now()),
-                    Ok(_) | Err(_) => return,
-                }
-            };
+            let deleted_result = drain_local_deletions(&service, &account_id).await;
             if let Err(error) = deleted_result
                 && error.code == crate::ErrorCode::NotFound
             {
@@ -394,22 +388,47 @@ async fn run(
     }
 }
 
+// File verification can cover a multi-account save. Do it outside both the
+// async worker and the service mutex, then recheck the backend under lock.
+async fn drain_local_deletions(
+    service: &Arc<Mutex<AccountService>>,
+    account_id: &str,
+) -> Result<(), crate::error::AppError> {
+    let id = account_id.to_owned();
+    let service = service.clone();
+    tokio::task::spawn_blocking(move || {
+        let now = Utc::now();
+        let files = lock_service(&service).storage().due_files(&id, now)?;
+        let verified = files.verify()?;
+        let mut guard = lock_service(&service);
+        if guard.account_backend(&id)? != MailBackend::Pop3 {
+            return Err(crate::error::AppError::new(crate::ErrorCode::NotFound));
+        }
+        guard
+            .storage_mut()
+            .execute_local_deletions_verified(&id, now, &verified)?;
+        Ok(())
+    })
+    .await
+    .map_err(|_| crate::error::AppError::new(crate::ErrorCode::Internal))?
+}
+
 /// One complete round. The connection is closed before returning, whatever
 /// the outcome, so an account never holds its maildrop across a wait.
 async fn round(service: &Arc<Mutex<AccountService>>, account_id: &str, events: &Events) -> Round {
+    // Deleting locally is device work, not server work: it runs before the
+    // connection so a due deletion lands even when the server cannot be
+    // reached, and on the undo window's clock rather than the poll's.
+    match drain_local_deletions(service, account_id).await {
+        Ok(_) => {}
+        Err(error) if error.code == crate::ErrorCode::NotFound => return Round::Stop,
+        Err(_) => return Round::Retry,
+    }
     let plan = {
-        let mut service = lock_service(service);
+        let service = lock_service(service);
         match service.account_backend(account_id) {
             Ok(MailBackend::Pop3) => {}
             Ok(_) | Err(_) => return Round::Stop,
-        }
-        // Deleting locally is device work, not server work: it runs before the
-        // connection so a due deletion lands even when the server cannot be
-        // reached, and on the undo window's clock rather than the poll's.
-        match service.execute_local_deletions(account_id, Utc::now()) {
-            Ok(_) => {}
-            Err(error) if error.code == crate::ErrorCode::NotFound => return Round::Stop,
-            Err(_) => return Round::Retry,
         }
         match service.pop3_plan(account_id) {
             Ok(Some(plan)) => plan,
@@ -592,20 +611,20 @@ async fn sync_maildrop(
     let mut rule_account_ids: Vec<String> = Vec::new();
     let mut suppressed_notification_ids: HashSet<String> = HashSet::new();
     if state.policy.initial_sync_completed && !stored_ids.is_empty() {
-        let rule_effects = {
-            let mut service = lock_service(service);
-            let effects =
-                service.apply_incoming_rules_to_message_ids(account_id, &stored_ids, Utc::now());
-            if !effects.wake_accounts.is_empty() {
-                let _ = service.execute_local_deletions(account_id, Utc::now());
+        let rule_effects = lock_service(service).apply_incoming_rules_to_message_ids(
+            account_id,
+            &stored_ids,
+            Utc::now(),
+        );
+        if !rule_effects.wake_accounts.is_empty() {
+            let _ = drain_local_deletions(service, account_id).await;
+        }
+        if rule_effects.affected.changed_count > 0 {
+            let service = lock_service(service);
+            for item in &mut arrivals {
+                item.in_main_list = service.is_message_in_main_list(&item.email_id);
             }
-            if effects.affected.changed_count > 0 {
-                for item in &mut arrivals {
-                    item.in_main_list = service.is_message_in_main_list(&item.email_id);
-                }
-            }
-            effects
-        };
+        }
         rule_tags_changed = rule_effects.tags_changed;
         rule_account_ids = rule_effects.affected.account_ids;
         suppressed_notification_ids = rule_effects.suppress_notification_ids;
@@ -1080,6 +1099,7 @@ fn header_record(
     host: &str,
 ) -> MessageRecord {
     let remote = crate::imap::RemoteHeader {
+        provider_identity: None,
         uid: 0,
         flags: Vec::new(),
         internal_date: None,
@@ -1506,6 +1526,42 @@ mod tests {
             .iter()
             .filter(|line| line == &"DELE 1" || line.starts_with("DELE "))
             .count()
+    }
+
+    #[test]
+    fn pop3_original_is_authoritative_and_corruption_does_not_trigger_retr() {
+        use crate::sync::bodies::{BodyManager, FullBodyFetchOutcome};
+        let (h, seen, rt) =
+            harness(Script::new("alice", SUITE).with_messages(vec![message("m1", "Contract")]));
+        assert!(matches!(sync(&h, &rt), Round::Synced));
+        let id = messages(&h).remove(0).id;
+        let manager = BodyManager::new(&h.service, rt.handle().clone(), None);
+        let get = || rt.block_on(manager.fetch_full_outcome(id.clone())).unwrap();
+        let before = seen.commands();
+        assert!(matches!(get(), FullBodyFetchOutcome::Ready));
+        let (path, raw) = {
+            let mut svc = lock_service(&h.service);
+            svc.offline_clear_all().unwrap();
+            let blob = svc.export_message_blob(&id).unwrap();
+            (
+                svc.body_blobs()
+                    .root_path()
+                    .join(&blob.sha256[..2])
+                    .join(&blob.sha256),
+                blob,
+            )
+        };
+        assert!(matches!(get(), FullBodyFetchOutcome::Ready));
+        std::fs::write(&path, b"invalid").unwrap();
+        assert!(matches!(
+            get(),
+            FullBodyFetchOutcome::PermanentFailure(crate::mail::BodyFailureCode::Corrupt)
+        ));
+        assert_eq!(
+            lock_service(&h.service).export_message_blob(&id).unwrap(),
+            raw
+        );
+        assert_eq!(seen.commands(), before);
     }
 
     #[test]

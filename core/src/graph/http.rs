@@ -255,6 +255,15 @@ impl GraphClient {
         url: &Url,
         payload: &serde_json::Value,
     ) -> Result<T, GraphError> {
+        let reply = self.post_json_reply(url, payload).await?;
+        serde_json::from_slice(&reply.body).map_err(|_| GraphError::Protocol)
+    }
+
+    async fn post_json_reply(
+        &self,
+        url: &Url,
+        payload: &serde_json::Value,
+    ) -> Result<HttpReply, GraphError> {
         let bytes = serde_json::to_vec(payload).map_err(|_| GraphError::Protocol)?;
         let reply = self
             .request(
@@ -267,7 +276,7 @@ impl GraphClient {
             )
             .await?;
         check_status(&reply, false)?;
-        serde_json::from_slice(&reply.body).map_err(|_| GraphError::Protocol)
+        Ok(reply)
     }
 
     /// Probes `/me/mailFolders/inbox?$select=id` for connection verification.
@@ -289,6 +298,8 @@ impl GraphClient {
         item_id: &str,
         max_bytes: usize,
         kept: &mut KeptConnection,
+        _expected_key: Option<&str>,
+        attempt: &mut crate::mail::MimeAttempt,
     ) -> Result<Vec<u8>, GraphError> {
         let encoded = encode_path_segment(item_id);
         let url = self.endpoint(&format!("/me/messages/{encoded}/$value"))?;
@@ -298,53 +309,61 @@ impl GraphClient {
             total: Duration::from_secs(120),
             max_bytes,
         };
-        let mut auth_refreshed = false;
-        let mut rate_retries = 0usize;
-        loop {
-            let resolved = self
-                .credential
-                .resolve(&self.route)
-                .await
-                .map_err(map_oauth_error)?;
-            let bearer = resolved.secret().map_err(map_oauth_error)?;
-            let auth = sensitive_header(&format!("Bearer {}", bearer.expose_secret()))
-                .ok_or(GraphError::Protocol)?;
-            let mut stream = send_streaming_kept(
-                kept,
-                HttpRequest {
-                    method: Method::GET,
-                    url: &url,
-                    route: &self.route,
-                    headers: vec![(header::AUTHORIZATION, auth)],
-                    body: None,
-                    timeout: Duration::from_secs(30),
-                    max_response_bytes: max_bytes,
-                },
-                limits,
-                "application/octet-stream, */*",
-            )
+        let resolved = self
+            .credential
+            .resolve(&self.route)
             .await
-            .map_err(map_http_error)?;
-            if stream.status == 401 && !auth_refreshed && resolved.reject() {
-                auth_refreshed = true;
-                continue;
-            }
-            if matches!(stream.status, 429 | 503) && rate_retries < 2 {
-                let delay = retry_after_delay(&stream.headers, rate_retries);
-                rate_retries += 1;
-                tokio::time::sleep(delay).await;
-                continue;
-            }
-            if stream.status != 200 {
-                return Err(classify_status(stream.status, None, false));
-            }
-            let mut out = Vec::new();
-            while let Some(chunk) = stream.next_chunk().await.map_err(map_http_error)? {
-                out.extend_from_slice(&chunk);
-            }
-            kept.connection = stream.into_connection();
-            return Ok(out);
+            .map_err(map_oauth_error)?;
+        let bearer = resolved.secret().map_err(map_oauth_error)?;
+        let auth = sensitive_header(&format!("Bearer {}", bearer.expose_secret()))
+            .ok_or(GraphError::Protocol)?;
+        let mut stream = send_streaming_kept(
+            kept,
+            HttpRequest {
+                method: Method::GET,
+                url: &url,
+                route: &self.route,
+                headers: vec![(header::AUTHORIZATION, auth)],
+                body: None,
+                timeout: Duration::from_secs(30),
+                max_response_bytes: max_bytes,
+            },
+            limits,
+            "application/octet-stream, */*",
+        )
+        .await
+        .map_err(map_http_error)?;
+        if stream.status == 401 {
+            attempt.refresh_auth = resolved.reject();
+            return Err(GraphError::Authentication);
         }
+        if matches!(stream.status, 429 | 503) {
+            let delay = stream
+                .headers
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| {
+                    if let Ok(n) = v.trim().parse::<u64>() {
+                        return Some(Duration::from_secs(n));
+                    }
+                    let until = chrono::DateTime::parse_from_rfc2822(v).ok()?;
+                    (until.to_utc() - chrono::Utc::now()).to_std().ok()
+                });
+            attempt.retry_after = Some(delay.unwrap_or(Duration::from_secs(1)));
+            return Err(GraphError::RateLimited);
+        }
+        if stream.status == 412 {
+            return Err(GraphError::NotFound);
+        }
+        if stream.status != 200 {
+            return Err(classify_status(stream.status, None, false));
+        }
+        let mut out = Vec::new();
+        while let Some(chunk) = stream.next_chunk().await.map_err(map_http_error)? {
+            out.extend_from_slice(&chunk);
+        }
+        kept.connection = stream.into_connection();
+        Ok(out)
     }
 
     pub(crate) async fn set_flags(
@@ -422,24 +441,68 @@ impl GraphClient {
         check_status(&reply, false)
     }
 
+    /// Read the location and version for one item. A different id cannot vouch for a source.
+    pub(crate) async fn item_parent(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<(String, Option<String>)>, GraphError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Location {
+            id: String,
+            change_key: Option<String>,
+            parent_folder_id: String,
+        }
+        let encoded = encode_path_segment(item_id);
+        let url = self.endpoint(&format!(
+            "/me/messages/{encoded}?$select=id,parentFolderId,changeKey"
+        ))?;
+        match self.get_json::<Location>(&url).await {
+            Ok(item) if item.id == item_id && !item.parent_folder_id.trim().is_empty() => {
+                Ok(Some((item.parent_folder_id, item.change_key)))
+            }
+            Ok(_) => Err(GraphError::Protocol),
+            Err(GraphError::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) async fn move_message(
         &self,
         item_id: &str,
         destination_folder_id: &str,
     ) -> Result<MovedGraphItem, GraphError> {
+        self.move_with_receipt(item_id, destination_folder_id)
+            .await?
+            .ok_or(GraphError::Protocol)
+    }
+
+    /// A successful operation can lack a usable mapping. Do not turn a
+    /// missing id into a retry of the POST, or trust an asynchronous acceptance.
+    pub(crate) async fn move_with_receipt(
+        &self,
+        item_id: &str,
+        destination_folder_id: &str,
+    ) -> Result<Option<MovedGraphItem>, GraphError> {
         let encoded = encode_path_segment(item_id);
         let url = self.endpoint(&format!("/me/messages/{encoded}/move"))?;
-        let parsed: GraphIdResponse = self
-            .post_json(&url, &json!({ "destinationId": destination_folder_id }))
-            .await?;
-        let id = parsed
+        let payload = json!({ "destinationId": destination_folder_id });
+        let reply = self.post_json_reply(&url, &payload).await?;
+        if !matches!(reply.status, 200 | 201 | 204) {
+            return Err(GraphError::Unknown);
+        }
+        if reply.status == 204 || reply.body.is_empty() {
+            return Ok(None);
+        }
+        let parsed: GraphIdResponse =
+            serde_json::from_slice(&reply.body).map_err(|_| GraphError::Protocol)?;
+        Ok(parsed
             .id
             .filter(|id| !id.trim().is_empty())
-            .ok_or(GraphError::Protocol)?;
-        Ok(MovedGraphItem {
-            id,
-            change_key: parsed.change_key,
-        })
+            .map(|id| MovedGraphItem {
+                id,
+                change_key: parsed.change_key,
+            }))
     }
 
     pub(crate) async fn delete_message(&self, item_id: &str) -> Result<(), GraphError> {

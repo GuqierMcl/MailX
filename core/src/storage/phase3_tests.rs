@@ -420,6 +420,17 @@ fn saving_to_a_local_folder_copies_the_whole_message_without_touching_the_origin
         )
         .unwrap();
 
+    let original = storage
+        .blobs
+        .put(b"Subject: Quarterly report\r\n\r\nQuarterly report")
+        .unwrap();
+    storage
+        .db
+        .execute(
+            "UPDATE message_bodies SET raw_sha256=?1,raw_size=?2 WHERE message_id='msg-src'",
+            rusqlite::params![original.sha256, i64::try_from(original.size).unwrap()],
+        )
+        .unwrap();
     let copied = storage
         .copy_messages_to_local(&["msg-src".to_owned()], &target.id)
         .unwrap();
@@ -470,10 +481,7 @@ fn saving_to_a_local_folder_copies_the_whole_message_without_touching_the_origin
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(
-        raw_sha256,
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    );
+    assert_eq!(raw_sha256, original.sha256);
     let parts: u32 = storage
         .db
         .query_row(

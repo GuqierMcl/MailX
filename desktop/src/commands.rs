@@ -108,6 +108,13 @@ desktop_rpc_commands!(
     emails_undo_delete,
     emails_move,
     emails_undo_move,
+    emails_move_batches,
+    emails_move_details,
+    emails_claim_move_notice,
+    emails_recheck_move,
+    emails_save_move_original,
+    emails_discard_move_flag,
+    emails_clear_move_pin,
     emails_archive,
     emails_archive_category,
     emails_unarchive,
@@ -917,6 +924,7 @@ pub(crate) async fn contacts_save_csv_file(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PrepareBodyArgs {
     email_id: String,
+    move_batch: Option<mailx_core::MoveBatchKey>,
     #[serde(default)]
     load_remote_images: bool,
     /// Target language of the translated variant to prepare.
@@ -935,6 +943,16 @@ pub(crate) async fn emails_prepare_body(
         .and_then(|_| parse::<PrepareBodyArgs>(request.body()));
     let result = async {
         let args = args?;
+        if let Some(batch) = args.move_batch {
+            if args.load_remote_images || args.translation.is_some() {
+                return Err(AppError::validation("request"));
+            }
+            let original = mailx_core::MoveOriginal {
+                email_id: args.email_id,
+                batch,
+            };
+            return protocol.prepare_move(&state.core()?, original).await;
+        }
         let settings = state.settings(|store| store.get()).await?.settings;
         let policy = settings.security.remote_images;
         let allow = match policy {

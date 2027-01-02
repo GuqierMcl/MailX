@@ -511,6 +511,11 @@ pub enum DiagnosticEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         sqlite_extended_code: Option<i32>,
     },
+    /// The deferred organization or category pass retained its last committed cursor.
+    CategoryBackfillFailure {
+        code: crate::ErrorCode,
+        retrying: bool,
+    },
     /// User-initiated database self-heal began.
     DatabaseRepairStarted,
     /// User-initiated database self-heal finished.

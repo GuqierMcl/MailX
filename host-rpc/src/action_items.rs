@@ -20,6 +20,7 @@ pub struct SetActionStatusArgs {
     pub email_id: String,
     pub item_id: String,
     pub status: ActionItemStatus,
+    pub move_batch: Option<mailx_core::MoveBatchKey>,
 }
 
 pub(crate) async fn dispatch<C: HostRpcContext>(
@@ -45,8 +46,21 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             async {
                 let args: SetActionStatusArgs = parse_args(payload)?;
                 let core = ctx.core()?;
-                core.set_action_item_status(args.email_id, args.item_id, args.status)
-                    .await?;
+                if let Some(batch) = args.move_batch {
+                    if args.status != ActionItemStatus::Pending {
+                        return Err(AppError::validation("status"));
+                    }
+                    core.unlink_move_action(
+                        mailx_core::MoveOriginal {
+                            batch,
+                            email_id: args.email_id,
+                        },
+                        &args.item_id,
+                    )?;
+                } else {
+                    core.set_action_item_status(args.email_id, args.item_id, args.status)
+                        .await?;
+                }
                 Ok(Value::Null)
             }
             .await,

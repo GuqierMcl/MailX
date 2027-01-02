@@ -5,12 +5,15 @@
 //! under `<data_dir>/backups/corrupt-<timestamp>-<id>/`, and refuses to silently
 //! replace an unreadable/non-SQLite header with an empty database.
 
+pub(super) mod moves;
+
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use rusqlite::config::DbConfig;
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params, params_from_iter};
 use serde::Serialize;
@@ -170,7 +173,8 @@ fn repair_profile_database_inner(
     // Probe schema readability before touching anything. Never overwrite an
     // unreadable/non-SQLite header or unrelated database with an empty one.
     let source_version = {
-        let probe = open_source_readonly(&db_path).map_err(|_| unrecoverable_error())?;
+        let probe =
+            open_source_readonly(&db_path, SourceRead::Probe).map_err(|_| unrecoverable_error())?;
         let has_binding: bool = probe
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'host_binding' COLLATE NOCASE)",
@@ -283,7 +287,12 @@ fn repair_profile_database_inner(
     })
 }
 
-fn open_source_readonly(db_path: &Path) -> rusqlite::Result<Connection> {
+enum SourceRead {
+    Probe,
+    Rebuild,
+}
+
+fn open_source_readonly(db_path: &Path, mode: SourceRead) -> rusqlite::Result<Connection> {
     // 1. Prefer READ_WRITE + query_only = ON (with NO_CKPT_ON_CLOSE) when no
     //    hot rollback journal exists so SQLite can map/create `-shm` and read
     //    committed frames from an uncheckpointed `-wal` without rolling back
@@ -321,7 +330,21 @@ fn open_source_readonly(db_path: &Path) -> rusqlite::Result<Connection> {
             return Ok(conn);
         }
     }
-    // 3. Final fallback: immutable=1 URI when sidecars prevent normal open.
+    open_immutable(db_path, mode)
+}
+
+fn open_immutable(db_path: &Path, mode: SourceRead) -> rusqlite::Result<Connection> {
+    // Only probing may ignore journals: Tier 1 can still replay them on a
+    // copy. Never salvage a stale snapshot of an already executed command.
+    if matches!(mode, SourceRead::Rebuild) {
+        for ext in ["sqlite3-wal", "sqlite3-journal"] {
+            match fs::metadata(db_path.with_extension(ext)) {
+                Ok(meta) if meta.len() == 0 => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Err(rusqlite::Error::InvalidQuery),
+            }
+        }
+    }
     let abs = std::path::absolute(db_path).unwrap_or_else(|_| db_path.to_path_buf());
     let conn = Connection::open_with_flags(
         profile::immutable_uri(&abs),
@@ -518,27 +541,17 @@ fn run_tier2_clean_rebuild(
         target.busy_timeout(Duration::from_secs(5))?;
         target.pragma_update(None, "foreign_keys", true)?;
 
-        let latest_version = migrations::MIGRATIONS
-            .last()
-            .map(|m| m.version)
-            .unwrap_or(0);
-        // When salvaging an older schema version, initialize the clean target at
-        // `source_version` first so all columns match and data migrations between
-        // `source_version` and `latest_version` run properly after row copy.
-        let base_migrations: &[migrations::Migration] =
-            if source_version >= 1 && source_version < latest_version {
-                let split = migrations::MIGRATIONS.partition_point(|m| m.version <= source_version);
-                if split > 0 {
-                    &migrations::MIGRATIONS[..split]
-                } else {
-                    migrations::MIGRATIONS
-                }
-            } else {
-                migrations::MIGRATIONS
-            };
+        // Pin the verified history and all salvaged rows to one snapshot. The
+        // new target has a valid history even if the original did not.
+        let mut source_db = open_source_readonly(source_db, SourceRead::Rebuild)
+            .map_err(|_| unrecoverable_error())?;
+        let source = source_db.transaction()?;
+        if migrations::verify_existing_history(&source)? != source_version {
+            return Err(unrecoverable_error());
+        }
+        let requirements = moves::CopyRequirements::for_source(&source, source_version)?;
+        let base_migrations = &migrations::MIGRATIONS[..source_version as usize];
         migrations::apply_with(&mut target, base_migrations, None, None)?;
-
-        let source = open_source_readonly(source_db).map_err(|_| unrecoverable_error())?;
 
         let target_tables: Vec<String> = {
             let mut stmt = target.prepare(
@@ -556,21 +569,44 @@ fn run_tier2_clean_rebuild(
                 .collect::<rusqlite::Result<HashSet<_>>>()?
         };
 
+        // Import snapshots without firing business transitions. On error
+        // this private connection closes with the discarded staging database.
+        if source_version >= 94
+            && target.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?
+        {
+            return Err(unrecoverable_error());
+        }
         target.pragma_update(None, "foreign_keys", false)?;
         let tx = target.transaction()?;
 
+        let mut intact_deletions = None;
+
         for tbl in &target_tables {
-            if is_skipped_derived_table(tbl) || !source_tables.contains(tbl) {
+            if is_skipped_derived_table(tbl) {
+                continue;
+            }
+            let required = requirements.requires_complete_copy(tbl);
+            if !source_tables.contains(tbl) {
+                if required {
+                    return Err(unrecoverable_error());
+                }
                 continue;
             }
             let target_cols = table_columns(&tx, tbl)?;
             let Ok(source_cols) = table_columns(&source, tbl) else {
+                if required {
+                    return Err(unrecoverable_error());
+                }
                 skipped_corrupt_tables += 1;
                 if tbl == "message_thread_refs" {
                     message_thread_refs_corrupt = true;
                 }
                 continue;
             };
+            let complete_schema = source_cols == target_cols;
+            if required && !complete_schema {
+                return Err(unrecoverable_error());
+            }
             let source_col_set: HashSet<&str> = source_cols.iter().map(String::as_str).collect();
             let common_cols: Vec<String> = target_cols
                 .into_iter()
@@ -592,7 +628,10 @@ fn run_tier2_clean_rebuild(
             };
 
             let (copied, had_corruption) =
-                copy_table_resilient(&source, &tx, tbl, &common_cols, insert_verb)?;
+                copy_table_resilient(&source, &tx, tbl, &common_cols, insert_verb, required)?;
+            if tbl == "message_deletions" && complete_schema && !had_corruption {
+                intact_deletions = Some(copied);
+            }
             salvaged_rows = salvaged_rows.saturating_add(copied);
             if had_corruption {
                 skipped_corrupt_tables += 1;
@@ -602,11 +641,27 @@ fn run_tier2_clean_rebuild(
             }
         }
 
-        reconcile_foreign_keys(&tx)?;
+        reconcile_foreign_keys(&tx, &requirements)?;
         tx.commit().map_err(map_target_sqlite_err)?;
         drop(source);
 
-        target.pragma_update(None, "foreign_keys", true)?;
+        if source_version >= 94
+            && !target.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, true)?
+        {
+            return Err(unrecoverable_error());
+        }
+        if !target.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY, true)? {
+            return Err(unrecoverable_error());
+        }
+        if source_version >= 94 {
+            // A lost selection can leave readable label holds behind. Release
+            // them with their count trigger active, never as new selections.
+            target.execute(
+                "DELETE FROM message_deletions WHERE selected_id IS NOT NULL
+                 AND selected_id NOT IN (SELECT message_id FROM message_deletions)",
+                [],
+            )?;
+        }
         let remaining_fk_errors: usize = {
             let mut stmt = target.prepare("PRAGMA foreign_key_check")?;
             stmt.query_map([], |_| Ok(()))?.count()
@@ -619,6 +674,14 @@ fn run_tier2_clean_rebuild(
         if base_migrations.len() < migrations::MIGRATIONS.len() {
             migrations::apply_with(&mut target, migrations::MIGRATIONS, None, None)?;
         }
+
+        let tx = target.transaction()?;
+        let deletions: i64 = tx.query_row("SELECT count(*) FROM message_deletions", [], |row| {
+            row.get(0)
+        })?;
+        super::deletions::give_back_after_rebuild(&tx, intact_deletions != Some(deletions as u64))?;
+        moves::validate(&tx)?;
+        tx.commit().map_err(map_target_sqlite_err)?;
 
         // Reset derived background-rebuilt states so MailX cleanly rebuilds
         // full-text search, sweeps legacy fetching rows, and backfills thread refs.
@@ -695,6 +758,7 @@ fn copy_table_resilient(
     table: &str,
     cols: &[String],
     insert_verb: &str,
+    required: bool,
 ) -> Result<(u64, bool), AppError> {
     let quoted_table = quote_ident(table);
     let quoted_cols: Vec<String> = cols.iter().map(|c| quote_ident(c)).collect();
@@ -705,7 +769,7 @@ fn copy_table_resilient(
     let mut insert_stmt = tx.prepare(&insert_sql)?;
 
     // Fast path: full streaming scan.
-    let select_sql = format!("SELECT {col_list} FROM {quoted_table}");
+    let select_sql = format!("SELECT {col_list} FROM {quoted_table} NOT INDEXED");
     let mut copied = 0u64;
     let mut full_scan_ok = false;
     let mut had_skipped_row = false;
@@ -716,7 +780,13 @@ fn copy_table_resilient(
             match rows.next() {
                 Ok(Some(row)) => {
                     let Ok(values) = (0..cols.len())
-                        .map(|idx| row.get_ref(idx).map(value_from_ref))
+                        .map(|idx| {
+                            let value = row.get_ref(idx)?;
+                            if required && let ValueRef::Text(bytes) = value {
+                                std::str::from_utf8(bytes)?;
+                            }
+                            Ok(value_from_ref(value))
+                        })
                         .collect::<rusqlite::Result<Vec<Value>>>()
                     else {
                         break;
@@ -734,6 +804,9 @@ fn copy_table_resilient(
                 Err(_) => break,
             }
         }
+    }
+    if required && (!full_scan_ok || had_skipped_row) {
+        return Err(unrecoverable_error());
     }
     if full_scan_ok {
         return Ok((copied, had_skipped_row));
@@ -944,10 +1017,18 @@ fn lookup_foreign_key(
     }))
 }
 
-fn reconcile_foreign_keys(tx: &Transaction<'_>) -> Result<(), AppError> {
+fn reconcile_foreign_keys(
+    tx: &Transaction<'_>,
+    requirements: &moves::CopyRequirements,
+) -> Result<(), AppError> {
     for _ in 0..MAX_FK_CLEANUP_PASSES {
         let violations: Vec<(String, Option<i64>, String, i64)> = {
-            let mut stmt = tx.prepare("PRAGMA foreign_key_check")?;
+            // Orphaned label holds need the normal release trigger. They are
+            // cleared after re-enabling triggers, before full FK validation.
+            let mut stmt = tx.prepare(
+                "SELECT [table],rowid,parent,fkid FROM pragma_foreign_key_check
+                 WHERE [table]<>'message_deletions' OR parent<>'message_deletions'",
+            )?;
             stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -965,6 +1046,11 @@ fn reconcile_foreign_keys(tx: &Transaction<'_>) -> Result<(), AppError> {
             std::collections::HashMap::new();
         let mut without_rowid_fks: HashSet<(String, i64)> = HashSet::new();
         for (table, rowid, _parent, fk_id) in violations {
+            // An unsalvageable message may lose its versions, but losing
+            // an outstanding operation or its evidence must stop the swap.
+            if table != "message_versions" && requirements.requires_complete_copy(&table) {
+                return Err(unrecoverable_error());
+            }
             if let Some(rowid) = rowid {
                 let fk_def = match fk_cache.entry((table.clone(), fk_id)) {
                     std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
@@ -1136,6 +1222,9 @@ fn backup_and_swap(directory: &Path, staged_db: &Path) -> Result<PathBuf, AppErr
 
 #[cfg(test)]
 mod tests {
+    mod deletions;
+    mod moves;
+
     use super::*;
     use crate::storage::Storage;
     use std::io::{Seek, SeekFrom, Write};
@@ -1393,6 +1482,63 @@ mod tests {
         let err = repair_profile_database(dir.path(), None).unwrap_err();
         assert_eq!(err.code, ErrorCode::StorageCorrupt);
         assert_eq!(err.field.as_deref(), Some("storageRepairUnrecoverable"));
+    }
+
+    #[test]
+    fn rebuild_rejects_unversioned_and_other_development_histories_without_swapping() {
+        for versioned in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("mailx.sqlite3");
+            let mut db = Connection::open(&path).unwrap();
+            if versioned {
+                // Run a separate development manifest, without editing history rows.
+                let mut manifest = migrations::MIGRATIONS[..94].to_vec();
+                manifest[93].sql = concat!(
+                    include_str!("migrations/0094_mail_identity_and_content.sql"),
+                    "CREATE TABLE development_only(id INTEGER PRIMARY KEY);"
+                );
+                migrations::apply(&mut db, &manifest).unwrap();
+            } else {
+                db.execute_batch(
+                    "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, checksum TEXT);",
+                )
+                .unwrap();
+            }
+            drop(db);
+            let before = fs::read(&path).unwrap();
+            let err = repair_profile_database(dir.path(), None).unwrap_err();
+            assert_eq!(err.code, ErrorCode::StorageIncompatible);
+            assert!(fs::read(&path).unwrap() == before);
+            assert!(!dir.path().join("backups").exists());
+        }
+    }
+
+    #[test]
+    fn immutable_probe_never_authorizes_salvage_around_a_journal() {
+        for ext in ["sqlite3-wal", "sqlite3-journal"] {
+            let dir = TempDir::new().unwrap();
+            seed_sample_profile(dir.path());
+            let path = dir.path().join("mailx.sqlite3");
+            fs::write(path.with_extension(ext), b"unreadable journal").unwrap();
+            assert!(open_immutable(&path, SourceRead::Probe).is_ok());
+            assert!(open_immutable(&path, SourceRead::Rebuild).is_err());
+        }
+    }
+
+    #[test]
+    fn staged_write_failure_never_becomes_partial_salvage() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "PRAGMA page_size=512; CREATE TABLE copies(value BLOB); PRAGMA max_page_count=2;",
+        )
+        .unwrap();
+        let tx = db.transaction().unwrap();
+        let mut insert = tx
+            .prepare("INSERT OR IGNORE INTO copies VALUES (?1)")
+            .unwrap();
+        let err =
+            execute_salvage_insert(&mut insert, vec![Value::Blob(vec![0; 4096])]).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("storageInsufficientSpace"));
     }
 
     #[test]

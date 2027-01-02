@@ -15,12 +15,11 @@ use rusqlite::{OptionalExtension, params, params_from_iter, types::Value};
 use serde::Deserialize;
 
 use super::{
-    ACTIVE_WATCH_LOCAL_BY_HEADER, ACTIVE_WATCH_LOCAL_BY_ID, ACTIVE_WATCH_MESSAGES_BY_HEADER,
-    ACTIVE_WATCH_MESSAGES_BY_ID, ALL_OVERDUE_WATCH_MESSAGES_BY_HEADER,
-    ALL_OVERDUE_WATCH_MESSAGES_BY_ID, AWAKENED_MESSAGES_BY_HEADER, AWAKENED_MESSAGES_BY_ID,
-    AWAKENED_SORT_AT, LOCAL_COPIES, LOCAL_SUMMARY_COLUMNS, NOT_MOVING,
-    OVERDUE_WATCH_LOCAL_BY_HEADER, OVERDUE_WATCH_LOCAL_BY_ID, OVERDUE_WATCH_LOCAL_SORT_AT,
-    OVERDUE_WATCH_SORT_AT, SNOOZED_MESSAGES_BY_HEADER, SNOOZED_MESSAGES_BY_ID, SUMMARY_COLUMNS,
+    ACTIVE_WATCH_LOCAL_BY_ID, ACTIVE_WATCH_MESSAGES_BY_ID, ACTIVE_WATCH_MESSAGES_BY_OBJECT,
+    ALL_OVERDUE_WATCH_MESSAGES_BY_ID, ALL_OVERDUE_WATCH_MESSAGES_BY_OBJECT,
+    AWAKENED_MESSAGES_BY_ID, AWAKENED_MESSAGES_BY_OBJECT, AWAKENED_SORT_AT, LOCAL_COPIES,
+    LOCAL_SUMMARY_COLUMNS, NOT_MOVING, OVERDUE_WATCH_LOCAL_BY_ID, OVERDUE_WATCH_LOCAL_SORT_AT,
+    OVERDUE_WATCH_SORT_AT, SNOOZED_MESSAGES_BY_ID, SNOOZED_MESSAGES_BY_OBJECT, SUMMARY_COLUMNS,
     SUMMARY_LEN, VISIBLE_MESSAGES, archived_sql, blocked_sql, body_state, set_aside_sql,
     snoozed_sql, summary,
 };
@@ -79,6 +78,7 @@ const MAX_ICS_RAW_BYTES: i64 = 2 * 1024 * 1024;
 const MAX_ACTION_EXTRACTION_ROWS: u32 = 20;
 
 /// Snooze & watch-for-reply summary behind the Now page's Schedule module.
+#[derive(Default)]
 pub(crate) struct SnoozeOverviewRows {
     pub awakened: Vec<EmailSummary>,
     pub due_today_count: u32,
@@ -408,20 +408,40 @@ impl Storage {
         let presence = super::QueryTablePresence::load(&self.db)?;
         let vis_starred =
             presence.visible_messages("FROM messages m INDEXED BY messages_starred_unread");
-        let blocked_guard = if presence.has_blocked_senders {
-            format!(" AND NOT {}", presence.blocked_sql("m"))
-        } else {
-            String::new()
+        let query = crate::mail::EmailListQuery {
+            account_ids: scope.ids.map(<[String]>::to_vec),
+            exclude_folder_roles: vec![
+                crate::mail::FolderRole::Junk,
+                crate::mail::FolderRole::Trash,
+            ],
+            archive: Some(crate::mail::ArchiveScope::Include),
+            snooze: Some(crate::mail::SnoozeScope::Include),
+            set_aside: Some(crate::mail::SetAsideScope::Include),
+            starred: Some(true),
+            unread: Some(true),
+            ..Default::default()
         };
-        let mut vals: Vec<Value> = Vec::new();
-        let acct = scope.opt_clause("m", &mut vals);
-        Ok(self
-            .db
-            .prepare_cached(&format!(
-                "SELECT COUNT(*) {vis_starred}{acct} AND m.is_flagged = 1 AND m.is_read = 0
-                 AND f.role <> 'junk' AND f.role <> 'trash'{blocked_guard}"
-            ))?
-            .query_row(params_from_iter(vals), |row| row.get(0))?)
+        let folders = self.scoped_folders(&query)?;
+        let overlap = self.overlapping_label_accounts_in_scope(&folders)?;
+        let scope = super::ScopeFilter::new(&query)?;
+        let (filter, ..) = super::content_filters(
+            &query,
+            &folders,
+            &super::verification_code_cutoff(),
+            &overlap,
+            presence.has_deletions,
+            &[],
+            &presence,
+        )?;
+        let sql = format!(
+            "SELECT COUNT(*) {vis_starred} AND m.is_flagged=1 AND m.is_read=0 AND {} AND {}",
+            scope.sql(),
+            filter.sql()
+        );
+        Ok(self.db.prepare_cached(&sql)?.query_row(
+            params_from_iter(scope.values.into_iter().chain(filter.values)),
+            |row| row.get(0),
+        )?)
     }
 
     /// Unread messages from priority senders in the unified inbox scope
@@ -463,7 +483,7 @@ impl Storage {
                  WHERE sr.is_priority = 1
                    AND f.role = 'inbox' AND f.selectable = 1{acct}
                    AND m.account_id = f.account_id AND m.mailbox_source_id = f.mailbox_source_id
-                   AND m.remote_state = 'present' AND m.is_read = 0{guards}"
+                   AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND m.is_read = 0{guards}"
             ))?
             .query_row(params_from_iter(vals), |row| row.get(0))?)
     }
@@ -957,7 +977,7 @@ impl Storage {
              FROM messages m INDEXED BY messages_by_folder
              JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
              JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-             WHERE m.remote_state = 'present' AND f.selectable = 1
+             WHERE m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                {remote} AND {SENT}
              ORDER BY m.received_at DESC, m.id DESC"
@@ -1011,7 +1031,7 @@ impl Storage {
             "SELECT 1 FROM messages m INDEXED BY messages_by_sender
              JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
              JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-             WHERE m.remote_state = 'present' AND f.selectable = 1
+             WHERE m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions) AND f.selectable = 1
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                AND m.account_id = ?1 AND lower(m.from_address) = ?2 LIMIT 1",
         )?;
@@ -1056,6 +1076,9 @@ impl Storage {
         today_end: &str,
         limit: u32,
     ) -> Result<SnoozeOverviewRows, AppError> {
+        if !self.has_any_snoozes()? && !self.has_any_reply_watches()? {
+            return Ok(SnoozeOverviewRows::default());
+        }
         let filter = OverviewScope::clause("m", 2);
         let archived = archived_sql!();
         let set_aside = set_aside_sql!();
@@ -1064,7 +1087,7 @@ impl Storage {
         let mut stmt = self.db.prepare(&format!(
             "SELECT * FROM (
                  SELECT {SUMMARY_COLUMNS}, {AWAKENED_SORT_AT} AS awakened_sort
-                 {AWAKENED_MESSAGES_BY_HEADER}
+                 {AWAKENED_MESSAGES_BY_OBJECT}
                  AND s.reminder_dismissed = 0 AND {NOT_MOVING} AND NOT {archived} AND NOT {set_aside} AND NOT {blocked} {filter}
                  UNION ALL
                  SELECT {SUMMARY_COLUMNS}, {AWAKENED_SORT_AT} AS awakened_sort
@@ -1090,7 +1113,7 @@ impl Storage {
                 &format!(
                     "WITH active AS (
                          SELECT s.snoozed_until
-                         {SNOOZED_MESSAGES_BY_HEADER}
+                         {SNOOZED_MESSAGES_BY_OBJECT}
                          AND {NOT_MOVING} AND NOT {archived} AND NOT {blocked} {filter}
                          UNION ALL
                          SELECT s.snoozed_until
@@ -1115,16 +1138,12 @@ impl Storage {
             let mut watch_stmt = self.db.prepare(&format!(
                 "SELECT * FROM (
                          SELECT {SUMMARY_COLUMNS}, {OVERDUE_WATCH_SORT_AT} AS watch_sort
-                         {ALL_OVERDUE_WATCH_MESSAGES_BY_HEADER}
+                         {ALL_OVERDUE_WATCH_MESSAGES_BY_OBJECT}
                          AND {NOT_MOVING} {m_filter}
                          UNION ALL
                          SELECT {SUMMARY_COLUMNS}, {OVERDUE_WATCH_SORT_AT} AS watch_sort
                          {ALL_OVERDUE_WATCH_MESSAGES_BY_ID}
                          AND {NOT_MOVING} {m_filter}
-                         UNION ALL
-                         SELECT {LOCAL_SUMMARY_COLUMNS}, {OVERDUE_WATCH_LOCAL_SORT_AT} AS watch_sort
-                         {OVERDUE_WATCH_LOCAL_BY_HEADER}
-                         {o_filter}
                          UNION ALL
                          SELECT {LOCAL_SUMMARY_COLUMNS}, {OVERDUE_WATCH_LOCAL_SORT_AT} AS watch_sort
                          {OVERDUE_WATCH_LOCAL_BY_ID}
@@ -1147,11 +1166,9 @@ impl Storage {
             let (w_active, w_next): (u32, Option<String>) = self.db.query_row(
                     &format!(
                         "WITH active AS (
-                             SELECT w.due_at {ACTIVE_WATCH_MESSAGES_BY_HEADER} AND {NOT_MOVING} {m_filter}
+                             SELECT w.due_at {ACTIVE_WATCH_MESSAGES_BY_OBJECT} AND {NOT_MOVING} {m_filter}
                              UNION ALL
                              SELECT w.due_at {ACTIVE_WATCH_MESSAGES_BY_ID} AND {NOT_MOVING} {m_filter}
-                             UNION ALL
-                             SELECT w.due_at {ACTIVE_WATCH_LOCAL_BY_HEADER} {o_filter}
                              UNION ALL
                              SELECT w.due_at {ACTIVE_WATCH_LOCAL_BY_ID} {o_filter}
                          )
@@ -1426,8 +1443,7 @@ impl Storage {
 }
 
 fn awaiting_reply_predicates_sql(cat_expr: &str, since_param: &str, own_param: &str) -> String {
-    let key_expr = "CASE WHEN m.message_id_header IS NOT NULL AND m.message_id_header <> '' \
-                    THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END";
+    let key_expr = "(SELECT archive_key FROM organization_keys WHERE message_id=m.id)";
     format!(
         "m.is_read = 1
          AND m.is_replied = 0
@@ -1467,7 +1483,7 @@ fn awaiting_reply_predicates_sql(cat_expr: &str, since_param: &str, own_param: &
                    AND r.mailbox_source_id = m.mailbox_source_id
                    AND r.conversation_id IS NOT NULL
                    AND r.conversation_id = m.conversation_id
-                   AND r.remote_state = 'present'
+                   AND r.remote_state = 'present' AND r.id NOT IN (SELECT message_id FROM message_move_resolutions)
                    AND rf.selectable = 1
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = r.id)
                    AND (r.received_at > m.received_at OR (r.received_at = m.received_at AND r.id > m.id))

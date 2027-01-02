@@ -24,7 +24,7 @@
 - 本地都是先生效：Thunderbird 在目标文件夹插入临时记录，同步拿到真实邮件后按 Message-ID **改键而不替换**；K-9 直接把本地记录移到目标文件夹，再用 `COPYUID` 改写 UID；FairEmail 隐藏原邮件、在目标插入无 UID 的副本，执行后在目标按 Message-ID 搜索新 UID。
 - Thunderbird 支持服务器执行后撤销：先按 `COPYUID`，没有时按 Message-ID 找回目标中的邮件再移回。
 
-MailX 采用 K-9 的“移动本地记录、用 `COPYUID` 改写位置”为主路径，FairEmail 的“在目标按 Message-ID 搜索”为兜底，但收紧搜索条件（第 5.3 节）。与 Thunderbird 不同，MailX 在缺少 `UIDPLUS` 时**仍不发送普通 `EXPUNGE`**。
+MailX 用可靠回执绑定新位置。信头搜索只提供候选。没有 UIDPLUS 时不会发送普通 EXPUNGE。
 
 ## 3. 用户可见行为
 
@@ -32,7 +32,8 @@ MailX 采用 K-9 的“移动本地记录、用 `COPYUID` 改写位置”为主�
 2. 确认后邮件立刻从当前列表消失并出现在目标文件夹；侧栏两个文件夹的未读数随之变化。Toast：“已移到「目标」”，带“撤销”，在撤销期限到时关闭。
 3. 撤销期限内点“撤销”，邮件回到原文件夹，什么都没发生过。
 4. 期限过后写回任务在服务器上移动。成功后用户感受不到变化（邮件本来就已显示在目标中）。
-5. 服务器无法完成时（能力不足、文件夹变了、多次被拒），邮件回到原文件夹，并提示“有 N 封邮件没能移动，已放回原处”。
+5. 无法执行且源仍可用时退回源文件夹，目标可能已有副本。结果不明时撤下临时显示，在账号菜单或同步任务的“移动记录与恢复”里查看原件和处理进度。
+
 6. 在“已删除”中，邮件的右键菜单和阅读区工具栏有“移回收件箱”（多选栏同样提供），等于移动到该账号的收件箱；POP3 账号走专门的恢复路径（5.7），邮件保留原日期显示在收件箱，列表只刷新、不自动跳转。若服务器上已经没有这封邮件的副本，提示保留在本机。
 
 **本机容器没有收件箱。** 本机容器的结构性文件夹只有「已删除」，用户自建文件夹都是普通文件夹，因此本机容器里的邮件没有“移回收件箱”这个动作，也不为它新建收件箱：从本机「已删除」找回邮件用“移动到…”，目标可以是任意本机文件夹。本机账号的邮件从不属于某个服务器，也就没有“恢复服务器关联”可言。
@@ -41,49 +42,19 @@ MailX 采用 K-9 的“移动本地记录、用 `COPYUID` 改写位置”为主�
 
 ## 4. 数据模型
 
-新增迁移 `message_moves`（编号以实现时 `core/src/storage/migrations.rs` 为准，并记入[数据库迁移文档](database-migrations.md)）：
+[数据库迁移](database-migrations.md)记录各版结构。0042 创建的执行队列和 0094 的版本、核验与批次表共同保存下列状态。
 
-```sql
--- 用户请求、尚未在服务器上完成的移动。一行让邮件立即显示在目标文件夹；
--- started = 0 时可撤销。成功后行被删除，messages 行改写到目标位置；
--- 最终失败时行被删除，邮件回到原文件夹。
-CREATE TABLE message_moves (
-    message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-    batch_id TEXT NOT NULL,
-    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-    mailbox_source_id TEXT NOT NULL,
-    folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
-    uid_validity INTEGER NOT NULL CHECK (uid_validity >= 0),
-    uid INTEGER NOT NULL CHECK (uid > 0),
-    target_folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
-    -- 首次执行前读取的目标文件夹 UIDVALIDITY / UIDNEXT，用于兜底搜索与重试。
-    target_uid_validity INTEGER,
-    target_uid_next INTEGER,
-    due_at TEXT NOT NULL,
-    started INTEGER NOT NULL DEFAULT 0 CHECK (started IN (0, 1)),
-    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-    created_at TEXT NOT NULL
-) STRICT;
-
-CREATE INDEX message_moves_account_due ON message_moves(account_id, due_at);
-CREATE INDEX message_moves_batch ON message_moves(batch_id);
-CREATE INDEX message_moves_target ON message_moves(target_folder_id);
-```
-
-`messages` 表结构不变。移动期间 `messages` 行仍记录服务器上的**原位置**（`folder_id`、`uid_validity`、`uid`），这样源文件夹同步不会把它当新邮件重抓，写回也知道该对哪个 UID 下命令。“显示在哪个文件夹”由 `message_moves` 决定（第 6 节）。
-
-不复用 `message_deletions`：删除有永久删除分支和独立的结果事件，第一期不改变删除行为。两者的服务器执行代码共用（第 5 节）。
+| 载体 | 用途 |
+| --- | --- |
+| `messages` | 执行期间保留真实源位置。绑定变化在 `message_versions` 递增位置版本。核验表中有记录的原件只能从恢复入口读取。 |
+| `message_moves` | 按原件记录批次、真实源和展示目标、撤销期限、领取状态、拒绝次数、位置版本、代际与 UID 下界、执行方式、步骤、尝试和回执。旧库中已领取但无步骤的行视为结果未知。 |
+| `message_move_resolutions` | 接管未确认的原件，保留历史坐标与证据，按版本记录核验机会。此表没有发写命令的权限。 |
+| `message_move_batches` | 记录实际入队数、互斥的结果计数、版本、更新时间和提醒领取状态。只为旧库仍有记录的任务建立摘要。 |
+| `move_recovery_copies` | 按请求保存另存结果。原件结案或副本被移除后重试同一请求也不会重复复制。 |
 
 ## 5. 生命周期与服务器执行
 
-```
-schedule ──(撤销)──> 取消，行删除
-   │ due_at 到期
-claim(started=1) ──> 服务器执行 ──> 改键落地，行删除
-                          │
-                          ├─ 被拒：attempts+1，达到上限 ──> 退回原文件夹
-                          └─ 不可能执行 ──> 立即退回原文件夹
-```
+单封邮件只由执行或核验的一方持有。逐项转换和批次统计在同一事务提交。删除任务继续使用独立队列。
 
 ### 5.1 安排（`schedule_move`）
 
@@ -91,43 +62,28 @@ claim(started=1) ──> 服务器执行 ──> 改键落地，行删除
 
 ### 5.2 领取与执行
 
-写回任务每轮顺序：已读 / 星标 → 移动 → 删除。领取规则与删除相同（到期或此前已领取；源文件夹、目标文件夹或世代已变化的行直接退回）。
+用户操作保留 5 秒撤销期，规则立即到期。账号写回依次处理标记、移动和删除。已领取代表撤销截止，只有命令日志能说明执行到了哪一步。
 
-按（源文件夹、源 UIDVALIDITY、目标文件夹）分组执行：
-
-1. 能力检查：既无 `MOVE` 又无 `UIDPLUS` 时不碰服务器，整组退回。
-2. 首次执行时 `EXAMINE` 目标，把 UIDVALIDITY 与 UIDNEXT 写入 `target_uid_validity` / `target_uid_next` 后再下命令；重试沿用已保存的值，不重新读取。
-3. `SELECT` 源文件夹，核对 UIDVALIDITY 与只读状态（同删除）。重试的行先 `UID SEARCH UID` 确认哪些还在源中：已不在的视为上次已移动，直接进入 5.3，不再下命令。
-4. 有 `MOVE` 用 `UID MOVE`；否则 `UID COPY` + `UID STORE +FLAGS.SILENT (\Deleted)` + `UID EXPUNGE`。
-5. 从命令响应读取 `COPYUID`：`MOVE` 的在未加标签的 `OK` 响应中（RFC 6851），`COPY` 的在带标签的完成响应中（RFC 4315）。`Session::checked_command` 两处都读取，`uid_move` / `uid_copy` 返回 `CopyUid`。
+1. IMAP 按源目录、代际和目标分组，限制命令长度，按兼容规则再拆连续 UID 段。既无 MOVE 又无 UIDPLUS 时退回。先检查目标代际和 UIDNEXT，再选中源并复查代际与写权限。
+2. 每条实际命令发出前持久提交所含 UID 的尝试与步骤，保存失败即停止。优先用 UID MOVE。仅有 UIDPLUS 时先用 UID COPY。协议层不自行拆分补发。
+3. 保存逐项回执后才允许继续。只有副本位置可信、目标有效、源同代际且可写、当前任务仍有效时，才对原 UID 标记删除。确认标记和步骤后再做 UID EXPUNGE。永远不发普通 EXPUNGE。
+4. EWS 和 Graph 先保存成功响应中的新项目 ID，再映射本地 UID。映射写入失败只重做本地步骤。旧 ID 找不到、响应缺 ID 或结果未知均不计成功。
 
 ### 5.3 确定新 UID
 
-对每封邮件按顺序尝试：
+收集未加标签和完成响应中的 COPYUID。仅接受本次范围内、代际一致且一一对应的映射。拆批间争用同一目标时保留双方。最终 NO 或断线不抹掉已收到的逐项证据。复制或不确定的移动还须确认原位置已消失且目标可用。
 
-1. **`COPYUID`**：源 UID 集合与目标 UID 集合按顺序一一对应；目标 UIDVALIDITY 必须等于第 2 步保存的值。
-2. **兜底搜索**：邮件有 `Message-ID` 头且保存了 `target_uid_next` 时，`EXAMINE` 目标并执行 `UID SEARCH UID <target_uid_next>:* HEADER Message-ID "<值>"`。**恰好一个结果**才采用；零个或多个都不猜。
-3. 都不成立：按删除的方式处理，源记录变为 `deleted` 墓碑，等目标同步把邮件作为新记录带回（与当前删除到 Trash 的行为相同，本机缓存不随之迁移）。
+同代际且已保存 UIDNEXT 时，可在该下界及以上搜索 Message-ID。即使只有一个结果也只记录候选。严格核验要求精确枚举和可解释的标记，裸 OK、缺行、代际变化均无法证明源消失。已标删除的源不能直接退回。
 
-UID 下界只用移动前记录的 `UIDNEXT`，因此不会认领移动前就在目标里、恰好同一 Message-ID 的邮件。这符合[同步设计](mail-sync.md#4-本地变更与恢复写操作为后续设计)中“不按 Message-ID 猜测重放”的原则：这里只用于在确定范围内识别刚由本次命令产生的邮件。
+### 5.4 位置与引用交接
 
-### 5.4 改键落地（`finish_moves`）
-
-一个事务内，对每封确定了新 UID 的邮件：
-
-1. 目标文件夹的游标必须存在，且 UIDVALIDITY 等于目标 UIDVALIDITY；否则按 5.3 第 3 步处理。
-2. 若目标位置 `(target_folder_id, uidvalidity, new_uid)` 已有记录（目标同步抢先抓到了这封邮件），删除那条新记录（级联清理其缓存与索引）。
-3. `UPDATE messages SET folder_id = 目标, uid_validity = 目标, uid = 新 UID`，本地 id 不变。
-4. 删除 `message_moves` 行；刷新该邮件的搜索索引行。
-5. 目标是收件箱角色时，删除该邮件的本机归档记录，保证移回收件箱的邮件可见。
-
-落地后，唤醒该账号的头部同步刷新两个文件夹的计数。改键后的 UID 已在目标中“缓存为存在”，目标同步不会再把它当作新邮件抓取，也不会触发新邮件通知。
+事务复查账号来源、批次、尝试、位置版本和目标代际。游标尚未同步时保留回执。目标先同步时核对双方的标记、任务、草稿、整理状态、正文、附件和保留意图。可无损合并时先转移关联，再释放目标行，原件沿用本地 ID。冲突时两边都保留。事务内提供新旧位置及版本和被接管的 ID，旧回调失效。刷新搜索与计数，移入收件箱在确认后清理归档。只有位置重新绑定后才释放最新标记。
 
 ### 5.5 失败与重启
 
-- 服务器拒绝按次计数，达到上限（与删除相同，5 次）后退回；网络、认证失败不计次，邮件保持在目标显示，直到能连上。
-- 应用退出时未执行的行保留，重启后照常执行。已开始但未落地的行重启后重新执行：源 UID 若已不存在，`UID MOVE` 不产生 `COPYUID`，此时 5.3 的兜底搜索使用已保存的 `target_uid_next`，仍能找回新 UID。
-- 退回时恢复未读数（目标减 1、源加 1）。
+- 明确无副作用的拒绝可以按原策略重试。连接或认证失败不消耗拒绝次数。已记发送但结果未知时只读核对，禁止重发移动或复制。已确认复制时只继续有可靠依据且尚未执行的源操作。
+- 证据不足时，原件解除绑定并进入核验，普通列表、写回、规则、导出、正文拉取和同步覆盖都排除它。能补证时由账号同步做一次有效复核，离线和查询失败不消耗机会。仍无结论时停止主动重试，等待新证据或用户重新核验。
+- 目录消失时先保护原件与关联，再清理目录。必要时转入隐藏的保留目录。旧位置失效且无引用、操作或固定内容时方可释放。普通缓存可以清理，固定原文须逐件确认清除。
 
 ### 5.6 本地直通移动（本地文件夹）
 
@@ -163,7 +119,7 @@ POP3 没有服务器文件夹，也没有服务器移动；它的远端 Inbox �
 
 另外核对过、不经过列表查询的地方：
 
-- `storage/folders.rs` 的已归档计数：按源位置计算，几秒后落地即一致；
+- `storage/folders.rs` 的已归档计数：暂时排除移动中的原件，撤销或退回后按原记录恢复；
 - `storage/messages.rs` 中 `update_folder_counts` 的“有待写变更时不覆盖未读数”判断：源或目标有移动中的未读邮件时，不用服务器计数覆盖本地未读数；
 - `storage/flag_changes.rs`：移动中的邮件的已读 / 星标变更等落地后再写回；
 - 头部同步的 `mark_deleted`：跳过移动中的邮件；
@@ -176,12 +132,12 @@ POP3 没有服务器文件夹，也没有服务器移动；它的远端 Inbox �
 | --- | --- |
 | 已读 / 星标 | 移动中仍可改，变更照常记入 `flag_changes`，未读数按目标文件夹增减；写回任务跳过正在移动的邮件，有邮件落地的一轮结束后立即再跑一轮，对新位置写回。 |
 | 删除 | 正在移动的邮件不能删除，也不能再次移动（按不可处理的邮件返回 `notFound`，partial 时跳过）。 |
-| 本机归档 | 正在移动的邮件不能归档；移入收件箱时清除归档记录（5.4）。 |
-| 新邮件通知 | 改键落地不是新到达，不通知；目标同步在落地前先存下的副本（Message-ID 与已开始的移动相同）也不通知；落到 5.3 第 3 步时，目标同步按现有规则处理。 |
+| 本机归档 | 正在移动的邮件不能归档；移入收件箱时暂时忽略归档、延后和暂放，确认落地才清除。撤销或退回时保留原记录及移动期间的新标记。 |
+| 新邮件通知 | 改键落地不通知。只有本次有效回执确认的目标才能抑制通知与规则。单凭信头不得抑制独立投递。 |
 | 头部同步 | 源文件夹同步时，移动中邮件的 UID 仍是缓存中的“存在”；服务器执行后源 UID 消失，标记删除时跳过有 `message_moves` 行的邮件，由写回负责落地。 |
 | 会话 | `conversation_id` 不变。 |
-| 草稿 | 草稿引用的原邮件（`source_email_id`）id 不变；5.4 第 2 步删除的抢先记录若被草稿引用，按现有外键置空。 |
-| 账号删除 / 换来源 | 外键级联删除移动行；领取时来源不符的行退回。 |
+| 草稿 | 草稿引用的原邮件（`source_email_id`）id 不变；可接管的目标记录所关联的草稿改指原件，冲突时保留两行。 |
+| 账号删除 / 换来源 | 先提示未解决项和可另存内容。确认后清理旧来源的记录和保留目录，禁止迟到回调跨来源写入。 |
 
 ## 8. 接口
 
@@ -189,8 +145,8 @@ POP3 没有服务器文件夹，也没有服务器移动；它的远端 Inbox �
 
 - `moveEmails(emailIds, targetFolderId, partial?)` → `emails_move`，`{ emailIds, targetFolderId, partial }`，返回 `EmailMove { batchId, undoUntil, undoable, serverCopiesGone, skippedIds }`。
 - `undoMove(batchId)` → `emails_undo_move`，`{ batchId }`；已开始返回 `alreadyMoving`（新增错误码），已完成或已退回返回 `notFound`。
-- 事件 `mailx://moves`：`MessagesMoved { accountId, moved, givenBack }`，前端刷新列表与侧栏，`givenBack > 0` 时提示。
-- 错误：目标不属于同一账号、不可选、是草稿或就是当前文件夹 → `validation`；邮件不可见、已在删除或移动中 → `notFound`（非 partial）；Exchange 账号 → `unsupported`。
+- 事件 `mailx://moves`：`MessagesMoved { accountId, moved, givenBack, pending, unresolved }`。仅提交后的增量用于刷新，首开、事件和重连后回读[批次与明细](../contracts/app-api.md#移动结果与本地恢复)。同一批次只领取一次提示。
+- 错误：目标不属于同一账号、不可选、是草稿或就是当前文件夹 → `validation`；邮件不可见、已在删除或移动中 → `notFound`（非 partial）。
 
 MCP 的 `mail_move` 复用该移动队列，限制同账号、同源文件夹和普通 IMAP 文件夹。权限、参数与回读方式见[邮件整理工具](mail-organize-tools.md#移至服务器文件夹)。
 
@@ -207,7 +163,7 @@ MCP 的 `mail_move` 复用该移动队列，限制同账号、同源文件夹和
 ## 10. 服务商兼容
 
 - 能力判断只看 `MOVE` / `UIDPLUS` 能力，不按品牌分支。
-- Gmail：IMAP 中文件夹是标签，`MOVE` 等于换标签。从“所有邮件”移出时，Gmail 只是加标签，源中仍有这封邮件；MailX 改键后源同步会把它重新抓回来，结果与服务器一致。是否需要专门规则，待真实账号验证后按[服务商兼容层](provider-compatibility.md)决定。
+- Gmail 的既存目标标签可以早于 UIDNEXT。仅当本次 MOVE 已发送、原标签已消失、目标对象唯一且能无损接续时保留原 ID。普通 IMAP 内容编号仅在新增位置中缩小候选范围。与回执冲突时保留双方，继续核验。
 - 国内服务商（QQ、网易、139、新浪等）的 `MOVE` / `UIDPLUS` / `COPYUID` 支持情况未知，需逐家实测并记入验证指引。
 
 ## 11. 测试清单
@@ -216,13 +172,13 @@ MCP 的 `mail_move` 复用该移动队列，限制同账号、同源文件夹和
 
 - 安排后邮件在目标可见、源不可见；未读数两边同时变化；撤销恢复原状。
 - 校验：跨账号、草稿、当前文件夹、不可选目标、本机已发送副本、正在删除 / 移动的邮件、旧世代；partial 跳过。
-- 落地改键：本地 id、正文缓存、翻译、摘要、待办、会话保持；目标已有抢先记录时被替换；目标为收件箱时清除归档记录。
-- 退回：次数上限、不可执行、文件夹消失、世代变化；未读数恢复。
+- 落地改键：本地 id、正文缓存、翻译、摘要、待办、会话保持；目标抢先同步时无损接管或保留冲突双方；目标为收件箱时清除归档记录。
+- 退回时恢复未读数。目录消失和代际变化时验证隔离与保留。
 - 源同步不把移动中邮件标为删除；目标同步不把改键后的邮件当新邮件。
 
 写回（模拟 IMAP 服务器，沿用 `writeback.rs` 现有测试方式）：
 
-- `MOVE` + `COPYUID`（未加标签的 `OK`）、`COPY` + `UIDPLUS` + `COPYUID`（带标签的完成响应）、只有 `MOVE` 无 `COPYUID` 时的兜底搜索（恰好一个 / 零个 / 多个结果）、两者都没有时不发命令。
+- `MOVE` + `COPYUID`（未加标签的 `OK`）、`COPY` + `UIDPLUS` + `COPYUID`（带标签的完成响应）、只有 `MOVE` 无 `COPYUID` 时的候选搜索（一个、零个或多个结果均不能直接接续）、两者都没有时不发命令。
 - 从不发送普通 `EXPUNGE`；重启后重试使用已保存的 `UIDNEXT`。
 - 移动中的已读 / 星标在落地后写到新位置。
 

@@ -64,6 +64,9 @@ mod flags;
 mod folder_transfer;
 mod folders;
 mod local_files;
+mod move_body;
+pub use move_body::MoveBodyBinding;
+mod move_recovery;
 mod oauth;
 mod openpgp;
 mod organize;
@@ -435,15 +438,18 @@ impl MailxCore {
         );
         let snooze = Arc::new(snooze::SnoozeManager::new(
             &service,
+            rethread_notify.clone(),
             Some(&readers),
             runtime.clone(),
             events.clone(),
         ));
-        let sync = Arc::new(SyncManager::new(
-            service.clone(),
-            runtime.clone(),
-            events.clone(),
-        ));
+        let sync = Arc::new(
+            SyncManager::new(service.clone(), runtime.clone(), events.clone()).with_readers(
+                &readers,
+                rethread_notify.clone(),
+                &bodies,
+            ),
+        );
         {
             let weak_bodies = Arc::downgrade(&bodies);
             sync.set_offline_notifier(Arc::new(move |account_id| {
@@ -2759,6 +2765,13 @@ impl MailxCore {
             chrono::Utc::now(),
             delay,
         )?;
+        Ok(self.finish_deletion(scheduled))
+    }
+
+    fn finish_deletion(
+        &self,
+        scheduled: crate::storage::deletions::ScheduledDeletion,
+    ) -> (Vec<String>, EmailDeletion) {
         // The worker learns the due time and sleeps until then.
         for account_id in &scheduled.account_ids {
             if self.is_pop3(account_id) {
@@ -2778,7 +2791,7 @@ impl MailxCore {
             permanent: scheduled.permanent,
             skipped_ids: scheduled.skipped_ids,
         };
-        Ok((scheduled.account_ids, deletion))
+        (scheduled.account_ids, deletion)
     }
 
     /// Tool-layer Trash helper (`mail_trash`): schedules moving visible
@@ -2956,6 +2969,19 @@ impl MailxCore {
             .prepare_remote_folder_create(account_id, name, parent_id)
     }
 
+    /// Verify the original selection on the read pool after downloads, before
+    /// acquiring the writer for the atomic copy.
+    fn prepare_local_sources(
+        &self,
+        positions: Vec<crate::storage::bodies::BodyIdentity>,
+    ) -> Result<Vec<crate::storage::local::CopySource>, AppError> {
+        let reader = self.read_accounts()?;
+        positions
+            .into_iter()
+            .map(|p| reader.storage().prepare_local_source(p))
+            .collect()
+    }
+
     /// Blocking tool-layer helper for `mail_save_to_local`: ensures each source
     /// message has a complete raw MIME body cached (downloading via the
     /// account's route when needed), atomically copies them into the target
@@ -2973,16 +2999,23 @@ impl MailxCore {
         use crate::tools::{ToolError, ToolErrorCode};
 
         let batch_deadline = std::time::Instant::now() + timeout.saturating_mul(3);
-        for id in email_ids {
+        let positions = {
+            let reader = self.read_accounts()?;
+            email_ids
+                .iter()
+                .map(|id| reader.body_identity(id))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        for identity in &positions {
+            let id = &identity.message_id;
             let needs_fetch = {
                 let service = self.read_accounts().map_err(ToolError::from)?;
                 let summary = service.email_summary(id).map_err(ToolError::from)?;
                 if summary.body_state != BodyState::Ready {
                     true
                 } else {
-                    let identity = service.body_identity(id).map_err(ToolError::from)?;
                     service
-                        .body_cache(&identity)
+                        .body_cache(identity)
                         .map_err(ToolError::from)?
                         .is_none_or(|cached| cached.is_partial)
                 }
@@ -3024,11 +3057,12 @@ impl MailxCore {
                 }
             }
         }
+        let sources = self.prepare_local_sources(positions)?;
         let copied_ids = self
-            .accounts()
-            .map_err(ToolError::from)?
-            .copy_messages_to_local(email_ids, target_folder_id)
-            .map_err(ToolError::from)?;
+            .accounts()?
+            .storage_mut()
+            .commit_local_copies(target_folder_id, &sources, false, || false)?
+            .ids;
         self.sync.notify_folders_changed(target_account_id, false);
         let changed_count = u32::try_from(copied_ids.len()).unwrap_or(u32::MAX);
         if changed_count > 0 {
@@ -3050,6 +3084,7 @@ impl MailxCore {
     /// work began.
     pub fn undo_move(&self, batch_id: &str) -> Result<(), AppError> {
         let account_id = self.accounts()?.cancel_move(batch_id)?;
+        self.rethread_notify.notify_one();
         self.sync.changes_waiting(&account_id);
         Ok(())
     }
@@ -3097,25 +3132,88 @@ impl MailxCore {
         if email_ids.is_empty() || email_ids.len() > 500 {
             return Err(AppError::new(ErrorCode::Validation));
         }
-        if delete_original {
-            let roles = self.accounts()?.message_folder_roles(email_ids)?;
-            if roles.iter().any(|role| role == "trash") {
+        crate::accounts::validate_uuid(target_folder_id, "targetFolderId")?;
+        let target = target_folder_id.to_owned();
+        let mut seen = std::collections::HashSet::new();
+        let ids = email_ids
+            .iter()
+            .filter(|id| seen.insert(*id))
+            .cloned()
+            .collect::<Vec<_>>();
+        let positions = {
+            let reader = self.read_accounts()?;
+            if delete_original
+                && reader
+                    .message_folder_roles(&ids)?
+                    .iter()
+                    .any(|role| role == "trash")
+            {
                 return Err(AppError::new(ErrorCode::ConfirmationRequired));
             }
-        }
-        for id in email_ids {
+            ids.iter()
+                .map(|id| reader.body_identity(id))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        for id in &ids {
             self.bodies.fetch_full(id.clone()).await?;
         }
-        let copied_ids = self
-            .accounts()?
-            .copy_messages_to_local(email_ids, target_folder_id)?;
+        // Dropping the caller before publication or before scheduling must not
+        // turn a queued blocking closure into an unattended delete.
+        let interest = std::sync::Arc::new(());
+        let active = std::sync::Arc::downgrade(&interest);
+        let (sources, copied_ids, target, active) = self
+            .run_transfer_blocking(move |core| {
+                let sources = core.prepare_local_sources(positions)?;
+                if active.strong_count() == 0 {
+                    return Err(AppError::new(ErrorCode::Conflict));
+                }
+                let copied = core.accounts()?.storage_mut().commit_local_copies(
+                    &target,
+                    &sources,
+                    false,
+                    || active.strong_count() == 0,
+                )?;
+                Ok((sources, copied.ids, target, active))
+            })
+            .await?;
         let deletion = if delete_original {
-            Some(self.delete_emails(email_ids, false)?)
+            let copies = copied_ids.clone();
+            let result = self
+                .run_transfer_blocking(move |core| {
+                    {
+                        let reader = core.read_accounts()?;
+                        for (source, copy) in sources.iter().zip(&copies) {
+                            source.verify_copy(reader.storage(), &target, copy)?;
+                        }
+                    }
+                    let mark_read = core.mark_read_on_archive_or_delete();
+                    let mut service = core.accounts()?;
+                    if active.strong_count() == 0 {
+                        return Err(AppError::new(ErrorCode::Conflict));
+                    }
+                    service.storage_mut().schedule_checked_deletion(
+                        &ids,
+                        false,
+                        false,
+                        mark_read,
+                        (chrono::Utc::now(), DELETE_UNDO_WINDOW),
+                        Some(crate::storage::local::SavedCopies {
+                            sources: &sources,
+                            copies: &copies,
+                            target: &target,
+                            cancelled: &|| active.strong_count() == 0,
+                        }),
+                    )
+                })
+                .await;
+            result.ok().map(|s| self.finish_deletion(s).1)
         } else {
             None
         };
+        drop(interest);
         Ok(crate::mail::LocalFolderSave {
             copied_ids,
+            deletion_failed: delete_original && deletion.is_none(),
             deletion,
         })
     }

@@ -18,7 +18,7 @@ use crate::mail::{
     FolderExportStatus, FolderTransferKind, FolderTransferPhase, FolderTransferProgress,
     OfflineFailureCount,
 };
-use crate::storage::bodies::StoredBlob;
+use crate::storage::bodies::BodyIdentity;
 use crate::storage::import_export::FolderExportCandidate;
 use crate::sync::bodies::FullBodyFetchOutcome;
 
@@ -156,27 +156,19 @@ fn map_transient_body_error(code: BodyFailureCode) -> AppError {
     AppError::new(error_code)
 }
 
-fn permanent_skip_code(
+fn transfer_identity(
+    service: &crate::accounts::AccountService,
+    folder: &str,
     row: &FolderExportCandidate,
-    can_fetch_remote: bool,
-) -> Option<BodyFailureCode> {
-    if row.body_state == "ready" && !row.is_partial && row.blob.is_some() {
-        return None;
-    }
-    if row.body_state == "failed"
-        && let Some(raw) = row.body_failure.as_deref()
-        && let Some(code) = BodyFailureCode::from_db_str(raw)
-        && !code.is_retryable()
+) -> Result<BodyIdentity, AppError> {
+    let id = service.body_identity(&row.message_id)?;
+    if id.folder_id != folder
+        || id.position_version != row.position_version
+        || id.content_version != row.content_version
     {
-        return Some(code);
+        return Err(AppError::new(ErrorCode::NotFound));
     }
-    if row.sync_link_state == "local_only" {
-        return Some(BodyFailureCode::Corrupt);
-    }
-    if row.sync_link_state != "linked" || !can_fetch_remote {
-        return Some(BodyFailureCode::Stale);
-    }
-    None
+    Ok(id)
 }
 
 fn normalize_job_id(job_id: Option<&str>) -> Result<String, AppError> {
@@ -226,13 +218,13 @@ impl<'a> TransferEmitter<'a> {
     }
 }
 
-enum CachedBlobRead {
+enum ExportEntry {
     Bytes(Vec<u8>),
-    Stale,
+    Prepared(u64),
 }
 
 impl MailxCore {
-    async fn run_transfer_blocking<T, F>(&self, op: F) -> Result<T, AppError>
+    pub(super) async fn run_transfer_blocking<T, F>(&self, op: F) -> Result<T, AppError>
     where
         T: Send + 'static,
         F: FnOnce(&MailxCore) -> Result<T, AppError> + Send + 'static,
@@ -346,9 +338,22 @@ impl MailxCore {
 
     async fn fetch_full_cancellable(
         &self,
-        message_id: String,
+        folder: &str,
+        row: &FolderExportCandidate,
         cancel_rx: &mut watch::Receiver<bool>,
     ) -> Result<Option<FullBodyFetchOutcome>, AppError> {
+        if let Some(code) = row.failure {
+            return Ok(Some(FullBodyFetchOutcome::PermanentFailure(code)));
+        }
+        let message_id = match transfer_identity(&*self.read_accounts()?, folder, row) {
+            Ok(id) => id.message_id,
+            Err(err) if err.code == ErrorCode::NotFound => {
+                return Ok(Some(FullBodyFetchOutcome::PermanentFailure(
+                    BodyFailureCode::Stale,
+                )));
+            }
+            Err(err) => return Err(err),
+        };
         let result = {
             let fetch = self.bodies.fetch_full_outcome(message_id.clone());
             tokio::pin!(fetch);
@@ -385,55 +390,22 @@ impl MailxCore {
         result.unwrap().map(Some)
     }
 
-    async fn read_export_blob_if_current(
+    async fn export_entry(
         &self,
-        message_id: String,
-    ) -> Result<CachedBlobRead, AppError> {
+        folder: String,
+        row: FolderExportCandidate,
+        stream: bool,
+    ) -> Result<ExportEntry, AppError> {
         self.run_transfer_blocking(move |core| {
-            let blob = {
-                let service = core.read_accounts()?;
-                match service.export_message_blob(&message_id) {
-                    Ok(blob) => blob,
-                    Err(err)
-                        if matches!(err.code, ErrorCode::NotFound | ErrorCode::BodyNotCached) =>
-                    {
-                        return Ok(CachedBlobRead::Stale);
-                    }
-                    Err(err) => return Err(err),
-                }
-            };
-            match core.read_accounts()?.read_export_blob(&blob) {
-                Ok(raw) => Ok(CachedBlobRead::Bytes(raw)),
-                Err(err) => {
-                    let check = core
-                        .read_accounts()
-                        .and_then(|service| service.export_message_blob(&message_id));
-                    if matches!(
-                        check,
-                        Err(ref e) if matches!(e.code, ErrorCode::NotFound | ErrorCode::BodyNotCached)
-                    ) {
-                        Ok(CachedBlobRead::Stale)
-                    } else {
-                        Err(err)
-                    }
-                }
-            }
-        })
-        .await
-    }
-
-    async fn resolve_export_blob(
-        &self,
-        message_id: String,
-    ) -> Result<Option<StoredBlob>, AppError> {
-        self.run_transfer_blocking(move |core| {
-            let service = core.read_accounts()?;
-            match service.export_message_blob(&message_id) {
-                Ok(blob) => Ok(Some(blob)),
-                Err(err) if matches!(err.code, ErrorCode::NotFound | ErrorCode::BodyNotCached) => {
-                    Ok(None)
-                }
-                Err(err) => Err(err),
+            let reader = core.read_accounts()?;
+            let id = transfer_identity(&reader, &folder, &row)?;
+            let blob = reader.export_message_blob(&row.message_id)?;
+            drop(reader);
+            if stream {
+                core.read_selected_original(&id, &blob)
+                    .map(ExportEntry::Bytes)
+            } else {
+                Ok(ExportEntry::Prepared(blob.size))
             }
         })
         .await
@@ -480,36 +452,10 @@ impl MailxCore {
 
         for row in &data.rows {
             if *cancel_rx.borrow() {
-                emitter.emit_now(
-                    FolderTransferPhase::Cancelled,
-                    exported,
-                    skipped,
-                    bytes_written,
-                );
-                return Ok(FolderExportOutcome {
-                    status: FolderExportStatus::Cancelled,
-                    filename,
-                    total_count: total,
-                    exported_count: exported,
-                    skipped_count: skipped,
-                    bytes_written,
-                    failure_reasons: finish_failure_reasons(reasons),
-                });
+                break;
             }
 
-            let needs_fetch = !(row.body_state == "ready" && !row.is_partial && row.blob.is_some());
-            if needs_fetch {
-                if let Some(code) = permanent_skip_code(row, data.can_fetch_remote) {
-                    skipped = skipped.saturating_add(1);
-                    record_failure(&mut reasons, code);
-                    emitter.emit_throttled(
-                        FolderTransferPhase::Downloading,
-                        exported,
-                        skipped,
-                        bytes_written,
-                    );
-                    continue;
-                }
+            {
                 emitter.emit_throttled(
                     FolderTransferPhase::Downloading,
                     exported,
@@ -517,7 +463,7 @@ impl MailxCore {
                     bytes_written,
                 );
                 match self
-                    .fetch_full_cancellable(row.message_id.clone(), &mut cancel_rx)
+                    .fetch_full_cancellable(&data.folder_id, row, &mut cancel_rx)
                     .await
                 {
                     Ok(None) => {
@@ -571,98 +517,71 @@ impl MailxCore {
             }
 
             if *cancel_rx.borrow() {
-                emitter.emit_now(
-                    FolderTransferPhase::Cancelled,
-                    exported,
-                    skipped,
-                    bytes_written,
-                );
-                return Ok(FolderExportOutcome {
-                    status: FolderExportStatus::Cancelled,
-                    filename,
-                    total_count: total,
-                    exported_count: exported,
-                    skipped_count: skipped,
-                    bytes_written,
-                    failure_reasons: finish_failure_reasons(reasons),
-                });
+                break;
             }
 
-            if streaming_to_sink {
-                let raw = match self
-                    .read_export_blob_if_current(row.message_id.clone())
-                    .await
-                {
-                    Ok(CachedBlobRead::Bytes(bytes)) => bytes,
-                    Ok(CachedBlobRead::Stale) => {
-                        skipped = skipped.saturating_add(1);
-                        record_failure(&mut reasons, BodyFailureCode::Stale);
-                        emitter.emit_throttled(
-                            FolderTransferPhase::Writing,
-                            exported,
-                            skipped,
-                            bytes_written,
-                        );
-                        continue;
-                    }
-                    Err(err) => {
-                        emitter.emit_now(
-                            FolderTransferPhase::Failed,
-                            exported,
-                            skipped,
-                            bytes_written,
-                        );
-                        return Err(err);
-                    }
-                };
-                let mut chunk = Vec::with_capacity(raw.len() + 96);
-                append_mboxrd_entry(&mut chunk, &row.from_address, &row.received_at, &raw);
-                drop(raw);
-                let chunk_len = u64::try_from(chunk.len()).unwrap_or(0);
-                if let Err(err) = write_chunk(chunk).await {
+            let entry = match self
+                .export_entry(data.folder_id.clone(), row.clone(), streaming_to_sink)
+                .await
+            {
+                Ok(value) => value,
+                Err(e) if matches!(e.code, ErrorCode::NotFound | ErrorCode::BodyNotCached) => {
+                    skipped = skipped.saturating_add(1);
+                    record_failure(&mut reasons, BodyFailureCode::Stale);
+                    continue;
+                }
+                Err(e) => {
                     emitter.emit_now(
                         FolderTransferPhase::Failed,
                         exported,
                         skipped,
                         bytes_written,
                     );
-                    return Err(err);
+                    return Err(e);
                 }
-                bytes_written = bytes_written.saturating_add(chunk_len);
-                exported = exported.saturating_add(1);
-                emitter.emit_throttled(
-                    FolderTransferPhase::Writing,
-                    exported,
-                    skipped,
-                    bytes_written,
-                );
-            } else {
-                let blob = match self.resolve_export_blob(row.message_id.clone()).await {
-                    Ok(Some(blob)) => blob,
-                    Ok(None) => {
-                        skipped = skipped.saturating_add(1);
-                        record_failure(&mut reasons, BodyFailureCode::Stale);
-                        continue;
+            };
+            let (written, phase) = match entry {
+                ExportEntry::Prepared(size) => (size, FolderTransferPhase::Downloading),
+                ExportEntry::Bytes(raw) => {
+                    let mut chunk = Vec::with_capacity(raw.len() + 96);
+                    append_mboxrd_entry(&mut chunk, &row.from_address, &row.received_at, &raw);
+                    drop(raw);
+                    if *cancel_rx.borrow() {
+                        break;
                     }
-                    Err(err) => {
+                    let len = u64::try_from(chunk.len()).unwrap_or(0);
+                    if let Err(e) = write_chunk(chunk).await {
                         emitter.emit_now(
                             FolderTransferPhase::Failed,
                             exported,
                             skipped,
                             bytes_written,
                         );
-                        return Err(err);
+                        return Err(e);
                     }
-                };
-                bytes_written = bytes_written.saturating_add(blob.size);
-                exported = exported.saturating_add(1);
-                emitter.emit_throttled(
-                    FolderTransferPhase::Downloading,
-                    exported,
-                    skipped,
-                    bytes_written,
-                );
-            }
+                    (len, FolderTransferPhase::Writing)
+                }
+            };
+            bytes_written = bytes_written.saturating_add(written);
+            exported = exported.saturating_add(1);
+            emitter.emit_throttled(phase, exported, skipped, bytes_written);
+        }
+        if *cancel_rx.borrow() {
+            emitter.emit_now(
+                FolderTransferPhase::Cancelled,
+                exported,
+                skipped,
+                bytes_written,
+            );
+            return Ok(FolderExportOutcome {
+                status: FolderExportStatus::Cancelled,
+                filename,
+                total_count: total,
+                exported_count: exported,
+                skipped_count: skipped,
+                bytes_written,
+                failure_reasons: finish_failure_reasons(reasons),
+            });
         }
 
         if !defer_complete {
@@ -751,7 +670,7 @@ impl MailxCore {
         let mut reasons: BTreeMap<&'static str, (BodyFailureCode, u32)> = BTreeMap::new();
 
         for batch in data.rows.chunks(BACKUP_BATCH_SIZE) {
-            let mut ready_ids: Vec<String> = Vec::with_capacity(batch.len());
+            let mut ready_ids = Vec::with_capacity(batch.len());
             for row in batch {
                 if *cancel_rx.borrow() {
                     if let Some(target) = target_folder.as_ref() {
@@ -769,19 +688,9 @@ impl MailxCore {
                     });
                 }
 
-                if row.body_state == "ready" && !row.is_partial && row.blob.is_some() {
-                    ready_ids.push(row.message_id.clone());
-                    continue;
-                }
-                if let Some(code) = permanent_skip_code(row, data.can_fetch_remote) {
-                    skipped = skipped.saturating_add(1);
-                    record_failure(&mut reasons, code);
-                    emitter.emit_throttled(FolderTransferPhase::Downloading, backed_up, skipped, 0);
-                    continue;
-                }
                 emitter.emit_throttled(FolderTransferPhase::Downloading, backed_up, skipped, 0);
                 match self
-                    .fetch_full_cancellable(row.message_id.clone(), &mut cancel_rx)
+                    .fetch_full_cancellable(&data.folder_id, row, &mut cancel_rx)
                     .await
                 {
                     Ok(None) => {
@@ -800,7 +709,7 @@ impl MailxCore {
                         });
                     }
                     Ok(Some(FullBodyFetchOutcome::Ready)) => {
-                        ready_ids.push(row.message_id.clone());
+                        ready_ids.push(row.clone());
                     }
                     Ok(Some(FullBodyFetchOutcome::PermanentFailure(code))) => {
                         skipped = skipped.saturating_add(1);
@@ -866,10 +775,50 @@ impl MailxCore {
             };
             emitter.emit_throttled(FolderTransferPhase::Writing, backed_up, skipped, 0);
             let target_id = target.id.clone();
+            let cancelled = cancel_rx.clone();
+            let folder = data.folder_id.clone();
             let (copied, batch_skips) = match self
                 .run_transfer_blocking(move |core| {
-                    core.accounts()?
-                        .copy_messages_batch_to_local(&target_id, &ready_ids)
+                    let mut sources = Vec::new();
+                    let mut skips = Vec::new();
+                    for row in ready_ids {
+                        if *cancelled.borrow() {
+                            return Ok((0, vec![]));
+                        }
+                        let reader = core.read_accounts()?;
+                        let source = transfer_identity(&reader, &folder, &row)
+                            .and_then(|id| reader.storage().prepare_local_source(id));
+                        match source {
+                            Ok(source) => sources.push(source),
+                            Err(e)
+                                if matches!(
+                                    e.code,
+                                    ErrorCode::NotFound | ErrorCode::BodyNotCached
+                                ) =>
+                            {
+                                skips.push(BodyFailureCode::Stale)
+                            }
+                            Err(e) if e.code == ErrorCode::StorageCorrupt => {
+                                skips.push(BodyFailureCode::Corrupt)
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    if sources.is_empty() {
+                        return Ok((0, skips));
+                    }
+                    let batch = core.accounts()?.storage_mut().commit_local_copies(
+                        &target_id,
+                        &sources,
+                        true,
+                        || *cancelled.borrow(),
+                    )?;
+                    skips.extend(batch.skipped);
+                    Ok((
+                        u32::try_from(batch.ids.len())
+                            .map_err(|_| AppError::new(ErrorCode::Internal))?,
+                        skips,
+                    ))
                 })
                 .await
             {
@@ -889,6 +838,21 @@ impl MailxCore {
             emitter.emit_throttled(FolderTransferPhase::Writing, backed_up, skipped, 0);
         }
 
+        if *cancel_rx.borrow() {
+            if let Some(target) = target_folder.as_ref() {
+                self.sync.notify_folders_changed(&target.account_id, false);
+                self.emit_folder_backup_mail_state(&target.account_id);
+            }
+            emitter.emit_now(FolderTransferPhase::Cancelled, backed_up, skipped, 0);
+            return Ok(FolderBackupOutcome {
+                status: FolderBackupStatus::Cancelled,
+                target_folder,
+                total_count: total,
+                backed_up_count: backed_up,
+                skipped_count: skipped,
+                failure_reasons: finish_failure_reasons(reasons),
+            });
+        }
         let target = match target_folder {
             Some(existing) => existing,
             None => {

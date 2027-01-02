@@ -55,7 +55,6 @@ struct RuleCandidateMessage {
     account_id: String,
     mailbox_source_id: String,
     archive_key: String,
-    message_id_header: Option<String>,
     from_name: Option<String>,
     from_address: String,
     to_addresses: Vec<MailAddress>,
@@ -634,11 +633,7 @@ fn decode_addresses(json: &str) -> Vec<MailAddress> {
 
 fn candidate_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RuleCandidateMessage> {
     let id: String = row.get(0)?;
-    let message_id_header: Option<String> = row.get(3)?;
-    let archive_key = match message_id_header.as_deref() {
-        Some(mid) if !mid.is_empty() => format!("m:{mid}"),
-        _ => format!("i:{id}"),
-    };
+    let archive_key: String = row.get(3)?;
     let to_json: String = row.get(6)?;
     let cc_json: String = row.get(7)?;
     Ok(RuleCandidateMessage {
@@ -646,7 +641,6 @@ fn candidate_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RuleCandidate
         account_id: row.get(1)?,
         mailbox_source_id: row.get(2)?,
         archive_key,
-        message_id_header,
         from_name: row.get(4)?,
         from_address: row.get(5)?,
         to_addresses: decode_addresses(&to_json),
@@ -661,7 +655,7 @@ fn candidate_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RuleCandidate
 
 fn update_rule_categories(
     tx: &Transaction<'_>,
-    updates: &[(String, String, String, Option<String>, MailCategory)],
+    updates: &[(String, String, String, String, MailCategory)],
     timestamp: &str,
 ) -> Result<(), AppError> {
     if updates.is_empty() {
@@ -676,17 +670,7 @@ fn update_rule_categories(
     )?;
     let mut by_id =
         tx.prepare_cached("UPDATE messages SET rule_category = ?1, updated_at = ?2 WHERE id = ?3")?;
-    let mut by_sibling = tx.prepare_cached(
-        "UPDATE messages
-         SET rule_category = ?1, updated_at = ?2
-         WHERE account_id = ?3 AND mailbox_source_id = ?4
-           AND message_id_header = ?5 AND remote_state = 'present'",
-    )?;
-    for (id, account_id, source_id, msg_id_header, category) in updates {
-        let archive_key = match msg_id_header.as_deref().filter(|m| !m.is_empty()) {
-            Some(mid) => format!("m:{mid}"),
-            None => format!("i:{id}"),
-        };
+    for (id, account_id, source_id, archive_key, category) in updates {
         upsert_assigned.execute(params![
             account_id,
             source_id,
@@ -694,12 +678,10 @@ fn update_rule_categories(
             category.as_db_str(),
             timestamp,
         ])?;
-        if category.is_builtin() {
-            let cat = category.as_db_str();
-            by_id.execute(params![cat, timestamp, id])?;
-            if let Some(mid) = msg_id_header.as_deref().filter(|m| !m.is_empty()) {
-                by_sibling.execute(params![cat, timestamp, account_id, source_id, mid])?;
-            }
+        // The legacy per-record column must not keep a shared category
+        // alive after the provider evidence is withdrawn.
+        if category.is_builtin() && archive_key.starts_with("i:") {
+            by_id.execute(params![category.as_db_str(), timestamp, id])?;
         }
     }
     Ok(())
@@ -1130,7 +1112,7 @@ impl Storage {
         let presence = super::messages::QueryTablePresence::load(&self.db)?;
         let mut clauses = vec![
             "m.folder_id = ?1".to_owned(),
-            "m.remote_state = 'present'".to_owned(),
+            "m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)".to_owned(),
             "m.account_id = ?2".to_owned(),
             "m.mailbox_source_id = ?3".to_owned(),
         ];
@@ -1154,13 +1136,12 @@ impl Storage {
                 "NOT EXISTS (SELECT 1 FROM message_archives r \
                  WHERE r.account_id = m.account_id \
                    AND r.mailbox_source_id = m.mailbox_source_id \
-                   AND r.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> '' \
-                     THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END)"
+                   AND r.archive_key = (SELECT archive_key FROM organization_keys WHERE message_id=m.id))"
                     .to_owned(),
             );
         }
         let sql = format!(
-            "SELECT m.id, m.account_id, m.mailbox_source_id, m.message_id_header,
+            "SELECT m.id, m.account_id, m.mailbox_source_id, (SELECT archive_key FROM organization_keys WHERE message_id=m.id),
                     m.from_name, m.from_address, m.to_addresses, m.cc_addresses,
                     m.subject, m.has_attachment, m.received_at, m.body_state,
                     {blocked_expr} AS is_blocked
@@ -1340,7 +1321,7 @@ impl Storage {
         for uid_chunk in uids.chunks(500) {
             let placeholders = vec!["?"; uid_chunk.len()].join(", ");
             let sql = format!(
-                "SELECT m.id, m.account_id, m.mailbox_source_id, m.message_id_header,
+                "SELECT m.id, m.account_id, m.mailbox_source_id, (SELECT archive_key FROM organization_keys WHERE message_id=m.id),
                         m.from_name, m.from_address, m.to_addresses, m.cc_addresses,
                         m.subject, m.has_attachment, m.received_at, m.body_state,
                         {} AS is_blocked
@@ -1348,7 +1329,7 @@ impl Storage {
                  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                       AND f.mailbox_source_id = m.mailbox_source_id
-                 WHERE m.folder_id = ? AND m.uid_validity = ? AND m.remote_state = 'present'
+                 WHERE m.folder_id = ? AND m.uid_validity = ? AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                    AND f.role = 'inbox' AND m.uid IN ({placeholders})
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                    AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
@@ -1356,13 +1337,12 @@ impl Storage {
                        SELECT 1 FROM mail_rule_applied ra
                        WHERE ra.account_id = m.account_id
                          AND ra.mailbox_source_id = m.mailbox_source_id
-                         AND ra.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
+                         AND ra.archive_key = (SELECT archive_key FROM organization_keys WHERE message_id=m.id)
                    )
                    AND NOT EXISTS (
-                       SELECT 1 FROM message_moves v JOIN messages s ON s.id = v.message_id
-                       WHERE v.target_folder_id = m.folder_id AND v.started = 1
-                         AND COALESCE(s.message_id_header, '') <> ''
-                         AND s.message_id_header = m.message_id_header
+                       SELECT 1 FROM confirmed_move_targets v WHERE v.folder_id=m.folder_id
+                       AND v.uid_validity=m.uid_validity AND v.uid=m.uid AND v.account_id=m.account_id
+                       AND v.mailbox_source_id=m.mailbox_source_id
                    )",
                 blocked_sql!()
             );
@@ -1421,7 +1401,7 @@ impl Storage {
         for id_chunk in message_ids.chunks(500) {
             let placeholders = vec!["?"; id_chunk.len()].join(", ");
             let sql = format!(
-                "SELECT m.id, m.account_id, m.mailbox_source_id, m.message_id_header,
+                "SELECT m.id, m.account_id, m.mailbox_source_id, (SELECT archive_key FROM organization_keys WHERE message_id=m.id),
                         m.from_name, m.from_address, m.to_addresses, m.cc_addresses,
                         m.subject, m.has_attachment, m.received_at, m.body_state,
                         {} AS is_blocked
@@ -1429,7 +1409,7 @@ impl Storage {
                  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                       AND f.mailbox_source_id = m.mailbox_source_id
-                 WHERE m.account_id = ? AND m.remote_state = 'present'
+                 WHERE m.account_id = ? AND m.remote_state = 'present' AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)
                    AND f.role = 'inbox' AND m.id IN ({placeholders})
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                    AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
@@ -1437,7 +1417,7 @@ impl Storage {
                        SELECT 1 FROM mail_rule_applied ra
                        WHERE ra.account_id = m.account_id
                          AND ra.mailbox_source_id = m.mailbox_source_id
-                         AND ra.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
+                         AND ra.archive_key = (SELECT archive_key FROM organization_keys WHERE message_id=m.id)
                    )",
                 blocked_sql!()
             );
@@ -1466,8 +1446,7 @@ impl Storage {
         let mut effects = IncomingRuleEffects::default();
         let mut affected_accounts: BTreeSet<String> = BTreeSet::new();
         let mut hit_counts: HashMap<String, u32> = HashMap::new();
-        let mut category_updates: Vec<(String, String, String, Option<String>, MailCategory)> =
-            Vec::new();
+        let mut category_updates: Vec<(String, String, String, String, MailCategory)> = Vec::new();
         let mut tag_batches: HashMap<Vec<String>, Vec<String>> = HashMap::new();
         let mut read_ids: Vec<String> = Vec::new();
         let mut star_ids: Vec<String> = Vec::new();
@@ -1518,7 +1497,7 @@ impl Storage {
                         msg.id.clone(),
                         msg.account_id.clone(),
                         msg.mailbox_source_id.clone(),
-                        msg.message_id_header.clone(),
+                        msg.archive_key.clone(),
                         cat,
                     ));
                 }
@@ -1610,6 +1589,7 @@ impl Storage {
             for chunk in email_ids.chunks(crate::mail::MAX_TAG_BATCH) {
                 if let Ok(changed) = self.set_email_tags(
                     &SetEmailTagsRequest {
+                        undo_version: None,
                         email_ids: chunk.to_vec(),
                         add_tag_ids: add_tag_ids.clone(),
                         remove_tag_ids: Vec::new(),
@@ -1663,8 +1643,16 @@ impl Storage {
                 .optional()?;
             for (msg_id, msg_tags) in items {
                 let single = [msg_id];
-                if let Ok(copied) = self.copy_messages_to_local(&single, &folder_id)
-                    && !copied.is_empty()
+                if let Ok(source) = self
+                    .body_identity(&single[0])
+                    .and_then(|id| self.prepare_local_source(id))
+                    && let Ok(batch) = self.commit_local_copies(
+                        &folder_id,
+                        std::slice::from_ref(&source),
+                        false,
+                        || false,
+                    )
+                    && let Some(copy) = batch.ids.first()
                 {
                     if let Some(local_acct) = local_account_id.as_ref() {
                         affected_accounts.insert(local_acct.clone());
@@ -1672,7 +1660,8 @@ impl Storage {
                     if !msg_tags.is_empty()
                         && let Ok(changed) = self.set_email_tags(
                             &SetEmailTagsRequest {
-                                email_ids: copied,
+                                undo_version: None,
+                                email_ids: batch.ids.clone(),
                                 add_tag_ids: msg_tags,
                                 remove_tag_ids: Vec::new(),
                             },
@@ -1682,14 +1671,21 @@ impl Storage {
                     {
                         effects.tags_changed = true;
                     }
-                    if let Ok(scheduled) = self.schedule_deletion_with_mark_read(
-                        &single,
-                        false,
-                        true,
-                        false,
-                        now,
-                        Duration::zero(),
-                    ) {
+                    if source.verify_copy(self, &folder_id, copy).is_ok()
+                        && let Ok(scheduled) = self.schedule_checked_deletion(
+                            &single,
+                            false,
+                            false,
+                            false,
+                            (now, Duration::zero()),
+                            Some(super::local::SavedCopies {
+                                sources: std::slice::from_ref(&source),
+                                copies: &batch.ids,
+                                target: &folder_id,
+                                cancelled: &|| false,
+                            }),
+                        )
+                    {
                         effects.wake_accounts.extend(scheduled.account_ids);
                     }
                 }
@@ -1906,7 +1902,7 @@ impl Storage {
              FROM messages m
              JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                   AND f.mailbox_source_id = m.mailbox_source_id
-             WHERE m.id = ?2",
+             WHERE m.id = ?2 AND m.id NOT IN (SELECT message_id FROM message_move_resolutions)",
             super::messages::in_main_list_sql!()
         );
         self.db
@@ -2029,6 +2025,7 @@ mod tests {
             uid,
             message_id_header: Some(format!("msg-{uid}@example.test")),
             original_message_id: None,
+            provider_identity: None,
             sent_identity_policy: "default:v2",
             in_reply_to: None,
             references_header: None,

@@ -15,6 +15,24 @@ impl AccountService {
         self.storage.folder_seq_highest_uid(folder_id, generation)
     }
 
+    pub(crate) fn ews_observed<'a>(
+        &mut self,
+        target: &SyncTarget,
+        items: impl ExactSizeIterator<
+            Item = (
+                &'a String,
+                &'a Option<String>,
+                crate::storage::exchange::Observation<'a>,
+            ),
+        >,
+    ) -> Result<Option<Vec<EwsItem>>, AppError> {
+        self.storage.ews_observed(
+            target,
+            items.map(|(id, key, content)| (id, key, Some(content))),
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn ews_assign(
         &mut self,
         target: &SyncTarget,

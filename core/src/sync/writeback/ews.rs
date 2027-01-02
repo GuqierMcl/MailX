@@ -1,15 +1,10 @@
 //! EWS executes the shared flag, move, and deletion queues and reports their normal outcomes.
-use chrono::{Duration, Utc};
 
 use super::*;
 use crate::{
     accounts::sync_plan::EwsPlan,
     ews::{EwsClient, EwsError},
-    storage::{
-        ews::{EwsItem, UID_VALIDITY},
-        messages::SyncTarget,
-        moves::{MoveLanding, PendingMove},
-    },
+    storage::{ews::EwsItem, messages::SyncTarget, moves::PendingMove},
 };
 
 pub(super) async fn run(
@@ -25,7 +20,7 @@ pub(super) async fn run(
     let mut client =
         match EwsClient::connect(&plan.route, &plan.endpoint, &plan.user, &plan.password).await {
             Ok(client) => client,
-            Err(error) => return failed(error, queued),
+            Err(error) => return failed(error, queued, report),
         };
     push(
         service,
@@ -66,10 +61,9 @@ async fn push(
                        retried: &mut Vec<PendingChange>,
                        report: &mut WriteBackReport| {
         if !finished.is_empty() {
-            if service.finish_many(finished).is_ok() {
-                report.sent += finished.len();
-            } else {
-                report.waiting += finished.len();
+            match service.finish_many(finished) {
+                Ok(applied) => report.sent += applied,
+                Err(_) => report.waiting += finished.len(),
             }
             finished.clear();
         }
@@ -96,9 +90,10 @@ async fn push(
                 continue;
             }
         };
-        let (basic_changes, response_changes): (Vec<_>, Vec<_>) = changes
+        let (mut basic_changes, mut response_changes): (Vec<_>, Vec<_>) = changes
             .into_iter()
             .partition(|change| matches!(change.flag, Flag::Seen | Flag::Flagged));
+        basic_changes.retain(|c| service.current(c));
         if !basic_changes.is_empty() {
             let read = basic_changes
                 .iter()
@@ -119,7 +114,7 @@ async fn push(
                 }
                 Err(EwsError::Authentication | EwsError::AuthUnsupported) => {
                     flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
-                    return RoundEnd::Blocked;
+                    return RoundEnd::Blocked(report);
                 }
                 Err(error) if unavailable(&error) => {
                     flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
@@ -131,6 +126,7 @@ async fn push(
                 }
             }
         }
+        response_changes.retain(|c| service.current(c));
         if !response_changes.is_empty() {
             let want_answered = response_changes
                 .iter()
@@ -148,7 +144,7 @@ async fn push(
                     Ok(()) => finished_changes.extend(response_changes),
                     Err(EwsError::Authentication | EwsError::AuthUnsupported) => {
                         flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
-                        return RoundEnd::Blocked;
+                        return RoundEnd::Blocked(report);
                     }
                     Err(error) if unavailable(&error) => {
                         flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
@@ -166,119 +162,30 @@ async fn push(
     }
     flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
 
-    // 2. Server moves (`MoveItem`)
-    for pending in moves {
-        unsettled -= 1;
-        let ids = vec![pending.message_id.clone()];
-        let source_target = SyncTarget {
-            account_id: account.to_owned(),
-            mailbox_source_id: source.to_owned(),
-            folder_id: pending.folder_id.clone(),
-            uid_validity: pending.uid_validity,
+    unsettled -= moves.len();
+    let mut moved = move_worker::MoveReport::default();
+    let result = proxy_moves::Provider::Ews(client)
+        .push(service, account, source, moves, &mut moved)
+        .await;
+    report.add_moves(moved);
+    if let Err(stop) = result {
+        report.waiting += unsettled;
+        return match stop {
+            proxy_moves::Stop::Blocked => RoundEnd::Blocked(report),
+            proxy_moves::Stop::OAuthRejected => RoundEnd::OAuthRejected(report),
+            proxy_moves::Stop::Policy => RoundEnd::ProviderPolicy(report),
+            proxy_moves::Stop::Disconnected => stopped(service, account, report).await,
         };
-        let item = match lookup(service, source_target, pending.uid).await {
-            Ok(Some(item)) => item,
-            Ok(None) => {
-                if let Ok(count) = MoveQueue::impossible(service.as_ref(), &ids) {
-                    report.moves_given_back += count as usize;
-                } else {
-                    report.waiting += 1;
-                }
-                continue;
-            }
-            Err(_) => {
-                report.waiting += 1;
-                continue;
-            }
-        };
-        let already_tried = pending.target_uid_validity.is_some() || pending.attempts > 0;
-        if pending.target_uid_validity.is_none()
-            && MoveQueue::note_target(service.as_ref(), &ids, UID_VALIDITY, None).is_err()
-        {
-            report.waiting += 1;
-            continue;
-        }
-        match client
-            .move_item(&item.item_id, &pending.target_remote_name)
-            .await
-        {
-            Ok(Some((new_item_id, new_change_key))) => {
-                let target_sync = SyncTarget {
-                    account_id: account.to_owned(),
-                    mailbox_source_id: source.to_owned(),
-                    folder_id: pending.target_folder_id.clone(),
-                    uid_validity: UID_VALIDITY,
-                };
-                match assign_moved_uid(service, target_sync, new_item_id, new_change_key).await {
-                    Ok(Some(new_uid)) => {
-                        let landing = MoveLanding {
-                            message_id: pending.message_id,
-                            uid_validity: UID_VALIDITY,
-                            uid: new_uid,
-                        };
-                        match MoveQueue::moved(service.as_ref(), &[landing], &[]) {
-                            Ok(()) => report.moved += 1,
-                            Err(_) => report.waiting += 1,
-                        }
-                    }
-                    _ => match MoveQueue::moved(service.as_ref(), &[], &ids) {
-                        Ok(()) => report.moved += 1,
-                        Err(_) => report.waiting += 1,
-                    },
-                }
-            }
-            Ok(None) => match MoveQueue::moved(service.as_ref(), &[], &ids) {
-                Ok(()) => report.moved += 1,
-                Err(_) => report.waiting += 1,
-            },
-            Err(EwsError::NotFound) if already_tried => {
-                // Previous attempt likely moved the item before disconnect.
-                match MoveQueue::moved(service.as_ref(), &[], &ids) {
-                    Ok(()) => report.moved += 1,
-                    Err(_) => report.waiting += 1,
-                }
-            }
-            Err(EwsError::NotFound) => {
-                if let Ok(count) = MoveQueue::impossible(service.as_ref(), &ids) {
-                    report.moves_given_back += count as usize;
-                } else {
-                    report.waiting += 1;
-                }
-            }
-            Err(EwsError::Server { code })
-                if matches!(
-                    code.as_str(),
-                    "ErrorFolderNotFound" | "ErrorInvalidFolderId"
-                ) =>
-            {
-                if let Ok(count) = MoveQueue::impossible(service.as_ref(), &ids) {
-                    report.moves_given_back += count as usize;
-                } else {
-                    report.waiting += 1;
-                }
-            }
-            Err(EwsError::Authentication | EwsError::AuthUnsupported) => {
-                return RoundEnd::Blocked;
-            }
-            Err(error) if unavailable(&error) => {
-                report.waiting += 1 + unsettled;
-                return stopped(service, account, report).await;
-            }
-            Err(_) => {
-                let given_back = MoveQueue::refused(service.as_ref(), &ids).unwrap_or(0) as usize;
-                report.moves_given_back += given_back;
-                report.waiting += 1usize.saturating_sub(given_back);
-            }
-        }
     }
 
     // Keep the shared undo deadline, claims, retry cap and tombstone cleanup.
+    let claimed = ClaimedDeletions::new(service, &deletions);
     let mut deleted_ids: Vec<String> = Vec::new();
     let flush_deletions = |ids: &mut Vec<String>, report: &mut WriteBackReport| {
         if ids.is_empty() {
             return;
         }
-        match service.deleted(ids) {
+        match claimed.deleted(ids) {
             Ok(()) => report.deleted += ids.len(),
             Err(_) => report.waiting += ids.len(),
         }
@@ -293,10 +200,14 @@ async fn push(
             folder_id: deletion.folder_id.clone(),
             uid_validity: deletion.uid_validity,
         };
-        let item = match lookup(service, target, deletion.uid).await {
+        let item = match verify_dispatch(&claimed, &ids)
+            .await
+            .and_then(|verified| claimed.check_proof(&ids, Some(&verified)))
+            .and_then(|s| s.ews_item(&target, deletion.uid))
+        {
             Ok(Some(item)) => item,
             Ok(None) => {
-                deletion_impossible(service.as_ref(), &ids, &mut report);
+                deletion_impossible(&claimed, &ids, &mut report);
                 continue;
             }
             Err(_) => {
@@ -315,7 +226,7 @@ async fn push(
             Ok(()) | Err(EwsError::NotFound) => deleted_ids.push(deletion.message_id),
             Err(EwsError::Authentication | EwsError::AuthUnsupported) => {
                 flush_deletions(&mut deleted_ids, &mut report);
-                return RoundEnd::Blocked;
+                return RoundEnd::Blocked(report);
             }
             // Claimed rows come back next round; the attempt cap is not spent.
             Err(error) if unavailable(&error) => {
@@ -323,7 +234,7 @@ async fn push(
                 report.waiting += 1 + unsettled;
                 return stopped(service, account, report).await;
             }
-            Err(_) => deletion_refused(service.as_ref(), &ids, &mut report),
+            Err(_) => deletion_refused(&claimed, &ids, &mut report),
         }
     }
     flush_deletions(&mut deleted_ids, &mut report);
@@ -359,7 +270,7 @@ async fn stopped(
     RoundEnd::Retry(report)
 }
 
-async fn lookup(
+pub(super) async fn lookup(
     service: &Arc<Mutex<AccountService>>,
     target: SyncTarget,
     uid: u32,
@@ -372,33 +283,10 @@ async fn lookup(
     .map_err(|_| AppError::new(ErrorCode::Internal))?
 }
 
-async fn assign_moved_uid(
-    service: &Arc<Mutex<AccountService>>,
-    target: SyncTarget,
-    item_id: String,
-    change_key: Option<String>,
-) -> Result<Option<u32>, AppError> {
-    let service = service.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut service = crate::accounts::lock_service(&service);
-        let initial_since = (Utc::now().date_naive() - Duration::days(30)).to_string();
-        if service
-            .ensure_generation(&target, &initial_since)?
-            .is_none()
-        {
-            return Ok(None);
-        }
-        let assigned = service.ews_assign(&target, &[(item_id, change_key)])?;
-        Ok(assigned.and_then(|items| items.first().map(|item| item.uid)))
-    })
-    .await
-    .map_err(|_| AppError::new(ErrorCode::Internal))?
-}
-
-fn failed(error: EwsError, waiting: usize) -> RoundEnd {
+fn failed(error: EwsError, waiting: usize, report: WriteBackReport) -> RoundEnd {
     match error {
-        EwsError::Authentication | EwsError::AuthUnsupported => RoundEnd::Blocked,
-        error => failed_round(crate::sync::ews::error(error), waiting),
+        EwsError::Authentication | EwsError::AuthUnsupported => RoundEnd::Blocked(report),
+        error => failed_round(crate::sync::ews::error(error), waiting, report),
     }
 }
 

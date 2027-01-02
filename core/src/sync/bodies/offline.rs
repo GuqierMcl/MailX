@@ -153,6 +153,9 @@ fn build_folder_status(
         failed: metrics.failed,
         bytes: metrics.bytes,
         estimated_bytes: metrics.estimated_bytes,
+        fetch_positions: metrics.fetch_positions,
+        network_requests: metrics.network_requests,
+        unknown_size_requests: metrics.unknown_size_requests,
         failure_reasons: metrics.failure_reasons,
     }
 }
@@ -596,21 +599,32 @@ impl BodyManager {
                     }
                 }
             }
-            let fold_quarantined = |spec: &OfflineFolderSpec,
-                                    metrics: &mut OfflineFolderMetrics|
+            let mut requests = crate::storage::offline::NetworkScope::default();
+            let mut fold_quarantined = |spec: &OfflineFolderSpec,
+                                        metrics: &mut OfflineFolderMetrics|
              -> Result<(), AppError> {
-                let Some(entries) = snapshot.quarantined.get(&spec.account_id) else {
+                let entries = snapshot.quarantined.get(&spec.account_id);
+                requests.count(
+                    &service.storage().db,
+                    &spec.folder_id,
+                    spec.cutoff_after(),
+                    metrics,
+                    |id| entries.is_some_and(|q| q.contains_key(id)),
+                )?;
+                let Some(entries) = entries else {
                     return Ok(());
                 };
                 let mut extra: HashMap<BodyFailureCode, u32> = HashMap::new();
-                let mut extra_bytes = 0u64;
+
                 for (message_id, (folder_id, code)) in entries {
                     if folder_id != &spec.folder_id {
                         continue;
                     }
-                    if let Some(size) = service.offline_pending_message_size_in(spec, message_id)? {
+                    if service
+                        .offline_pending_message_size_in(spec, message_id)?
+                        .is_some()
+                    {
                         *extra.entry(*code).or_insert(0) += 1;
-                        extra_bytes = extra_bytes.saturating_add(size);
                     }
                 }
                 if extra.is_empty() {
@@ -631,7 +645,7 @@ impl BodyManager {
                 }
                 metrics.failure_reasons.sort_by_key(|r| r.code.as_db_str());
                 metrics.failed = metrics.failed.saturating_add(extra_total);
-                metrics.estimated_bytes = metrics.estimated_bytes.saturating_sub(extra_bytes);
+
                 Ok(())
             };
             let mut statuses = Vec::with_capacity(folders.len());
@@ -891,6 +905,13 @@ impl BodyManager {
                     spec.account_id == account && (spec.keep_offline || one_shot)
                 });
                 if !queued {
+                    return Ok(false);
+                }
+                let current = service.body_identity(&id)?;
+                if current.account_id != account
+                    || current.folder_id != folder
+                    || !service.body_current(&current)?
+                {
                     return Ok(false);
                 }
                 service.offline_mark_pinned(&id)
@@ -1393,7 +1414,7 @@ impl BodyManager {
                             .send_replace(Some(FlightOutcome::Err(AppError::new(
                                 ErrorCode::Conflict,
                             ))));
-                        service.body_reset(&flight.token.identity)?;
+                        flight.release_claim(&mut service, &flight.token.identity)?;
                     }
                 }
                 for set in flights.offline_one_shot.values_mut() {
@@ -1465,7 +1486,7 @@ impl BodyManager {
                             .send_replace(Some(FlightOutcome::Err(AppError::new(
                                 ErrorCode::Conflict,
                             ))));
-                        service.body_reset(&flight.token.identity)?;
+                        flight.release_claim(&mut service, &flight.token.identity)?;
                     }
                 }
                 for (_, worker) in flights.offline_workers.drain() {
@@ -2671,6 +2692,7 @@ mod tests {
                         uid: 1,
                         message_id_header: Some(format!("{tag}@example.test")),
                         original_message_id: None,
+                        provider_identity: None,
                         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
                         in_reply_to: None,
                         references_header: None,

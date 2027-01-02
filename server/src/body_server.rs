@@ -294,6 +294,17 @@ impl BodyTokenStore {
         .await
     }
 
+    pub(crate) async fn prepare_move(
+        self: &Arc<Self>,
+        session: BodySession<'_>,
+        core: &MailxCore,
+        original: mailx_core::MoveOriginal,
+    ) -> Result<PreparedBody, RequestError> {
+        let binding = core.prepare_move_body(original).await?;
+        self.issue(session, BodySource::Move(binding), false, false, None)
+            .await
+    }
+
     pub(crate) async fn prepare_draft(
         self: &Arc<Self>,
         session: BodySession<'_>,
@@ -956,7 +967,9 @@ impl BodyTokenStore {
                         .ok_or_else(missing)?,
                 }
             }
-            (Some(_), BodySource::Draft(_) | BodySource::OpenPgp(_)) => return Err(missing()),
+            (Some(_), BodySource::Draft(_) | BodySource::OpenPgp(_) | BodySource::Move(_)) => {
+                return Err(missing());
+            }
             (None, _) => html,
         };
 

@@ -91,6 +91,7 @@ fn mbox_date(received_at: &str) -> String {
 /// formatted mboxrd entry without buffering the entire archive in memory.
 #[derive(Debug)]
 pub struct LocalFolderExportPlan {
+    folder_id: String,
     filename: String,
     rows: Vec<LocalExportRow>,
 }
@@ -224,14 +225,15 @@ impl MailxCore {
 
     /// The exact stored MIME of one message, for saving as `.eml`.
     pub fn export_local_message(&self, email_id: &str) -> Result<(String, Vec<u8>), AppError> {
-        let should_upgrade = {
+        let (identity, should_upgrade) = {
             let service = self.read_accounts()?;
             // Resolve the visible summary first so unknown, soft-deleted, or
             // cross-tenant IDs fail consistently with `NotFound` rather than
             // triggering a remote fetch or returning `BodyNotCached`.
             let _ = service.email_summary(email_id)?;
             let identity = service.body_identity(email_id)?;
-            service.body_is_partial(&identity)?
+            let partial = service.body_is_partial(&identity)?;
+            (identity, partial)
         };
         if should_upgrade {
             self.ensure_full_body_blocking(email_id)?;
@@ -241,7 +243,11 @@ impl MailxCore {
         // fail consistently with `NotFound` rather than `BodyNotCached`.
         let summary = service.email_summary(email_id)?;
         let blob = service.export_message_blob(email_id)?;
-        let bytes = service.read_export_blob(&blob)?;
+        if !service.body_current(&identity)? {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        drop(service);
+        let bytes = self.read_selected_original(&identity, &blob)?;
         Ok((
             ensure_extension(
                 safe_file_name(Some(&summary.subject), "message/rfc822"),
@@ -249,6 +255,34 @@ impl MailxCore {
             ),
             bytes,
         ))
+    }
+
+    /// Read and verify without the service writer, then revalidate before
+    /// handing any bytes back to the host.
+    pub(super) fn read_selected_original(
+        &self,
+        identity: &crate::storage::bodies::BodyIdentity,
+        blob: &crate::storage::bodies::StoredBlob,
+    ) -> Result<Vec<u8>, AppError> {
+        let result = self.read_accounts()?.read_export_blob(blob);
+        let reader = self.read_accounts()?;
+        if !reader.body_current(identity)?
+            || reader.export_message_blob(&identity.message_id)? != *blob
+        {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        result
+    }
+
+    fn read_export_row(&self, folder: &str, row: &LocalExportRow) -> Result<Vec<u8>, AppError> {
+        let id = self.read_accounts()?.body_identity(&row.message_id)?;
+        if id.folder_id != folder
+            || id.position_version != row.position_version
+            || id.content_version != row.content_version
+        {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        self.read_selected_original(&id, &row.blob)
     }
 
     /// Validates a local folder for `.mbox` export and collects the ordered
@@ -261,6 +295,7 @@ impl MailxCore {
         let name = service.export_folder_name(folder_id)?;
         let rows = service.export_local_folder_rows(folder_id)?;
         Ok(LocalFolderExportPlan {
+            folder_id: folder_id.to_owned(),
             filename: safe_mbox_filename(&name),
             rows,
         })
@@ -282,6 +317,7 @@ impl MailxCore {
         let service = self.read_accounts()?;
         let (name, rows) = service.export_folder_ready_rows(folder_id)?;
         Ok(LocalFolderExportPlan {
+            folder_id: folder_id.to_owned(),
             filename: safe_mbox_filename(&name),
             rows,
         })
@@ -296,32 +332,12 @@ impl MailxCore {
         mut emit: impl FnMut(Vec<u8>) -> Result<(), E>,
     ) -> Result<Result<(), E>, AppError> {
         for row in &plan.rows {
-            let blob = {
-                let service = self.read_accounts()?;
-                match service.export_message_blob(&row.message_id) {
-                    Ok(blob) => blob,
-                    Err(err)
-                        if matches!(err.code, ErrorCode::NotFound | ErrorCode::BodyNotCached) =>
-                    {
-                        continue;
-                    }
-                    Err(err) => return Err(err),
-                }
-            };
-            let raw = match self.read_accounts()?.read_export_blob(&blob) {
+            let raw = match self.read_export_row(&plan.folder_id, row) {
                 Ok(raw) => raw,
-                Err(err) => {
-                    let still_cached = self
-                        .read_accounts()
-                        .and_then(|service| service.export_message_blob(&row.message_id));
-                    if matches!(
-                        still_cached,
-                        Err(ref check) if matches!(check.code, ErrorCode::NotFound | ErrorCode::BodyNotCached)
-                    ) {
-                        continue;
-                    }
-                    return Err(err);
+                Err(e) if matches!(e.code, ErrorCode::NotFound | ErrorCode::BodyNotCached) => {
+                    continue;
                 }
+                Err(e) => return Err(e),
             };
             let mut chunk = Vec::with_capacity(raw.len() + 96);
             append_mboxrd_row(&mut chunk, row, &raw);
@@ -347,9 +363,10 @@ impl MailxCore {
         let service = self.read_accounts()?;
         let name = service.export_folder_name(folder_id)?;
         let rows = service.export_local_folder_rows(folder_id)?;
+        drop(service);
         let mut out = Vec::new();
         for row in &rows {
-            let raw = service.read_export_blob(&row.blob)?;
+            let raw = self.read_export_row(folder_id, row)?;
             append_mboxrd_row(&mut out, row, &raw);
         }
         Ok((

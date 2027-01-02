@@ -17,6 +17,8 @@ import { TitleBarActions } from '@/features/window-chrome/title-bar'
 import { errorText } from '@/i18n/errors'
 import { transport } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
+import { MoveRecoveryDialog } from './move-recovery-dialog'
+import { useMoveHistory } from './move-history'
 import { formatSize } from './format'
 import type { BackfillUpdate } from './use-backfill-tasks'
 
@@ -142,11 +144,18 @@ export function SyncTasksButton({
     [offlineStatuses, foldersById],
   )
 
-  const activeCount = tasks.length + offlineTasks.length
+  const [historyId, setHistoryId] = useState<string | null>(null)
+  const history = useMoveHistory(client, accounts)
+  const moves = history.map(({ account, batches }) => ({
+    account,
+    remaining: batches.reduce((sum, b) => sum + b.executing + b.pending + b.unresolved, 0),
+  })).filter((entry) => entry.remaining > 0)
+  const selected = history.find((entry) => entry.account.id === historyId)?.account
+  const activeCount = tasks.length + offlineTasks.length + moves.length
   const hasFailed = tasks.some((task) => task.phase === 'failed')
   const hasPaused = tasks.some((task) => task.phase === 'paused')
     || offlineTasks.some((task) => task.phase === 'paused')
-  const hasUrgent = hasFailed || hasPaused
+  const hasUrgent = hasFailed || hasPaused || moves.length > 0
 
   if (activeCount === 0) {
     if (open) setOpen(false)
@@ -198,6 +207,8 @@ export function SyncTasksButton({
   const accountNames = new Map(accounts.map((account) => [account.id, account.displayName]))
 
   return (
+    <>
+    {selected && <MoveRecoveryDialog key={selected.mailboxSourceId} account={selected} client={client} folders={folders} onClose={() => setHistoryId(null)} />}
     <TitleBarActions side="trailing" order={-3} visible={visible}>
       <Popover open={open} onOpenChange={setOpen}>
         <Tooltip>
@@ -267,6 +278,14 @@ export function SyncTasksButton({
             </p>
           )}
           <div className="flex flex-col divide-y divide-border/50">
+            {moves.map(({ account, remaining }) => (
+              <Button key={account.id} variant="ghost" size="sm" className="justify-start" onClick={() => {
+                setOpen(false)
+                setHistoryId(account.id)
+              }}>
+                <span className="truncate">{t('moveTask', { account: account.displayName, remaining })}</span>
+              </Button>
+            ))}
             {tasks.map((task) => {
               const accountName = accountNames.get(task.accountId) ?? task.accountId
               const title = task.activeFolderName
@@ -478,5 +497,6 @@ export function SyncTasksButton({
         </PopoverContent>
       </Popover>
     </TitleBarActions>
+    </>
   )
 }

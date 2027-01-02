@@ -49,7 +49,7 @@ type FormProps = {
    * secrets). Throw to report a failure; the form's secret inputs are cleared
    * once a submission begins either way.
    */
-  onSubmit(connection: ConnectionInput, draft: AccountDraft): Promise<void> | void
+  onSubmit(connection: ConnectionInput, draft: AccountDraft): Promise<void | false> | void
   onBusyChange(busy: boolean): void
   onDirtyChange(dirty: boolean): void
   /** Offered after a conflict or an uncertain outcome. */
@@ -418,8 +418,7 @@ export function ConnectionForm({
     // Secrets exist only in this in-flight submission after it begins.
     setDraft(clearSecrets)
     try {
-      await onSubmit(connection, submitted)
-      onDirtyChange(false)
+      if (await onSubmit(connection, submitted) !== false) onDirtyChange(false)
     } catch (cause) {
       showFailure(clientFailure(cause))
     } finally {

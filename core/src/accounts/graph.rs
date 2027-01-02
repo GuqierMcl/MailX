@@ -12,6 +12,24 @@ use crate::{
 };
 
 impl AccountService {
+    pub(crate) fn graph_observed<'a>(
+        &mut self,
+        target: &SyncTarget,
+        items: impl ExactSizeIterator<
+            Item = (
+                &'a String,
+                &'a Option<String>,
+                crate::storage::exchange::Observation<'a>,
+            ),
+        >,
+    ) -> Result<Option<Vec<GraphItemRecord>>, AppError> {
+        self.storage.graph_observed(
+            target,
+            items.map(|(id, key, content)| (id, key, Some(content))),
+        )
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn graph_assign(
         &mut self,
         target: &SyncTarget,
