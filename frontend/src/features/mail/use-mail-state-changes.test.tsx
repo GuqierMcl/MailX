@@ -2,13 +2,14 @@ import { act, renderHook, screen, waitFor } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Toaster } from '@/components/ui/toast'
 import { testClient } from '@/features/accounts/test-fixtures'
 import type { MailStateChanged } from '@/generated/accounts'
 import { MailxClientError } from '@/lib/mailx-client'
 import { createQueryClient, mailKeys } from '@/lib/query-client'
-import { useMailStateChanges } from './use-mail-state-changes'
+import { MAIL_STATE_CHANGE_BATCH_MS, useMailStateChanges } from './use-mail-state-changes'
+import { noteLocalFlagEcho, resetLocalFlagEchoes, takeLocalFlagEcho } from './mail-change-echo'
 
 const LIST = [...mailKeys.emailLists(), 'sources', { folderRole: 'inbox' }]
 
@@ -34,14 +35,51 @@ function setup() {
   return { client, queryClient, hook, stop, push }
 }
 
+afterEach(() => resetLocalFlagEchoes())
+
 describe('local mail changes from agents', () => {
-  it('refreshes lists, folder counts and details, including unlisted copies', () => {
+  it('refreshes lists, folder counts and details, including unlisted copies', async () => {
     const { queryClient, push } = setup()
     push({ kind: 'flags', undoToken: null })
-    for (const key of [LIST, mailKeys.tree(), mailKeys.email('mail-1'), mailKeys.email('copy-2')]) {
-      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true)
-    }
+    await waitFor(() => {
+      for (const key of [LIST, mailKeys.tree(), mailKeys.email('mail-1'), mailKeys.email('copy-2')]) {
+        expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true)
+      }
+    })
     expect(document.querySelectorAll('[data-slot="toast"]')).toHaveLength(0)
+  })
+
+  it('folds a burst of changes into a single invalidation round', async () => {
+    const { queryClient, push } = setup()
+    const spy = vi.spyOn(queryClient, 'invalidateQueries')
+    const listCalls = () => spy.mock.calls.filter(([filters]) => JSON.stringify(filters?.queryKey) === JSON.stringify(mailKeys.emailLists())).length
+    push({ kind: 'archive' })
+    push({ kind: 'archive' })
+    push({ kind: 'archive' })
+    expect(listCalls()).toBe(0)
+    await waitFor(() => expect(listCalls()).toBe(1))
+    await new Promise((resolve) => setTimeout(resolve, MAIL_STATE_CHANGE_BATCH_MS + 30))
+    expect(listCalls()).toBe(1)
+  })
+
+  it('re-reads only the count-style caches for the echo of this window\'s own flag edit', async () => {
+    const { queryClient, push } = setup()
+    queryClient.setQueryData(mailKeys.overviews(), {})
+    noteLocalFlagEcho(['mail-1'])
+    push({ kind: 'flags', source: 'user', changedCount: 1, emailIds: ['mail-1'], undoToken: null })
+    await waitFor(() => expect(queryClient.getQueryState(mailKeys.tree())?.isInvalidated).toBe(true))
+    // The edited message's cache rows were already patched by the edit itself.
+    expect(queryClient.getQueryState(LIST)?.isInvalidated).toBe(false)
+    expect(queryClient.getQueryState(mailKeys.email('mail-1'))?.isInvalidated).toBe(false)
+    expect(queryClient.getQueryState(mailKeys.overviews())?.isInvalidated).toBe(true)
+    // The echo is consumed: a second, unrelated change for the same message is not an echo.
+    expect(takeLocalFlagEcho(['mail-1'], 1)).toBe(false)
+  })
+
+  it('still re-reads lists when an agent changes flags on a message', async () => {
+    const { queryClient, push } = setup()
+    push({ kind: 'flags', source: 'mcp', changedCount: 1, emailIds: ['mail-1'], undoToken: null })
+    await waitFor(() => expect(queryClient.getQueryState(LIST)?.isInvalidated).toBe(true))
   })
 
   it('shows the actual affected count and undoes with the receipt instead of reversing IDs', async () => {

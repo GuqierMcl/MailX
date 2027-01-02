@@ -11,6 +11,8 @@ import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
 import { cn } from '@/lib/utils'
 import { displayName, formatFullTime, formatListTime, formatScheduledTime, recipientsLabel } from './format'
+import { formatGroupedListTime, type DateGroup, type DateGroupBoundaries } from './date-groups'
+import { useMinuteClock } from '@/features/now/visit'
 import { EmailRowTags } from './tag-badge'
 import { LocalOnlyMarker } from './local-only-marker'
 import { OfflineReadyMarker } from './offline-ready-marker'
@@ -116,6 +118,8 @@ type EmailCardProps = {
   position?: number
   count: number
   timeLabel?: string
+  /** What the row's timestamp shows; the label itself subscribes to the minute clock, so a new minute re-renders only the labels, never the list. */
+  time?: RowTimeSpec
   dateGroupLabel?: string
   /** Resolved UI locale from the parent list, ensuring memoized cards update on language changes. */
   locale?: string
@@ -177,7 +181,7 @@ type EmailCardProps = {
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, leftSwipe, rightSwipe, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', tagIndicator = 'dotAndName', index, position = index, count, timeLabel, dateGroupLabel, locale, todayStartMs, offsetY, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, canArchiveRow, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, isScrollingRef, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, categoriesById, activeTagId = null, highlightTerms, highlightMap, dragData, canDrag = false, selectedDragItems, onRowSelect, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, leftSwipe, rightSwipe, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', tagIndicator = 'dotAndName', index, position = index, count, timeLabel, time, dateGroupLabel, locale, todayStartMs, offsetY, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, canArchiveRow, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, isScrollingRef, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, categoriesById, activeTagId = null, highlightTerms, highlightMap, dragData, canDrag = false, selectedDragItems, onRowSelect, onSelect }: EmailCardProps) {
   const effectiveLocale = locale ?? i18n.resolvedLanguage ?? i18n.language ?? 'zh-CN'
   const contactDirectory = useContactDirectory()
   const density = ROW_DENSITY[listDensity]
@@ -299,18 +303,20 @@ export function EmailCard({ email, swipes, leftSwipe, rightSwipe, sentView, acco
     () => (todayStartMs !== undefined ? new Date(todayStartMs) : undefined),
     [todayStartMs],
   )
-  const { ref: dragRef, isDragging } = useDraggable<MailDragData>({
-    id: `mail-drag:${email.id}`,
-    type: MAIL_DRAG_TYPE,
-    data: effectiveDragData ?? undefined,
-    disabled: !effectiveDragData,
-  })
+  // A dnd-kit draggable is only registered while the row may actually be dragged:
+  // the pointer is over it (or it is picked in selection mode). Mounting a screenful
+  // of rows after a jump no longer pays for one draggable per row.
+  const [dragArmed, setDragArmed] = useState(false)
+  const [isDragging, setIsDragging] = useState(false)
+  const armDrag = useCallback(() => { setDragArmed(true) }, [])
+  useEffect(() => {
+    if (fromSelectionDrag && selectedDragItems && selectedDragItems.length > 0) setDragArmed(true)
+  }, [fromSelectionDrag, selectedDragItems])
   const setRowNode = useCallback((node: HTMLDivElement | null) => {
     rowRef.current = node
-    dragRef(node)
     if (typeof ref === 'function') ref(node)
     else if (ref) ref.current = node
-  }, [dragRef, ref])
+  }, [ref])
   const rowStyle = useMemo<React.CSSProperties | undefined>(() => {
     if (offsetY === undefined) return style
     return style ? { ...style, transform: `translateY(${offsetY}px)` } : { transform: `translateY(${offsetY}px)` }
@@ -512,6 +518,7 @@ export function EmailCard({ email, swipes, leftSwipe, rightSwipe, sentView, acco
       onMouseEnter={(event) => {
         const scrolling = Boolean(isScrollingRef?.current)
         onPointerHoverStart?.(email.id, { x: event.clientX, y: event.clientY })
+        if (effectiveDragData) armDrag()
         if (scrolling) return
         pointerHovered.current = true
         showActions('enter')
@@ -588,6 +595,14 @@ export function EmailCard({ email, swipes, leftSwipe, rightSwipe, sentView, acco
         isDragging && 'opacity-55',
       )}
     >
+      {dragArmed && effectiveDragData && (
+        <RowDragArm
+          id={`mail-drag:${email.id}`}
+          data={effectiveDragData}
+          nodeRef={rowRef}
+          onDraggingChange={setIsDragging}
+        />
+      )}
       {effectiveLeftSwipe && (
         <button type="button" inert data-row-action data-swipe-hint="left" data-destructive={effectiveLeftSwipe.destructive || undefined}
           className="mail-swipe-hint absolute inset-0 items-center">
@@ -937,7 +952,7 @@ export function EmailCard({ email, swipes, leftSwipe, rightSwipe, sentView, acco
             )}
           >
             {snoozedView && email.snoozedUntil && <HugeiconsIcon icon={Clock01Icon} className="size-3" aria-hidden="true" />}
-            {timeLabel ?? formatListTime(email.receivedAt)}
+            {timeLabel ?? (time ? <RowTimeLabel spec={time} /> : formatListTime(email.receivedAt))}
             {isGroup && (
               <HugeiconsIcon
                 icon={ArrowRight01Icon}
@@ -1031,6 +1046,23 @@ function HighlightedRecipients({ to, terms }: { to: EmailRecipients; terms?: rea
  * one email only re-renders that row, while still updating if the verification addon
  * remounts (`copy` / `reportFailure` identity changes) or any future prop is added.
  */
+/** How one row's timestamp is derived; the "now" part is read inside `RowTimeLabel`. */
+export type RowTimeSpec =
+  | { kind: 'scheduled'; at: number }
+  | { kind: 'grouped'; at: number; group: DateGroup; boundaries: DateGroupBoundaries; locale: string }
+  | { kind: 'list'; at: number }
+
+/**
+ * The only subscriber to the minute clock inside a row. Only this span is
+ * re-rendered when the minute turns, and its memoized EmailCard stays put.
+ */
+function RowTimeLabel({ spec }: { spec: RowTimeSpec }) {
+  const now = new Date(useMinuteClock())
+  if (spec.kind === 'scheduled') return <>{formatScheduledTime(new Date(spec.at), now)}</>
+  if (spec.kind === 'grouped') return <>{formatGroupedListTime(new Date(spec.at).toISOString(), spec.group, spec.boundaries, spec.locale, now)}</>
+  return <>{formatListTime(new Date(spec.at).toISOString(), now)}</>
+}
+
 function areEmailCardPropsEqual(prev: EmailCardProps, next: EmailCardProps): boolean {
   const prevKeys = Object.keys(prev) as Array<keyof EmailCardProps>
   const nextKeys = Object.keys(next) as Array<keyof EmailCardProps>
@@ -1051,6 +1083,28 @@ function areEmailCardPropsEqual(prev: EmailCardProps, next: EmailCardProps): boo
     if (!Object.is(prev[key], next[key])) return false
   }
   return true
+}
+
+/**
+ * The dnd-kit registration for one row. Mounted only while the row is armed for
+ * dragging (pointer over it or picked), so idle rows carry no draggable instance
+ * or deep-signal subscription at all.
+ */
+function RowDragArm({ id, data, nodeRef, onDraggingChange }: {
+  id: string
+  data: MailDragData
+  nodeRef: React.RefObject<HTMLDivElement | null>
+  onDraggingChange: (dragging: boolean) => void
+}) {
+  const { ref, isDragging } = useDraggable<MailDragData>({ id, type: MAIL_DRAG_TYPE, data })
+  useLayoutEffect(() => {
+    ref(nodeRef.current)
+    return () => { ref(null) }
+  }, [ref, nodeRef])
+  useEffect(() => {
+    onDraggingChange(isDragging)
+  }, [isDragging, onDraggingChange])
+  return null
 }
 
 /** Memoized row used by `VirtualRows` so scrolling skips re-rendering unchanged cards. */

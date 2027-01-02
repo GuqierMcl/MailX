@@ -44,12 +44,10 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
 import { cn } from '@/lib/utils'
-import { dateGroupBoundaries, emailDateGroup, formatGroupedListTime, type DateGroup } from './date-groups'
-import { formatListTime, formatScheduledTime } from './format'
+import { dateGroupBoundaries, emailDateGroup, type DateGroup } from './date-groups'
 import { effectiveInboxTime } from './snooze-presets'
-import { useMinuteClock } from '@/features/now/visit'
 import { resolveSwipeAction, resolveSwipeVisual, useInboxSwipe, type InboxSwipe, type SwipeVisualCapabilities } from './inbox-swipe'
-import { MemoizedEmailCard, type RowClick, type RowHoverController } from './email-card'
+import { MemoizedEmailCard, type RowClick, type RowHoverController, type RowTimeSpec } from './email-card'
 import { categoryIconElement } from './category-utils'
 import { InboxViewCards } from './inbox-view-picker'
 import { SplitInboxBar, type SplitInboxBarProps } from './split-inbox-bar'
@@ -1039,6 +1037,8 @@ const OVERSCAN = 8
 const LOAD_MORE_THRESHOLD = 10
 /** Quiet time after the last scroll event before pointer hover resumes. */
 const SCROLL_IDLE_MS = 120
+/** Quiet time after a full-viewport jump before the overscan widens back in steps. */
+const JUMP_RAMP_DELAY_MS = 90
 /** Trailing debounce for verification-code requests while actively scrolling. */
 const CODE_REQUEST_SCROLL_DEBOUNCE_MS = 150
 const EMPTY_DRAG_ITEMS: MailDragItem[] = []
@@ -1086,7 +1086,7 @@ const DATE_GROUP_LABELS = {
 } as const satisfies Record<DateGroup, string>
 
 type ListRow = { heading: DateGroup; key: string }
-  | { email: EmailSummary; position: number; group: DateGroup | null; startsGroup: boolean; key: string }
+  | { email: EmailSummary; position: number; group: DateGroup | null; startsGroup: boolean; key: string; time: RowTimeSpec }
 
 function useDateBoundaries(weekStartsOn: WeekStartsOn) {
   const now = useLocalDate()
@@ -1208,17 +1208,23 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
       const startsGroup = group !== null && group !== previousGroup
       if (startsGroup) rows.push({ heading: group, key: `date:${group}:${email.id}` })
       indexes.set(email.id, rows.length)
-      rows.push({ email, position, group, startsGroup, key: email.id })
+      // "Now" is read inside the row's own label (`RowTimeLabel`), so the minute
+      // clock does not re-render this list — only the spans whose text changed.
+      const snoozeAt = snoozedView ? (email.snoozedUntil ?? email.watchReplyUntil) : null
+      const time: RowTimeSpec = snoozeAt
+        ? { kind: 'scheduled', at: Date.parse(snoozeAt) }
+        : group && boundaries
+          ? { kind: 'grouped', at: Date.parse(groupTime), group, boundaries, locale }
+          : { kind: 'list', at: Date.parse(email.receivedAt) }
+      rows.push({ email, position, group, startsGroup, key: email.id, time })
       previousGroup = group
     }
     return { rows, indexes }
-  }, [emails, boundaries])
+  }, [emails, boundaries, snoozedView, locale])
   const accountsById = useMemo(
     () => (accounts ? new Map(accounts.map((account) => [account.id, account])) : null),
     [accounts],
   )
-  const minuteNow = useMinuteClock()
-  const now = useMemo(() => new Date(minuteNow), [minuteNow])
   const viewportRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const searchHintRef = useRef<HTMLDivElement>(null)
@@ -1345,6 +1351,60 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
     },
     [rows, dateHeadingPx, emailPx],
   )
+  // A jump larger than the viewport (PageDown, scrollbar drag, reveal, a swapped list)
+  // replaces every rendered row at once. Mounting the visible rows plus the full
+  // overscan in one commit costs more than a frame, so a jump commit renders only the
+  // visible rows and the overscan widens back in steps over the next animation frames.
+  // This listener is registered before the virtualizer mounts its own scroll observer,
+  // so the reduced budget is part of the jump commit itself.
+  const [overscanBudget, setOverscanBudget] = useState(OVERSCAN)
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current
+    if (!viewport) return
+    let lastTop = viewport.scrollTop
+    let frame = 0
+    let idleTimer: ReturnType<typeof setTimeout> | undefined
+    let step = 0
+    const rampSteps = [2, 4, OVERSCAN] as const
+    const stopRamp = () => {
+      if (frame !== 0) {
+        cancelAnimationFrame(frame)
+        frame = 0
+      }
+      if (idleTimer !== undefined) {
+        clearTimeout(idleTimer)
+        idleTimer = undefined
+      }
+    }
+    const ramp = () => {
+      frame = 0
+      const next = rampSteps[step]
+      step += 1
+      if (next === undefined) return
+      setOverscanBudget(next)
+      if (step < rampSteps.length) frame = requestAnimationFrame(ramp)
+    }
+    const onScroll = () => {
+      const top = viewport.scrollTop
+      const delta = Math.abs(top - lastTop)
+      lastTop = top
+      if (delta <= viewport.clientHeight) return
+      stopRamp()
+      step = 0
+      setOverscanBudget(0)
+      // Widen the overscan again once the jump burst stops, so a continuous
+      // scrollbar drag keeps every commit at the visible-row budget.
+      idleTimer = setTimeout(() => {
+        idleTimer = undefined
+        frame = requestAnimationFrame(ramp)
+      }, JUMP_RAMP_DELAY_MS)
+    }
+    viewport.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      viewport.removeEventListener('scroll', onScroll)
+      stopRamp()
+    }
+  }, [])
   // The React Compiler cannot memoize the virtualizer, which is fine: nothing here relies on it.
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
@@ -1357,7 +1417,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
     gap: metrics.rowGap,
     paddingStart: LIST_PADDING,
     paddingEnd: LIST_PADDING,
-    overscan: OVERSCAN,
+    overscan: overscanBudget,
     rangeExtractor,
     // Coming back to a list: start where the user left it.
     initialOffset: initialScrollTop,
@@ -1779,7 +1839,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
                 </div>
               )
             }
-            const { email, position, group, startsGroup } = row
+            const { email, position, group, startsGroup, time: rowTime } = row
             const nextRow = rows[item.index + 1]
             const showDivider = listDividers && Boolean(nextRow && 'email' in nextRow)
             const dividerHidden = showDivider && nextRow && 'email' in nextRow
@@ -1828,11 +1888,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
                   email={email}
                   canDrag={canDragRows}
                   selectedDragItems={selectionActive && rowPicked ? selectedDragItems : undefined}
-                  timeLabel={snoozedView && (email.snoozedUntil ?? email.watchReplyUntil)
-                    ? formatScheduledTime(new Date((email.snoozedUntil ?? email.watchReplyUntil)!), now)
-                    : group && boundaries
-                      ? formatGroupedListTime(effectiveInboxTime(email.receivedAt, email.snoozeAwakenedAt ?? email.watchReplyOverdueAt), group, boundaries, locale, now)
-                      : formatListTime(email.receivedAt, now)}
+                  time={rowTime}
                   dateGroupLabel={startsGroup && group ? t(DATE_GROUP_LABELS[group]) : undefined}
                   sentView={sentView}
                   snoozedView={snoozedView}

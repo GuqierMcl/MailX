@@ -39,6 +39,7 @@ import { MailSearch } from './mail-search'
 import { localDateFromKey, readSavedSearchScope, resolveDateSearch, writeSavedSearchScope, type MailSearchQuery, type SearchScopeMode } from './date-search'
 import { buildFieldQueryParams, hasActiveMailSearch } from './search-operators'
 import { useLocalDate } from './use-local-date'
+import { reuseUnchanged } from './mail-data-reuse'
 import { neighborAfterRemoval, type SavedThreadUiState, type ThreadMode } from './conversation-state'
 import { useBodyDownloadQueue } from './body-download-queue'
 import { RemoveLocalCopyDialog } from './email-view'
@@ -154,6 +155,7 @@ import { useSenderRules } from './use-sender-rules'
 import { type AddressActions } from './address-popover'
 import { parseMailtoUrl, sanitizeDraftRecipient } from './mailto'
 import { useMailStateChanges } from './use-mail-state-changes'
+import { refreshEmailListFirstPage, trimInactiveEmailLists } from './mail-list-cache'
 import { forgetUserRemovals, removeAsUser, removedByUser } from './own-removals'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
 import { NO_VERIFICATION_CODES, useReaderAddonSlots } from './reader-addon-slots'
@@ -618,7 +620,14 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (readerChoice !== null) saveLayout({ readerCollapsed: readerChoice })
   }, [readerChoice, saveLayout])
   const treeLoading = tree.isPending
-  const accounts = useMemo(() => tree.data?.accounts ?? [], [tree.data])
+  // A refetched tree parses into new account objects; reuse the old ones for
+  // accounts whose content is unchanged so memoized rows keep their identity.
+  const lastAccountsRef = useRef<Account[]>([])
+  const accounts = useMemo(
+    () => reuseUnchanged(lastAccountsRef.current, tree.data?.accounts ?? []),
+    [tree.data],
+  )
+  useLayoutEffect(() => { lastAccountsRef.current = accounts }, [accounts])
   if (!treeLoading && !tree.isError && accounts.length > 0 && !hadAccounts) {
     setHadAccounts(true)
   }
@@ -1076,10 +1085,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     contactOpenSeq.current += 1
     if (archiveScope) liveScroll.current = 0
   }, [archiveScope])
-  const currentSyncStates = Object.fromEntries(accounts.flatMap((account) => {
+  const currentSyncStates = useMemo(() => Object.fromEntries(accounts.flatMap((account) => {
     const state = syncStates[account.id]
     return state?.mailboxSourceId === account.mailboxSourceId ? [[account.id, state]] : []
-  }))
+  })), [accounts, syncStates])
   // Suggestions count synced Sent rows. A role change can add or remove a whole folder.
   const sentRevision = JSON.stringify(folders.filter((folder) => folder.role === 'sent' && folder.selectable).map((folder) => {
     const sync = currentSyncStates[folder.accountId]
@@ -1331,6 +1340,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
   }, [hasKept, viewKey, queryClient])
   const selectQuery = useMemo(() => (keptIds.length > 0 ? { ...listQuery, keepIds: keptIds } : listQuery), [listQuery, keptIds])
+  // Cache bound: keep the list on screen and a few recently visited ones.
+  useEffect(() => {
+    trimInactiveEmailLists(queryClient, viewKey)
+  }, [queryClient, viewKey])
 
   const list = useInfiniteQuery({
     queryKey: listKey,
@@ -1390,9 +1403,15 @@ export function Workbench({ client }: { client: MailxClient }) {
       if (transport === 'http' && queryClient.getQueryData(listKey) === undefined) {
         void queryClient.cancelQueries(target)
       }
-      void queryClient.invalidateQueries(target)
+      // Only page one is re-read; the loaded tail stays while its seam lines up
+      // (see refreshEmailListFirstPage for the fallback when the top moved).
+      void refreshEmailListFirstPage(queryClient, listKey, () => client.listEmails({
+        ...listQuery,
+        keepIds: keptRef.current.view === viewKey ? keptRef.current.ids : NO_IDS,
+        cursor: null,
+      }))
     }
-  }, [queryClient, listKey, viewKey, scopeRevision, mailView, treeLoading])
+  }, [queryClient, listKey, viewKey, scopeRevision, mailView, treeLoading, client, listQuery])
 
   // Background refresh failures keep already-loaded rows visible; report each
   // distinct error occurrence once with a non-blocking retry toast and log.
@@ -1445,10 +1464,14 @@ export function Workbench({ client }: { client: MailxClient }) {
   useRefetchErrorNotice(client, activeMailbox.kind === 'outbox', outbox, 'composer:list.outboxFailed')
 
   const pages = list.data?.pages
+  // A refetched page parses into new summary objects; reuse the previous object
+  // for every row whose content is unchanged so its memoized card can bail out.
+  const lastEmailsRef = useRef<EmailSummary[]>([])
   const emails = useMemo(
-    () => [...new Map((pages ?? []).flatMap((page) => page.items).map((email) => [email.id, email])).values()],
+    () => reuseUnchanged(lastEmailsRef.current, [...new Map((pages ?? []).flatMap((page) => page.items).map((email) => [email.id, email])).values()]),
     [pages],
   )
+  useLayoutEffect(() => { lastEmailsRef.current = emails }, [emails])
   // Picking messages: any change of mailbox, search or filter starts over.
   const selection = useListSelection(emails, JSON.stringify([activeMailbox.kind, listKey]))
   const selecting = mailView && selection.active

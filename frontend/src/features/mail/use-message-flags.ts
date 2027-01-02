@@ -7,6 +7,7 @@ import type { ConversationPage, EmailDetail, EmailPage, EmailSummary, SelectedEm
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import type { BatchSettle } from './use-delete-email'
+import { forgetLocalFlagEcho, noteLocalFlagEcho } from './mail-change-echo'
 import { SELECTION_LIMIT } from './use-list-selection'
 
 type Flag = 'read' | 'starred'
@@ -127,8 +128,39 @@ function patchConversationsMany(
   })
 }
 
-/** `mailKeys.email(id)` entries, as opposed to lists and the folder tree. */
-const isEmailDetail = (query: { queryKey: readonly unknown[] }) => query.queryKey[1] === 'email'
+/**
+ * Clears the "waiting for the server" marker on every cached copy of this
+ * account's rows once a write-back round confirmed local flag changes. Only the
+ * marker changes, so lists, details and conversations are patched instead of
+ * being invalidated (and every loaded page re-read).
+ */
+function clearConfirmedFlagMarkers(
+  client: ReturnType<typeof useQueryClient>,
+  accountId: string,
+) {
+  const clear = (row: EmailSummary): EmailSummary => (
+    row.accountId === accountId && row.pendingChanges ? { ...row, pendingChanges: false } : row
+  )
+  client.setQueriesData<InfiniteData<EmailPage>>({ queryKey: mailKeys.emailLists() }, (data) => {
+    if (!data) return data
+    let changed = false
+    const pages = data.pages.map((page) => {
+      if (!page.items.some((item) => item.accountId === accountId && item.pendingChanges)) return page
+      changed = true
+      return { ...page, items: page.items.map(clear) }
+    })
+    return changed ? { ...data, pages } : data
+  })
+  client.setQueriesData<EmailDetail>({ queryKey: mailKeys.emailDetails() }, (detail) => (
+    detail && detail.summary.accountId === accountId && detail.summary.pendingChanges
+      ? { ...detail, summary: { ...detail.summary, pendingChanges: false } }
+      : detail
+  ))
+  client.setQueriesData<ConversationPage>({ queryKey: mailKeys.conversations() }, (data) => {
+    if (!data || !data.messages.some((item) => item.accountId === accountId && item.pendingChanges)) return data
+    return { ...data, messages: data.messages.map(clear) }
+  })
+}
 
 /** Updates list rows, open readers and conversations for a batch of messages in a single pass. */
 function patchManyEverywhere(
@@ -166,6 +198,9 @@ export function useMessageFlags(client: MailxClient) {
     const before = email[field]
     if (before === wanted) return
     patchEverywhere(queryClient, email.id, (item) => ({ ...item, [field]: wanted, pendingChanges: true }))
+    // The committed change the core announces back is this call's own echo: the
+    // cache is already patched, so it must not re-read every loaded list page.
+    noteLocalFlagEcho([email.id])
     // The sidebar's numbers live in the folder tree, a separate query that only a
     // sync event refreshes. The core moves the folder's unread number in the same
     // step as the change, so re-reading it (a local read, no network) is all it takes.
@@ -182,6 +217,7 @@ export function useMessageFlags(client: MailxClient) {
         if (flag === 'starred' && wanted) toast.info(t(LOCAL_STAR_TITLE), { description: t(LOCAL_STAR_BODY), timeout: 9000 })
       }
     } catch (error) {
+      forgetLocalFlagEcho([email.id])
       refreshCounts()
       patchEverywhere(queryClient, email.id, (item) => ({ ...item, [field]: before, pendingChanges: false }))
       toast.error(flag === 'read' ? t('mail:changeReadFailed') : t('mail:changeStarFailed'), { description: errorText(error) })
@@ -222,10 +258,13 @@ export function useMessageFlags(client: MailxClient) {
       settle({ done: [], failed: items.map((item) => item.id) })
       return
     }
+    const targetIds = targets.map((item) => item.id)
+    noteLocalFlagEcho(targetIds)
     let outcome
     try {
-      outcome = await client.setFlags(targets.map((item) => item.id), flag, wanted)
+      outcome = await client.setFlags(targetIds, flag, wanted)
     } catch (error) {
+      forgetLocalFlagEcho(targetIds)
       refreshCounts()
       restore(changing.map((item) => item.id))
       toast.error(failedTitle, { description: errorText(error) })
@@ -234,6 +273,7 @@ export function useMessageFlags(client: MailxClient) {
     }
     refreshCounts()
     const failedIds = outcome.results.filter((result) => result.outcome === 'failed').map((result) => result.emailId)
+    if (failedIds.length > 0) forgetLocalFlagEcho(failedIds)
     restore(failedIds)
     const localStars = outcome.results.filter((result) => result.outcome === 'localOnly')
     // Not pending: a local-only star is final.
@@ -253,12 +293,10 @@ export function useMessageFlags(client: MailxClient) {
   }, [client, queryClient])
 
   // A write-back round that confirmed something clears the "waiting" markers and
-  // may carry stars that turned out to be local-only.
+  // may carry stars that turned out to be local-only. The markers are patched in
+  // place: invalidating the lists here re-read every loaded page for nothing.
   useEffect(() => client.onFlagWriteBack((written) => {
-    void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
-    // The open message holds its own copy of "waiting"; re-read it as well.
-    void queryClient.invalidateQueries({ queryKey: mailKeys.all, predicate: isEmailDetail })
-    void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
+    if (written.sent > 0) clearConfirmedFlagMarkers(queryClient, written.accountId)
     if (written.localOnlyStars > 0) {
       toast.info(t(LOCAL_STAR_TITLE), { description: t(LOCAL_STAR_BODY), timeout: 9000 })
     }

@@ -39,7 +39,7 @@ export function dateGroupBoundaries(now: Date, weekStartsOn: WeekStartsOn) {
   }
 }
 
-type DateGroupBoundaries = ReturnType<typeof dateGroupBoundaries>
+export type DateGroupBoundaries = ReturnType<typeof dateGroupBoundaries>
 
 export function emailDateGroup(receivedAt: string, bounds: DateGroupBoundaries): DateGroup {
   const received = Date.parse(receivedAt)
