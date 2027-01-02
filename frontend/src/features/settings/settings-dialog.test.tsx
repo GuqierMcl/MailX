@@ -186,7 +186,7 @@ describe('settings dialog', () => {
     const undo = within(dialog).getByRole('combobox', { name: '撤销发送' })
     expect(undo).toHaveTextContent('关闭（立即发送）')
     await userEvent.click(undo)
-    for (const name of ['5 秒', '10 秒', '20 秒', '30 秒']) expect(await screen.findByRole('option', { name })).toBeInTheDocument()
+    for (const name of ['5 秒', '10 秒', '20 秒', '30 秒', '60 秒']) expect(await screen.findByRole('option', { name })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('option', { name: '20 秒' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: '', undoSendSeconds: 20, openMode: 'window', autoSaveContacts: false, autoSaveContactsPromptDismissed: false, collapseHeader: true, signatureDivider: true } }))
     await waitFor(() => expect(undo).toHaveTextContent('20 秒'))

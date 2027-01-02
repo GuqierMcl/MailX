@@ -32,7 +32,10 @@ import {
   type CoreEventPayload,
   type MobileHostStatus,
 } from "@/lib/mobile-client";
-import { classifyQueuedOutboxSend } from "@/lib/schedule-send-presets";
+import {
+  classifyQueuedOutboxSend,
+  computeUndoCountdownToastDurationMs,
+} from "@/lib/schedule-send-presets";
 import {
   acceptsSyncState,
   hasSyncRevisionAdvance,
@@ -313,7 +316,9 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
           }),
           {
             undoLabel: t("common:undo", { defaultValue: "Undo" }),
-            durationMs: Math.min(classified.remainingMs + 4000, 35000),
+            durationMs: computeUndoCountdownToastDurationMs(
+              classified.remainingMs,
+            ),
             onUndo: handleCancelAndReopen,
           },
         );

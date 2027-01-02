@@ -45,4 +45,23 @@ describe('compose account choices', () => {
     await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith({ compose: expect.objectContaining({ openMode: 'inline' }) }))
     expect(within(mode).getByRole('radio', { name: '阅读区内' })).toBeChecked()
   })
+
+  it('offers the 60-second undo send preset and saves undoSendSeconds: 60', async () => {
+    const client = testClient([exampleAccount()])
+    render(<ComposePane client={client} />)
+    const undo = await screen.findByRole('combobox', { name: '撤销发送' })
+    await userEvent.click(undo)
+    const options = await screen.findAllByRole('option')
+    expect(options.map((option) => option.textContent)).toEqual([
+      '关闭（立即发送）',
+      '5 秒',
+      '10 秒',
+      '20 秒',
+      '30 秒',
+      '60 秒',
+    ])
+    await userEvent.click(screen.getByRole('option', { name: '60 秒' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith({ compose: expect.objectContaining({ undoSendSeconds: 60 }) }))
+    await waitFor(() => expect(undo).toHaveTextContent('60 秒'))
+  })
 })

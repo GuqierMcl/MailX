@@ -143,7 +143,7 @@ fn require_account(allowed: Option<&[String]>, account_id: &str) -> Result<(), A
     Ok(())
 }
 
-pub(crate) const UNDO_CHOICES: [u32; 5] = [0, 5, 10, 20, 30];
+pub(crate) use crate::settings::UNDO_SEND_SECONDS as UNDO_CHOICES;
 
 /// Phase one of queueing, read under the store lock.
 pub(crate) enum SendPlan {
@@ -1434,14 +1434,28 @@ mod tests {
             service.queue_send(&stale, 0, t0()).unwrap_err().code,
             ErrorCode::Conflict
         );
-        assert_eq!(
+        for invalid in [7, 45, 90, 301] {
+            let error = service
+                .prepare_send_scoped(&request(&draft), invalid, t0(), None)
+                .err()
+                .expect("expected validation error for invalid undoSendSeconds");
+            assert_eq!(error.code, ErrorCode::Validation);
+            assert_eq!(error.field.as_deref(), Some("undoSendSeconds"));
+            assert_eq!(
+                service
+                    .queue_send(&request(&draft), invalid, t0())
+                    .unwrap_err()
+                    .field
+                    .as_deref(),
+                Some("undoSendSeconds")
+            );
+        }
+        assert!(matches!(
             service
-                .queue_send(&request(&draft), 7, t0())
-                .unwrap_err()
-                .field
-                .as_deref(),
-            Some("undoSendSeconds")
-        );
+                .prepare_send_scoped(&request(&draft), 60, t0(), None)
+                .unwrap(),
+            SendPlan::Build(_)
+        ));
 
         let ask = request(&draft);
         let (first, locked) = service.queue_send(&ask, 10, t0()).unwrap();
@@ -1472,6 +1486,13 @@ mod tests {
             .query_row("SELECT count(*) FROM outbox", [], |row| row.get(0))
             .unwrap();
         assert_eq!(rows, 1);
+
+        let sixty_draft = self::draft(&mut service, &account_id);
+        let (sixty_item, _) = service
+            .queue_send(&request(&sixty_draft), 60, t0())
+            .unwrap();
+        assert_eq!(sixty_item.state, OutboxState::Queued);
+        assert_eq!(sixty_item.not_before, "2026-10-23T12:01:00.000Z");
     }
 
     #[test]

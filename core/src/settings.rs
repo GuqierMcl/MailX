@@ -1802,7 +1802,7 @@ fn repair_translation(value: &mut serde_json::Value) {
 }
 
 /// Seconds a sent message waits in the queue where it can still be undone.
-pub const UNDO_SEND_SECONDS: [u32; 5] = [0, 5, 10, 20, 30];
+pub const UNDO_SEND_SECONDS: [u32; 6] = [0, 5, 10, 20, 30, 60];
 
 /// Writing and sending mail.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1812,7 +1812,7 @@ pub struct ComposeSettings {
     /// It is not checked against the accounts here: a missing account falls
     /// back to the first one when a draft is created.
     pub default_account_id: String,
-    /// One of 0 (send at once), 5, 10, 20 or 30.
+    /// One of 0 (send at once), 5, 10, 20, 30 or 60.
     #[ts(type = "number")]
     pub undo_send_seconds: u32,
     /// Where new mail, replies and continued drafts open. Files written

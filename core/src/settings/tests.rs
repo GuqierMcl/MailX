@@ -2116,7 +2116,7 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
 fn invalid_compose_patches_are_rejected_and_change_nothing() {
     let directory = TempDir::new().unwrap();
     let store = SettingsStore::open(directory.path()).unwrap();
-    for seconds in [1, 4, 6, 15, 31, 60, u32::MAX] {
+    for seconds in [1, 4, 6, 15, 31, 45, 90, 301, u32::MAX] {
         let error = store
             .patch(SettingsPatch {
                 compose: Some(ComposeSettings {
@@ -2151,18 +2151,37 @@ fn invalid_compose_patches_are_rejected_and_change_nothing() {
         })
         .unwrap_err();
     assert_eq!(error.field.as_deref(), Some("compose.defaultAccountId"));
+    assert_eq!(UNDO_SEND_SECONDS, [0, 5, 10, 20, 30, 60]);
     assert_eq!(
         store.get().unwrap().settings.compose.undo_send_seconds,
-        UNDO_SEND_SECONDS[4]
+        UNDO_SEND_SECONDS[5]
     );
 }
 
 #[test]
 fn hand_edited_invalid_compose_values_fall_back_to_defaults() {
+    for seconds in [7, 45, 90, 301] {
+        let directory = TempDir::new().unwrap();
+        fs::write(
+            directory.path().join(SETTINGS_FILE_NAME),
+            format!(
+                r#"{{"version":1,"settings":{{"compose":{{"defaultAccountId":"keep-me","undoSendSeconds":{seconds}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let compose = SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .compose;
+        assert_eq!(compose.undo_send_seconds, 0);
+        assert_eq!(compose.default_account_id, "keep-me");
+    }
     let directory = TempDir::new().unwrap();
     fs::write(
         directory.path().join(SETTINGS_FILE_NAME),
-        r#"{"version":1,"settings":{"compose":{"defaultAccountId":"keep-me","undoSendSeconds":7}}}"#,
+        r#"{"version":1,"settings":{"compose":{"defaultAccountId":"keep-me","undoSendSeconds":60}}}"#,
     )
     .unwrap();
     let compose = SettingsStore::open(directory.path())
@@ -2171,7 +2190,7 @@ fn hand_edited_invalid_compose_values_fall_back_to_defaults() {
         .unwrap()
         .settings
         .compose;
-    assert_eq!(compose.undo_send_seconds, 0);
+    assert_eq!(compose.undo_send_seconds, 60);
     assert_eq!(compose.default_account_id, "keep-me");
 }
 

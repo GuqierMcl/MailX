@@ -1,5 +1,7 @@
 import type { OfflineWindow, SyncWindow } from "@mailx/generated/accounts";
 
+export const UNDO_SECONDS_OPTIONS = [0, 5, 10, 20, 30, 60] as const;
+
 export const MOBILE_SETTINGS_SECTIONS = [
   "general",
   "network",

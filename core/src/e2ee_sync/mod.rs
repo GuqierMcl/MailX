@@ -12703,7 +12703,7 @@ mod integration_tests {
             record_kinds::PREF_COMPOSE,
             "singleton",
             &future_hlc,
-            br#"{"undoSendSeconds":60,"autoSaveContacts":true}"#,
+            br#"{"undoSendSeconds":120,"autoSaveContacts":true}"#,
         );
         transport
             .put_document(
@@ -12790,6 +12790,12 @@ mod integration_tests {
                 record_kinds::PREF_APPEARANCE,
                 "singleton",
                 br#"{"threadOrder":99999}"#.to_vec(),
+            ),
+            (
+                "pref_compose:singleton",
+                record_kinds::PREF_COMPOSE,
+                "singleton",
+                br#"{"undoSendSeconds":301}"#.to_vec(),
             ),
             (
                 "secret_openpgp:0123456789abcdef0123456789abcdef01234567",
@@ -12891,6 +12897,112 @@ mod integration_tests {
                 "case {idx} ({key}) must abort BEFORE creating any local account"
             );
         }
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn compose_undo_send_60_seconds_round_trips_across_e2ee_sync() {
+        use crate::settings::{ComposeSettings, SettingsPatch};
+
+        let (addr, server_task) = spawn_mock_webdav().await;
+        let noop: Events = Arc::new(|_: &CoreEvent| {});
+        let make_cfg = || E2eeSyncConfigInput {
+            backend: Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("dav-pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            }),
+            categories: model::E2eeSyncCategories::default(),
+            auto_sync: false,
+            route: ServiceRoute::Direct,
+            route_password: SecretUpdate::Keep,
+        };
+
+        let dir_a = TempDir::new().unwrap();
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop.clone(),
+        )
+        .unwrap();
+        core_a
+            .e2ee_sync()
+            .settings_store()
+            .patch(SettingsPatch {
+                compose: Some(ComposeSettings {
+                    undo_send_seconds: 60,
+                    auto_save_contacts: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        core_a.e2ee_sync().save_config(make_cfg()).unwrap();
+        core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("undo60-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        let dir_b = TempDir::new().unwrap();
+        let core_b = crate::MailxCore::open(
+            dir_b.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop.clone(),
+        )
+        .unwrap();
+        core_b.e2ee_sync().save_config(make_cfg()).unwrap();
+        core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("undo60-pass".into()),
+                recovery_key: None,
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        let b_settings = core_b.e2ee_sync().settings_store().get().unwrap().settings;
+        assert_eq!(b_settings.compose.undo_send_seconds, 60);
+        assert!(b_settings.compose.auto_save_contacts);
+
+        let backup_pass = SecretValue::new("undo60-backup-pass".into());
+        let backup_bytes = core_a
+            .e2ee_sync()
+            .export_backup(&backup_pass, false)
+            .unwrap();
+        let dir_c = TempDir::new().unwrap();
+        let core_c = crate::MailxCore::open(
+            dir_c.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            noop,
+        )
+        .unwrap();
+        core_c
+            .e2ee_sync()
+            .import_backup(
+                &backup_bytes,
+                Some(&backup_pass),
+                None,
+                E2eeMergeStrategy::Merge,
+            )
+            .unwrap();
+        let c_settings = core_c.e2ee_sync().settings_store().get().unwrap().settings;
+        assert_eq!(c_settings.compose.undo_send_seconds, 60);
+        assert!(c_settings.compose.auto_save_contacts);
 
         server_task.abort();
     }

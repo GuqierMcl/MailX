@@ -476,6 +476,32 @@ describe('send toasts and notifications', () => {
     }
   })
 
+  it('keeps a 60-second undo countdown active past 35 seconds', async () => {
+    const { client, listeners } = setup()
+    await screen.findByRole('list', { name: '邮件列表' })
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-10-23T12:00:00.000Z'))
+      client.getOutbox.mockResolvedValue(item({
+        firstQueuedAt: '2026-10-23T12:00:00.000Z',
+        notBefore: '2026-10-23T12:01:00.000Z',
+      }))
+      await act(async () => {
+        listeners.outbox({ accountId: account.id, outboxId: 'out-1', draftId: 'draft-1', state: 'queued', attempts: 0, nextAttemptAt: null, errorReason: null })
+        await Promise.resolve()
+      })
+      expect(screen.getAllByText('将在 60 秒后发送').length).toBeGreaterThan(0)
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(35_100) })
+
+      expect(screen.getAllByText('将在 25 秒后发送').length).toBeGreaterThan(0)
+      expect(screen.getAllByRole('button', { name: '撤销', hidden: true }).length).toBeGreaterThan(0)
+    } finally {
+      act(() => toast.close())
+      vi.useRealTimers()
+    }
+  })
+
   it('ignores a stale getOutbox response when a newer outbox event arrives first', async () => {
     const { client, listeners } = setup()
     await screen.findByRole('list', { name: '邮件列表' })

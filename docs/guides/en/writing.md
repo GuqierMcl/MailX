@@ -37,7 +37,7 @@ Click **Compose** at the top of the sidebar — or click Reply, Reply all or For
 MailX adds two safeguards against sending by mistake:
 
 1. **Second-click confirmation**: double-check the recipients, sending mailbox and attachments, then confirm on the second click.
-2. **Undo send**: under **Settings → Sending**, set a **5, 10, 20 or 30 second** delay (off by default) so you can cancel before the message leaves your computer.
+2. **Undo send**: under **Settings → Sending**, set a **5, 10, 20, 30 or 60 second** delay (off by default) so you can cancel anytime before the countdown ends. If you quit MailX completely or the mobile app is suspended in the background during the countdown, the pending message stays safely in **Outbox** and continues sending the next time you open the app.
 
 Under **Settings → Sending** you can also turn on **Automatically add new recipients to contacts after sending** (off by default). When enabled, new recipients you entered in the composer are saved to your local address book once the countdown ends and delivery actually begins (your own addresses and `noreply`-style addresses are skipped); undoing the send writes nothing. While it is off, composing to a new address shows a non-blocking hint under the header with **Turn on** and **Don't show again** choices. Mail sent by AI or external tools never triggers the automatic save.
 

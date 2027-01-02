@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import {
   buildScheduleSendPresets,
   classifyQueuedOutboxSend,
+  computeUndoCountdownToastDurationMs,
   validateScheduleSendDate,
 } from "@/lib/schedule-send-presets";
 import { localDayKey } from "@/lib/snooze-presets";
@@ -91,5 +92,27 @@ describe("schedule-send-presets", () => {
       baseMs,
     );
     expect(immediate).toEqual({ mode: "immediate" });
+
+    const sixtySeconds = classifyQueuedOutboxSend(
+      {
+        firstQueuedAt: "2026-12-27T10:00:00.000Z",
+        notBefore: "2026-12-27T10:01:00.000Z",
+        scheduledAt: null,
+      },
+      baseMs,
+    );
+    expect(sixtySeconds).toEqual({
+      mode: "undoCountdown",
+      sendAtMs: baseMs + 60_000,
+      remainingMs: 60_000,
+      initialSeconds: 60,
+    });
+  });
+
+  test("computeUndoCountdownToastDurationMs covers a 60s countdown and caps at 65s", () => {
+    expect(computeUndoCountdownToastDurationMs(30_000)).toBe(34_000);
+    expect(computeUndoCountdownToastDurationMs(60_000)).toBe(64_000);
+    expect(computeUndoCountdownToastDurationMs(61_000)).toBe(65_000);
+    expect(computeUndoCountdownToastDurationMs(90_000)).toBe(65_000);
   });
 });

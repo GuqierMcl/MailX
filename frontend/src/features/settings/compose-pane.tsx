@@ -28,6 +28,7 @@ export function ComposePane({ client }: { client: MailxClient }) {
     '10': t('settings:undoTen'),
     '20': t('settings:undoTwenty'),
     '30': t('settings:undoThirty'),
+    '60': t('settings:undoSixty'),
   }
   const webHost = !supports('windowChrome')
   const modeOptions: { value: ComposeOpenMode; label: string }[] = webHost
