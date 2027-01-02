@@ -1255,4 +1255,269 @@ describe('MailBodyEditor', () => {
     expect(onPasteClipboard).toHaveBeenCalledWith([pdf])
   })
 
+  it('ignores Backspace, Delete, Enter, Escape, and Mod+K during IME composition without calling preventDefault', async () => {
+    const cases = [
+      { html: '<p data-indent="2" data-first-indent="1">ni hao</p>', pos: 1 },
+      { html: '<ul><li><p>one</p></li></ul>', pos: 3 },
+      { html: '<pre><code></code></pre>', pos: 1 },
+      { html: '<table><tbody><tr><td><p>A</p></td></tr></tbody></table>', pos: 4 },
+    ]
+    const imeKeys: Array<[string, number]> = [
+      ['Backspace', 8],
+      ['Delete', 46],
+      ['Enter', 13],
+      ['Escape', 27],
+    ]
+    for (const sample of cases) {
+      const editor = engine(sample.html)
+      editor.commands.setTextSelection(sample.pos)
+      for (const [keyName, nativeKeyCode] of imeKeys) {
+        expect(key(editor, keyName, { isComposing: true, keyCode: nativeKeyCode }).defaultPrevented).toBe(false)
+        expect(key(editor, keyName, { keyCode: 229 }).defaultPrevented).toBe(false)
+      }
+      fireEvent.compositionStart(editor.view.dom)
+      for (const [keyName, nativeKeyCode] of imeKeys) {
+        expect(key(editor, keyName, { isComposing: true, keyCode: nativeKeyCode }).defaultPrevented).toBe(false)
+        expect(key(editor, keyName, { isComposing: true, keyCode: 229 }).defaultPrevented).toBe(false)
+      }
+      fireEvent.compositionEnd(editor.view.dom)
+      expect(editor.getHTML()).toBe(sample.html)
+    }
+
+    // RichFragmentEditor schema (tables: false, tabIndent: false) inherits the same IME guard.
+    const fragmentEditor = new Editor({ ...mailEditorOptions(null, null, { tables: false, tabIndent: false }), content: '<p data-indent="2">ni hao</p>' })
+    editors.push(fragmentEditor)
+    fragmentEditor.commands.setTextSelection(1)
+    expect(key(fragmentEditor, 'Backspace', { isComposing: true, keyCode: 8 }).defaultPrevented).toBe(false)
+    expect(fragmentEditor.getHTML()).toBe('<p data-indent="2">ni hao</p>')
+
+    // Mod+K during composition must not open the link popup or preventDefault.
+    const rendered = renderEditor('<p>link</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const mountedEditor = (body as HTMLElement & { editor: Editor }).editor
+    act(() => {
+      fireEvent.compositionStart(body)
+    })
+    expect(press(mountedEditor, 'k', { ctrlKey: true, isComposing: true, keyCode: 229 }).defaultPrevented).toBe(false)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    act(() => { fireEvent.compositionEnd(body) })
+    rendered.unmount()
+
+    // A WebView composition-ending keydown (isComposing: false, keyCode: 229) must not trigger
+    // Backspace/Enter editor commands, while a subsequent normal Backspace still works.
+    const editor = engine('<p data-indent="2">ni hao</p>')
+    editor.commands.setTextSelection(1)
+    fireEvent.compositionStart(editor.view.dom)
+    expect(key(editor, 'Backspace', { isComposing: false, keyCode: 229 }).defaultPrevented).toBe(false)
+    expect(editor.getHTML()).toBe('<p data-indent="2">ni hao</p>')
+
+    fireEvent.compositionStart(editor.view.dom)
+    expect(key(editor, 'Enter', { isComposing: false, keyCode: 229 }).defaultPrevented).toBe(false)
+    expect(editor.getHTML()).toBe('<p data-indent="2">ni hao</p>')
+
+    expect(key(editor, 'Backspace', { isComposing: false, keyCode: 8 }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p data-indent="1">ni hao</p>')
+  })
+
+  it('guards domSel.sync against Selection.collapse during active composition and reconciles on every exit path', async () => {
+    const { onChange } = renderEditor('<p></p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+    act(() => { body.focus() })
+
+    const domSel = (editor.view as unknown as { domSel?: { sync: (force?: boolean) => void; synced?: boolean } }).domSel
+    expect(domSel).toBeDefined()
+    expect(Object.prototype.hasOwnProperty.call(domSel, 'sync')).toBe(true)
+
+    const originalCollapse = Selection.prototype.collapse
+    const collapseSpy = vi.spyOn(Selection.prototype, 'collapse')
+    const extendSpy = vi.spyOn(Selection.prototype, 'extend')
+    const addRangeSpy = vi.spyOn(Selection.prototype, 'addRange')
+    try {
+      const placeCaret = (node: Node, offset: number) => {
+        const sel = window.getSelection()
+        if (sel) originalCollapse.call(sel, node, offset)
+      }
+
+      // 1. Even when starting composition with storedMarks (leaving cursorWrapper set
+      // before the first updateStateInner), forced domSel.sync(true) must not call Selection.collapse.
+      act(() => {
+        editor.commands.setBold()
+        fireEvent.compositionStart(body)
+      })
+      collapseSpy.mockClear()
+      extendSpy.mockClear()
+      addRangeSpy.mockClear()
+      act(() => { domSel!.sync(true) })
+      expect(editor.view.composing).toBe(true)
+      expect(collapseSpy).not.toHaveBeenCalled()
+      expect(extendSpy).not.toHaveBeenCalled()
+      expect(addRangeSpy).not.toHaveBeenCalled()
+      act(() => {
+        fireEvent.compositionEnd(body)
+        editor.commands.unsetBold()
+      })
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)) })
+
+      // 2. Plain-text Weasel/TSF Backspace two-step update plus forced selection sync
+      // (chromeKludge forceSelUpdate=true and state.selection diverging from transient DOM caret at 0).
+      act(() => { fireEvent.compositionStart(body) })
+      collapseSpy.mockClear()
+      extendSpy.mockClear()
+      addRangeSpy.mockClear()
+
+      const paragraph = body.querySelector('p')!
+      const preeditNode = document.createTextNode('ni hao')
+      paragraph.replaceChildren(preeditNode)
+      placeCaret(preeditNode, preeditNode.length)
+      await act(async () => { await Promise.resolve() })
+
+      expect(press(editor, 'Backspace', { isComposing: true, keyCode: 229 }).defaultPrevented).toBe(false)
+      paragraph.replaceChildren()
+      placeCaret(paragraph, 0)
+      await act(async () => { await Promise.resolve() })
+
+      const shortenedNode = document.createTextNode('ni ha')
+      paragraph.replaceChildren(shortenedNode)
+      placeCaret(shortenedNode, 0)
+      await act(async () => { await Promise.resolve() })
+
+      // Explicitly force both a state-vs-DOM selection mismatch and domSel.sync(true) mid-composition;
+      // without MailImeCompositionGuard this directly invokes Selection.prototype.collapse.
+      act(() => {
+        editor.commands.setTextSelection(6)
+        domSel!.sync(true)
+      })
+
+      expect(editor.view.composing).toBe(true)
+      expect(collapseSpy).not.toHaveBeenCalled()
+      expect(extendSpy).not.toHaveBeenCalled()
+      expect(addRangeSpy).not.toHaveBeenCalled()
+      expect(editor.getHTML()).toBe('<p>ni ha</p>')
+
+      // Commit final CJK text and end composition normally.
+      shortenedNode.nodeValue = '你好'
+      placeCaret(shortenedNode, shortenedNode.length)
+      await act(async () => {
+        fireEvent.compositionEnd(body)
+        await new Promise((resolve) => setTimeout(resolve, 45))
+      })
+
+      expect(editor.view.composing).toBe(false)
+      expect(editor.getHTML()).toBe('<p>你好</p>')
+      expect(onChange).toHaveBeenLastCalledWith('<p>你好</p>')
+
+      // Normal programmatic selection syncing resumes after composition ends.
+      collapseSpy.mockClear()
+      act(() => { editor.commands.setTextSelection(1) })
+      expect(collapseSpy).toHaveBeenCalled()
+
+      // 3. Missed compositionend followed by non-composing keydown releases deferredSync cleanly.
+      act(() => {
+        fireEvent.compositionStart(body)
+        domSel!.sync(true)
+      })
+      expect(editor.view.composing).toBe(true)
+      collapseSpy.mockClear()
+      act(() => {
+        key(editor, 'ArrowRight', { isComposing: false, keyCode: 39 })
+      })
+      expect(editor.view.composing).toBe(false)
+      act(() => { editor.commands.setTextSelection(2) })
+      expect(collapseSpy).toHaveBeenCalled()
+
+      // 4. Pointer/contextmenu exit during composition also releases deferredSync cleanly.
+      act(() => {
+        fireEvent.compositionStart(body)
+        domSel!.sync(true)
+        fireEvent.contextMenu(body)
+      })
+      expect(editor.view.composing).toBe(false)
+    } finally {
+      collapseSpy.mockRestore()
+      extendSpy.mockRestore()
+      addRangeSpy.mockRestore()
+    }
+  })
+
+  it('defers external value reloads and filled-variable highlight removal across compositionend, non-compositionend exits, and readOnly transitions', async () => {
+    vi.useFakeTimers()
+    try {
+      const { onChange, rerender } = renderEditor('<p><span data-mailx-filled="">张三</span>，您好</p>')
+      const body = screen.getByRole('textbox', { name: '正文' })
+      const editor = (body as HTMLElement & { editor: Editor }).editor
+
+      act(() => { fireEvent.compositionStart(body) })
+      rerender('<p>external reload</p>')
+
+      // While composing (and editable), external value reloads must not clobber the active composition.
+      expect(editor.getHTML()).toBe('<p><span data-mailx-filled="" class="mail-filled-variable">张三</span>，您好</p>')
+
+      // Even if the 1600ms filled-variable highlight timer fires mid-composition, marks stay untouched.
+      act(() => { vi.advanceTimersByTime(1700) })
+      expect(editor.getHTML()).toBe('<p><span data-mailx-filled="" class="mail-filled-variable">张三</span>，您好</p>')
+
+      // Even if an edit fires while deferredExternalValue is pending before compositionend settles,
+      // onChange must not echo superseded local text and erase the queued conflict reload.
+      onChange.mockClear()
+      act(() => {
+        editor.view.dispatch(editor.state.tr.insertText('X', 1, 1))
+      })
+      expect(onChange).not.toHaveBeenCalled()
+
+      // Once composition ends and ProseMirror settles, the deferred external value applies cleanly.
+      act(() => {
+        fireEvent.compositionEnd(body)
+        vi.advanceTimersByTime(45)
+      })
+      expect(editor.getHTML()).toBe('<p>external reload</p>')
+
+      // Non-compositionend exit (missed compositionend + non-composing keydown) also flushes
+      // deferred external value reload and filled-variable highlight cleanup.
+      rerender('<p><span data-mailx-filled="">李四</span></p>')
+      act(() => {
+        fireEvent.compositionStart(body)
+        vi.advanceTimersByTime(1700)
+      })
+      expect(editor.getHTML()).toContain('data-mailx-filled')
+      act(() => {
+        key(editor, 'a', { isComposing: false, keyCode: 65 })
+        vi.advanceTimersByTime(10)
+      })
+      expect(editor.view.composing).toBe(false)
+      expect(editor.getHTML()).not.toContain('data-mailx-filled')
+
+      // Locking (readOnly: true) mid-composition cleanly exits composition, applies deferred reload,
+      // and unlocking retries any deferred filled-variable highlight cleanup.
+      rerender('<p><span data-mailx-filled="">王五</span></p>')
+      act(() => {
+        fireEvent.compositionStart(body)
+        vi.advanceTimersByTime(1700)
+      })
+      expect(editor.getHTML()).toContain('data-mailx-filled')
+      rerender('<p><span data-mailx-filled="">王五</span></p>', true)
+      expect(editor.view.composing).toBe(false)
+      expect(editor.getHTML()).toContain('data-mailx-filled')
+      rerender('<p><span data-mailx-filled="">王五</span></p>', false)
+      expect(editor.getHTML()).toBe('<p>王五</p>')
+      // Equivalent canonicalized HTML (e.g. <b> vs <strong>) arriving mid-composition must NOT
+      // defer a fake reload or suppress onChange for subsequent edits in the same composition.
+      rerender('<p><strong>hi</strong></p>')
+      onChange.mockClear()
+      act(() => { fireEvent.compositionStart(body) })
+      rerender('<p><b>hi</b></p>')
+      act(() => {
+        editor.view.dispatch(editor.state.tr.insertText('!', 3, 3))
+      })
+      expect(onChange).toHaveBeenLastCalledWith('<p><strong>hi!</strong></p>')
+      act(() => {
+        fireEvent.compositionEnd(body)
+        vi.advanceTimersByTime(45)
+      })
+      expect(editor.getHTML()).toBe('<p><strong>hi!</strong></p>')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
 })
