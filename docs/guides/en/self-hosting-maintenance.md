@@ -31,6 +31,16 @@ docker compose start mailx
 To reuse mailbox accounts, signatures, templates, and rules between Desktop and MailX Server without copying volumes, connect both to the same encrypted vault under **Settings → Sync & Backup** or use a `.mailxbak` file.
 :::
 
+## Restore notifications and roll back a version
+
+Encrypted sync and preference imports can change mute rules. The instance authentication database holds external targets, encrypted credentials, the Web Push signing identity and browser grants. Restore it with the complete volume and matching key. A restart discards queued deliveries, retries and click mappings. New arrivals can trigger alerts again. Older alerts may open the inbox.
+
+1. Before a rollback, disable each destination under **Settings → Server → External notifications**. Under **Settings → Notifications**, disable this browser and revoke other subscriptions. Check the receivers and keep a consistent volume backup. To remove the local registration, unsubscribe first, then unregister `/mailx-push.js` through the browser’s service worker controls for this site.
+2. Isolate a restored copy and restrict outbound access before starting it. A backup can contain grants revoked since it was taken. Check that the older version opens the data safely. Review workspace origins, sessions, mailboxes and recipients. Allow only one instance to deliver. After upgrading again, review and test each target before enabling it.
+3. Emergency owner reset pauses external notifications and revokes old sessions. Register browsers again after password or two-step verification changes. If notification preferences were damaged, repair them, reconfirm paused targets and enable each desired channel separately. Review verification alerts for each mailbox.
+
+Messages already accepted by a service can still arrive. After deleting a destination in MailX, revoke bots, tokens or device keys at the provider as needed. Manage chat history, phone subscriptions and ntfy history at the receiving service.
+
 ## Emergency recovery commands
 
 Run these commands from a trusted terminal on the deployment host. If you started MailX with `docker run`, replace `docker compose exec mailx` with `docker exec mailx`.

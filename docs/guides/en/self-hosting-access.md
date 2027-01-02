@@ -80,3 +80,9 @@ Remote MCP starts off. Once enabled, remote AI clients can access your mail tool
 By default, MailX Server blocks connections to private network addresses and keeps custom proxies off. To reach private mail servers, a local identity provider, LAN AI models (such as Ollama), or a private SOCKS5 / HTTP proxy, add each allowed hostname or IP under **Settings → Server → Outbound network access**.
 
 When running behind a local TUN proxy (such as Clash/Mihomo or sing-box), MailX accepts fake-IP addresses resolved from hostnames; where available, prefer configuring an explicit SOCKS5 or HTTP CONNECT proxy directly on the account or service.
+
+## Connections for background alerts
+
+- **Open the workspace.** You can configure [external notifications](self-hosting.md#receive-new-mail-alerts-with-the-page-closed) over a LAN, overlay network, other private network or public connection. HTTP exposes sign-in credentials and destination settings in transit. Web Push requires a secure browser context. Use trusted HTTPS, including on an encrypted overlay where a plain HTTP page still faces browser restrictions. Proxy `/mailx-push.js` at the workspace root, preserve the JavaScript type and cache revalidation, and forward SSE promptly.
+- **Deliver from the server.** Allow each private receiver by hostname or IP, including overlay hosts in `100.64.0.0/10`. Confirm cleartext delivery separately for each HTTP webhook, Bark or ntfy destination. Use an HTTPS hostname with a matching certificate for TUN-mapped addresses. Push endpoints require HTTPS. Specify the final destination directly as redirects are rejected.
+- **Receive on a device.** The workspace can stay private. Both the server and browser need access to the browser’s push service. Phones using ntfy also need access to their subscription server. Away from the LAN, reconnect to the workspace to read mail from an alert.
