@@ -21,7 +21,7 @@ export function effectiveAccountArchiveMode(
 }
 
 export function isArchivedOrInArchiveFolder(
-  email: Pick<EmailSummary, "archived" | "folderId" | "localOnly">,
+  email: Pick<EmailSummary, "archived" | "folderId"> & { localOnly?: boolean },
   folders: readonly Pick<
     Folder,
     "id" | "origin" | "selectable" | "role" | "serverArchiveTarget" | "allMail"

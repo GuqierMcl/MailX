@@ -331,26 +331,26 @@ describe("search-query helpers", () => {
     ];
     expect(
       isArchivedOrInArchiveFolder(
-        { archived: true, folderId: "f-inbox" },
+        { archived: true, folderId: "f-inbox", localOnly: false },
         folders,
       ),
     ).toBe(true);
     expect(
       isArchivedOrInArchiveFolder(
-        { archived: false, folderId: "f-arch" },
+        { archived: false, folderId: "f-arch", localOnly: false },
         folders,
       ),
     ).toBe(true);
     expect(
       isArchivedOrInArchiveFolder(
-        { archived: false, folderId: "f-all" },
+        { archived: false, folderId: "f-all", localOnly: false },
         folders,
         false,
       ),
     ).toBe(false);
     expect(
       isArchivedOrInArchiveFolder(
-        { archived: false, folderId: "f-all" },
+        { archived: false, folderId: "f-all", localOnly: false },
         folders,
         true,
       ),
@@ -364,7 +364,7 @@ describe("search-query helpers", () => {
     ).toBe(false);
 
     const unifiedServerArchive = buildScopedEmailListQuery({
-      scope: { kind: "archived", accountId: null },
+      scope: { kind: "archived" },
       serverArchive: true,
       serverArchiveAccountIds: ["acc-1"],
     });
