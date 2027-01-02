@@ -1801,7 +1801,7 @@ export type ComposeSettings = {
  */
 defaultAccountId: string,
 /**
- * One of 0 (send at once), 5, 10, 20 or 30.
+ * One of 0 (send at once), 5, 10, 20, 30 or 60.
  */
 undoSendSeconds: number,
 /**

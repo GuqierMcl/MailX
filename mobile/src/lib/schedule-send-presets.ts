@@ -1,6 +1,13 @@
 import { atLocalTime } from "@/lib/snooze-presets";
 
 const MAX_SCHEDULE_MS = 366 * 86_400_000;
+export const MAX_UNDO_COUNTDOWN_TOAST_MS = 65000;
+
+export function computeUndoCountdownToastDurationMs(
+  remainingMs: number,
+): number {
+  return Math.min(remainingMs + 4000, MAX_UNDO_COUNTDOWN_TOAST_MS);
+}
 
 export type ScheduleSendPresetId =
   | "laterToday"

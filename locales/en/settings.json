@@ -552,6 +552,7 @@
   "undoTen": "10 seconds",
   "undoTwenty": "20 seconds",
   "undoThirty": "30 seconds",
+  "undoSixty": "60 seconds",
   "automaticSender": "Automatic",
   "write": "Writing",
   "senderAccount": "Default sender account",

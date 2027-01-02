@@ -67,6 +67,7 @@ import {
   offlineExceedsSync,
   parseProxyPort,
   parseTrustedImageInput,
+  UNDO_SECONDS_OPTIONS,
   type MobileSettingsSection,
 } from "@/features/settings/settings-helpers";
 import { SyncBackupSection } from "@/features/settings/SyncBackupSection";
@@ -111,7 +112,6 @@ const OFFLINE_WINDOWS: OfflineWindow[] = [
   "year1",
   "all",
 ];
-const UNDO_SECONDS_OPTIONS = [0, 5, 10, 20, 30] as const;
 
 const SIG_NONE_VALUE = "__none__";
 const SIG_FOLLOW_VALUE = "__follow__";

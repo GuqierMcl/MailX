@@ -5,6 +5,7 @@ import {
   offlineExceedsSync,
   parseProxyPort,
   parseTrustedImageInput,
+  UNDO_SECONDS_OPTIONS,
 } from "./settings-helpers";
 
 describe("settings-helpers", () => {
@@ -63,5 +64,9 @@ describe("settings-helpers", () => {
     expect(parseProxyPort("65536")).toBeNull();
     expect(parseProxyPort("abc")).toBeNull();
     expect(parseProxyPort("80.5")).toBeNull();
+  });
+
+  test("UNDO_SECONDS_OPTIONS includes 60 seconds in ascending order", () => {
+    expect(UNDO_SECONDS_OPTIONS).toEqual([0, 5, 10, 20, 30, 60]);
   });
 });

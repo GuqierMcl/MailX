@@ -3888,7 +3888,7 @@ impl MailxCore {
     /// Queues a draft for sending: the MIME is built now from the draft and the
     /// account's current sender, the draft is locked, and the account's worker
     /// sends it once `undo_send_seconds` (from `compose.undoSendSeconds`; one
-    /// of 0, 5, 10, 20, 30) have passed. The user's composer (a window, or the
+    /// of 0, 5, 10, 20, 30, 60) have passed. The user's composer (a window, or the
     /// main window's inline composer) and authorized MCP/model callers may
     /// queue mail.
     pub fn queue_send(

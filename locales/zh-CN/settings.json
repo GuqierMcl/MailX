@@ -550,6 +550,7 @@
   "undoTen": "10 秒",
   "undoTwenty": "20 秒",
   "undoThirty": "30 秒",
+  "undoSixty": "60 秒",
   "automaticSender": "自动",
   "write": "写邮件",
   "senderAccount": "默认发件账号",
