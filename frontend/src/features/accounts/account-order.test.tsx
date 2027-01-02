@@ -4,7 +4,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { createMockClient } from '@/lib/mock-client'
 import { useUpdateLayout } from '@/features/settings/settings-queries'
 import { exampleAccount, testClient } from './test-fixtures'
-import { sortAccountsForDisplay, useOrderedAccounts } from './account-order'
+import { mergeAccountOrder, sortAccountsForDisplay, useOrderedAccounts } from './account-order'
 
 const first = exampleAccount()
 const second = exampleAccount({ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' })
@@ -26,6 +26,14 @@ describe('account display order', () => {
     expect(sortAccountsForDisplay(accounts, [])).toEqual(accounts)
     expect(sortAccountsForDisplay(accounts, ['removed-account'])).toEqual(accounts)
     expect(sortAccountsForDisplay([], [first.id])).toEqual([])
+  })
+
+  it('merges a reordered visible subset back into the full account order without disturbing hidden accounts', () => {
+    expect(mergeAccountOrder(['a', 'b', 'c', 'd'], ['c', 'a'])).toEqual(['c', 'b', 'a', 'd'])
+    expect(mergeAccountOrder(['a', 'b', 'c'], ['c', 'a', 'b'])).toEqual(['c', 'a', 'b'])
+    expect(mergeAccountOrder(['a', 'b', 'c', 'd'], ['unknown', 'd', 'd', 'b'])).toEqual(['a', 'd', 'c', 'b'])
+    expect(mergeAccountOrder(['a', 'b', 'c'], ['a'])).toEqual(['a', 'b', 'c'])
+    expect(mergeAccountOrder(['a', 'b'], [])).toEqual(['a', 'b'])
   })
 })
 

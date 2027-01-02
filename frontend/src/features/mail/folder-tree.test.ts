@@ -1,6 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import type { Folder } from '@/generated/accounts'
-import { buildFolderTree, countedUnread, countsUnread, loadCollapsed, loadExpanded, saveCollapsed, saveExpanded } from './folder-tree'
+import {
+  ARCHIVED_AT_START,
+  archivedItemToken,
+  buildFolderTree,
+  countedUnread,
+  countsUnread,
+  deriveArchivedPlacement,
+  loadArchivedPlacement,
+  loadCollapsed,
+  loadExpanded,
+  partitionFolderTree,
+  resolveAccountRootEntries,
+  saveArchivedPlacement,
+  saveCollapsed,
+  saveExpanded,
+} from './folder-tree'
 
 function folder(id: string, overrides: Partial<Folder> = {}): Folder {
   return {
@@ -181,5 +196,59 @@ describe('uncounted system roles (trash, drafts, sent, junk)', () => {
     // Right-clicking the [Gmail] container skips virtualSummary children; right-clicking All Mail directly still targets it.
     expect(folderMarkReadStats(gmailRoot)).toBeNull()
     expect(folderMarkReadStats(allMail)).toEqual({ unreadCount: 15, countsKnown: true })
+  })
+})
+
+describe('per-account archived root placement', () => {
+  it('round-trips placement map through localStorage and ignores corrupt entries', () => {
+    localStorage.clear()
+    expect(loadArchivedPlacement()).toEqual({})
+    saveArchivedPlacement({ acc1: 'sent', acc2: ARCHIVED_AT_START })
+    expect(loadArchivedPlacement()).toEqual({ acc1: 'sent', acc2: ARCHIVED_AT_START })
+    saveArchivedPlacement({})
+    expect(localStorage.getItem('mailx.sidebar.archivedPlacement')).toBeNull()
+    localStorage.setItem('mailx.sidebar.archivedPlacement', '{bad')
+    expect(loadArchivedPlacement()).toEqual({})
+    localStorage.setItem('mailx.sidebar.archivedPlacement', JSON.stringify({ ok: 'sent', empty: '', bad: 123 }))
+    expect(loadArchivedPlacement()).toEqual({ ok: 'sent' })
+    localStorage.clear()
+  })
+
+  it('places Archived after Inbox by default, honors custom anchors, and handles hidden or deleted anchors', () => {
+    const folders = [
+      folder('inbox', { role: 'inbox' }),
+      folder('drafts', { role: 'drafts' }),
+      folder('sent', { role: 'sent' }),
+      folder('trash', { role: 'trash' }),
+    ]
+    const full = buildFolderTree(folders)
+    const token = archivedItemToken('acc')
+
+    // Default: right after inbox
+    expect(resolveAccountRootEntries('acc', full, full).map((e) => e.key)).toEqual(['inbox', token, 'drafts', 'sent', 'trash'])
+    // After sent
+    expect(resolveAccountRootEntries('acc', full, full, 'sent').map((e) => e.key)).toEqual(['inbox', 'drafts', 'sent', token, 'trash'])
+    // At start
+    expect(resolveAccountRootEntries('acc', full, full, ARCHIVED_AT_START).map((e) => e.key)).toEqual([token, 'inbox', 'drafts', 'sent', 'trash'])
+
+    // Anchor folder hidden -> falls back to nearest visible predecessor (drafts)
+    const hiddenSent = folders.map((f) => (f.id === 'sent' ? { ...f, hidden: true } : f))
+    const part = partitionFolderTree(hiddenSent)
+    expect(resolveAccountRootEntries('acc', part.visible, buildFolderTree(hiddenSent), 'sent').map((e) => e.key)).toEqual(['inbox', 'drafts', token, 'trash'])
+
+    // Anchor folder deleted -> falls back to default (right after inbox)
+    expect(resolveAccountRootEntries('acc', full, full, 'deleted-id').map((e) => e.key)).toEqual(['inbox', token, 'drafts', 'sent', 'trash'])
+
+    // No selectable inbox (e.g. local folders) -> no Archived entry
+    const localOnly = buildFolderTree([folder('notes')])
+    expect(resolveAccountRootEntries('local', localOnly, localOnly).map((e) => e.key)).toEqual(['notes'])
+  })
+
+  it('derives custom anchor and canonicalizes default slot right after Inbox to undefined', () => {
+    const token = archivedItemToken('acc')
+    expect(deriveArchivedPlacement('acc', ['inbox', token, 'sent'], 'inbox')).toBeUndefined()
+    expect(deriveArchivedPlacement('acc', ['inbox', 'sent', token], 'inbox')).toBe('sent')
+    expect(deriveArchivedPlacement('acc', [token, 'inbox', 'sent'], 'inbox')).toBe(ARCHIVED_AT_START)
+    expect(deriveArchivedPlacement('acc', ['inbox', 'sent'], 'inbox')).toBeUndefined()
   })
 })

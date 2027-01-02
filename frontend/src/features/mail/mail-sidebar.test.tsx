@@ -52,9 +52,48 @@ describe('mail sidebar', () => {
     expect(await screen.findByRole('heading', { name: '旅行' })).toBeInTheDocument()
     expect(within(accountRow(nav, '个人邮箱')).getByRole('button', { name: '旅行' })).toHaveAttribute('data-active')
     expect(localStorage.getItem('mailx.sidebar.expanded')).toBeNull()
-    // Closing it is the user's choice and sticks.
-    await userEvent.click(nav.getByRole('button', { name: '个人邮箱' }))
+    // Closing it via its disclosure arrow is the user's choice and keeps the current folder open.
+    await userEvent.click(nav.getByRole('button', { name: '收起个人邮箱' }))
     expect(nav.queryByRole('button', { name: '旅行' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '旅行' })).toBeInTheDocument()
+  })
+
+  it('opens an account inbox when clicking the account row, toggles collapse on a second click, and lets the arrow toggle independently', async () => {
+    const nav = await renderSidebar()
+    await userEvent.click(nav.getByRole('button', { name: '星标' }))
+    expect(screen.getByRole('heading', { name: '星标' })).toBeInTheDocument()
+
+    // Clicking the disclosure arrow expands and collapses without changing the active view.
+    await userEvent.click(nav.getByRole('button', { name: '展开工作邮箱' }))
+    const work = accountRow(nav, '工作邮箱')
+    expect(within(work).getByRole('button', { name: 'MailX' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '星标' })).toBeInTheDocument()
+    await userEvent.click(nav.getByRole('button', { name: '收起工作邮箱' }))
+    expect(within(work).queryByRole('button', { name: 'MailX' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '星标' })).toBeInTheDocument()
+
+    // Clicking a collapsed account name expands it and selects its Inbox.
+    await userEvent.click(nav.getByRole('button', { name: '工作邮箱' }))
+    expect(screen.getByRole('heading', { name: '收件箱' })).toBeInTheDocument()
+    expect(within(screen.getByRole('heading', { name: '收件箱' }).parentElement!.parentElement!).getByText('工作邮箱')).toBeInTheDocument()
+    expect(within(work).getByRole('button', { name: '收件箱' })).toHaveAttribute('data-active')
+
+    // When expanded on another folder of the same account, clicking the account name switches back to its Inbox without collapsing.
+    await userEvent.click(within(work).getByRole('button', { name: 'MailX' }))
+    expect(screen.getByRole('heading', { name: 'MailX' })).toBeInTheDocument()
+    await userEvent.click(nav.getByRole('button', { name: '工作邮箱' }))
+    expect(screen.getByRole('heading', { name: '收件箱' })).toBeInTheDocument()
+    expect(within(work).getByRole('button', { name: '收件箱' })).toHaveAttribute('data-active')
+    expect(within(work).getByRole('button', { name: 'MailX' })).toBeInTheDocument()
+
+    // Clicking the account name again while already on its Inbox collapses the tree.
+    await userEvent.click(nav.getByRole('button', { name: '工作邮箱' }))
+    expect(within(work).queryByRole('button', { name: 'MailX' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '收件箱' })).toBeInTheDocument()
+
+    // Right-clicking the disclosure arrow opens the account context menu.
+    fireEvent.contextMenu(nav.getByRole('button', { name: '展开工作邮箱' }))
+    expect(await screen.findByRole('menu', { name: '工作邮箱 的邮箱菜单' })).toBeInTheDocument()
   })
 
   it('keeps archive, junk and trash under 更多, opening it on demand and remembering it', async () => {

@@ -57,6 +57,8 @@ export type MailSidebarProps = {
   showBlocked?: boolean
   /** Starts the account's next sync round now. */
   onRefresh: (accountId: string) => Promise<void>
+  /** Persists a new display order for the currently visible remote accounts. */
+  onReorderAccounts?: (accountIds: string[]) => Promise<void> | void
   /** Updates the account's identification color directly from the sidebar menu. */
   onChangeAccountColor?: (account: Account, color: string | null) => Promise<void>
   /** Whether global new-mail notifications are enabled. */

@@ -8,6 +8,7 @@ import { accountMoveAbility, canRestoreToInbox, moveTargets, type MoveItem } fro
 export const MAIL_DRAG_TYPE = 'mail-item'
 export const PINNED_DRAG_TYPE = 'pinned-folder'
 export const TAG_DRAG_TYPE = 'sidebar-tag'
+export const ACCOUNT_DRAG_TYPE = 'sidebar-account'
 
 export function siblingDragType(groupKey: string): string {
   return `sibling:${groupKey}`
@@ -76,12 +77,28 @@ export type TagDragData = {
   tagId: string
 }
 
-export type SiblingDragData = {
-  kind: 'sibling-folder'
-  folder: Folder
-  accountId: string
-  parentId: string | null
-  groupKey: string
+export type AccountDragData = {
+  kind: 'sidebar-account'
+  account: Account
+}
+
+export type SiblingDragData =
+  | {
+      kind: 'sibling-folder'
+      folder: Folder
+      accountId: string
+      parentId: string | null
+      groupKey: string
+    }
+  | {
+      kind: 'sibling-archived'
+      accountId: string
+      parentId: null
+      groupKey: string
+    }
+
+export function isSiblingDragData(data: { kind?: string } | undefined): data is SiblingDragData {
+  return data?.kind === 'sibling-folder' || data?.kind === 'sibling-archived'
 }
 
 export type SidebarDropTarget =

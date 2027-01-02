@@ -222,6 +222,121 @@ export function saveExpanded(expanded: Set<string>) {
   localStorage.setItem(instanceStorageKey(EXPANDED_KEY), JSON.stringify([...expanded]))
 }
 
+/** Sentinel anchor meaning the virtual per-account Archived row sits before the first root folder. */
+export const ARCHIVED_AT_START = '__start__'
+
+/** Per-account custom placement for the virtual Archived row (`__start__` or the preceding root folder id). */
+export type ArchivedPlacementMap = Record<string, string>
+
+const ARCHIVED_PLACEMENT_KEY = 'mailx.sidebar.archivedPlacement'
+
+export function archivedItemToken(accountId: string): string {
+  return `__archived__:${accountId}`
+}
+
+export function isArchivedItemToken(token: string): boolean {
+  return token.startsWith('__archived__:')
+}
+
+export function loadArchivedPlacement(): ArchivedPlacementMap {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(instanceStorageKey(ARCHIVED_PLACEMENT_KEY)) ?? '{}')
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+    const result: ArchivedPlacementMap = {}
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof entry === 'string' && entry.length > 0) result[key] = entry
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
+
+export function saveArchivedPlacement(placement: ArchivedPlacementMap) {
+  const storageKey = instanceStorageKey(ARCHIVED_PLACEMENT_KEY)
+  const keys = Object.keys(placement)
+  if (keys.length === 0) localStorage.removeItem(storageKey)
+  else localStorage.setItem(storageKey, JSON.stringify(placement))
+}
+
+export type AccountRootEntry =
+  | { kind: 'folder'; key: string; node: FolderNode }
+  | { kind: 'archived'; key: string; inbox: Folder }
+
+/**
+ * Interleaves an account's visible root folders with its virtual local Archived row.
+ * Defaults to right after Inbox when `placement` is unset; falls back gracefully when
+ * a saved anchor folder is hidden (to the nearest visible predecessor) or deleted (to Inbox).
+ */
+export function resolveAccountRootEntries(
+  accountId: string,
+  visibleNodes: FolderNode[],
+  fullNodes: FolderNode[],
+  placement?: string,
+): AccountRootEntry[] {
+  const inbox = visibleNodes.find((node) => node.folder.role === 'inbox' && node.folder.selectable)?.folder
+    ?? fullNodes.find((node) => node.folder.role === 'inbox' && node.folder.selectable)?.folder
+    ?? null
+  const entries: AccountRootEntry[] = visibleNodes.map((node) => ({
+    kind: 'folder',
+    key: node.folder.id,
+    node,
+  }))
+  if (!inbox) return entries
+  const archivedEntry: AccountRootEntry = {
+    kind: 'archived',
+    key: archivedItemToken(accountId),
+    inbox,
+  }
+  const defaultIndex = () => {
+    const inboxIdx = visibleNodes.findIndex((node) => node.folder.id === inbox.id)
+    return inboxIdx >= 0 ? inboxIdx + 1 : 0
+  }
+  let insertAt: number
+  if (!placement) {
+    insertAt = defaultIndex()
+  } else if (placement === ARCHIVED_AT_START) {
+    insertAt = 0
+  } else {
+    const visIdx = visibleNodes.findIndex((node) => node.folder.id === placement)
+    if (visIdx >= 0) {
+      insertAt = visIdx + 1
+    } else {
+      const fullIdx = fullNodes.findIndex((node) => node.folder.id === placement)
+      if (fullIdx >= 0) {
+        const visibleIndexById = new Map(visibleNodes.map((node, idx) => [node.folder.id, idx]))
+        insertAt = 0
+        for (let i = fullIdx - 1; i >= 0; i -= 1) {
+          const prevIdx = visibleIndexById.get(fullNodes[i].folder.id)
+          if (prevIdx !== undefined) {
+            insertAt = prevIdx + 1
+            break
+          }
+        }
+      } else {
+        insertAt = defaultIndex()
+      }
+    }
+  }
+  entries.splice(insertAt, 0, archivedEntry)
+  return entries
+}
+
+/**
+ * Derives the persisted placement anchor for the virtual Archived row from a reordered
+ * list of root entry keys. Returns `undefined` when it sits in its default slot right after Inbox.
+ */
+export function deriveArchivedPlacement(
+  accountId: string,
+  orderedKeys: readonly string[],
+  defaultInboxId: string | null,
+): string | undefined {
+  const idx = orderedKeys.indexOf(archivedItemToken(accountId))
+  if (idx < 0) return undefined
+  const anchor = idx === 0 ? ARCHIVED_AT_START : orderedKeys[idx - 1]
+  return anchor === defaultInboxId ? undefined : anchor
+}
+
 /** A folder and everything below it, as deleting the folder takes them all. */
 export function folderWithDescendants(folders: readonly Folder[], id: string): string[] {
   const subtree = new Set([id])

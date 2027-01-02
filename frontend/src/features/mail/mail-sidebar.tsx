@@ -88,15 +88,42 @@ import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
 import { cn } from '@/lib/utils'
-import { buildFolderTree, countedUnread, countsUnread, findFolderNode, folderMarkReadStats, folderPathLabel, folderSubtreeHasInbox, folderWithDescendants, loadCollapsed, loadExpanded, partitionFolderTree, pinnedFolderLabel, saveCollapsed, saveExpanded, type FolderNode } from './folder-tree'
 import {
+  archivedItemToken,
+  buildFolderTree,
+  countedUnread,
+  countsUnread,
+  deriveArchivedPlacement,
+  findFolderNode,
+  folderMarkReadStats,
+  folderPathLabel,
+  folderSubtreeHasInbox,
+  folderWithDescendants,
+  isArchivedItemToken,
+  loadArchivedPlacement,
+  loadCollapsed,
+  loadExpanded,
+  partitionFolderTree,
+  pinnedFolderLabel,
+  resolveAccountRootEntries,
+  saveArchivedPlacement,
+  saveCollapsed,
+  saveExpanded,
+  type AccountRootEntry,
+  type ArchivedPlacementMap,
+  type FolderNode,
+} from './folder-tree'
+import {
+  ACCOUNT_DRAG_TYPE,
   dragExpandableAccountIds,
+  isSiblingDragData,
   MAIL_DRAG_TYPE,
   MAIL_POINTER_SENSOR,
   PINNED_DRAG_TYPE,
   siblingDragType,
   TAG_DRAG_TYPE,
   useMailDnd,
+  type AccountDragData,
   type AutoExpandDropData,
   type MailDropOutcome,
   type PinnedDragData,
@@ -360,7 +387,7 @@ export function MailSidebar(props: MailSidebarProps) {
   )
 }
 
-function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncStates, defaultNetworkRoute, mailbox, onSelect, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, composing = false, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, reminders, showBlocked = false, onRefresh, onChangeAccountColor, notificationsEnabled, mutedAccountIds, onToggleAccountMute, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, onReorderTags, onCreateRuleFromTag, offlineStatuses: externalOfflineStatuses, globalOfflineActive = false, sidebar, onUpdateSidebar, onCustomizeSidebar, sidebarMotion = 'full', sidebarFolderStyle = 'standard' }: MailSidebarProps) {
+function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncStates, defaultNetworkRoute, mailbox, onSelect, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, composing = false, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, reminders, showBlocked = false, onRefresh, onReorderAccounts, onChangeAccountColor, notificationsEnabled, mutedAccountIds, onToggleAccountMute, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, onReorderTags, onCreateRuleFromTag, offlineStatuses: externalOfflineStatuses, globalOfflineActive = false, sidebar, onUpdateSidebar, onCustomizeSidebar, sidebarMotion = 'full', sidebarFolderStyle = 'standard' }: MailSidebarProps) {
   useTranslation()
   const reducedMotion = usePrefersReducedMotion()
   const { activeMailDrag } = useMailDnd()
@@ -389,6 +416,20 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
   const [showHiddenByAccount, setShowHiddenByAccount] = useState<Set<string>>(() => new Set())
   const [pinnedPreview, setPinnedPreview] = useState<PinnedEntry[] | null>(null)
   const [tagPreview, setTagPreview] = useState<MailTag[] | null>(null)
+  const [accountPreview, setAccountPreview] = useState<Account[] | null>(null)
+  const [archivedPlacement, setArchivedPlacement] = useState<ArchivedPlacementMap>(loadArchivedPlacement)
+  const archivedPlacementRef = useRef(archivedPlacement)
+  useEffect(() => { archivedPlacementRef.current = archivedPlacement }, [archivedPlacement])
+  const updateArchivedPlacement = useCallback((accountId: string, anchor: string | undefined) => {
+    setArchivedPlacement((current) => {
+      const next = { ...current }
+      if (anchor === undefined) delete next[accountId]
+      else next[accountId] = anchor
+      saveArchivedPlacement(next)
+      archivedPlacementRef.current = next
+      return next
+    })
+  }, [])
   const [localCollapsedSections, setLocalCollapsedSections] = useState<Set<SidebarSectionId>>(() => new Set())
   const [siblingPreview, setSiblingPreview] = useState<{ groupKey: string; ids: string[] } | null>(null)
   const [creatingTag, setCreatingTag] = useState(false)
@@ -396,7 +437,18 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
   const [removingTag, setRemovingTag] = useState<MailTag | null>(null)
   const [busyTag, setBusyTag] = useState(false)
   // The local container has no inbox and its own group at the foot of the list.
-  const remoteAccounts = accounts.filter((account) => account.authentication.kind !== 'local')
+  const remoteAccounts = useMemo(
+    () => accounts.filter((account) => account.authentication.kind !== 'local'),
+    [accounts],
+  )
+  const displayedRemoteAccounts = useMemo(() => {
+    if (!accountPreview) return remoteAccounts
+    const currentById = new Map(remoteAccounts.map((account) => [account.id, account]))
+    if (accountPreview.length !== currentById.size || accountPreview.some((account) => !currentById.has(account.id))) {
+      return remoteAccounts
+    }
+    return accountPreview.map((account) => currentById.get(account.id) ?? account)
+  }, [accountPreview, remoteAccounts])
   const localAccounts = accounts.filter((account) => account.authentication.kind === 'local')
   const accountsById = useMemo(() => new Map(accounts.map((account) => [account.id, account])), [accounts])
   const foldersById = useMemo(() => new Map(folders.map((folder) => [folder.id, folder])), [folders])
@@ -543,13 +595,24 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
   }
 
   const resetAccountFolderOrder = (account: Account) => {
-    if (!client || busyFolder) return
+    if (busyFolder) return
+    const resetMessage = t('mail:folderOrderReset', {
+      account: account.authentication.kind === 'local' ? t('mail:localFolders') : account.displayName,
+    })
+    if (!client) {
+      if (archivedPlacementRef.current[account.id] !== undefined) {
+        updateArchivedPlacement(account.id, undefined)
+        toast.success(resetMessage)
+      }
+      return
+    }
     setBusyFolder(account.id)
     void client.resetFolderOrder(account.id, null)
       .then(() => {
-        toast.success(t('mail:folderOrderReset', {
-          account: account.authentication.kind === 'local' ? t('mail:localFolders') : account.displayName,
-        }))
+        if (archivedPlacementRef.current[account.id] !== undefined) {
+          updateArchivedPlacement(account.id, undefined)
+        }
+        toast.success(resetMessage)
         onFoldersChanged?.()
       })
       .catch((cause) => toast.error(t('mail:folderOperationFailed'), { description: errorText(cause) }))
@@ -726,7 +789,19 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
     }
   }, [onUpdateSidebar, revealed, sidebar])
 
-  // Map every visible sibling group key -> ordered child FolderNode ids for local drag-reorder.
+  const baseRootEntriesByAccount = useMemo(() => {
+    const map = new Map<string, AccountRootEntry[]>()
+    for (const account of remoteAccounts) {
+      const part = partitionedTrees.get(account.id)
+      const full = fullAccountTrees.get(account.id) ?? []
+      if (part) {
+        map.set(account.id, resolveAccountRootEntries(account.id, part.visible, full, archivedPlacement[account.id]))
+      }
+    }
+    return map
+  }, [archivedPlacement, fullAccountTrees, partitionedTrees, remoteAccounts])
+
+  // Map every visible sibling group key -> ordered child entry keys for local drag-reorder.
   const siblingGroupsRef = useRef<Map<string, { accountId: string; parentId: string | null; ids: string[] }>>(new Map())
   const siblingGroups = useMemo(() => {
     const groups = new Map<string, { accountId: string; parentId: string | null; ids: string[] }>()
@@ -739,17 +814,33 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
     }
     for (const account of accounts) {
       const part = partitionedTrees.get(account.id)
-      if (part) collect(account.id, null, part.visible)
+      if (!part) continue
+      if (account.authentication.kind !== 'local') {
+        const rootEntries = baseRootEntriesByAccount.get(account.id) ?? []
+        groups.set(`${account.id}:root`, {
+          accountId: account.id,
+          parentId: null,
+          ids: rootEntries.map((entry) => entry.key),
+        })
+        for (const node of part.visible) {
+          if (node.children.length > 0) collect(account.id, node.folder.id, node.children)
+        }
+      } else {
+        collect(account.id, null, part.visible)
+      }
     }
     return groups
-  }, [accounts, partitionedTrees])
+  }, [accounts, baseRootEntriesByAccount, partitionedTrees])
   useEffect(() => { siblingGroupsRef.current = siblingGroups }, [siblingGroups])
 
   const pinnedStartKeys = useRef<string[]>([])
   const tagStartIds = useRef<string[]>([])
+  const accountStartIds = useRef<string[]>([])
   const siblingStart = useRef<{ groupKey: string; accountId: string; parentId: string | null; ids: string[] } | null>(null)
   const pinnedPreviewRef = useRef<PinnedEntry[] | null>(null)
   const tagPreviewRef = useRef<MailTag[] | null>(null)
+  const accountPreviewRef = useRef<Account[] | null>(null)
+  const accountReorderSeqRef = useRef(0)
   const siblingPreviewRef = useRef<{ groupKey: string; ids: string[] } | null>(null)
   const expandTimer = useRef<{ key: string; handle: ReturnType<typeof setTimeout> } | null>(null)
 
@@ -767,16 +858,21 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
   useDragDropMonitor({
     onDragStart: ({ operation: { source } }) => {
       clearExpandTimer()
-      const data = source?.data as PinnedDragData | TagDragData | SiblingDragData | undefined
+      const data = source?.data as PinnedDragData | TagDragData | SiblingDragData | AccountDragData | undefined
       const isPinnedDrag = data?.kind === 'pinned-folder' || data?.kind === 'pinned-tag'
-      setSortingFolders(isPinnedDrag || data?.kind === 'sibling-folder' || data?.kind === 'sidebar-tag')
+      const isSiblingDrag = isSiblingDragData(data)
+      setSortingFolders(isPinnedDrag || isSiblingDrag || data?.kind === 'sidebar-tag' || data?.kind === 'sidebar-account')
       if (isPinnedDrag) {
         pinnedStartKeys.current = pinnedItems.map((entry) => entry.key)
         pinnedPreviewRef.current = pinnedItems
       } else if (data?.kind === 'sidebar-tag') {
         tagStartIds.current = tags.map((tag) => tag.id)
         tagPreviewRef.current = tags
-      } else if (data?.kind === 'sibling-folder') {
+      } else if (data?.kind === 'sidebar-account') {
+        accountReorderSeqRef.current += 1
+        accountStartIds.current = remoteAccounts.map((account) => account.id)
+        accountPreviewRef.current = remoteAccounts
+      } else if (isSiblingDrag) {
         const group = siblingGroupsRef.current.get(data.groupKey)
         if (group) {
           siblingStart.current = { groupKey: data.groupKey, ...group }
@@ -787,7 +883,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
     onDragOver: (event) => {
       const source = event.operation.source
       const target = event.operation.target
-      const sourceData = source?.data as PinnedDragData | TagDragData | SiblingDragData | { kind?: string } | undefined
+      const sourceData = source?.data as PinnedDragData | TagDragData | SiblingDragData | AccountDragData | { kind?: string } | undefined
       if ((sourceData?.kind === 'pinned-folder' || sourceData?.kind === 'pinned-tag') && isSortable(source)) {
         const current = pinnedPreviewRef.current ?? pinnedItems
         const items = current.map((entry) => ({ id: entry.sortId, entry }))
@@ -804,7 +900,15 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
         setTagPreview(next)
         return
       }
-      if (sourceData?.kind === 'sibling-folder' && isSortable(source)) {
+      if (sourceData?.kind === 'sidebar-account' && isSortable(source)) {
+        const current = accountPreviewRef.current ?? remoteAccounts
+        const items = current.map((account) => ({ id: `account-sort:${account.id}`, account }))
+        const next = move(items, event).map((item) => item.account)
+        accountPreviewRef.current = next
+        setAccountPreview(next)
+        return
+      }
+      if (isSiblingDragData(sourceData) && isSortable(source)) {
         const start = siblingStart.current
         if (!start) return
         const currentIds = siblingPreviewRef.current?.groupKey === start.groupKey ? siblingPreviewRef.current.ids : start.ids
@@ -850,7 +954,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
     onDragEnd: (event) => {
       setSortingFolders(false)
       clearExpandTimer()
-      const sourceData = event.operation.source?.data as PinnedDragData | TagDragData | SiblingDragData | undefined
+      const sourceData = event.operation.source?.data as PinnedDragData | TagDragData | SiblingDragData | AccountDragData | undefined
       if (sourceData?.kind === 'pinned-folder' || sourceData?.kind === 'pinned-tag') {
         const initial = pinnedStartKeys.current
         const current = pinnedItems.map((entry) => entry.key)
@@ -908,12 +1012,35 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
           .finally(() => setTagPreview(null))
         return
       }
-      if (sourceData?.kind === 'sibling-folder') {
+      if (sourceData?.kind === 'sidebar-account') {
+        const initial = accountStartIds.current
+        const current = remoteAccounts.map((account) => account.id)
+        const next = (accountPreviewRef.current ?? remoteAccounts).map((account) => account.id)
+        accountPreviewRef.current = null
+        if (
+          event.canceled
+          || !onReorderAccounts
+          || initial.length !== current.length
+          || initial.some((id, idx) => id !== current[idx])
+          || !next.some((id, idx) => id !== current[idx])
+        ) {
+          setAccountPreview(null)
+          return
+        }
+        const seq = ++accountReorderSeqRef.current
+        void Promise.resolve(onReorderAccounts(next))
+          .catch(() => undefined)
+          .finally(() => {
+            if (accountReorderSeqRef.current === seq) setAccountPreview(null)
+          })
+        return
+      }
+      if (isSiblingDragData(sourceData)) {
         const start = siblingStart.current
         const preview = siblingPreviewRef.current
         siblingStart.current = null
         siblingPreviewRef.current = null
-        if (!start || event.canceled || !client) {
+        if (!start || event.canceled) {
           setSiblingPreview(null)
           return
         }
@@ -927,10 +1054,32 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
           setSiblingPreview(null)
           return
         }
-        void client.reorderFolders(start.accountId, start.parentId, next)
-          .then(() => onFoldersChanged?.())
-          .catch((cause) => toast.error(t('mail:folderOperationFailed'), { description: errorText(cause) }))
-          .finally(() => setSiblingPreview(null))
+        const hasArchived = start.parentId === null && next.some(isArchivedItemToken)
+        const prevFolderIds = current.filter((id) => !isArchivedItemToken(id))
+        const nextFolderIds = next.filter((id) => !isArchivedItemToken(id))
+        const folderOrderChanged = prevFolderIds.length === nextFolderIds.length
+          && nextFolderIds.some((id, idx) => id !== prevFolderIds[idx])
+        if (folderOrderChanged && !client) {
+          setSiblingPreview(null)
+          return
+        }
+        const prevAnchor = archivedPlacementRef.current[start.accountId]
+        if (hasArchived) {
+          const defaultInboxId = folders.find((folder) => folder.accountId === start.accountId && folder.selectable && folder.role === 'inbox')?.id ?? null
+          const nextAnchor = deriveArchivedPlacement(start.accountId, next, defaultInboxId)
+          updateArchivedPlacement(start.accountId, nextAnchor)
+        }
+        if (folderOrderChanged && client) {
+          void client.reorderFolders(start.accountId, start.parentId, nextFolderIds)
+            .then(() => onFoldersChanged?.())
+            .catch((cause) => {
+              if (hasArchived) updateArchivedPlacement(start.accountId, prevAnchor)
+              toast.error(t('mail:folderOperationFailed'), { description: errorText(cause) })
+            })
+            .finally(() => setSiblingPreview(null))
+        } else {
+          setSiblingPreview(null)
+        }
       }
     },
   })
@@ -942,8 +1091,15 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
     return ordered.length === nodes.length ? ordered : nodes
   }
 
+  const orderRootEntries = (groupKey: string, entries: AccountRootEntry[]): AccountRootEntry[] => {
+    if (!siblingPreview || siblingPreview.groupKey !== groupKey) return entries
+    const byKey = new Map(entries.map((entry) => [entry.key, entry]))
+    const ordered = siblingPreview.ids.map((key) => byKey.get(key)).filter((entry): entry is AccountRootEntry => Boolean(entry))
+    return ordered.length === entries.length ? ordered : entries
+  }
+
   /** Each account's folder of this role, in the user's account order. */
-  const byAccount = (role: FolderRole): AccountChild[] => remoteAccounts.flatMap((account) => {
+  const byAccount = (role: FolderRole): AccountChild[] => displayedRemoteAccounts.flatMap((account) => {
     const folder = folders.find((item) => item.accountId === account.id && item.selectable && item.role === role)
     if (!folder) return []
     const badge = role === 'inbox' ? countBadge(folder.unreadCount, folder.countsKnown)
@@ -984,7 +1140,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
       dropTarget,
     }]
   })
-  const archivedByAccount: AccountChild[] = remoteAccounts.flatMap((account) => {
+  const archivedByAccount: AccountChild[] = displayedRemoteAccounts.flatMap((account) => {
     const inbox = inboxes.find((folder) => folder.accountId === account.id)
     if (!inbox) return []
     return [{
@@ -1006,7 +1162,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
       } : undefined,
     }]
   })
-  const snoozedByAccount: AccountChild[] = remoteAccounts.flatMap((account) => {
+  const snoozedByAccount: AccountChild[] = displayedRemoteAccounts.flatMap((account) => {
     const inbox = inboxes.find((folder) => folder.accountId === account.id)
     const acctRem = remindersByAccount.get(account.id)
     const due = acctRem?.dueCount ?? 0
@@ -1026,7 +1182,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
       mailbox: { kind: 'snoozed', accountId: account.id },
     }]
   })
-  const setAsideByAccount: AccountChild[] = remoteAccounts.flatMap((account) => {
+  const setAsideByAccount: AccountChild[] = displayedRemoteAccounts.flatMap((account) => {
     const inbox = inboxes.find((folder) => folder.accountId === account.id)
     const count = inbox?.setAsideCount ?? 0
     const unread = inbox?.setAsideUnreadCount ?? 0
@@ -1050,7 +1206,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
       } : undefined,
     }]
   })
-  const unreadByAccount: AccountChild[] = remoteAccounts.map((account) => {
+  const unreadByAccount: AccountChild[] = displayedRemoteAccounts.map((account) => {
     const tree = partitionedTrees.get(account.id)?.visible ?? []
     const unread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
     const countsKnown = tree.every((node) => node.countsKnown)
@@ -1061,7 +1217,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
       mailbox: { kind: 'unread', accountId: account.id },
     }
   })
-  const starredByAccount: AccountChild[] = remoteAccounts.map((account) => ({
+  const starredByAccount: AccountChild[] = displayedRemoteAccounts.map((account) => ({
     account,
     badge: null,
     active: mailbox.kind === 'starred' && mailbox.accountId === account.id,
@@ -1069,7 +1225,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
     dropId: `drop-top-star:${account.id}`,
     dropTarget: { kind: 'star', accountId: account.id },
   }))
-  const draftsByAccount: AccountChild[] = remoteAccounts.map((account) => {
+  const draftsByAccount: AccountChild[] = displayedRemoteAccounts.map((account) => {
     const count = draftCountsByAccount?.[account.id] ?? 0
     return {
       account,
@@ -1079,7 +1235,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
       mailbox: { kind: 'drafts', accountId: account.id },
     }
   })
-  const outboxByAccount: AccountChild[] = remoteAccounts.flatMap((account) => {
+  const outboxByAccount: AccountChild[] = displayedRemoteAccounts.flatMap((account) => {
     const count = outboxCountsByAccount?.[account.id] ?? 0
     if (count === 0 && !(mailbox.kind === 'outbox' && mailbox.accountId === account.id)) return []
     return [{
@@ -1089,7 +1245,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
       mailbox: { kind: 'outbox', accountId: account.id },
     }]
   })
-  const blockedByAccount: AccountChild[] = remoteAccounts.map((account) => ({
+  const blockedByAccount: AccountChild[] = displayedRemoteAccounts.map((account) => ({
     account,
     badge: null,
     active: mailbox.kind === 'blocked' && mailbox.accountId === account.id,
@@ -1775,164 +1931,101 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                       <SidebarMenuSkeleton showIcon />
                     </SidebarMenuItem>
                   ))}
-                {remoteAccounts.map((account) => {
-                const own = folders.filter((folder) => folder.accountId === account.id)
-                const partitioned = partitionedTrees.get(account.id) ?? { visible: [], hidden: [], hiddenCount: 0 }
-                const rootGroupKey = `${account.id}:root`
-                const tree = orderSiblings(rootGroupKey, partitioned.visible)
-                const showingHidden = showHiddenByAccount.has(account.id)
-                const hasCustomOrder = own.some((folder) => folder.sortOrder != null)
-                const unread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
-                const countsKnown = tree.every((node) => node.countsKnown)
-                const fullTree = fullAccountTrees.get(account.id) ?? []
-                const fullUnread = fullTree.reduce((total, node) => total + node.unreadWithChildren, 0)
-                const fullCountsKnown = fullTree.every((node) => node.countsKnown)
-                const accountArchivedUnread = own
-                  .filter((folder) => folder.selectable && folder.role === 'inbox')
-                  .reduce((total, folder) => total + folder.archivedUnreadCount, 0)
-                const accountTotalUnread = fullUnread + accountArchivedUnread
-                const accountMarkAllRead: MarkAllReadMenuAction | undefined = onMarkScopeRead ? {
-                  enabled: own.length > 0 && (!fullCountsKnown || accountTotalUnread > 0),
-                  onTrigger: () => onMarkScopeRead({
-                    scope: { kind: 'account', accountId: account.id },
-                    label: account.displayName,
-                    unreadCount: accountTotalUnread,
-                    countsKnown: fullCountsKnown,
-                    alwaysConfirm: true,
-                  }),
-                } : undefined
-                const sync = syncStates[account.id]
-                // A young retryable failure stays quiet here; the header still reports it.
-                const failure = visibleSyncFailure(sync)
-                const showCount = !countsKnown || unread > 0
-                const countDigits = countsKnown ? String(unread).length : 1
-                const hasRestSlot = showCount || Boolean(failure)
-                // Distance from the name span's right edge (already 0.5rem inside the row via `pr-2`)
-                // to 2px left of the visible right-side slot(s).
-                const activeFadeClear = failure
-                  ? (showCount ? `max(2.625rem, calc(${countDigits}ch + 1.875rem))` : '2.625rem')
-                  : (showCount ? `max(1.125rem, calc(${countDigits}ch + 0.375rem))` : '1.125rem')
-                const restFadeClear = failure
-                  ? (showCount ? activeFadeClear : '1.125rem')
-                  : (showCount ? activeFadeClear : undefined)
-                const rowFadeStyle = {
-                  ...(restFadeClear ? { '--account-fade-rest': restFadeClear } : {}),
-                  '--account-fade-active': activeFadeClear,
-                } as React.CSSProperties
-                const status = (
-                  <>
-                    <AccountSyncSlot
-                      key={account.mailboxSourceId}
+                {displayedRemoteAccounts.map((account, accountIndex) => {
+                  const own = folders.filter((folder) => folder.accountId === account.id)
+                  const partitioned = partitionedTrees.get(account.id) ?? { visible: [], hidden: [], hiddenCount: 0 }
+                  const rootGroupKey = `${account.id}:root`
+                  const baseRootEntries = baseRootEntriesByAccount.get(account.id) ?? []
+                  const rootEntries = orderRootEntries(rootGroupKey, baseRootEntries)
+                  const rootSortable = Boolean(client) && rootEntries.length > 1
+                  const showingHidden = showHiddenByAccount.has(account.id)
+                  const hasCustomArchivedOrder = archivedPlacement[account.id] !== undefined
+                  const hasCustomOrder = (Boolean(client) && own.some((folder) => folder.sortOrder != null)) || hasCustomArchivedOrder
+                  const unread = partitioned.visible.reduce((total, node) => total + node.unreadWithChildren, 0)
+                  const countsKnown = partitioned.visible.every((node) => node.countsKnown)
+                  const fullTree = fullAccountTrees.get(account.id) ?? []
+                  const fullUnread = fullTree.reduce((total, node) => total + node.unreadWithChildren, 0)
+                  const fullCountsKnown = fullTree.every((node) => node.countsKnown)
+                  const accountArchivedUnread = own
+                    .filter((folder) => folder.selectable && folder.role === 'inbox')
+                    .reduce((total, folder) => total + folder.archivedUnreadCount, 0)
+                  const accountTotalUnread = fullUnread + accountArchivedUnread
+                  const accountMarkAllRead: MarkAllReadMenuAction | undefined = onMarkScopeRead ? {
+                    enabled: own.length > 0 && (!fullCountsKnown || accountTotalUnread > 0),
+                    onTrigger: () => onMarkScopeRead({
+                      scope: { kind: 'account', accountId: account.id },
+                      label: account.displayName,
+                      unreadCount: accountTotalUnread,
+                      countsKnown: fullCountsKnown,
+                      alwaysConfirm: true,
+                    }),
+                  } : undefined
+                  const sync = syncStates[account.id]
+                  const open = isAccountOpen(account.id)
+                  const accountInbox = own.find((folder) => folder.selectable && folder.role === 'inbox') ?? null
+                  const accountSortable = Boolean(onReorderAccounts) && displayedRemoteAccounts.length > 1
+                  return (
+                    <RemoteAccountItem
+                      key={account.id}
+                      account={account}
+                      index={accountIndex}
+                      sortable={accountSortable}
+                      reducedMotion={reducedMotion}
+                      hasFolders={own.length > 0}
+                      open={open}
+                      onOpenChange={(next) => setOpen(`account:${account.id}`, next)}
+                      accountInbox={accountInbox}
+                      selectedId={selectedId}
+                      onSelectInbox={(folder) => onSelect({ kind: 'folder', folder })}
+                      activeMailDrag={Boolean(activeMailDrag)}
                       unread={unread}
                       countsKnown={countsKnown}
                       sync={sync}
-                      label={account.displayName}
-                      onRefresh={() => onRefresh(account.id)}
-                      className={cn(failure && 'right-7')}
-                    />
-                    {failure && <SyncFailureAction failure={failure} account={account} defaultNetworkRoute={defaultNetworkRoute} />}
-                  </>
-                )
-                const avatar = <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} showColorRing={false} className="size-5 text-[10px]" />
-                // Before its first folder listing an account has nothing to fold: say why it is empty.
-                if (own.length === 0) {
-                  return (
-                    <SidebarMenuItem key={account.id}>
-                      <div
-                        data-slot="account-row-header"
-                        data-fade-rest={hasRestSlot ? '' : undefined}
-                        className="sidebar-account-row group/account-row relative"
-                        style={rowFadeStyle}
-                      >
-                        <AccountBar color={account.color} className="pointer-events-none absolute top-[9px] left-0 h-[14px] w-[3px]" />
-                        <AccountContextMenu
-                          account={account}
-                          sync={sync}
-                          onRefresh={onRefresh}
-                          onCompose={onCompose}
-                          onOpenAccounts={onOpenAccounts}
-                          onChangeAccountColor={onChangeAccountColor}
-                          notificationsEnabled={notificationsEnabled}
-                          mutedAccountIds={mutedAccountIds}
-                          onToggleAccountMute={onToggleAccountMute}
-                          onCreateFolder={client && canManageRemoteFolders(account) ? (acc) => setCreatingRemoteFolder({ account: acc, parent: null }) : undefined}
-                          markAllRead={accountMarkAllRead}
-                        >
-                          <SidebarMenuButton render={<div />} title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pr-2! pl-1.5 font-medium hover:bg-transparent active:bg-transparent">
-                            <span aria-hidden className="-mr-0.5 size-3.5 shrink-0" />
-                            {avatar}
-                            <span className="sidebar-account-name min-w-0 flex-1">{account.displayName}</span>
-                          </SidebarMenuButton>
-                        </AccountContextMenu>
-                        {status}
-                      </div>
-                      <SidebarMenuSub className={folderListClasses(sidebarFolderStyle)}>
-                        <SidebarMenuItem>
-                          <span className="flex h-8 items-center gap-2 px-2 text-xs text-sidebar-foreground/70" style={compactRowStyle(sidebarFolderStyle, 0)}>
-                            {sync?.phase === 'failed' || sync?.phase === 'idle' ? t('mail:noFolders') : (
-                              <span role="status">{t('mail:syncingFolders')}</span>
-                            )}
-                          </span>
-                        </SidebarMenuItem>
-                      </SidebarMenuSub>
-                    </SidebarMenuItem>
-                  )
-                }
-                const open = isAccountOpen(account.id)
-                return (
-                  <Collapsible
-                    key={account.id}
-                    open={open}
-                    onOpenChange={(next) => setOpen(`account:${account.id}`, next)}
-                    render={<SidebarMenuItem />}
-                  >
-                    <AccountAutoExpandHeader
-                      accountId={account.id}
-                      open={open}
-                      activeMailDrag={Boolean(activeMailDrag)}
-                      data-slot="account-row-header"
-                      data-fade-rest={hasRestSlot ? '' : undefined}
-                      className="sidebar-account-row group/account-row relative"
-                      style={rowFadeStyle}
+                      defaultNetworkRoute={defaultNetworkRoute}
+                      onRefresh={onRefresh}
+                      onCompose={onCompose}
+                      onOpenAccounts={onOpenAccounts}
+                      onChangeAccountColor={onChangeAccountColor}
+                      notificationsEnabled={notificationsEnabled}
+                      mutedAccountIds={mutedAccountIds}
+                      onToggleAccountMute={onToggleAccountMute}
+                      onCreateFolder={client && canManageRemoteFolders(account) ? (acc) => setCreatingRemoteFolder({ account: acc, parent: null }) : undefined}
+                      hiddenFolderCount={partitioned.hiddenCount}
+                      showingHiddenFolders={showingHidden}
+                      onToggleHiddenFolders={() => toggleHiddenFolders(account.id)}
+                      hasCustomFolderOrder={hasCustomOrder}
+                      onResetFolderOrder={client || hasCustomArchivedOrder ? resetAccountFolderOrder : undefined}
+                      markAllRead={accountMarkAllRead}
+                      sidebarFolderStyle={sidebarFolderStyle}
                     >
-                      <AccountBar color={account.color} className="pointer-events-none absolute top-[9px] left-0 h-[14px] w-[3px]" />
-                      <AccountContextMenu
-                        account={account}
-                        sync={sync}
-                        onRefresh={onRefresh}
-                        onCompose={onCompose}
-                        onOpenAccounts={onOpenAccounts}
-                        onChangeAccountColor={onChangeAccountColor}
-                        notificationsEnabled={notificationsEnabled}
-                        mutedAccountIds={mutedAccountIds}
-                        onToggleAccountMute={onToggleAccountMute}
-                        onCreateFolder={client && canManageRemoteFolders(account) ? (acc) => setCreatingRemoteFolder({ account: acc, parent: null }) : undefined}
-                        hiddenFolderCount={partitioned.hiddenCount}
-                        showingHiddenFolders={showingHidden}
-                        onToggleHiddenFolders={() => toggleHiddenFolders(account.id)}
-                        hasCustomFolderOrder={Boolean(client) && hasCustomOrder}
-                        onResetFolderOrder={client ? resetAccountFolderOrder : undefined}
-                        markAllRead={accountMarkAllRead}
-                      >
-                        <CollapsibleTrigger render={<SidebarMenuButton title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pr-2! pl-1.5 font-medium group-hover/account-row:bg-sidebar-accent group-hover/account-row:text-sidebar-accent-foreground" />}>
-                          <HugeiconsIcon icon={ArrowRight01Icon} className={cn('-mr-0.5 size-3.5! text-muted-foreground/70 transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
-                          {avatar}
-                          <span className="sidebar-account-name min-w-0 flex-1">{account.displayName}</span>
-                        </CollapsibleTrigger>
-                      </AccountContextMenu>
-                      {status}
-                    </AccountAutoExpandHeader>
-                    <SidebarPanel>
-                      <SidebarMenuSub className={folderListClasses(sidebarFolderStyle)}>
-                        {tree.map((node, index) => (
-                          <Fragment key={node.folder.id}>
+                      {rootEntries.map((entry, entryIndex) => {
+                        if (entry.kind === 'archived') {
+                          return (
+                            <AccountArchivedItem
+                              key={entry.key}
+                              index={entryIndex}
+                              siblingGroupKey={rootGroupKey}
+                              sortable={rootSortable}
+                              reducedMotion={reducedMotion}
+                              folderStyle={sidebarFolderStyle}
+                              account={account}
+                              unreadCount={entry.inbox.archivedUnreadCount}
+                              active={mailbox.kind === 'archived' && mailbox.accountId === account.id}
+                              onSelect={() => onSelect({ kind: 'archived', accountId: account.id })}
+                              onMarkScopeRead={onMarkScopeRead}
+                            />
+                          )
+                        }
+                        const { node } = entry
+                        return (
+                          <Fragment key={entry.key}>
                             <FolderItem
                               folderStyle={sidebarFolderStyle}
                               node={node}
-                              index={index}
+                              index={entryIndex}
                               siblingGroupKey={rootGroupKey}
                               siblingParentId={null}
-                              siblingSortable={Boolean(client) && tree.length > 1}
+                              siblingSortable={rootSortable}
                               orderSiblings={orderSiblings}
                               reducedMotion={reducedMotion}
                               foldersById={foldersById}
@@ -1951,14 +2044,6 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                             />
                             {node.folder.role === 'inbox' && node.folder.selectable && (
                               <>
-                                <AccountArchivedItem
-                                  folderStyle={sidebarFolderStyle}
-                                  account={account}
-                                  unreadCount={node.folder.archivedUnreadCount}
-                                  active={mailbox.kind === 'archived' && mailbox.accountId === account.id}
-                                  onSelect={() => onSelect({ kind: 'archived', accountId: account.id })}
-                                  onMarkScopeRead={onMarkScopeRead}
-                                />
                                 {(() => {
                                   const acctRem = remindersByAccount.get(account.id)
                                   const acctDue = acctRem?.dueCount ?? 0
@@ -2011,33 +2096,32 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                               </>
                             )}
                           </Fragment>
-                        ))}
-                        {partitioned.hiddenCount > 0 && (
-                          <HiddenFoldersDisclosure
-                            folderStyle={sidebarFolderStyle}
-                            account={account}
-                            hiddenNodes={partitioned.hidden}
-                            open={showingHidden}
-                            onToggleOpen={() => toggleHiddenFolders(account.id)}
-                            foldersById={foldersById}
-                            selectedId={selectedId}
-                            collapsed={collapsed}
-                            dragExpandedFolders={dragExpandedFolders}
-                            onToggle={toggle}
-                            onSelect={(folder) => onSelect({ kind: 'folder', folder })}
-                            onFolderAction={client ? runFolderAction : undefined}
-                            onFolderPreference={client ? runFolderPreference : undefined}
-                            onAssignFolderRole={client ? assignFolderRole : undefined}
-                            offlineStatuses={offlineStatuses}
-                            onFolderOffline={client ? runFolderOffline : undefined}
-                            onMarkScopeRead={onMarkScopeRead}
-                          />
-                        )}
-                      </SidebarMenuSub>
-                    </SidebarPanel>
-                  </Collapsible>
-                )
-              })}
+                        )
+                      })}
+                      {partitioned.hiddenCount > 0 && (
+                        <HiddenFoldersDisclosure
+                          folderStyle={sidebarFolderStyle}
+                          account={account}
+                          hiddenNodes={partitioned.hidden}
+                          open={showingHidden}
+                          onToggleOpen={() => toggleHiddenFolders(account.id)}
+                          foldersById={foldersById}
+                          selectedId={selectedId}
+                          collapsed={collapsed}
+                          dragExpandedFolders={dragExpandedFolders}
+                          onToggle={toggle}
+                          onSelect={(folder) => onSelect({ kind: 'folder', folder })}
+                          onFolderAction={client ? runFolderAction : undefined}
+                          onFolderPreference={client ? runFolderPreference : undefined}
+                          onAssignFolderRole={client ? assignFolderRole : undefined}
+                          offlineStatuses={offlineStatuses}
+                          onFolderOffline={client ? runFolderOffline : undefined}
+                          onMarkScopeRead={onMarkScopeRead}
+                        />
+                      )}
+                    </RemoteAccountItem>
+                  )
+                })}
               </CollapsibleSidebarSection>
             )
           }
@@ -2984,7 +3068,306 @@ function PinnedTagItem({
   )
 }
 
+function RemoteAccountItem({
+  account,
+  index,
+  sortable,
+  reducedMotion,
+  hasFolders,
+  open,
+  onOpenChange,
+  accountInbox,
+  selectedId,
+  onSelectInbox,
+  activeMailDrag,
+  unread,
+  countsKnown,
+  sync,
+  defaultNetworkRoute,
+  onRefresh,
+  onCompose,
+  onOpenAccounts,
+  onChangeAccountColor,
+  notificationsEnabled,
+  mutedAccountIds,
+  onToggleAccountMute,
+  onCreateFolder,
+  hiddenFolderCount,
+  showingHiddenFolders,
+  onToggleHiddenFolders,
+  hasCustomFolderOrder,
+  onResetFolderOrder,
+  markAllRead,
+  sidebarFolderStyle,
+  children,
+}: {
+  account: Account
+  index: number
+  sortable: boolean
+  reducedMotion: boolean
+  hasFolders: boolean
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  accountInbox: Folder | null
+  selectedId: string | null
+  onSelectInbox: (folder: Folder) => void
+  activeMailDrag: boolean
+  unread: number
+  countsKnown: boolean
+  sync: AccountSyncState | undefined
+  defaultNetworkRoute?: DefaultNetworkRoute
+  onRefresh: (accountId: string) => Promise<void>
+  onCompose: MailSidebarProps['onCompose']
+  onOpenAccounts: MailSidebarProps['onOpenAccounts']
+  onChangeAccountColor?: MailSidebarProps['onChangeAccountColor']
+  notificationsEnabled?: boolean
+  mutedAccountIds?: readonly string[]
+  onToggleAccountMute?: MailSidebarProps['onToggleAccountMute']
+  onCreateFolder?: (account: Account) => void
+  hiddenFolderCount: number
+  showingHiddenFolders: boolean
+  onToggleHiddenFolders: () => void
+  hasCustomFolderOrder: boolean
+  onResetFolderOrder?: (account: Account) => void
+  markAllRead?: MarkAllReadMenuAction
+  sidebarFolderStyle: SidebarFolderStyle
+  children: React.ReactNode
+}) {
+  useTranslation()
+  const draggedAt = useRef(0)
+  const { ref: sortableRef, handleRef, isDragging } = useSortable<AccountDragData>({
+    id: `account-sort:${account.id}`,
+    index,
+    group: 'sidebar-accounts',
+    type: ACCOUNT_DRAG_TYPE,
+    accept: ACCOUNT_DRAG_TYPE,
+    data: { kind: 'sidebar-account', account },
+    disabled: !sortable,
+    transition: reducedMotion ? null : undefined,
+    plugins: controlledSorting,
+  })
+  useLayoutEffect(() => {
+    if (!isDragging) return
+    draggedAt.current = Date.now()
+    return () => { draggedAt.current = Date.now() }
+  }, [isDragging])
+
+  // A young retryable failure stays quiet here; the header still reports it.
+  const failure = visibleSyncFailure(sync)
+  const showCount = !countsKnown || unread > 0
+  const countDigits = countsKnown ? String(unread).length : 1
+  const hasRestSlot = showCount || Boolean(failure)
+  // Distance from the name span's right edge (already 0.5rem inside the row via `pr-2`)
+  // to 2px left of the visible right-side slot(s).
+  const activeFadeClear = failure
+    ? (showCount ? `max(2.625rem, calc(${countDigits}ch + 1.875rem))` : '2.625rem')
+    : (showCount ? `max(1.125rem, calc(${countDigits}ch + 0.375rem))` : '1.125rem')
+  const restFadeClear = failure
+    ? (showCount ? activeFadeClear : '1.125rem')
+    : (showCount ? activeFadeClear : undefined)
+  const rowFadeStyle = {
+    ...(restFadeClear ? { '--account-fade-rest': restFadeClear } : {}),
+    '--account-fade-active': activeFadeClear,
+  } as React.CSSProperties
+  const status = (
+    <>
+      <AccountSyncSlot
+        key={account.mailboxSourceId}
+        unread={unread}
+        countsKnown={countsKnown}
+        sync={sync}
+        label={account.displayName}
+        onRefresh={() => onRefresh(account.id)}
+        className={cn(failure && 'right-7')}
+      />
+      {failure && <SyncFailureAction failure={failure} account={account} defaultNetworkRoute={defaultNetworkRoute} />}
+    </>
+  )
+  const avatar = (
+    <AccountAvatar
+      accountId={account.id}
+      displayName={account.displayName}
+      color={account.color}
+      providerId={account.providerId}
+      useProviderIcon={account.useProviderIcon}
+      icon={account.icon}
+      showColorRing={false}
+      className="size-5 text-[10px]"
+    />
+  )
+
+  // Before its first folder listing an account has nothing to fold: say why it is empty.
+  if (!hasFolders) {
+    return (
+      <SidebarMenuItem
+        ref={sortableRef}
+        data-dragging={isDragging ? 'true' : undefined}
+        className={cn(isDragging && 'opacity-50')}
+      >
+        <div
+          data-slot="account-row-header"
+          data-fade-rest={hasRestSlot ? '' : undefined}
+          className="sidebar-account-row group/account-row relative"
+          style={rowFadeStyle}
+        >
+          <AccountBar color={account.color} className="pointer-events-none absolute top-[9px] left-0 h-[14px] w-[3px]" />
+          <AccountContextMenu
+            account={account}
+            sync={sync}
+            onRefresh={onRefresh}
+            onCompose={onCompose}
+            onOpenAccounts={onOpenAccounts}
+            onChangeAccountColor={onChangeAccountColor}
+            notificationsEnabled={notificationsEnabled}
+            mutedAccountIds={mutedAccountIds}
+            onToggleAccountMute={onToggleAccountMute}
+            onCreateFolder={onCreateFolder}
+            markAllRead={markAllRead}
+          >
+            <SidebarMenuButton
+              ref={handleRef}
+              render={<div />}
+              data-nav-sortable={sortable || undefined}
+              title={account.emailAddress}
+              className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pr-2! pl-1.5 font-medium hover:bg-transparent active:bg-transparent"
+            >
+              <span aria-hidden className="-mr-0.5 size-3.5 shrink-0" />
+              {avatar}
+              <span className="sidebar-account-name min-w-0 flex-1">{account.displayName}</span>
+            </SidebarMenuButton>
+          </AccountContextMenu>
+          {status}
+        </div>
+        <SidebarMenuSub className={folderListClasses(sidebarFolderStyle)}>
+          <SidebarMenuItem>
+            <span className="flex h-8 items-center gap-2 px-2 text-xs text-sidebar-foreground/70" style={compactRowStyle(sidebarFolderStyle, 0)}>
+              {sync?.phase === 'failed' || sync?.phase === 'idle' ? t('mail:noFolders') : (
+                <span role="status">{t('mail:syncingFolders')}</span>
+              )}
+            </span>
+          </SidebarMenuItem>
+        </SidebarMenuSub>
+      </SidebarMenuItem>
+    )
+  }
+
+  const inboxActive = accountInbox !== null && selectedId === accountInbox.id
+  const handleAccountClick = () => {
+    if (isDragging || Date.now() - draggedAt.current < 250) return
+    if (accountInbox) {
+      if (!open) {
+        onOpenChange(true)
+        if (!inboxActive) onSelectInbox(accountInbox)
+      } else if (!inboxActive) {
+        onOpenChange(true)
+        onSelectInbox(accountInbox)
+      } else {
+        onOpenChange(false)
+      }
+    } else {
+      onOpenChange(!open)
+    }
+  }
+
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={onOpenChange}
+      render={(
+        <SidebarMenuItem
+          ref={sortableRef}
+          data-dragging={isDragging ? 'true' : undefined}
+          className={cn(isDragging && 'opacity-50')}
+        />
+      )}
+    >
+      <AccountAutoExpandHeader
+        accountId={account.id}
+        open={open}
+        activeMailDrag={activeMailDrag}
+        data-slot="account-row-header"
+        data-fade-rest={hasRestSlot ? '' : undefined}
+        className="sidebar-account-row group/account-row relative"
+        style={rowFadeStyle}
+      >
+        <AccountBar color={account.color} className="pointer-events-none absolute top-[9px] left-0 h-[14px] w-[3px]" />
+        <AccountContextMenu
+          account={account}
+          sync={sync}
+          onRefresh={onRefresh}
+          onCompose={onCompose}
+          onOpenAccounts={onOpenAccounts}
+          onChangeAccountColor={onChangeAccountColor}
+          notificationsEnabled={notificationsEnabled}
+          mutedAccountIds={mutedAccountIds}
+          onToggleAccountMute={onToggleAccountMute}
+          onCreateFolder={onCreateFolder}
+          hiddenFolderCount={hiddenFolderCount}
+          showingHiddenFolders={showingHiddenFolders}
+          onToggleHiddenFolders={onToggleHiddenFolders}
+          hasCustomFolderOrder={hasCustomFolderOrder}
+          onResetFolderOrder={onResetFolderOrder}
+          markAllRead={markAllRead}
+        >
+          <SidebarMenuButton
+            ref={handleRef}
+            data-nav-sortable={sortable || undefined}
+            aria-expanded={open}
+            title={account.emailAddress}
+            onClick={handleAccountClick}
+            className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pr-2! pl-1.5 font-medium group-hover/account-row:bg-sidebar-accent group-hover/account-row:text-sidebar-accent-foreground"
+          >
+            <span aria-hidden className="-mr-0.5 size-3.5 shrink-0" />
+            {avatar}
+            <span className="sidebar-account-name min-w-0 flex-1">{account.displayName}</span>
+          </SidebarMenuButton>
+        </AccountContextMenu>
+        <CollapsibleTrigger
+          render={(
+            <button
+              type="button"
+              aria-label={t('mail:toggleFolder', {
+                action: open ? t('mail:collapse') : t('mail:expand'),
+                folder: account.displayName,
+              })}
+              onContextMenu={(event) => {
+                const button = event.currentTarget.parentElement?.querySelector<HTMLElement>('[data-sidebar="menu-button"]')
+                if (!button) return
+                event.preventDefault()
+                event.stopPropagation()
+                button.dispatchEvent(new MouseEvent('contextmenu', {
+                  bubbles: true,
+                  cancelable: true,
+                  clientX: event.clientX,
+                  clientY: event.clientY,
+                  button: 2,
+                }))
+              }}
+              className="absolute top-1/2 left-[11px] z-10 flex size-4 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground/70 outline-hidden transition-colors hover:bg-foreground/10 hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+            />
+          )}
+        >
+          <HugeiconsIcon
+            icon={ArrowRight01Icon}
+            className={cn('size-3.5 shrink-0 transition-transform motion-reduce:transition-none', open && 'rotate-90')}
+          />
+        </CollapsibleTrigger>
+        {status}
+      </AccountAutoExpandHeader>
+      <SidebarPanel>
+        <SidebarMenuSub className={folderListClasses(sidebarFolderStyle)}>
+          {children}
+        </SidebarMenuSub>
+      </SidebarPanel>
+    </Collapsible>
+  )
+}
+
 function AccountArchivedItem({
+  index,
+  siblingGroupKey,
+  sortable,
+  reducedMotion,
   folderStyle,
   account,
   unreadCount,
@@ -2992,6 +3375,10 @@ function AccountArchivedItem({
   onSelect,
   onMarkScopeRead,
 }: {
+  index: number
+  siblingGroupKey: string
+  sortable: boolean
+  reducedMotion: boolean
   folderStyle: SidebarFolderStyle
   account: Account
   unreadCount: number
@@ -3001,6 +3388,30 @@ function AccountArchivedItem({
 }) {
   useTranslation()
   const { activeMailDrag, canDropOnTarget } = useMailDnd()
+  const draggedAt = useRef(0)
+  const sortType = siblingDragType(siblingGroupKey)
+  const canSort = sortable && Boolean(siblingGroupKey)
+  const { ref: sortableRef, handleRef, isDragging } = useSortable<SiblingDragData>({
+    id: `sibling:${archivedItemToken(account.id)}`,
+    index,
+    group: siblingGroupKey || `static:archived:${account.id}`,
+    type: sortType,
+    accept: sortType,
+    data: {
+      kind: 'sibling-archived',
+      accountId: account.id,
+      parentId: null,
+      groupKey: siblingGroupKey,
+    },
+    disabled: !canSort,
+    transition: reducedMotion ? null : undefined,
+    plugins: controlledSorting,
+  })
+  useLayoutEffect(() => {
+    if (!isDragging) return
+    draggedAt.current = Date.now()
+    return () => { draggedAt.current = Date.now() }
+  }, [isDragging])
   const dropTarget: SidebarDropTarget = useMemo(() => ({ kind: 'archive', accountId: account.id }), [account.id])
   const { ref: dropRef, isDropTarget } = useDroppable<SidebarDropData>({
     id: `drop-account-archive:${account.id}`,
@@ -3008,9 +3419,17 @@ function AccountArchivedItem({
     data: { kind: 'sidebar-drop', target: dropTarget },
     disabled: !activeMailDrag,
   })
+  const buttonRef = useCallback((node: HTMLElement | null) => {
+    dropRef(node)
+    handleRef(node)
+  }, [dropRef, handleRef])
   const dropOutcome = isDropTarget && activeMailDrag ? canDropOnTarget(dropTarget) : undefined
   return (
-    <SidebarMenuItem>
+    <SidebarMenuItem
+      ref={sortableRef}
+      data-dragging={isDragging ? 'true' : undefined}
+      className={cn(isDragging && 'opacity-50')}
+    >
       <FolderContextMenu
         label={t('mail:archivedFolder')}
         onOpen={onSelect}
@@ -3027,9 +3446,13 @@ function AccountArchivedItem({
       >
         <SidebarMenuButton
           data-nav-target=""
-          ref={dropRef}
+          data-nav-sortable={canSort || undefined}
+          ref={buttonRef}
           isActive={active}
-          onClick={onSelect}
+          onClick={() => {
+            if (isDragging || Date.now() - draggedAt.current < 250) return
+            onSelect()
+          }}
           data-drop-valid={dropOutcome ? 'true' : undefined}
           data-drop-invalid={dropOutcome === null ? 'true' : undefined}
           className={sidebarDropClasses(dropOutcome)}
