@@ -289,8 +289,8 @@ async fn default_grant_exposes_organizing_and_reports_safe_per_field_failures() 
         .unwrap();
     let archive = serde_json::to_value(archive).unwrap();
     assert_eq!(archive["annotations"]["idempotentHint"], true);
-    assert_eq!(archive["annotations"]["openWorldHint"], false);
-    assert_eq!(archive["_meta"]["mailx/writesServerData"], false);
+    assert_eq!(archive["annotations"]["openWorldHint"], true);
+    assert_eq!(archive["_meta"]["mailx/writesServerData"], true);
     let move_tool = tools
         .iter()
         .find(|tool| tool.name == "mailx_mail_move")

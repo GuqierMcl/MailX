@@ -60,6 +60,13 @@ pub(crate) trait ProviderCompatibility: Send + Sync {
         false
     }
 
+    /// Whether archiving on the server should target the server's `\All` / `\AllMail`
+    /// folder when no explicit `role = 'archive'` folder exists (for example Gmail,
+    /// where moving out of `INBOX` into `[Gmail]/All Mail` removes the `\Inbox` label).
+    fn uses_all_mail_for_archive(&self) -> bool {
+        false
+    }
+
     /// Whether `UID FETCH`, `UID STORE`, `UID EXPUNGE`, `UID COPY`, and
     /// `UID MOVE` honour comma-separated multi-range UID sets (`1:3,7:9`).
     /// Endpoints that silently ignore compound sets (`false`) receive one

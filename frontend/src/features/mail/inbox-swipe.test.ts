@@ -46,8 +46,8 @@ function makeCallbacks(overrides: Partial<SwipeCallbacks> = {}): SwipeCallbacks 
 
 function capsFrom(email: EmailSummary, callbacks: SwipeCallbacks): SwipeVisualCapabilities {
   const canArchive = callbacks.canArchive?.(email) ?? false
-  const canSnooze = callbacks.canSnooze?.(email) ?? callbacks.canArchive?.(email) ?? false
-  const canSetAside = callbacks.canSetAside?.(email) ?? callbacks.canSnooze?.(email) ?? callbacks.canArchive?.(email) ?? false
+  const canSnooze = callbacks.canSnooze?.(email) ?? false
+  const canSetAside = callbacks.canSetAside?.(email) ?? false
   return {
     hasFlag: Boolean(callbacks.onFlag),
     hasArchive: Boolean(callbacks.onArchive),
@@ -183,14 +183,14 @@ describe('O(1) swipe action & visual parity with emailMenuActions', () => {
     expect(callbacks.onUnsetAside).toHaveBeenCalledWith(parked)
   })
 
-  it('keeps snooze and setAside visual-vs-action parity across the canSetAside -> canSnooze -> canArchive fallback chain', () => {
+  it('keeps snooze and setAside visual-vs-action parity without falling back to canArchive', () => {
     const onReaderAction = vi.fn()
     const base = makeEmail()
     const snoozed = makeEmail({ snoozedUntil: '2026-11-01T00:00:00Z' })
     const parked = makeEmail({ setAside: true })
     const fallbackCases: Array<{ name: string; email: EmailSummary; callbacks: Partial<SwipeCallbacks> }> = [
-      { name: 'canSetAside undefined falls back to canSnooze=true', email: base, callbacks: { canSetAside: undefined, canSnooze: () => true, canArchive: () => false } },
-      { name: 'canSetAside & canSnooze undefined fall back to canArchive=true', email: base, callbacks: { canSetAside: undefined, canSnooze: undefined, canArchive: () => true } },
+      { name: 'canSetAside undefined does not inherit canSnooze=true', email: base, callbacks: { canSetAside: undefined, canSnooze: () => true, canArchive: () => false } },
+      { name: 'canSetAside & canSnooze undefined do not inherit canArchive=true', email: base, callbacks: { canSetAside: undefined, canSnooze: undefined, canArchive: () => true } },
       { name: 'all eligibility predicates false', email: base, callbacks: { canSetAside: () => false, canSnooze: () => false, canArchive: () => false } },
       { name: 'snoozed mail with missing onUnsnooze falls back to snooze', email: snoozed, callbacks: { onUnsnooze: undefined } },
       { name: 'parked mail with missing onUnsetAside falls back to setAside', email: parked, callbacks: { onUnsetAside: undefined } },

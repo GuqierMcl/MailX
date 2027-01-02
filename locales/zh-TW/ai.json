@@ -258,7 +258,7 @@
       "ruleWarning": {
         "moveToTrash": "符合條件的郵件將自動移入垃圾桶",
         "muteNotification": "符合條件的郵件將靜音，不再跳出新郵件通知",
-        "skipInbox": "符合條件的郵件將略過收件匣，直接本機封存",
+        "skipInbox": "符合條件的郵件將略過收件匣並直接封存",
         "globalAllAccounts": "全域規則會套用於所有信箱帳號",
         "globalAffectsExcludedAccounts": "全域規則在儲存或變更後也會影響未對 AI 開放的帳號後續收信（試執行僅統計允許存取的帳號）"
       },

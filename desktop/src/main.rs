@@ -596,6 +596,7 @@ fn main() {
             commands::emails_clear_move_pin,
             commands::emails_archive,
             commands::emails_archive_category,
+            commands::emails_migrate_local_archives,
             commands::emails_unarchive,
             commands::emails_set_flags,
             commands::emails_mark_scope_read,

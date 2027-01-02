@@ -8,7 +8,10 @@ import type { EmailSummary, Folder } from '@/generated/accounts'
 import { t } from '@/i18n'
 import { MailxClientError } from '@/lib/mailx-client'
 import { createQueryClient } from '@/lib/query-client'
-import { canArchive, useArchiveEmail } from './use-archive-email'
+import { canArchive, effectiveArchiveMode, isArchivedOrInArchiveFolder, isInboxEmail, useArchiveEmail } from './use-archive-email'
+import { canSnoozeEmail } from './use-snooze-email'
+import { canSetAsideEmail } from './use-set-aside-email'
+import { createMockClient } from '@/lib/mock-client'
 
 function email(overrides: Partial<EmailSummary> = {}): EmailSummary {
   return {
@@ -45,11 +48,51 @@ function setup(target = email()) {
 }
 
 describe('which emails can be archived', () => {
-  const folders = [folder('inbox', 'inbox'), folder('trash', 'trash')]
-  it('accepts server inbox mail only', () => {
+  const folders = [
+    folder('inbox', 'inbox'),
+    folder('archive', 'archive'),
+    { ...folder('all-mail', 'other'), allMail: true, serverArchiveTarget: true },
+    folder('trash', 'trash'),
+  ]
+  it('accepts inbox and server archive folders while keeping snooze/set-aside strictly inbox-only', () => {
     expect(canArchive(email(), folders)).toBe(true)
+    expect(canArchive(email(), folders, true)).toBe(false)
+    expect(canArchive(email({ folderId: 'archive' }), folders)).toBe(true)
+    expect(canArchive(email({ folderId: 'archive' }), folders, true)).toBe(true)
+    expect(isArchivedOrInArchiveFolder(email({ folderId: 'archive' }), folders)).toBe(true)
+    expect(canArchive(email({ folderId: 'all-mail' }), folders, false)).toBe(false)
+    expect(canArchive(email({ folderId: 'all-mail' }), folders, true)).toBe(true)
+    expect(isArchivedOrInArchiveFolder(email({ folderId: 'all-mail' }), folders, true)).toBe(true)
     expect(canArchive(email({ folderId: 'trash' }), folders)).toBe(false)
     expect(canArchive(email({ localOnly: true }), folders)).toBe(false)
+
+    // Snooze & Set aside must remain inbox-only even though server Archive supports unarchive.
+    expect(isInboxEmail(email(), folders)).toBe(true)
+    expect(canSnoozeEmail(email({ folderId: 'archive' }), folders)).toBe(false)
+    expect(canSetAsideEmail(email({ folderId: 'archive' }), folders)).toBe(false)
+  })
+
+  it('preserves mail.archiveMode and mail.accountArchiveModes across mock-client settings round-trips', async () => {
+    localStorage.removeItem('mailx.mock.settings')
+    const mock = createMockClient()
+    const initial = await mock.getSettings()
+    await mock.updateSettings({
+      mail: {
+        ...initial.settings.mail,
+        archiveMode: 'server',
+        accountArchiveModes: { 'ACC-1': 'local' },
+      },
+    })
+    const reloaded = await mock.getSettings()
+    expect(reloaded.settings.mail.archiveMode).toBe('server')
+    expect(reloaded.settings.mail.accountArchiveModes).toEqual({ 'acc-1': 'local' })
+    localStorage.removeItem('mailx.mock.settings')
+  })
+
+  it('resolves effective archive mode from per-account override before global default', () => {
+    expect(effectiveArchiveMode(undefined, 'acc-1')).toBe('local')
+    expect(effectiveArchiveMode({ archiveMode: 'server' } as never, 'acc-1')).toBe('server')
+    expect(effectiveArchiveMode({ archiveMode: 'server', accountArchiveModes: { 'acc-1': 'local' } } as never, 'acc-1')).toBe('local')
   })
 })
 

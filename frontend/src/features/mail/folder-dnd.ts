@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react'
 import { PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom'
 import type { Account, EmailSummary, Folder, MailCategory } from '@/generated/accounts'
-import { canArchive } from './use-archive-email'
+import { isInboxEmail } from './use-archive-email'
 import { deletesForGood } from './use-delete-email'
 import { accountMoveAbility, canRestoreToInbox, moveTargets, type MoveItem } from './use-move-email'
 
@@ -251,7 +251,7 @@ export function resolveSidebarDrop(
   if (dropTarget.kind === 'archive') {
     const eligible = items.filter(
       (item) => !item.archived
-        && canArchive({ folderId: item.folderId, localOnly: Boolean(item.localOnly) }, folders)
+        && isInboxEmail({ folderId: item.folderId, localOnly: Boolean(item.localOnly) }, folders)
         && (dropTarget.accountId === null || item.accountId === dropTarget.accountId),
     )
     return eligible.length > 0 ? { kind: 'archive', items: eligible } : null
@@ -260,7 +260,7 @@ export function resolveSidebarDrop(
   if (dropTarget.kind === 'setAside') {
     const eligible = items.filter(
       (item) => !item.setAside
-        && canArchive({ folderId: item.folderId, localOnly: Boolean(item.localOnly) }, folders)
+        && isInboxEmail({ folderId: item.folderId, localOnly: Boolean(item.localOnly) }, folders)
         && (dropTarget.accountId === null || item.accountId === dropTarget.accountId),
     )
     return eligible.length > 0 ? { kind: 'setAside', items: eligible } : null

@@ -5,7 +5,9 @@ import {
   buildSearchEmailQuery,
   countActiveMailListFilters,
   defaultSearchScopeMode,
+  effectiveAccountArchiveMode,
   EMPTY_MAIL_LIST_FILTERS,
+  isArchivedOrInArchiveFolder,
   isDraftsSearchScope,
   MAX_RECENT_QUERY_LENGTH,
   MAX_RECENT_SEARCHES,
@@ -288,5 +290,101 @@ describe("search-query helpers", () => {
     expect(filteredFolder.starred).toBe(true);
     expect(filteredFolder.hasAttachment).toBe(true);
     expect(filteredFolder.tagIds).toBeUndefined();
+  });
+
+  test("resolves server archive mode, archive folder membership, and serverArchive queries", () => {
+    expect(
+      effectiveAccountArchiveMode("ACC-1", {
+        archiveMode: "local",
+        accountArchiveModes: { "acc-1": "server" },
+      }),
+    ).toBe("server");
+    expect(
+      effectiveAccountArchiveMode("acc-2", {
+        archiveMode: "server",
+        accountArchiveModes: { "acc-2": "local" },
+      }),
+    ).toBe("local");
+
+    const folders = [
+      {
+        id: "f-inbox",
+        origin: "remote" as const,
+        selectable: true,
+        role: "inbox" as const,
+      },
+      {
+        id: "f-arch",
+        origin: "remote" as const,
+        selectable: true,
+        role: "archive" as const,
+        serverArchiveTarget: true,
+      },
+      {
+        id: "f-all",
+        origin: "remote" as const,
+        selectable: true,
+        role: "other" as const,
+        allMail: true,
+        serverArchiveTarget: true,
+      },
+    ];
+    expect(
+      isArchivedOrInArchiveFolder(
+        { archived: true, folderId: "f-inbox", localOnly: false },
+        folders,
+      ),
+    ).toBe(true);
+    expect(
+      isArchivedOrInArchiveFolder(
+        { archived: false, folderId: "f-arch", localOnly: false },
+        folders,
+      ),
+    ).toBe(true);
+    expect(
+      isArchivedOrInArchiveFolder(
+        { archived: false, folderId: "f-all", localOnly: false },
+        folders,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isArchivedOrInArchiveFolder(
+        { archived: false, folderId: "f-all", localOnly: false },
+        folders,
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      isArchivedOrInArchiveFolder(
+        { archived: false, folderId: "f-arch", localOnly: true },
+        folders,
+        true,
+      ),
+    ).toBe(false);
+
+    const unifiedServerArchive = buildScopedEmailListQuery({
+      scope: { kind: "archived" },
+      serverArchive: true,
+      serverArchiveAccountIds: ["acc-1"],
+    });
+    expect(unifiedServerArchive.serverArchive).toBe(true);
+    expect(unifiedServerArchive.archive).toBeNull();
+    expect(unifiedServerArchive.accountIds).toEqual(["acc-1"]);
+
+    const searchServerArchive = buildSearchEmailQuery({
+      scope: { kind: "archived", accountId: "acc-1" },
+      scopeMode: "current",
+      text: "receipt",
+      unreadOnly: false,
+      starredOnly: false,
+      hasAttachmentOnly: false,
+      serverArchive: true,
+      serverArchiveAccountIds: ["acc-1"],
+    });
+    expect(searchServerArchive.serverArchive).toBe(true);
+    expect(searchServerArchive.archive).toBeNull();
+    expect(searchServerArchive.accountIds).toEqual(["acc-1"]);
+    expect(searchServerArchive.text).toBe("receipt");
   });
 });

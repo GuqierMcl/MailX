@@ -63,7 +63,7 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
     && hasServerMember
     && !email.senderGroup
     && callbacks.onSnooze
-    && (callbacks.canSnooze?.(email) ?? callbacks.canArchive?.(email)),
+    && Boolean(callbacks.canSnooze?.(email)),
   )
   const canWatchReply = Boolean(
     !categoryGroup

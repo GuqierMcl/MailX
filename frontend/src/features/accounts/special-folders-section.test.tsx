@@ -93,4 +93,112 @@ describe('SpecialFoldersDisclosure', () => {
     expect(await screen.findByText('无法加载特殊文件夹设置')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重试加载' })).toBeInTheDocument()
   })
+
+  it('offers one-click Create Archive folder when server archive mode is active without a target folder', async () => {
+    const account = exampleAccount({ id: '11111111-1111-1111-1111-111111111111' })
+    const folders: Folder[] = [
+      makeFolder({ id: 'f-inbox', accountId: account.id, name: 'INBOX', role: 'inbox' }),
+    ]
+    const client = testClient([account])
+    const baseSettings = await client.getSettings()
+    client.getSettings = vi.fn().mockResolvedValue({
+      ...baseSettings,
+      settings: {
+        ...baseSettings.settings,
+        mail: {
+          ...baseSettings.settings.mail,
+          archiveMode: 'server',
+        },
+      },
+    })
+    client.listFolders = vi.fn().mockResolvedValue(folders)
+    client.getFolderRoleOverrides = vi.fn().mockResolvedValue({
+      accountId: account.id,
+      roles: [
+        { role: 'archive', effectiveFolderId: null, detectedFolderId: null, overrideFolderId: null },
+        { role: 'sent', effectiveFolderId: null, detectedFolderId: null, overrideFolderId: null },
+        { role: 'drafts', effectiveFolderId: null, detectedFolderId: null, overrideFolderId: null },
+        { role: 'junk', effectiveFolderId: null, detectedFolderId: null, overrideFolderId: null },
+        { role: 'trash', effectiveFolderId: null, detectedFolderId: null, overrideFolderId: null },
+      ],
+    })
+    const createdArchive = makeFolder({
+      id: 'f-created-archive',
+      accountId: account.id,
+      name: 'Archive',
+      role: 'other',
+    })
+    client.createFolder = vi.fn().mockResolvedValue(createdArchive)
+    client.setFolderRoleOverride = vi.fn().mockResolvedValue({
+      accountId: account.id,
+      roles: [
+        { role: 'archive', effectiveFolderId: createdArchive.id, detectedFolderId: null, overrideFolderId: createdArchive.id },
+        { role: 'sent', effectiveFolderId: null, detectedFolderId: null, overrideFolderId: null },
+        { role: 'drafts', effectiveFolderId: null, detectedFolderId: null, overrideFolderId: null },
+        { role: 'junk', effectiveFolderId: null, detectedFolderId: null, overrideFolderId: null },
+        { role: 'trash', effectiveFolderId: null, detectedFolderId: null, overrideFolderId: null },
+      ],
+    })
+
+    render(<SpecialFoldersDisclosure client={client} account={account} disabled={false} />)
+    await userEvent.click(screen.getByRole('button', { name: /特殊文件夹/ }))
+
+    const createBtn = await screen.findByRole('button', { name: '新建归档文件夹' })
+    await userEvent.click(createBtn)
+
+    await waitFor(() => expect(client.createFolder).toHaveBeenCalledWith(account.id, 'Archive', null))
+    await waitFor(() => expect(client.setFolderRoleOverride).toHaveBeenCalledWith(account.id, 'archive', createdArchive.id))
+  })
+
+  it('hides Create Archive folder for read-only OAuth accounts without folder write scope', async () => {
+    const readOnlyAccount = exampleAccount({
+      id: '22222222-2222-2222-2222-222222222222',
+      authentication: {
+        kind: 'oauth2',
+        configuration: {
+          providerId: 'gmail',
+          issuer: 'https://accounts.google.com',
+          clientRegistrationId: 'reg-1',
+          authorizationSubject: null,
+          targetMailboxResource: null,
+          canSend: false,
+          canWrite: false,
+        },
+        state: 'connected',
+        imap: { id: 'auth-a', generation: 1, credentialConfigured: true, trust: 'trusted' },
+        smtp: { id: 'auth-a', generation: 1, credentialConfigured: true, trust: 'trusted' },
+      },
+    })
+    const client = testClient([readOnlyAccount])
+    const baseSettings = await client.getSettings()
+    client.getSettings = vi.fn().mockResolvedValue({
+      ...baseSettings,
+      settings: {
+        ...baseSettings.settings,
+        mail: {
+          ...baseSettings.settings.mail,
+          archiveMode: 'server',
+        },
+      },
+    })
+    client.listFolders = vi.fn().mockResolvedValue([
+      makeFolder({ id: 'f-inbox', accountId: readOnlyAccount.id, name: 'INBOX', role: 'inbox' }),
+    ])
+    client.getFolderRoleOverrides = vi.fn().mockResolvedValue({
+      accountId: readOnlyAccount.id,
+      roles: [
+        { role: 'archive', effectiveFolderId: null, detectedFolderId: null, overrideFolderId: null },
+        { role: 'sent', effectiveFolderId: null, detectedFolderId: null, overrideFolderId: null },
+        { role: 'drafts', effectiveFolderId: null, detectedFolderId: null, overrideFolderId: null },
+        { role: 'junk', effectiveFolderId: null, detectedFolderId: null, overrideFolderId: null },
+        { role: 'trash', effectiveFolderId: null, detectedFolderId: null, overrideFolderId: null },
+      ],
+    })
+
+    render(<SpecialFoldersDisclosure client={client} account={readOnlyAccount} disabled={false} />)
+    await userEvent.click(screen.getByRole('button', { name: /特殊文件夹/ }))
+
+    await waitFor(() => expect(client.getFolderRoleOverrides).toHaveBeenCalledWith(readOnlyAccount.id))
+    expect(screen.queryByRole('button', { name: '新建归档文件夹' })).not.toBeInTheDocument()
+  })
 })

@@ -17,7 +17,7 @@ export type Mailbox =
   | { kind: 'starred'; accountId?: string | null }
   | { kind: 'snoozed'; accountId: string | null }
   | { kind: 'setAside'; accountId: string | null }
-  | { kind: 'archived'; accountId: string | null; source?: 'server' }
+  | { kind: 'archived'; accountId: string | null; source?: 'local' | 'server' }
   | { kind: 'blocked'; accountId?: string | null }
   | { kind: 'tag'; tagId: string }
   | { kind: 'drafts'; accountId?: string | null }

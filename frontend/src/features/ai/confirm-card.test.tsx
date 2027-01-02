@@ -174,7 +174,7 @@ describe('ConfirmCard', () => {
     expect(card).toHaveTextContent('分类：通知')
     expect(card).toHaveTextContent('将匹配当前收件箱中的 3 封邮件')
     expect(card).toHaveTextContent('10月云账单')
-    expect(card).toHaveTextContent('命中邮件将跳过收件箱，直接本机归档')
+    expect(card).toHaveTextContent('命中邮件将跳过收件箱并直接归档')
     expect(card).toHaveTextContent('全局规则在保存或变更后也会影响未对 AI 开放的账号后续收信')
 
     // Checkbox is unchecked by default; approving without checking forwards plain `true`.

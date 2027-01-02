@@ -1029,5 +1029,6 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     e2eeBackupPreview: vi.fn<MailxClient['e2eeBackupPreview']>(),
     e2eeBackupImport: vi.fn<MailxClient['e2eeBackupImport']>(),
     saveSyncRecoveryKey: vi.fn<MailxClient['saveSyncRecoveryKey']>().mockResolvedValue('saved'),
+    migrateLocalArchives: vi.fn<MailxClient['migrateLocalArchives']>().mockResolvedValue({ movedCount: 0, remainingCount: 0 }),
   }
 }

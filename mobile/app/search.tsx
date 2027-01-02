@@ -20,7 +20,7 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { FlashList } from "@shopify/flash-list";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -70,6 +70,8 @@ import {
   buildSearchEmailQuery,
   DEFAULT_SEARCH_PAGE_SIZE,
   defaultSearchScopeMode,
+  effectiveAccountArchiveMode,
+  isArchivedOrInArchiveFolder,
   isDraftsSearchScope,
   resolveScopeDisplayTitle,
   type SearchScopeMode,
@@ -191,6 +193,55 @@ export default function SearchScreen() {
     [debouncedSearch],
   );
 
+  const folderQueries = useQueries({
+    queries: accounts.map((account) => ({
+      queryKey: ["folders", account.id],
+      queryFn: () => mobileClient.foldersList(account.id),
+      enabled: ready,
+    })),
+  });
+
+  const allFolders = useMemo(
+    () => folderQueries.flatMap((q) => q.data ?? []),
+    [folderQueries],
+  );
+
+  const serverArchiveAccountIds = useMemo(() => {
+    if (scope.kind !== "archived") return [];
+    const mailSettings = settings?.settings.mail;
+    const scopedAccounts = scope.accountId
+      ? accounts.filter((a) => a.id === scope.accountId)
+      : accounts;
+    return scopedAccounts
+      .filter((account) => {
+        if (effectiveAccountArchiveMode(account.id, mailSettings) !== "server") {
+          return false;
+        }
+        return allFolders.some(
+          (folder) =>
+            folder.accountId === account.id &&
+            folder.origin === "remote" &&
+            folder.selectable &&
+            Boolean(folder.serverArchiveTarget),
+        );
+      })
+      .map((account) => account.id);
+  }, [accounts, allFolders, scope, settings]);
+
+  const useServerArchive = useMemo(() => {
+    if (scope.kind !== "archived" || serverArchiveAccountIds.length === 0) {
+      return false;
+    }
+    if (scope.accountId) return true;
+    const serverSet = new Set(serverArchiveAccountIds);
+    const localModeArchivedCount = allFolders.reduce(
+      (sum, folder) =>
+        serverSet.has(folder.accountId) ? sum : sum + folder.archivedCount,
+      0,
+    );
+    return localModeArchivedCount === 0;
+  }, [allFolders, scope, serverArchiveAccountIds]);
+
   const searchEmailQuery = useMemo(
     () =>
       buildSearchEmailQuery({
@@ -201,6 +252,8 @@ export default function SearchScreen() {
         starredOnly,
         hasAttachmentOnly,
         tagIds: selectedTagIds,
+        serverArchive: useServerArchive,
+        serverArchiveAccountIds,
         limit: DEFAULT_SEARCH_PAGE_SIZE,
       }),
     [
@@ -211,6 +264,8 @@ export default function SearchScreen() {
       starredOnly,
       hasAttachmentOnly,
       selectedTagIds,
+      useServerArchive,
+      serverArchiveAccountIds,
     ],
   );
 
@@ -321,9 +376,13 @@ export default function SearchScreen() {
     (email: EmailSummary) => {
       recordQueryIfNeeded(searchText);
       Keyboard.dismiss();
-      router.push(`/email/${encodeURIComponent(email.id)}`);
+      router.push(
+        scopeMode === "current" && useServerArchive
+          ? `/email/${encodeURIComponent(email.id)}?serverArchive=1`
+          : `/email/${encodeURIComponent(email.id)}`,
+      );
     },
-    [recordQueryIfNeeded, router, searchText],
+    [recordQueryIfNeeded, router, scopeMode, searchText, useServerArchive],
   );
 
   const handleDraftPress = useCallback(
@@ -411,12 +470,17 @@ export default function SearchScreen() {
             invalidateMail();
             break;
           case "archive": {
-            const outcome = email.archived
+            const unarchiving = isArchivedOrInArchiveFolder(
+              email,
+              allFolders,
+              scopeMode === "current" && useServerArchive,
+            );
+            const outcome = unarchiving
               ? await mobileClient.emailUnarchive([email.id])
               : await mobileClient.emailArchive([email.id]);
             invalidateMail();
             showToast(
-              email.archived
+              unarchiving
                 ? t("mail:movedToInbox", { defaultValue: "Moved to Inbox" })
                 : t("mail:archivedSuccess", { defaultValue: "Archived" }),
               outcome.undoToken
@@ -465,7 +529,17 @@ export default function SearchScreen() {
         showToast(formatMobileError(error, t));
       }
     },
-    [beginAction, canAct, executeDelete, invalidateMail, showToast, t],
+    [
+      allFolders,
+      beginAction,
+      canAct,
+      executeDelete,
+      invalidateMail,
+      scopeMode,
+      showToast,
+      t,
+      useServerArchive,
+    ],
   );
 
   const handleViewableItemsChanged = useRef(

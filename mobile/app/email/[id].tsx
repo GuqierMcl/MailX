@@ -53,6 +53,7 @@ import {
 import { formatMobileError } from "@/lib/errors";
 import { accountFolderLabel } from "@/lib/folder-tree";
 import { MailxApiError, mobileClient } from "@/lib/mobile-client";
+import { isArchivedOrInArchiveFolder } from "@/lib/search-query";
 import {
   rememberUserRemovedIds,
   resolveReaderAfterSyncLoss,
@@ -62,8 +63,12 @@ import { useMailxApp } from "@/state/app-context";
 import { useMailxTheme } from "@/theme/theme-context";
 
 export default function EmailReaderScreen() {
-  const { id: rawId } = useLocalSearchParams<{ id: string }>();
+  const { id: rawId, serverArchive: rawServerArchive } = useLocalSearchParams<{
+    id: string;
+    serverArchive?: string;
+  }>();
   const initialId = rawId ? decodeURIComponent(rawId) : "";
+  const inServerArchiveView = rawServerArchive === "1";
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
@@ -484,18 +489,31 @@ export default function EmailReaderScreen() {
     t,
   ]);
 
+  const activeIsArchived = useMemo(
+    () =>
+      activeSummary
+        ? isArchivedOrInArchiveFolder(
+            activeSummary,
+            foldersQuery.data ?? [],
+            inServerArchiveView,
+          )
+        : false,
+    [activeSummary, foldersQuery.data, inServerArchiveView],
+  );
+
   const handleArchive = async () => {
     if (!activeSummary) return;
     const targetId = activeSummary.id;
+    const unarchiving = activeIsArchived;
     cancelAutoMarkTimer(targetId, true);
     rememberUserRemovedIds(ownRemovalsRef.current, [targetId]);
     try {
-      const outcome = activeSummary.archived
+      const outcome = unarchiving
         ? await mobileClient.emailUnarchive([targetId])
         : await mobileClient.emailArchive([targetId]);
       invalidateAll(targetId);
       showToast(
-        activeSummary.archived
+        unarchiving
           ? t("mail:movedToInbox", { defaultValue: "Moved to Inbox" })
           : t("mail:archivedSuccess", { defaultValue: "Archived" }),
         outcome.undoToken
@@ -1003,7 +1021,7 @@ export default function EmailReaderScreen() {
             <GlassDockAction
               onPress={() => void handleArchive()}
               accessibilityLabel={
-                activeSummary.archived
+                activeIsArchived
                   ? t("mail:actions.unarchive", { defaultValue: "Unarchive" })
                   : t("mail:actions.archive", { defaultValue: "Archive" })
               }

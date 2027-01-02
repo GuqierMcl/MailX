@@ -1130,6 +1130,10 @@ pub(crate) fn normalized_time(value: &str, field: &str) -> Result<String, AppErr
 
 fn validate_query(query: &EmailListQuery) -> Result<ValidatedEmailQuery, AppError> {
     let mut query = query.clone();
+    // Always clear internal resolved server-archive targets so callers cannot
+    // inject arbitrary folder IDs bypassing `bind_server_archive_query`.
+    query.resolved_server_archive_folder_ids = None;
+    query.resolved_all_mail_archive_folder_ids.clear();
     if let Some(accounts) = &query.account_ids {
         for account in accounts {
             validate_uuid(account, "accountIds")?;
@@ -1137,6 +1141,11 @@ fn validate_query(query: &EmailListQuery) -> Result<ValidatedEmailQuery, AppErro
     }
     if query.folder_id.is_some() && query.folder_role.is_some() {
         return Err(AppError::validation("folderId"));
+    }
+    if query.server_archive == Some(true)
+        && (query.folder_id.is_some() || query.folder_role.is_some())
+    {
+        return Err(AppError::validation("serverArchive"));
     }
     if let Some(folder_id) = &query.folder_id {
         validate_uuid(folder_id, "folderId")?;
@@ -1465,8 +1474,9 @@ impl AccountService {
         ),
         AppError,
     > {
+        let policy = self.archive_policy();
         self.storage
-            .run_mail_rule_scoped(request, allowed_accounts, now)
+            .run_mail_rule_scoped_with_policy(request, allowed_accounts, now, &policy)
     }
 
     pub(crate) fn apply_incoming_rules_to_uids(
@@ -1475,7 +1485,11 @@ impl AccountService {
         uids: &[u32],
         now: chrono::DateTime<chrono::Utc>,
     ) -> crate::storage::rules::IncomingRuleEffects {
-        match self.storage.apply_incoming_rules_to_uids(target, uids, now) {
+        let policy = self.archive_policy();
+        match self
+            .storage
+            .apply_incoming_rules_to_uids_with_policy(target, uids, now, &policy)
+        {
             Ok(effects) => effects,
             Err(err) => {
                 if let Some(sink) = self.storage.diagnostics.get() {
@@ -1496,9 +1510,10 @@ impl AccountService {
         message_ids: &[String],
         now: chrono::DateTime<chrono::Utc>,
     ) -> crate::storage::rules::IncomingRuleEffects {
+        let policy = self.archive_policy();
         match self
             .storage
-            .apply_incoming_rules_to_message_ids(account_id, message_ids, now)
+            .apply_incoming_rules_to_message_ids_with_policy(account_id, message_ids, now, &policy)
         {
             Ok(effects) => effects,
             Err(err) => {

@@ -79,6 +79,8 @@ fn folder_from_row(row: &rusqlite::Row<'_>, account_id: &str) -> rusqlite::Resul
         no_inferiors: role == FolderRole::Trash,
         system_protected: false,
         virtual_summary: false,
+        all_mail: false,
+        server_archive_target: false,
         on_demand_sync: false,
         role_overridden: false,
         pinned_position,

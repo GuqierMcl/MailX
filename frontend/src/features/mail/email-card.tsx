@@ -134,6 +134,8 @@ type EmailCardProps = {
   canArchive?: (email: EmailSummary) => boolean
   /** Pre-evaluated archive eligibility for this row (avoids unstable `canArchive` closures in memoized lists). */
   canArchiveRow?: boolean
+  /** Pre-evaluated archived state for action direction (defaults to `email.archived`). */
+  isArchivedRow?: boolean
   verification?: VerificationCodes
   /** Per-row verification snapshot key so `MemoizedEmailCard` skips re-renders when another row's code resolves. */
   verificationToken?: string
@@ -177,7 +179,7 @@ type EmailCardProps = {
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, leftSwipe, rightSwipe, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', tagIndicator = 'dotAndName', index, position = index, count, timeLabel, dateGroupLabel, locale, todayStartMs, offsetY, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, canArchiveRow, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, isScrollingRef, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, categoriesById, activeTagId = null, highlightTerms, highlightMap, dragData, canDrag = false, selectedDragItems, onRowSelect, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, leftSwipe, rightSwipe, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', tagIndicator = 'dotAndName', index, position = index, count, timeLabel, dateGroupLabel, locale, todayStartMs, offsetY, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, canArchiveRow, isArchivedRow, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, isScrollingRef, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, categoriesById, activeTagId = null, highlightTerms, highlightMap, dragData, canDrag = false, selectedDragItems, onRowSelect, onSelect }: EmailCardProps) {
   const effectiveLocale = locale ?? i18n.resolvedLanguage ?? i18n.language ?? 'zh-CN'
   const contactDirectory = useContactDirectory()
   const density = ROW_DENSITY[listDensity]
@@ -451,14 +453,15 @@ export function EmailCard({ email, swipes, leftSwipe, rightSwipe, sentView, acco
       </span>
     </IconButton>
   )
+  const archivedForAction = isArchivedRow ?? email.archived
   const archiveButton = (
     <IconButton
       data-row-action
-      label={email.archived ? t('mail:unarchive') : t('mail:archive')}
+      label={archivedForAction ? t('mail:unarchive') : t('mail:archive')}
       className={QUICK_ACTION_CLASS}
-      onClick={() => onArchive?.(email, !email.archived)}
+      onClick={() => onArchive?.(email, !archivedForAction)}
     >
-      <HugeiconsIcon icon={email.archived ? Unarchive03Icon : Archive03Icon} />
+      <HugeiconsIcon icon={archivedForAction ? Unarchive03Icon : Archive03Icon} />
     </IconButton>
   )
   const unsnoozeButton = (

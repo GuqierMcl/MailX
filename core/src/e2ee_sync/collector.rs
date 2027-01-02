@@ -22,10 +22,10 @@ use crate::ai::AiSettings;
 use crate::error::{AppError, ErrorCode};
 use crate::secrets::{SecretStore, SecretValue};
 use crate::settings::{
-    AppIcon, AppSettings, AppearanceSettings, AssistantMode, AssistantSendMode, AssistantSettings,
-    AttachmentDisplay, AttachmentPosition, CloseBehavior, ComposeOpenMode, ComposeSettings,
-    ConversationDeleteSentPolicy, ConversationMode, GeneralSettings, InboxView, ListDensity,
-    MailProfile, MailSettings, MailTheme, MailboxLabel, NETWORK_PROXY_PASSWORD_SECRET,
+    AppIcon, AppSettings, AppearanceSettings, ArchiveMode, AssistantMode, AssistantSendMode,
+    AssistantSettings, AttachmentDisplay, AttachmentPosition, CloseBehavior, ComposeOpenMode,
+    ComposeSettings, ConversationDeleteSentPolicy, ConversationMode, GeneralSettings, InboxView,
+    ListDensity, MailProfile, MailSettings, MailTheme, MailboxLabel, NETWORK_PROXY_PASSWORD_SECRET,
     NetworkSettings, NotificationScope, NowAmbientMode, NowArrangement, NowSettings, OfflineWindow,
     PreviewLines, ProfilesSettings, QuoteFoldMode, RemoteImagePolicy, SecuritySettings,
     ServiceRoute, SettingsStore, SidebarFolderStyle, SidebarMotion, SidebarSettings, StartupView,
@@ -682,6 +682,36 @@ fn sanitize_unknown_pref_enum_strings(
                 |v| *v != ConversationDeleteSentPolicy::Invalid,
                 ConversationDeleteSentPolicy::default(),
             );
+            sanitize_enum_str(
+                obj,
+                "archiveMode",
+                &m.archive_mode,
+                |v| *v != ArchiveMode::Invalid,
+                ArchiveMode::default(),
+            );
+            if let Some(modes_val) = obj.get_mut("accountArchiveModes") {
+                if let Some(modes_obj) = modes_val.as_object_mut() {
+                    let mut sanitized = serde_json::Map::new();
+                    for (raw_key, val) in modes_obj.iter() {
+                        if sanitized.len() >= 128 {
+                            break;
+                        }
+                        if let Ok(uuid) = Uuid::parse_str(raw_key.trim())
+                            && matches!(
+                                serde_json::from_value::<ArchiveMode>(val.clone()),
+                                Ok(ArchiveMode::Local | ArchiveMode::Server)
+                            )
+                        {
+                            sanitized
+                                .entry(uuid.to_string())
+                                .or_insert_with(|| val.clone());
+                        }
+                    }
+                    *modes_obj = sanitized;
+                } else {
+                    *modes_val = serde_json::json!({});
+                }
+            }
             if let Some(secs) = obj
                 .get("autoMarkAsReadDelaySeconds")
                 .and_then(serde_json::Value::as_u64)
@@ -1346,6 +1376,18 @@ fn project_pref_record_bytes(
         record_kinds::PREF_MAIL => {
             let mut mail_for_sync = s.mail.clone();
             mail_for_sync.offline_window = OfflineWindow::Off;
+            let mut mapped_archive_modes = BTreeMap::new();
+            for (acct_id, mode) in &s.mail.account_archive_modes {
+                if !is_remote_account(acct_id) {
+                    continue;
+                }
+                let mapped = map_account_id(acct_id);
+                if remotely_tombstoned_accounts.contains(&mapped) {
+                    continue;
+                }
+                mapped_archive_modes.insert(mapped, *mode);
+            }
+            mail_for_sync.account_archive_modes = mapped_archive_modes;
             serde_json::to_vec(&mail_for_sync).map_err(|_| AppError::new(ErrorCode::Internal))?
         }
         record_kinds::PREF_SECURITY => {
@@ -1991,7 +2033,15 @@ fn prevalidate_wire_payloads(
                 if let Some(v) = pref_appearance {
                     app.appearance = v;
                 }
-                if let Some(v) = pref_mail {
+                if let Some(mut v) = pref_mail {
+                    v.account_archive_modes = v
+                        .account_archive_modes
+                        .into_iter()
+                        .map(|(id, mode)| {
+                            let local = account_id_remap.get(&id).cloned().unwrap_or(id);
+                            (local, mode)
+                        })
+                        .collect();
                     app.mail = v;
                 }
                 if let Some(v) = pref_security {
@@ -5367,7 +5417,15 @@ fn apply_remote_winners_inner(
             if let Some(v) = pref_appearance {
                 app.appearance = v;
             }
-            if let Some(v) = pref_mail {
+            if let Some(mut v) = pref_mail {
+                v.account_archive_modes = v
+                    .account_archive_modes
+                    .into_iter()
+                    .map(|(id, mode)| {
+                        let local = account_id_remap.get(&id).cloned().unwrap_or(id);
+                        (local, mode)
+                    })
+                    .collect();
                 app.mail = v;
             }
             if let Some(v) = pref_security {
@@ -5471,6 +5529,9 @@ fn apply_remote_winners_inner(
             report.recollect_needed = true;
         }
         let _ = service.set_subject_change_threading(snap.settings.mail.subject_change_threading);
+        service.set_archive_policy(crate::settings::ArchivePolicy::from_mail_settings(
+            &snap.settings.mail,
+        ));
         post_apply_settings = Some(snap.settings);
     }
 

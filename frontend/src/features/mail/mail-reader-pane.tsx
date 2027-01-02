@@ -37,7 +37,7 @@ import { MessageHeadersDialog } from './message-headers-dialog'
 import { ReaderToolbar, type ReaderToolbarThreadControls } from './reader-toolbar'
 import type { EmailSummaryState } from './summary/use-email-summary'
 import type { EmailTranslation } from './translation/use-email-translation'
-import { canArchive } from './use-archive-email'
+import { canArchive, isArchivedOrInArchiveFolder } from './use-archive-email'
 import { useBodyEnvironment } from './use-body-environment'
 import { useCloseOnEscape } from './use-close-on-escape'
 import { canRefetchEmailBody, type OpenedEmail } from './use-email-body'
@@ -85,6 +85,7 @@ export type MailReaderPaneProps = {
   onDelete: (email: EmailSummary) => void
   onRemoveLocal: (email: EmailSummary) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
+  inServerArchiveView?: boolean
   onSnooze: (email: EmailSummary, until: Date) => void
   onUnsnooze: (email: EmailSummary) => void
   onSetAside?: (email: EmailSummary) => void
@@ -182,6 +183,7 @@ export function MailReaderPane({
   onDelete,
   onRemoveLocal,
   onArchive,
+  inServerArchiveView = false,
   onSnooze,
   onUnsnooze,
   onSetAside,
@@ -291,7 +293,7 @@ export function MailReaderPane({
     [accounts, opened],
   )
   const activeLocalOnly = activeSummary?.localOnly === true
-  const activeArchivable = Boolean(activeSummary && !activeLocalOnly && canArchive(activeSummary, folders))
+  const activeArchivable = Boolean(activeSummary && !activeLocalOnly && canArchive(activeSummary, folders, inServerArchiveView))
   const activeSnoozable = Boolean(activeSummary && !activeLocalOnly && canSnoozeEmail(activeSummary, folders))
   const activeSetAsideable = Boolean(activeSummary && !activeLocalOnly && canSetAsideEmail(activeSummary, folders))
   const activeWatchable = Boolean(activeSummary && onWatchReply && canWatchReplyEmail(activeSummary, folders, isOwnSender))
@@ -377,6 +379,7 @@ export function MailReaderPane({
                     allLocalOnly: toolbarConversation.allLocalOnly,
                   }
                 : undefined}
+              isArchived={activeSummary ? isArchivedOrInArchiveFolder(activeSummary, folders, inServerArchiveView) : false}
               tags={tags}
               tagBusy={tagBusy}
               onToggleTag={onToggleTag}
@@ -452,6 +455,7 @@ export function MailReaderPane({
                 onDelete={onDelete}
                 onRemoveLocal={onRemoveLocal}
                 onArchive={onArchive}
+                inServerArchiveView={inServerArchiveView}
                 onSnooze={onSnooze}
                 onUnsnooze={onUnsnooze}
                 onSetAside={onSetAside}
@@ -543,6 +547,7 @@ export function MailReaderPane({
                 onDelete={onDelete}
                 moving={moving}
                 onArchive={activeArchivable ? onArchive : undefined}
+                inServerArchiveView={inServerArchiveView}
                 onSnooze={activeSnoozable ? onSnooze : undefined}
                 onUnsnooze={activeSummary?.snoozedUntil ? onUnsnooze : undefined}
                 onSetAside={activeSetAsideable ? onSetAside : undefined}

@@ -36,6 +36,7 @@ export type SwipeVisualCapabilities = {
   hasFlag: boolean
   hasArchive: boolean
   canArchive: boolean
+  isArchived?: boolean
   hasSnooze: boolean
   hasUnsnooze: boolean
   canSnooze: boolean
@@ -112,7 +113,7 @@ function resolveSwipeKey(
   }
   if (choice === 'archive') {
     if (!caps.hasArchive || !caps.canArchive) return undefined
-    return email.archived ? 'unarchive' : 'archive'
+    return (caps.isArchived ?? email.archived) ? 'unarchive' : 'archive'
   }
   if (choice === 'delete') {
     if (!caps.hasDelete) return undefined
@@ -132,12 +133,13 @@ export function resolveSwipeVisual(
 
 export function resolveSwipeAction(email: EmailSummary, choice: SwipeAction, callbacks: SwipeCallbacks, onReaderAction: InboxSwipe['onReaderAction']): Action | undefined {
   const canArchive = callbacks.canArchive?.(email) ?? false
-  const canSnooze = callbacks.canSnooze?.(email) ?? callbacks.canArchive?.(email) ?? false
-  const canSetAside = callbacks.canSetAside?.(email) ?? callbacks.canSnooze?.(email) ?? callbacks.canArchive?.(email) ?? false
+  const canSnooze = callbacks.canSnooze?.(email) ?? false
+  const canSetAside = callbacks.canSetAside?.(email) ?? false
   const key = resolveSwipeKey(email, choice, {
     hasFlag: Boolean(callbacks.onFlag),
     hasArchive: Boolean(callbacks.onArchive),
     canArchive,
+    isArchived: callbacks.isArchived ? callbacks.isArchived(email) : email.archived,
     hasSnooze: Boolean(callbacks.onSnooze),
     hasUnsnooze: Boolean(callbacks.onUnsnooze),
     canSnooze,

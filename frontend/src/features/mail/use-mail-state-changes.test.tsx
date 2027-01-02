@@ -47,7 +47,7 @@ describe('local mail changes from agents', () => {
   it('shows the actual affected count and undoes with the receipt instead of reversing IDs', async () => {
     const { client, push } = setup()
     push()
-    expect(await screen.findByText('MCP 已在本机归档 2 封邮件')).toBeInTheDocument()
+    expect(await screen.findByText('MCP 已归档 2 封邮件')).toBeInTheDocument()
     await userEvent.click(await screen.findByRole('button', { name: '撤销' }))
     expect(client.undoArchive).toHaveBeenCalledWith('receipt-1')
     expect(client.unarchiveEmails).not.toHaveBeenCalled()
@@ -57,7 +57,7 @@ describe('local mail changes from agents', () => {
   it('explains an AI unarchive without a restoration button when no receipt is available', async () => {
     const { push } = setup()
     push({ source: 'ai', kind: 'unarchive', changedCount: 1, undoToken: null })
-    expect(await screen.findByText('AI 已在本机将 1 封邮件移回收件箱')).toBeInTheDocument()
+    expect(await screen.findByText('AI 已将 1 封邮件移回收件箱')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '撤销' })).not.toBeInTheDocument()
   })
 

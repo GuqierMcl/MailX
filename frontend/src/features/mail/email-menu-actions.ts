@@ -32,6 +32,8 @@ export type EmailMenuCallbacks = {
   onRespond?: (email: EmailSummary, kind: RespondKind, intent?: OpenIntent) => void
   onFlag?: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
+  /** Whether the message is currently archived (locally or in a server Archive folder); defaults to `email.archived`. */
+  isArchived?: (email: EmailSummary) => boolean
   onSnooze?: (email: EmailSummary, until: Date) => void
   onUnsnooze?: (email: EmailSummary) => void
   onOpenCustomSnooze?: (email: EmailSummary, mode?: 'presets' | 'custom') => void
@@ -142,7 +144,7 @@ export type EmailMenuAction = {
  * star, archive, delete or contact items, only removal from this device. Empty groups are dropped.
  */
 export function emailMenuActions(email: EmailSummary, available: EmailMenuCallbacks): EmailMenuAction[][] {
-  const { onOpen, onRespond, onFlag, onArchive, onUnsetAside, onDelete, onMove, canMove, onMoveToInbox, canMoveToInbox, onSaveToLocal, canSaveToLocal, onExportLocal, canExportLocal, onPrint, onRemoveLocal, canArchive, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onCreateRule, onAiCreateRule, canAiCreateRule, onBlockSender, onUnblockSender, isBlocked, isOwnSender, viewingContact } = available
+  const { onOpen, onRespond, onFlag, onArchive, onUnsetAside, onDelete, onMove, canMove, onMoveToInbox, canMoveToInbox, onSaveToLocal, canSaveToLocal, onExportLocal, canExportLocal, onPrint, onRemoveLocal, canArchive, isArchived, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onCreateRule, onAiCreateRule, canAiCreateRule, onBlockSender, onUnblockSender, isBlocked, isOwnSender, viewingContact } = available
   const localOnly = email.localOnly
   const hasServerMember = email.threadGroup && email.threadGroup.members.length > 0
     ? email.threadGroup.members.some((member) => !member.localOnly)
@@ -223,7 +225,7 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
       ]
     : []
   const archive: EmailMenuAction[] = onArchive && hasServerMember && canArchive?.(email)
-    ? [email.archived
+    ? [(isArchived ? isArchived(email) : email.archived)
         ? { kind: 'unarchive', label: 'mail:unarchive', icon: Unarchive03Icon, run: () => onArchive(email, false) }
         : { kind: 'archive', label: 'mail:archive', icon: Archive03Icon, run: () => onArchive(email, true) }]
     : []

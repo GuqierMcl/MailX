@@ -36,7 +36,23 @@ const sent: Folder = {
   origin: 'remote',
 }
 
-const folders = [inbox, sent]
+const archive: Folder = {
+  id: 'archive-1',
+  accountId: account.id,
+  parentId: null,
+  name: 'Archive',
+  role: 'archive',
+  selectable: true,
+  countsKnown: true,
+  unreadCount: 0,
+  totalCount: 3,
+  archivedCount: 0,
+  archivedUnreadCount: 0,
+  origin: 'remote',
+  serverArchiveTarget: true,
+}
+
+const folders = [inbox, sent, archive]
 
 function item(overrides: Partial<MailDragItem> = {}): MailDragItem {
   return {
@@ -90,5 +106,15 @@ describe('folder-dnd set-aside drops', () => {
       unarchiveItems: [archived],
       unsetAsideItems: [parked],
     })
+  })
+
+  it('rejects dragging messages from a remote Archive folder onto Archive or Set aside targets', () => {
+    const serverArchived = item({ id: 'm-arch', folderId: archive.id, archived: false })
+    expect(
+      resolveSidebarDrop([serverArchived], { kind: 'archive', accountId: null }, accountsById, folders),
+    ).toBeNull()
+    expect(
+      resolveSidebarDrop([serverArchived], { kind: 'setAside', accountId: null }, accountsById, folders),
+    ).toBeNull()
   })
 })

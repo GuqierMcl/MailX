@@ -5,7 +5,7 @@ import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
 import type { SelectionActions } from './selection-header'
-import { canArchive } from './use-archive-email'
+import { isArchivedOrInArchiveFolder, isInboxEmail } from './use-archive-email'
 import type { BatchResult, BatchSettle } from './use-delete-email'
 import type { ListSelection } from './use-list-selection'
 
@@ -17,6 +17,9 @@ type Options = {
   folders: Folder[]
   /** The local archived view, where archiving turns into "move back to inbox". */
   archivedView: boolean
+  /** The server archived view, where archiving turns into "move back to inbox". */
+  serverArchiveView?: boolean
+  archiveFolderView?: boolean
   /** The snoozed view, where snoozing turns into "cancel snooze". */
   snoozedView?: boolean
   /** The local Set aside view, where batch "Return to Inbox" is offered alongside Archive. */
@@ -69,6 +72,8 @@ export function useSelectionActions({
   listQuery,
   folders,
   archivedView,
+  serverArchiveView = false,
+  archiveFolderView = false,
   snoozedView = false,
   setAsideView = false,
   blockedView = false,
@@ -97,21 +102,22 @@ export function useSelectionActions({
 }: Options): SelectionActions {
   const [busy, setBusy] = useState(false)
   const selectingRef = useRef(false)
+  const inArchiveView = archivedView || serverArchiveView || archiveFolderView
   const canArchiveItem = (item: SelectedEmail) => blockedView
     ? false
-    : archivedView
-      ? item.archived && !item.localOnly
-      : !item.archived && canArchive(item, folders)
+    : inArchiveView
+      ? !item.localOnly && isArchivedOrInArchiveFolder(item, folders, serverArchiveView)
+      : !isArchivedOrInArchiveFolder(item, folders, false) && isInboxEmail(item, folders)
   const canSnoozeItem = (item: SelectedEmail) => blockedView
     ? false
     : snoozedView
       ? Boolean(item.snoozed) && !item.localOnly
-      : canArchive(item, folders)
+      : isInboxEmail(item, folders)
   const canSetAsideItem = (item: SelectedEmail) => blockedView
     ? false
     : setAsideView
       ? Boolean(item.setAside) && !item.localOnly
-      : !item.setAside && canArchive(item, folders)
+      : !item.setAside && isInboxEmail(item, folders)
 
   /** Starts an action unless one is running; `leave` says what drops out of the selection afterwards. */
   const run = (action: (settle: BatchSettle) => void, leave: (result: BatchResult) => void) => {
@@ -127,7 +133,7 @@ export function useSelectionActions({
 
   return {
     busy,
-    archiveMode: archivedView ? 'unarchive' : 'archive',
+    archiveMode: inArchiveView ? 'unarchive' : 'archive',
     canArchiveItem,
     onSelectAll: () => {
       if (selectingRef.current || busy) return
@@ -162,7 +168,7 @@ export function useSelectionActions({
       // narrow to the messages that still need another try.
       (result) => { if (result.failed.length > 0) selection.keep(result.failed) },
     ),
-    onArchive: () => run((settle) => void archiveMany(selection.items, !archivedView, canArchiveItem, settle), leaveDone),
+    onArchive: () => run((settle) => void archiveMany(selection.items, !inArchiveView, canArchiveItem, settle), leaveDone),
     snoozeMode: snoozedView ? 'unsnooze' : 'snooze',
     canSnoozeItem,
     onSnooze: !blockedView && snoozeMany ? (until) => run((settle) => void snoozeMany(selection.items, until, canSnoozeItem, settle), leaveDone) : undefined,
